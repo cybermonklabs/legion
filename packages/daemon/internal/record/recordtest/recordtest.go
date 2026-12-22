@@ -664,8 +664,7 @@ var stepRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-re
 
 // stepID is the id of the record of one run of one step as the workflow writes it (workflow.StepID),
 // so the record a seeded run keeps is the one the workflow's end of that run writes. This package
-// cannot import the workflow, which imports intake, whose tests seed here; the workflow's
-// TestASeededRunKeepsTheRecordIDTheWorkflowWrites holds the two to one id.
+// cannot import the workflow, which imports intake, whose tests seed here.
 func stepID(issue string, generation uint64, place record.StepPlace, starts int64) string {
 	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
 	return uuid.NewSHA1(stepRecordNamespace, []byte(name)).String()

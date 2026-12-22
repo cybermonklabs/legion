@@ -94,7 +94,15 @@ func DecodeStep(b []byte) (workflow.State, []workflow.Effect, error) {
 	return s, effects, nil
 }
 
-// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswer, Link.readAnswerBytes):
+// The kinds of the copy's read export (ReadAnswer, Link.readAnswerBytes): the engine's write of an answer, and the
+// loader's read of a digest-only read whose found inputs' digest is the read's, or is not.
+const (
+	ReadAnswerWrite       uint32 = 0
+	ReadDigestOnlyMatch   uint32 = 1
+	ReadDigestOnlyNoMatch uint32 = 2
+)
+
+// EncodeReadAnswer writes what the copy's write of a read's answer reads (ReadAnswerWrite):
 // the state, the id of the task answered, the answer's inputs, the digest and the compared inputs' value.
 func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, digest, compared string) []byte {
 	var w leancodec.Writer
@@ -103,6 +111,15 @@ func EncodeReadAnswer(s workflow.State, task string, inputs []workflow.Input, di
 	leancodec.List(&w, inputs, PutInput)
 	w.String(digest)
 	w.String(compared)
+	return w.Bytes()
+}
+
+// EncodeDigestOnlyRead writes what the copy's read of a digest-only read reads (ReadDigestOnlyMatch,
+// ReadDigestOnlyNoMatch): the state and the id of the task read.
+func EncodeDigestOnlyRead(s workflow.State, task string) []byte {
+	var w leancodec.Writer
+	PutState(&w, s)
+	w.String(task)
 	return w.Bytes()
 }
 
@@ -528,10 +545,12 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 		Phase: workflow.Phase(leancodec.MarkString(at+3, string(o.Phase)))}
 }
 
-// PutTask writes t as the copy reads it. Task.PassedHeadOnMain (INFRA-6532 item 6, LEGION's decisions of 2026-12-18
-// 00:51Z and 03:00Z: R7's second way onto main, a person's merge outside the task's own pull request) goes after
-// AgentHeldByChildren, at the copy's Mark p+21 (Codec.lean). The agreed order after it is pullRepo (p+22) and
-// pullNumber (p+23), which another slice adds.
+// PutTask writes t as the copy reads it, each field in the order Go declares it, the copy marking field j at p+j
+// (Codec.lean). Task.PassedHeadOnMain (INFRA-6532 item 6, LEGION's decisions of 2026-12-18 00:51Z and 03:00Z: R7's
+// second way onto main, a person's merge outside the task's own pull request) goes after AgentHeldByChildren, at
+// p+21. S3's f1 fields (core/workflow/types.go:195-213 at 08819779) go after Reruns (p+22): RerunWhy (p+23),
+// MergePull (p+24) and MergePullHead (p+25); then Round (p+26), ReadCompared (p+27), ReadComparedKnown (p+28),
+// PullRepo (p+29) and PullNumber (p+30).
 func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
@@ -555,6 +574,9 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.AgentHeldByChildren)
 	w.Bool(t.PassedHeadOnMain)
 	leancodec.List(w, t.Reruns, (*leancodec.Writer).Int64)
+	w.String(t.RerunWhy)
+	w.Int64(t.MergePull)
+	w.String(t.MergePullHead)
 	w.Int64(t.Round)
 	leancodec.List(w, t.ReadCompared, PutInput)
 	w.Bool(t.ReadComparedKnown)
@@ -571,7 +593,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64), Round: r.Int64(),
+		Reruns: leancodec.ReadList(r, (*leancodec.Reader).Int64), RerunWhy: r.String(), MergePull: r.Int64(),
+		MergePullHead: r.String(), Round: r.Int64(),
 		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64()}
 	return t
 }
@@ -593,11 +616,14 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		AgentHeldByChildren:     leancodec.MarkBool(at+20, t.AgentHeldByChildren),
 		PassedHeadOnMain:        leancodec.MarkBool(at+21, t.PassedHeadOnMain),
 		Reruns:                  leancodec.MarkList(at+22, t.Reruns, leancodec.MarkInt64),
-		Round:                   leancodec.MarkInt64(at+23, t.Round),
-		ReadCompared:            leancodec.MarkList(at+24, t.ReadCompared, MarkInput),
-		ReadComparedKnown:       leancodec.MarkBool(at+25, t.ReadComparedKnown),
-		PullRepo:                leancodec.MarkString(at+26, t.PullRepo),
-		PullNumber:              leancodec.MarkInt64(at+27, t.PullNumber)}
+		RerunWhy:                leancodec.MarkString(at+23, t.RerunWhy),
+		MergePull:               leancodec.MarkInt64(at+24, t.MergePull),
+		MergePullHead:           leancodec.MarkString(at+25, t.MergePullHead),
+		Round:                   leancodec.MarkInt64(at+26, t.Round),
+		ReadCompared:            leancodec.MarkList(at+27, t.ReadCompared, MarkInput),
+		ReadComparedKnown:       leancodec.MarkBool(at+28, t.ReadComparedKnown),
+		PullRepo:                leancodec.MarkString(at+29, t.PullRepo),
+		PullNumber:              leancodec.MarkInt64(at+30, t.PullNumber)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

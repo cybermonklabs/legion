@@ -156,7 +156,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
+			decision.PullRequest = prior.PullRequest
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
@@ -189,10 +196,17 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		// The stale steps that run again in place at the merge are the core's alone (S3): written
-		// whenever the step changed them.
-		if !slices.Equal(task.Reruns, before.Reruns) {
-			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns); err != nil {
+		// The stale steps that run again in place at the merge, why they are owed, and the pull
+		// request the merge stands on are the core's alone (S3): written whenever the step changed
+		// them, before any move, so a move into the merge keeps the binding it was given
+		// (record.Store.MoveTask).
+		if !slices.Equal(task.Reruns, before.Reruns) || task.RerunWhy != before.RerunWhy {
+			if err := c.store.SetTaskReruns(ctx, tx, issue.Key, issue.Generation, task.ID, task.Reruns, task.RerunWhy); err != nil {
+				return "", err
+			}
+		}
+		if task.MergePull != before.MergePull {
+			if err := c.store.SetMergePull(ctx, tx, issue.Key, issue.Generation, task.ID, int(task.MergePull)); err != nil {
 				return "", err
 			}
 		}

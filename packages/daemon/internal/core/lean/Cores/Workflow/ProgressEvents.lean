@@ -91,13 +91,16 @@ theorem agent_ne_empty : WaitAgent ≠ "" := by decide
 /-- A running task at a step, waiting for its agent on a held start, carries what it must. -/
 theorem carried_held {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitAgent)
     (hs : (stepAt t t.«at»).2 = true) (hh : ∃ i, HeldStart s t i) : Carried s t := by
-  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inl hw⟩, fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh,
+  refine ⟨Or.inl hr, Or.inr (Or.inl ⟨hr, Or.inl hw⟩), fun _ => Or.inl hs, ?_, ?_, ?_, ?_, ?_, fun _ _ => hh,
     fun _ hra => absurd (hw.symm.trans hra.1.2) agent_ne_empty⟩
-  · rintro (hp | hp)
+  · rintro (hp | hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) agent_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
-  · intro hp; exact absurd (hw.symm.trans hp) agent_ne_attestation
+  · rintro (hp | ⟨-, hp⟩)
+    · exact absurd (hw.symm.trans hp) agent_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
   · intro hi; exact absurd (hw.symm.trans hi.2) agent_ne_empty
 
@@ -106,11 +109,14 @@ theorem carried_owed {s : State} {t : Task} (hr : t.state = TaskRunning) (hw : t
     (hs : (stepAt t t.«at»).2 = true) (hm : phaseAt t ≠ Merging) (ho : StartOwed s t) : Carried s t := by
   refine ⟨Or.inl hr, Or.inl hw, fun _ => Or.inl hs, ?_, ?_, ?_, fun _ hp => absurd hp hm, fun _ => Or.inl ho, ?_,
     fun _ hra => absurd hra.2.1 hm⟩
-  · rintro (hp | hp)
+  · rintro (hp | hp | hp)
     · exact absurd (hr.symm.trans hp) running_ne_passed
     · exact absurd (hw.symm.trans hp) empty_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro hp; exact absurd (hr.symm.trans hp) running_ne_passed
-  · intro hp; exact absurd (hw.symm.trans hp) empty_ne_attestation
+  · rintro (hp | ⟨-, hp⟩)
+    · exact absurd (hw.symm.trans hp) empty_ne_attestation
+    · exact absurd (hw.symm.trans hp) (by decide)
   · intro _ hwa; exact absurd (hw.symm.trans hwa) (Ne.symm agent_ne_empty)
 
 /-- A loop with an early return none of whose passes over the list returns hands back nothing. -/

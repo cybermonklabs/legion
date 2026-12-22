@@ -549,3 +549,179 @@ func TestLean_Witnesses_ApprovalBool_new_work_resets_old_false(t *testing.T) {
 func TestLean_Witnesses_ApprovalBool_hold_words_old_false(t *testing.T) {
 	approvalTable.Check(t, "Workflow.Witnesses.ApprovalBool.hold_words_old_false")
 }
+
+// The planted faults of S3's Go head 08819779: (A) an App review of the reviewer's rerun names the rerun's own entry,
+// and f1's reruns bound to their own reason and the merge to its pull request: the start's reason, the reason cleared
+// with the reruns, the merge bound at a reset and at the entry, a replacement's reset at an event and at the settle,
+// each reset's own cause, and no merge taken of an unbound replacement.
+
+var c0881RerunReviewAnyEntry = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunReviewAnyEntry",
+	"Workflow.Faults.RerunReviewAnyEntry.fires",
+	"Workflow.Faults.RerunReviewAnyEntry.refutes",
+	"Workflow.Faults.RerunReviewAnyEntry.control",
+	"Workflow.Faults.RerunReviewAnyEntry.control_here")
+
+func TestLean_Faults_RerunReviewAnyEntry_fires(t *testing.T) {
+	c0881RerunReviewAnyEntry.Check(t, "Workflow.Faults.RerunReviewAnyEntry.fires")
+}
+func TestLean_Faults_RerunReviewAnyEntry_refutes(t *testing.T) {
+	c0881RerunReviewAnyEntry.Check(t, "Workflow.Faults.RerunReviewAnyEntry.refutes")
+}
+func TestLean_Faults_RerunReviewAnyEntry_control(t *testing.T) {
+	c0881RerunReviewAnyEntry.Check(t, "Workflow.Faults.RerunReviewAnyEntry.control")
+}
+func TestLean_Faults_RerunReviewAnyEntry_control_here(t *testing.T) {
+	c0881RerunReviewAnyEntry.Check(t, "Workflow.Faults.RerunReviewAnyEntry.control_here")
+}
+
+var c0881RerunToldLoadedWhy = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunToldLoadedWhy",
+	"Workflow.Faults.RerunToldLoadedWhy.fires",
+	"Workflow.Faults.RerunToldLoadedWhy.refutes",
+	"Workflow.Faults.RerunToldLoadedWhy.control",
+	"Workflow.Faults.RerunToldLoadedWhy.control_here")
+
+func TestLean_Faults_RerunToldLoadedWhy_fires(t *testing.T) {
+	c0881RerunToldLoadedWhy.Check(t, "Workflow.Faults.RerunToldLoadedWhy.fires")
+}
+func TestLean_Faults_RerunToldLoadedWhy_refutes(t *testing.T) {
+	c0881RerunToldLoadedWhy.Check(t, "Workflow.Faults.RerunToldLoadedWhy.refutes")
+}
+func TestLean_Faults_RerunToldLoadedWhy_control(t *testing.T) {
+	c0881RerunToldLoadedWhy.Check(t, "Workflow.Faults.RerunToldLoadedWhy.control")
+}
+func TestLean_Faults_RerunToldLoadedWhy_control_here(t *testing.T) {
+	c0881RerunToldLoadedWhy.Check(t, "Workflow.Faults.RerunToldLoadedWhy.control_here")
+}
+
+var c0881RerunWhyKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunWhyKept",
+	"Workflow.Faults.RerunWhyKept.fires",
+	"Workflow.Faults.RerunWhyKept.refutes",
+	"Workflow.Faults.RerunWhyKept.control",
+	"Workflow.Faults.RerunWhyKept.control_here")
+
+func TestLean_Faults_RerunWhyKept_fires(t *testing.T) {
+	c0881RerunWhyKept.Check(t, "Workflow.Faults.RerunWhyKept.fires")
+}
+func TestLean_Faults_RerunWhyKept_refutes(t *testing.T) {
+	c0881RerunWhyKept.Check(t, "Workflow.Faults.RerunWhyKept.refutes")
+}
+func TestLean_Faults_RerunWhyKept_control(t *testing.T) {
+	c0881RerunWhyKept.Check(t, "Workflow.Faults.RerunWhyKept.control")
+}
+func TestLean_Faults_RerunWhyKept_control_here(t *testing.T) {
+	c0881RerunWhyKept.Check(t, "Workflow.Faults.RerunWhyKept.control_here")
+}
+
+var c0881ResetBindsNoMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetBindsNoMerge",
+	"Workflow.Faults.ResetBindsNoMerge.fires",
+	"Workflow.Faults.ResetBindsNoMerge.refutes",
+	"Workflow.Faults.ResetBindsNoMerge.control",
+	"Workflow.Faults.ResetBindsNoMerge.control_here")
+
+func TestLean_Faults_ResetBindsNoMerge_fires(t *testing.T) {
+	c0881ResetBindsNoMerge.Check(t, "Workflow.Faults.ResetBindsNoMerge.fires")
+}
+func TestLean_Faults_ResetBindsNoMerge_refutes(t *testing.T) {
+	c0881ResetBindsNoMerge.Check(t, "Workflow.Faults.ResetBindsNoMerge.refutes")
+}
+func TestLean_Faults_ResetBindsNoMerge_control(t *testing.T) {
+	c0881ResetBindsNoMerge.Check(t, "Workflow.Faults.ResetBindsNoMerge.control")
+}
+func TestLean_Faults_ResetBindsNoMerge_control_here(t *testing.T) {
+	c0881ResetBindsNoMerge.Check(t, "Workflow.Faults.ResetBindsNoMerge.control_here")
+}
+
+var c0881EntryBindsNoMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EntryBindsNoMerge",
+	"Workflow.Faults.EntryBindsNoMerge.fires",
+	"Workflow.Faults.EntryBindsNoMerge.refutes",
+	"Workflow.Faults.EntryBindsNoMerge.control",
+	"Workflow.Faults.EntryBindsNoMerge.control_here")
+
+func TestLean_Faults_EntryBindsNoMerge_fires(t *testing.T) {
+	c0881EntryBindsNoMerge.Check(t, "Workflow.Faults.EntryBindsNoMerge.fires")
+}
+func TestLean_Faults_EntryBindsNoMerge_refutes(t *testing.T) {
+	c0881EntryBindsNoMerge.Check(t, "Workflow.Faults.EntryBindsNoMerge.refutes")
+}
+func TestLean_Faults_EntryBindsNoMerge_control(t *testing.T) {
+	c0881EntryBindsNoMerge.Check(t, "Workflow.Faults.EntryBindsNoMerge.control")
+}
+func TestLean_Faults_EntryBindsNoMerge_control_here(t *testing.T) {
+	c0881EntryBindsNoMerge.Check(t, "Workflow.Faults.EntryBindsNoMerge.control_here")
+}
+
+var c0881ReplacementInherits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReplacementInherits",
+	"Workflow.Faults.ReplacementInherits.fires",
+	"Workflow.Faults.ReplacementInherits.refutes",
+	"Workflow.Faults.ReplacementInherits.control",
+	"Workflow.Faults.ReplacementInherits.control_here")
+
+func TestLean_Faults_ReplacementInherits_fires(t *testing.T) {
+	c0881ReplacementInherits.Check(t, "Workflow.Faults.ReplacementInherits.fires")
+}
+func TestLean_Faults_ReplacementInherits_refutes(t *testing.T) {
+	c0881ReplacementInherits.Check(t, "Workflow.Faults.ReplacementInherits.refutes")
+}
+func TestLean_Faults_ReplacementInherits_control(t *testing.T) {
+	c0881ReplacementInherits.Check(t, "Workflow.Faults.ReplacementInherits.control")
+}
+func TestLean_Faults_ReplacementInherits_control_here(t *testing.T) {
+	c0881ReplacementInherits.Check(t, "Workflow.Faults.ReplacementInherits.control_here")
+}
+
+var c0881SettleKeepsReplaced = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleKeepsReplaced",
+	"Workflow.Faults.SettleKeepsReplaced.fires",
+	"Workflow.Faults.SettleKeepsReplaced.refutes",
+	"Workflow.Faults.SettleKeepsReplaced.control",
+	"Workflow.Faults.SettleKeepsReplaced.control_here")
+
+func TestLean_Faults_SettleKeepsReplaced_fires(t *testing.T) {
+	c0881SettleKeepsReplaced.Check(t, "Workflow.Faults.SettleKeepsReplaced.fires")
+}
+func TestLean_Faults_SettleKeepsReplaced_refutes(t *testing.T) {
+	c0881SettleKeepsReplaced.Check(t, "Workflow.Faults.SettleKeepsReplaced.refutes")
+}
+func TestLean_Faults_SettleKeepsReplaced_control(t *testing.T) {
+	c0881SettleKeepsReplaced.Check(t, "Workflow.Faults.SettleKeepsReplaced.control")
+}
+func TestLean_Faults_SettleKeepsReplaced_control_here(t *testing.T) {
+	c0881SettleKeepsReplaced.Check(t, "Workflow.Faults.SettleKeepsReplaced.control_here")
+}
+
+var c0881ResetKeepsEarlierWhy = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetKeepsEarlierWhy",
+	"Workflow.Faults.ResetKeepsEarlierWhy.fires",
+	"Workflow.Faults.ResetKeepsEarlierWhy.refutes",
+	"Workflow.Faults.ResetKeepsEarlierWhy.control",
+	"Workflow.Faults.ResetKeepsEarlierWhy.control_here")
+
+func TestLean_Faults_ResetKeepsEarlierWhy_fires(t *testing.T) {
+	c0881ResetKeepsEarlierWhy.Check(t, "Workflow.Faults.ResetKeepsEarlierWhy.fires")
+}
+func TestLean_Faults_ResetKeepsEarlierWhy_refutes(t *testing.T) {
+	c0881ResetKeepsEarlierWhy.Check(t, "Workflow.Faults.ResetKeepsEarlierWhy.refutes")
+}
+func TestLean_Faults_ResetKeepsEarlierWhy_control(t *testing.T) {
+	c0881ResetKeepsEarlierWhy.Check(t, "Workflow.Faults.ResetKeepsEarlierWhy.control")
+}
+func TestLean_Faults_ResetKeepsEarlierWhy_control_here(t *testing.T) {
+	c0881ResetKeepsEarlierWhy.Check(t, "Workflow.Faults.ResetKeepsEarlierWhy.control_here")
+}
+
+var c0881MergeTakesReplacement = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeTakesReplacement",
+	"Workflow.Faults.MergeTakesReplacement.fires",
+	"Workflow.Faults.MergeTakesReplacement.refutes",
+	"Workflow.Faults.MergeTakesReplacement.control",
+	"Workflow.Faults.MergeTakesReplacement.control_here")
+
+func TestLean_Faults_MergeTakesReplacement_fires(t *testing.T) {
+	c0881MergeTakesReplacement.Check(t, "Workflow.Faults.MergeTakesReplacement.fires")
+}
+func TestLean_Faults_MergeTakesReplacement_refutes(t *testing.T) {
+	c0881MergeTakesReplacement.Check(t, "Workflow.Faults.MergeTakesReplacement.refutes")
+}
+func TestLean_Faults_MergeTakesReplacement_control(t *testing.T) {
+	c0881MergeTakesReplacement.Check(t, "Workflow.Faults.MergeTakesReplacement.control")
+}
+func TestLean_Faults_MergeTakesReplacement_control_here(t *testing.T) {
+	c0881MergeTakesReplacement.Check(t, "Workflow.Faults.MergeTakesReplacement.control_here")
+}

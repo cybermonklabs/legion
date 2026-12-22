@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
@@ -128,8 +128,11 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server embedqueue_test's services name.
-    tags = ["exclusive"],
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
@@ -163,16 +166,5 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "testdata/coverage_corpus.sql",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )

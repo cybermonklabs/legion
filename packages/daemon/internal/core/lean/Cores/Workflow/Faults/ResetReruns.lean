@@ -101,12 +101,14 @@ theorem control_newCommit_here : OwesRerunAt (Workflow.resetOn noApproval 0 newC
 
 /-! ## TestAResetWithNoNewCommitKeepsTheRunInFlight -/
 
-/-- A rerun that withdraws and always owes the first place again. -/
+/-- A rerun that withdraws and always owes the first place again, its reruns owed for `why` (`Task.rerunWhy`, which
+`oweRerun` tells since 08819779). -/
 def rerunAlways (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (_newCommit : Bool) : Stepping :=
   let before := st.s.tasks.getD ti default
   let st := supersedeReruns st before
-  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joinReruns before stale } }
-  tellMerger (oweRerun st ti why) ti
+  let st := { st with s.tasks :=
+    putTask st.s.tasks ti { before with reruns := joinReruns before stale, rerunWhy := why } }
+  tellMerger (oweRerun st ti) ti
 
 /-- The approval reads yes, the reviewer runs again at 3, its run of entry 1 delivered; a dismissal resets. -/
 def inFlight : Stepping := here true [3] runs [] []
@@ -136,11 +138,13 @@ theorem control_keeps_here : ¬ OwesRerunAt (Workflow.resetApproval inFlight 0 d
 
 /-! ## TestAResetWhileARerunRunsOwesTheNewHeadOfTheReruns -/
 
-/-- The rerun before Main's ruling of 2026-12-20 06:16Z: it owes the first rerun only where none ran. -/
+/-- The rerun before Main's ruling of 2026-12-20 06:16Z: it owes the first rerun only where none ran. Its reruns are
+owed for `why` (`Task.rerunWhy`, which `oweRerun` tells since 08819779). -/
 def rerunIdleOnly (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (_newCommit : Bool) : Stepping :=
   let before := st.s.tasks.getD ti default
-  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joinReruns before stale } }
-  let st := if before.reruns.isEmpty then oweRerun st ti why else st
+  let st := { st with s.tasks :=
+    putTask st.s.tasks ti { before with reruns := joinReruns before stale, rerunWhy := why } }
+  let st := if before.reruns.isEmpty then oweRerun st ti else st
   tellMerger st ti
 
 /-- The fault fires: a new commit makes the tester's step at 2 the new head of the reruns, and the planted reset owes no
@@ -181,16 +185,17 @@ def rerunDeliveredNoWait (s : State) (t : Task) (place : Int64) : Bool :=
     ran && run.given &&
       !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && o.entry == run.entry)
 
-/-- 9dc5c44d's `rerunAgain`: whether the head's run was delivered is read after the withdrawal. -/
+/-- 9dc5c44d's `rerunAgain`: whether the head's run was delivered is read after the withdrawal. Its reruns are owed for
+`why` (`Task.rerunWhy`, which `oweRerun` tells since 08819779). -/
 def rerunReadAfter (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
   let before := st.s.tasks.getD ti default
   let st := supersedeReruns st before
   let joined := joinReruns before stale
-  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined } }
+  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined, rerunWhy := why } }
   let owes := match joined.head? with
     | none => true
     | some first => newCommit || !before.reruns.contains first || !rerunDeliveredNoWait st.s before first
-  let st := if owes then oweRerun st ti why else st
+  let st := if owes then oweRerun st ti else st
   tellMerger st ti
 
 /-- The reviewer's rerun at 3 owed and not delivered: its run of entry 2 put, its start owed. -/

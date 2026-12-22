@@ -69,7 +69,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- at its merge is taken at its own place.
   let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
     entry.given
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role) || rerun
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then

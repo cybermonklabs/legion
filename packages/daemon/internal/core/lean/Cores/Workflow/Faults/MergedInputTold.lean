@@ -19,8 +19,8 @@ namespace Workflow.Faults.MergedInputTold
 open Workflow Workflow.Main9982Rules Workflow.Witnesses.Main9982
 
 /-- The copy's `returnAttested` before main's 22fa0ba1: every failed input's head told to the tasks that need it; the
-rest as at c2101c3a (a return that carries no report gives each failed input the return's `reason` as its review
-words). -/
+rest as the merged copy (a return that carries no report gives each failed input the return's `reason` as its review
+words, c2101c3a; while a task verifies, the inputs are held where they stand, main's 9b985062). -/
 def oldReturnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (reason : String) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -32,12 +32,13 @@ def oldReturnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (reason : S
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
+  let verifies := aTaskVerifies st.s.tasks
   st := waitAttestation st ti
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   let reviewBody := if carried == (default : Handoff) then reason else row.decision.body
-  st := returnInputs st failed { (default : FailedInput) with
+  st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody } carried
   return (true, st)
 
@@ -66,9 +67,10 @@ theorem control :
 theorem refutes : ¬ TellsOffMain oldReturnAttested := by
   intro h
   obtain ⟨ha, himp, hin, hf, hc, ho⟩ := control
+  have hv : aTaskVerifies revokeCase.s.tasks = false := by decide +kernel
   have he : (oldReturnAttested revokeCase 3 default "").2 = (returnAttested revokeCase 3 default "").2 :=
-    (h revokeCase 3 default "" ha himp hin hf).trans
-      (revoke_tells_off_main revokeCase 3 default "" ha himp hin hf).symm
+    (h revokeCase 3 default "" ha himp hin hf hv).trans
+      (revoke_tells_off_main revokeCase 3 default "" ha himp hin hf hv).symm
   rw [he] at ho
   have : (returnAttested revokeCase 3 default "").2.effects.any (fun f => f.kind == EffectTell) = true := by
     obtain ⟨f, hm, hk⟩ := List.any_eq_true.mp ho

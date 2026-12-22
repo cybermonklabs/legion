@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -115,9 +116,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	// requests bounds the row's own NATS requests (publishes, consumer info) and OpenConsumers'
-	// by the row's deadline, the test binary's deadline less 30 s (testwait.Context), in place
-	// of the five seconds the client gives a request whose context has no deadline
-	// (nats.go's defaultAPITimeout), so a NATS server the machine holds is waited out.
+	// by the row's deadline (testwait.Context), in place of the five seconds the client gives a
+	// request whose context has no deadline (nats.go's defaultAPITimeout), so a NATS server the
+	// machine holds is waited out.
 	requests := testwait.Context(t)
 	dsn := testpg.Clone(t, "legion_intake_drain_test")
 	direct := drainPool(t, dsn)
@@ -177,9 +178,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// pending afterwards, in a goroutine of its own (nats-server's signalConsumersLoop, which
 	// processStreamSignal's npc++ runs under), so a read right after the last ack can trail it by
 	// a message: CI read 5049 of 5050 once, when this backlog was 5,050 events. The count must
-	// reach the backlog, not be read once, and the wait for it is bounded by the test binary's
-	// deadline less 30 s (testwait.Remaining) rather than by a span of its own, which a loaded
-	// server could outrun.
+	// reach the backlog, not be read once, and the wait for it is bounded by testwait.Remaining
+	// rather than by a short span of its own, which a loaded server could outrun.
 	// A read that fails, the server held past the row's deadline among them, makes the next poll
 	// read again, and the wait's own message names the last count read and the last failure.
 	var waiting uint64
@@ -208,8 +208,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	})
 	defer stop()
 
-	// The wait is a hang guard, bounded by the test binary's deadline less 30 s
-	// (testwait.Remaining) and not by a span the handlers' store work must finish inside.
+	// The wait is a hang guard, bounded by testwait.Remaining and not by a span fitted to the
+	// handlers' store work.
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		count, err := intake.ConsumerWaiting(requests, github)
 		if unread = err; err != nil {
@@ -239,12 +239,12 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// ConsumerSpec above takes is what makes this exact count sound: a handling here is a decode,
 	// for a review or a checks settlement the store read of whether its pull request is recorded,
 	// and for a Legion event one transaction, and a redelivery the count would see needs the whole
-	// window to pass before that handling's acknowledgement reaches the server. A fixed window let
-	// the machine decide that count: a store read of 61 s was cut at the 30 s this row used to set,
-	// and its message naked and delivered again. The window is what is left of the test binary's
-	// deadline less 30 s (testwait.Remaining), so a read however slow is waited out. This consumer is
-	// intake.OpenConsumers' own (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in
-	// consume.go).
+	// window to pass before that handling's acknowledgement reaches the server. A short fixed
+	// window lets the machine decide that count: a store read of 61 s is cut at a window of 30 s,
+	// and its message naked and delivered again. The window is testwait.DefaultSpan, or what is
+	// left of the test binary's deadline less 30 s when that is sooner (testwait.Remaining), so a
+	// read a loaded machine makes slow is waited out. This consumer is intake.OpenConsumers' own
+	// (the delivery mechanism: ConsumerSpec.HandlerLimit's comment in consume.go).
 	info, err := github.Info(requests)
 	if err != nil {
 		t.Fatalf("read the GitHub consumer's info: %v", err)
@@ -256,11 +256,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// Nothing was logged at warn or above, so no message was poison, dropped, refused, read with a
 	// field taken as absent, cut or failed: a dropped settlement, a committed refusal and a field
 	// taken as absent are each acknowledged, so the count above cannot see them. One line is left
-	// out: lagWatch's (consume.go), which says the consumer reached a message more than
-	// consumerLagWarn, five minutes, after its publish. It tells how long the drain took, not
-	// whether it drained, and here that time follows from how long the handlers' store reads take:
-	// one read held 300 s writes it while every count of this row holds, so the row's verdict does
-	// not depend on how long a store read takes.
+	// out: lagWatch's (consume.go). It reports delivery lag, not a failed handler. The testwait
+	// hang guard still applies.
 	// That line is known by what slog wrote of it, its message and its fields (isLagLine), never by
 	// its text appearing somewhere in a line: another line that quotes it is not it. The lines
 	// left out are logged.
@@ -503,7 +500,9 @@ func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 }
 
 // assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head, settled green there and approved, and that no other pull request is recorded.
+// last head and settled green there, that the workflow core applied its approval on that issue, and
+// that no other pull request is recorded. Each issue implements, in no review round, so the approval
+// records nothing on the row (INFRA-3570 S3: a review outside a standing round does nothing).
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -520,12 +519,20 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 				return err
 			}
 			head := drainHead(i, 3)
+			var approved bool
+			if err := tx.QueryRow(context.Background(), `select exists (select 1 from core_events where core = $1 and subject = $2 and left(key, length($3)) = $3)`,
+				workflowcore.Name, drainChild(i), fmt.Sprintf("pull_request:review:%s#%d:%d:", drainRepo, 100+i, drainReviewID(i))).Scan(&approved); err != nil {
+				return err
+			}
 			switch {
 			case pr == nil:
 				t.Errorf("%s#%d is not recorded, want %s's pull request", drainRepo, 100+i, drainChild(i))
-			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || pr.ReviewSeen.ID != drainReviewID(i):
-				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), newest review %d; want %s at %s, settled there (%s), review %d",
-					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, pr.ReviewSeen.ID, drainChild(i), head, drainSnapshot(head), drainReviewID(i))
+			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head) || !approved ||
+				pr.ReviewSeen.ID != 0 || !pr.ReviewSeen.SubmittedAt.IsZero():
+				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s), review %d applied on %s by the workflow core %t, newest review seen %d; "+
+					"want %s at %s, settled there (%s), review %d applied, none seen: %s implements, in no review round, where a review records nothing",
+					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainReviewID(i), drainChild(i), approved, pr.ReviewSeen.ID,
+					drainChild(i), head, drainSnapshot(head), drainReviewID(i), drainChild(i))
 			}
 		}
 		return nil

@@ -3,12 +3,12 @@
 // The live proof's driver for the one thing that tells a head that stopped from a head that is
 // moving: the `mergeWait` object an issue's view of GET /legion/v1/state carries while its review
 // round waits on GitHub's answer about merging the pull request's head (api.MergeWaitView, built
-// by projection's mergeWaitView over classify.RoundWaitsOnMergeState). The object names the head
-// the round waits on, the merge state the record holds for it, when that state was last read
-// (record.PullRequest.StateReadAt), when GitHub last moved the pull request, how many of the
-// fence's check runs are the head's own, and the head and state the architect and the reviewer
-// were told the round was stuck at. scripts/e2e/merge-wait-readable.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// by projection's mergeWaitView where the workflow core's RoundWaitsOnMergeState holds). The
+// object names the head the round waits on, the merge state the record holds for it, when that
+// state was last read (record.PullRequest.StateReadAt), when GitHub last moved the pull request,
+// how many of the fence's check runs are the head's own, and the head and state the architect and
+// the reviewer were told the round was stuck at. scripts/e2e/merge-wait-readable.sh builds this
+// driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
 // The step the proof exists for is the second: a read that only confirms the state already
 // recorded still moves `stateReadAt`, so a head read a minute ago reads differently from one
@@ -183,7 +183,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	// is what makes `mergeable_state` the only answer that tells those two apart
 	// (record.PullRequest.MergeState). A `blocked` head would not do for the stuck round: a
 	// `blocked` answer either ends the round or waits quietly, and only one with a review request
-	// open is told of (classify.MergeOutcomeOf).
+	// open is told of (the workflow core's mergeOutcomeOf).
 	r.github.open(r.stuckNumber, claim.IssueBranch(r.stuck), mergeWaitFirstHead, true, "draft", r.openedAt)
 	r.github.open(r.movingNumber, claim.IssueBranch(r.moving), mergeWaitMovingHead, true, "blocked", r.openedAt)
 	r.seed()
@@ -301,7 +301,7 @@ func (r *mergeWaitReadableLive) token(issue string, role claim.Role) claim.Token
 func (r *mergeWaitReadableLive) mergeWaitAppears() {
 	t := r.t
 	r.publishChecks(r.stuckNumber, mergeWaitFirstHead, "lint", "unit")
-	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.ChecksConcludedOnHead)",
+	r.note("drove CI's settlement of #%d at %s: lint and unit reported, both concluded, so every check GitHub reported on the head is over (classify.HeadRuns)",
 		r.stuckNumber, mergeWaitShort(mergeWaitFirstHead))
 	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitFirstHead)
 	r.note("drove the reviewer's APPROVE of %s, the head the pull request stands at, while GitHub answers that head mergeable_state %q",
@@ -422,7 +422,8 @@ func (r *mergeWaitReadableLive) aChangingRead() {
 }
 
 // Step 4. A push moves the head, and the round waits again only once the reviewer has approved the
-// new head: a push above the approved head ends the approval (classify.ApprovalStands), so between
+// new head: a push of new work above the approved head ends the approval (the workflow core's
+// approvalStands, which only a forward merge carries an approval through), so between
 // the two there is no round waiting and no object at all. At the new head the object is the new
 // head's: `waitsOn` is it, `headUpdatedAt` is the synchronize's clock, `checkRuns` counts the new
 // head's own runs rather than the old head's, and `stateReadAt` is absent until a read answers for
@@ -511,7 +512,7 @@ func (r *mergeWaitReadableLive) theNegativeControl() {
 			t.Fatalf("%s carries a mergeWait key, want the key left off the object altogether: %s", key, issues[key]["mergeWait"])
 		}
 	}
-	r.note("read back from one body: %s carries `mergeWait`, %s does not — its round ended — and %s does not either, though its reviewer's approval stands at the head its pull request was closed at, because the object is for an open pull request alone (classify.RoundWaitsOnMergeState holds only for an open pull request)",
+	r.note("read back from one body: %s carries `mergeWait`, %s does not — its round ended — and %s does not either, though its reviewer's approval stands at the head its pull request was closed at, because the object is for an open pull request alone (the workflow core's RoundWaitsOnMergeState holds only for an open pull request)",
 		r.stuck, r.moving, r.closed)
 }
 

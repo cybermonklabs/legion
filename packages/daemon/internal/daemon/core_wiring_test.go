@@ -37,6 +37,20 @@ func coreKeySpent(t *testing.T, pool *store.Pool, issue, key string) bool {
 	return spent
 }
 
+// coreReviewApplied says whether the workflow core's runner applied, on issue, an event of GitHub's
+// review id of repo#number: whether it spent a key the engine's review handler names it by
+// (workflow's reviewEventKey, which begins with the review's repository, number and id).
+func coreReviewApplied(t *testing.T, pool *store.Pool, issue, repo string, number int, id int64) bool {
+	t.Helper()
+	prefix := fmt.Sprintf("pull_request:review:%s#%d:%d:", repo, number, id)
+	var applied bool
+	if err := pool.QueryRow(context.Background(), `select exists (select 1 from core_events where core = $1 and subject = $2 and left(key, length($3)) = $3)`,
+		workflowcore.Name, issue, prefix).Scan(&applied); err != nil {
+		t.Fatalf("read whether the workflow core applied review %d of %s#%d on %s: %v", id, repo, number, issue, err)
+	}
+	return applied
+}
+
 // coreRuntime is the workflow runtime of the daemon of project LEGION over pool, holding engine and
 // the core's runner over it as openWorkflow builds it (workflowCore), and nothing else. engine keeps
 // the door to the core it was built with (workflowtest.Core), which applies the same core in its
@@ -82,7 +96,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 	}{
 		{name: "a claim whose session runs is given the task", told: true, because: "the claim was given the task the core owed",
 			claim: func(t *testing.T, rig oneStartRig) {
-				if _, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
@@ -90,7 +104,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}},
 		{name: "a start that names no owed effect", noOwe: true, because: "the start carries out no effect of the core",
 			claim: func(t *testing.T, rig oneStartRig) {
-				if _, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
 					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
@@ -98,7 +112,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}},
 		{name: "a failed claim that keeps the task of an earlier entry", because: "the claim is retried with the task it kept, not given this one",
 			claim: func(t *testing.T, rig oneStartRig) {
-				machine, _, err := rig.sup.Create(ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
+				machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 				if err != nil {
 					t.Fatalf("create the implementer claim: %v", err)

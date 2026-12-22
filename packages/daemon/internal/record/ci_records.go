@@ -14,7 +14,7 @@ import (
 // conclusion must be the ones of that run and never a mixture of two runs'. What they answer is
 // which names are red (classify.ApplySettlement derives Failing and Cancelled from them), which
 // names are green on the pull request's current head (classify.GreenContexts), and whether GitHub
-// has reported a check run on that head itself (classify.ChecksConcludedOnHead). A skipped run
+// has reported a check run on that head itself (classify.HeadRuns). A skipped run
 // answers the last two exactly as a succeeded one does (RunConclusion says why); for the first, a
 // run GitHub concluded skipped by its word says nothing, and its name comes to what Verdict says
 // (RanNothing).
@@ -166,10 +166,6 @@ type ClassifiedPush struct {
 	// that predates the field. A synchronize names its move's push by it (classify.pushOf).
 	Sender string `json:"sender,omitempty"`
 }
-
-// NoCommit is the commit GitHub names for a ref that does not exist: a push webhook's `after`
-// when the push deleted the branch, and its `before` when the push created it.
-const NoCommit = "0000000000000000000000000000000000000000"
 
 // HeadRun is a pull request's head run (PullRequest.Run): Anchor, the judgement before the run's
 // first step; Pushes, the anchor's pushes and every push recorded since, in delivery

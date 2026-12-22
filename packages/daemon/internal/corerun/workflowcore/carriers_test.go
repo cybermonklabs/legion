@@ -249,7 +249,9 @@ func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 // (returnLacking), carrying no report: its start reads no row. Such a task gets main's words
 // (cybermonklabs/legion#9982, workflow/attestation.go:787-808 at 22fa0ba1): the inputs not contained
 // as key=head, sorted as main sorts those strings, or that its step has no run in this generation;
-// one that names neither names the task's own head.
+// one that names neither names the task's own head. Each return of a failed input is a move back, as
+// the core owes it (returnInput enters the task moved back, core/workflow/attest.go:912-915), which
+// is how the carrier tells a return that carries no report from a forward move (reportOf).
 func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 	t.Parallel()
 	planned := workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
@@ -288,7 +290,7 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 			s := r.load(workflow.Event{})
 			implementer := s.Tasks[0].Line[1].Claim
 			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
-				Report: tc.report, Reason: tc.reason, Failed: tc.failed}
+				MovedBack: tc.failed.Input != "", Report: tc.report, Reason: tc.reason, Failed: tc.failed}
 			r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
 				workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 				workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
@@ -361,6 +363,45 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	merger := workflow.Report{Key: "merge", Claim: receipt.Claim, Role: "merger", Task: "default", Commit: "m1"}
 	if got := r.load(workflow.NewReport(0, merger)).Receipts; !reflect.DeepEqual(got, []workflow.MergerReceipt{receipt}) {
 		t.Errorf("the merger's report loads the receipts %+v, want %+v", got, []workflow.MergerReceipt{receipt})
+	}
+}
+
+func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	records := record.NewStore()
+	pull := record.StepPullRequest{Repo: "acme/widgets", Number: 42}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: "h1", PullRequest: &pull}})
+	})
+	read := func() *record.ReviewDecision {
+		var decision *record.ReviewDecision
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Phases(ctx, tx, issueKey)
+			decision = record.RoleRowOfNoStep(rows, claim.RoleReviewer).Decision
+			return err
+		})
+		return decision
+	}
+	change := func(key string, update func(*workflow.ReviewDecision)) {
+		r.carry(key, func(state *workflow.State) {
+			for i := range state.Rows {
+				if state.Rows[i].Role == "reviewer" {
+					update(&state.Rows[i].Decision)
+					return
+				}
+			}
+			t.Fatal("the core did not load the reviewer's decision")
+		})
+	}
+	change("mark", func(decision *workflow.ReviewDecision) { decision.ToldHead = "h1" })
+	if got := read(); got == nil || got.ToldStuckHead != "h1" || got.PullRequest == nil || *got.PullRequest != pull {
+		t.Fatalf("the marked decision = %+v, want the mark and unchanged pull request %+v", got, pull)
+	}
+	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
+	if got := read(); got != nil {
+		t.Fatalf("the cleared decision = %+v, want none", got)
 	}
 }
 

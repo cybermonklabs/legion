@@ -37,17 +37,21 @@ def rerunDeliveredEq (s : State) (t : Task) (place : Int64) : Bool :=
     ran && run.given &&
       !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && o.entry == run.entry)
 
-/-- The copy's `rerunAgain`, reading whether the first rerun was delivered by `deliv`. -/
+/-- The copy's `rerunAgain` (since 08819779 `bindMergePull`, then `bindReruns`, then `tellMerger`), reading whether the
+first rerun was delivered by `deliv`. -/
 def rerunAgainWith (deliv : State → Task → Int64 → Bool) (st : Stepping) (ti : Nat) (why : String)
     (stale : List Int64) (newCommit : Bool) : Stepping :=
+  let st := bindMergePull st ti
   let before := st.s.tasks.getD ti default
   let joined := joinReruns before stale
   let delivered := match joined.head? with
     | none => false
     | some first => before.reruns.contains first && deliv st.s before first
   let st := supersedeReruns st before
-  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined } }
-  let st := if newCommit || !delivered then oweRerun st ti why else st
+  let t := withoutReruns before
+  let t := if joined.isEmpty then t else { t with reruns := joined, rerunWhy := why }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  let st := if newCommit || !delivered then oweRerun st ti else st
   tellMerger st ti
 
 /-- Over the copy's reading, `rerunAgainWith` is the copy's `rerunAgain`. -/

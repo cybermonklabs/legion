@@ -497,8 +497,9 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return nil
 }
 
-// ownOfTask says whether pr is the pull request of s's applicable run, or the task's
-// pre-run own pull request where no run exists (scopePullRequestRow).
+// ownOfTask says whether pr is the pull request of s's applicable run, or the task's own where no
+// run decides, as before its first run and at a merge bound to a pull request, which the merge
+// then stands on (scopePullRequestRow).
 func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (bool, error) {
 	own, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || own == nil {
@@ -512,10 +513,11 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // phase, and the roles that work the issue were told what it said when it arrived (checks,
 // dispatch://INFRA-714/spec R1). In reviewing the head's arrival re-asks the round (settleRound):
 // any push may change code, so an approval of the previous head does not approve the new one
-// (classify.ApprovalStands), whether the push that left it is known yet or not. The push's own
-// handler re-asks it again when it arrives, and a round stuck the same way at the same head is
-// told once (stuckAs). A synchronize that moves nothing - a redelivery, or one carrying no head -
-// changes nothing the round reads, and applies and re-asks nothing. A synchronize of a pull
+// unless a forward merge carried it (the workflow core's approvalStands), whether the push that
+// left it is known yet or not. The push's own handler re-asks it again when it arrives, and a
+// round stuck the same way at the same head is told once (stuckAs). A synchronize that moves
+// nothing - a redelivery, or one carrying no head - changes nothing the round reads, and applies
+// and re-asks nothing. A synchronize of a pull
 // request recorded merged changes nothing either: GitHub synchronizes only an open pull request,
 // so one observed after the merge is older than it, a late redelivery the merge's missing clock
 // cannot fence, as a close or a reopen of a merged pull request is (closed, pullRequestOpened). A

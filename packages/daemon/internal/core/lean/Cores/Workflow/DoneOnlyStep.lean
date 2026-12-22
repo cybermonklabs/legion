@@ -181,7 +181,9 @@ set_option maxHeartbeats 1000000 in
 /-- A reviewer's round: its approval or rejection writes evidence before any task is made done, then the move (of the
 round's own task, the reference's; since c2101c3a an approved round's binds the approval, `moveOnWithApproval`), the
 return or the pass of a rerun keeps `KeepsDone` from there; a stuck round writes no task (`tellStuck`). Since S3 a
-rejection of work on main tells the reviewer first (`tellRejection`, which writes no task and no evidence). -/
+rejection of work on main tells the reviewer first (`tellRejection`, which writes no task and no evidence). A return on
+a fact of GitHub that holds a passed input for a verifying holds the attester too (`waitVerifying`, a9cc8390), which
+writes its wait alone. -/
 theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
     Reached s (settleRound x ti row by_ at' c n w) := by
@@ -216,6 +218,8 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     | exact ⟨_, hT R2 _ _ hR, KeepsDone.roundOpens (hT R2 _ _ hR).toKeeps⟩
     | exact ⟨_, hR, KeepsDone.returnWork (KeepsDone.clearReruns hR.toKeeps) hti''⟩
     | exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti'⟩
+    | exact ⟨_, hR, KeepsDone.waitVerifying (KeepsDone.returnWork (KeepsDone.clearReruns hR.toKeeps) hti'')⟩
+    | exact ⟨_, hR, KeepsDone.waitVerifying (KeepsDone.returnWork hR.toKeeps hti')⟩
     | exact ⟨_, h, KeepsDone.rerunPassed hx⟩
     | exact ⟨_, hA, KeepsDone.roundOpens hA.toKeeps⟩
     | exact ⟨_, hA, KeepsDone.moveOnWithApproval hA.toKeeps (DoneBefore.self _ _)⟩
@@ -294,7 +298,7 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     DoneOut s (report s t r) := by
   have ha : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
   have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := ha.toKeeps
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact doneOut_refuse ha hk
   · rw [report_noRun h]
@@ -320,6 +324,9 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact doneOut_refuse ha (kd_ite (kd_ite (KeepsDone.emit hk) (KeepsDone.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]
+    exact doneOut_refuse ha hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact doneOut_refuseSpent ha hk
@@ -713,17 +720,27 @@ end
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event settles from a stepping that made no task done since the step's input
-(`settleRound_reached`), then its obligation ends (`endRound`; 4acf7572 deleted the round's own read of GitHub's merge
-state), and writes no task. -/
+(`settleRound_reached`), or, where its task's step waits for a verifying (a9cc8390), settles no round and at most tells
+why it is stuck (`tellStuck`, which writes no task), then its obligation ends (`endRound`; 4acf7572 deleted the round's
+own read of GitHub's merge state), and writes no task. -/
 theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String} (h : NoNew s y)
     (hti : ti < y.s.tasks.length) : DoneSince s (roundAfter y ti by_) := by
   have hT : ∀ z : Stepping, Reached s z → DoneSince s (endRound z ti) :=
     fun _ ⟨_, ha, hk⟩ => ha.keeps (KeepsDone.endRound hk)
+  have hS : ∀ (z : Stepping) (t' : Task) (row' : Row) (r' : Round) (b : String), NoNew s z →
+      Reached s (Workflow.tellStuck z t' row' r' b) := fun z _ _ _ _ hz => by
+    unfold Workflow.tellStuck
+    split
+    · exact ⟨_, hz, KeepsDone.tellStuckMergeState hz.toKeeps⟩
+    · exact ⟨_, hz, KeepsDone.stuckRound hz.toKeeps⟩
   unfold roundAfter
   dsimp only [Id.run]
-  split
-  · split <;> exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
-  · exact hT _ h.reached
+  repeat' split
+  all_goals first
+    | exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
+    | exact hT _ (hS _ _ _ _ _ (NoNew.same h rfl rfl))
+    | exact hT _ (NoNew.same h rfl rfl).reached
+    | exact hT _ h.reached
 
 /-- S3: the widened `pull_request` event: since c2101c3a the expiry of a deferred merge-state read tells the owner of a
 stuck round only (`tellDeferredReviewExpired`, which writes no task and no evidence); nothing at a review or a fact only
@@ -836,7 +853,8 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     unfold settle
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (Rows.oweCarriedReruns_induct _
       (KeepsDone.joinCarried (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
-        (KeepsDone.settleAttestations (KeepsDone.refl _ hN))))) (fun _ _ _ hx => KeepsDone.oweRerun hx)))
+        (KeepsDone.settleAttestations (KeepsDone.releaseVerifying (KeepsDone.refl _ hN))))))
+      (fun _ _ _ hx => KeepsDone.oweRerun hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

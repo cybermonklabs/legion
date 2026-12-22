@@ -63,8 +63,7 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 		PR              record.PullRequest
 	}
 	type headView struct {
-		Concluded bool
-		HeadRuns  map[string]int64
+		HeadRuns map[string]int64
 	}
 	type greenView struct {
 		Green []string
@@ -111,15 +110,14 @@ func TestASkippedRunDecidesAsASucceededOne(t *testing.T) {
 			got.Failing, got.Cancelled = nil, nil
 			return appliedView{Stands: stands, Applied: applied, PR: got}
 		}},
-		// HeadRuns and ChecksConcludedOnHead: the run under test is the head's only run, beside a run
-		// of the head before it.
-		{"ChecksConcludedOnHead", false, func(conclusion record.RunConclusion, word string) any {
+		// HeadRuns: the run under test is the head's only run, beside a run of the head before it.
+		{"HeadRuns", false, func(conclusion record.RunConclusion, word string) any {
 			pr := record.PullRequest{HeadSHA: head, CheckedHead: head, Failing: []string{},
 				CheckRuns: []record.AttemptRun{
 					{Name: "ci", ID: 2, Head: head, Conclusion: conclusion, GitHubConclusion: word},
 					{Name: "lint", ID: 1, Head: prior, Conclusion: record.RunSucceeded},
 				}}
-			return headView{Concluded: ChecksConcludedOnHead(pr), HeadRuns: keptRunIDs(HeadRuns(pr))}
+			return headView{HeadRuns: keptRunIDs(HeadRuns(pr))}
 		}},
 		// GreenContexts, read by ConflictNeedsMerge: the base requires ci, whose head run is the run
 		// under test, beside pr-title's run that succeeded and a success status of deploy.

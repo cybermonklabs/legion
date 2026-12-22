@@ -86,9 +86,12 @@ def agentWaitSubject (issue : String) (w : AgentWaiter) : String :=
   s!"{issue}/{w.task}/{w.place}/{w.role}/agent-wait"
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 3): `t` stands at its merge and holds the start of its first stale step at
-`place`, keyed to that place: `t` itself waits for nothing. -/
+`place`, keyed to that place: `t` itself waits for nothing. Since a0b5c07f (Go `rerunWaits`, `core/workflow/approval.go:10-17`,
+commit 94eeafa5) also while it is held there: a hold keeps the rerun's held start as it keeps a step's
+(`invalidAgentWait`), and the agent's wait starts it only once the task runs again. -/
 def rerunWaits (t : Task) (place : Int64) : Bool :=
-  t.state == TaskRunning && t.wait == "" && (stepAt t t.«at»).1.phase == Merging && t.reruns.head? == some place
+  (t.state == TaskRunning || t.state == TaskHeld) && t.wait == "" && (stepAt t t.«at»).1.phase == Merging &&
+    t.reruns.head? == some place
 
 def invalidAgentWait (s : State) (w : AgentWaiter) : Core.Withdrawal := Id.run do
   if w.generation != s.generation then return Core.RunEnd
@@ -189,7 +192,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
 rather than starts, because a claim of it works another task's step, or another task's wait for it stands already.
 It reads the one step at the task's place, which is the whole rule under the input contract that no plan the daemon
 registers runs two steps together (README, "The input's contracts": `plan.Refusals` refuses every join,
-`plan/validate_steps.go:138-142`). The engine's own read covers each step of a join (`stepAgentsForStart`,
+`plan/validate_steps.go:280-284`). The engine's own read covers each step of a join (`stepAgentsForStart`,
 `workflow/effects.go:1134-1148`), and the pull request that turns joins back on gives `LineStep` a `Together` and
 `Task` a `JoinReported` for this read first. -/
 def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (identity : AgentIdentity) :
@@ -219,6 +222,50 @@ stored claim of the task's own open run at that place where the record holds one
 def startBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Bool :=
   agentBusyUnder s t step claim (startIdentity s t step claim)
 
+/-! ## S3's f1 (Go c2101c3a..08819779): the pull request a task's merge stands on, and why its reruns are owed -/
+
+/-- Go's `withoutReruns` (`core/workflow/approval.go:200-204` at 08819779): `t` holding no reruns, and so no reason for
+them (`Task.rerunWhy`). Every write that empties `reruns` goes through it (`clearReruns`, the last `rerunPassed`,
+`bindReruns`, `returnInput`, `rejoinAttester`), so `rerunWhy` is `""` wherever `reruns` is empty
+(`Faults/RerunWhyKept.lean`). -/
+def withoutReruns (t : Task) : Task := { t with reruns := [], rerunWhy := "" }
+
+/-- Go's `boundToOwn` (`core/workflow/approval.go:296-300` at 08819779): `t` with its merge bound to its own pull request
+(`Task.mergePull`), whose head the bound row's is then (`Task.mergePullHead`). -/
+def boundToOwn (t : Task) : Task := { t with mergePull := t.pullNumber, mergePullHead := t.pullHead }
+
+/-- Go's `bindMergePull` (`core/workflow/approval.go:286-294` at 08819779): the task at `ti`, standing at its merge and
+bound to no pull request, is bound to its own open one (`boundToOwn`), the pull request whose approval its merge reads
+from then on. `enter` binds it where it enters its merge (`Faults/EntryBindsNoMerge.lean`), `rerunAgain` where its
+approval resets there (`Faults/ResetBindsNoMerge.lean`). -/
+def bindMergePull (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.mergePull != 0 || t.pullNumber == 0 || t.pullState != PullRequestOpen || standing t != Merging then st
+  else { st with s.tasks := putTask st.s.tasks ti (boundToOwn t) }
+
+/-- `bindMergePull` changes nothing where it binds nothing: the task is bound already, has no own pull request, its own
+pull request is not open, or it does not stand at its merge. -/
+theorem bindMergePull_of_not (st : Stepping) (ti : Nat)
+    (h : ((st.s.tasks.getD ti default).mergePull != 0 || (st.s.tasks.getD ti default).pullNumber == 0 ||
+      (st.s.tasks.getD ti default).pullState != PullRequestOpen || standing (st.s.tasks.getD ti default) != Merging) =
+        true) :
+    bindMergePull st ti = st := by
+  unfold bindMergePull
+  dsimp only
+  rw [if_pos h]
+
+/-- Go's `ReplacedAtMerge` (`core/workflow/approval.go:302-315` at 08819779): `t` stands at its merge bound to a pull
+request (`Task.mergePull`) while its own pull request (`Task.pullNumber`) is another one that stands open or merged to
+main: a replacement opened on the task's branch, which no binding chose. The record gives the task the bound pull
+request as its own while that one stands open or merged as the issue's own (the record's `mergeStandsOn`), so another
+one is its own only once the bound one closed unmerged, merged into another issue's branch or its row is gone, and the
+core alone decides to bind the merge to it (`resetForReplacement`). A task bound to none, as one that stood at its merge
+before the upgrade, has no replacement. The loader reads it to load the replacement's row for a settle (workflowcore's
+`settleSubject`). -/
+def replacedAtMerge (t : Task) : Bool :=
+  standing t == Merging && t.mergePull != 0 && t.pullNumber != 0 && t.pullNumber != t.mergePull &&
+    (t.pullState == PullRequestOpen || onMainByOwnPullRequest t)
+
 /-- Go's `takesMergeAtMove`: the move of `t` into its merge takes the merge already made: `t`'s own pull request merged
 to main (`onMainByOwnPullRequest`, so the merge taken is `t`'s own, which `take_merge` names) and no link holds the
 issue's close. LEGION's decision of 2026-12-18 01:51Z (INFRA-3570, on INFRA-6532's 7a(2) finding, planted in
@@ -232,8 +279,11 @@ def takesMergeAtMove (s : State) (t : Task) : Bool :=
 no close is held (`takesMergeAtMove`). Since S3 it waits while a stale step of `t` still has to pass again
 (`t.reruns`): the merge holds until every owed rerun passed (A8; R24's "in order, so that no step starts before the
 steps before it passed again"; LEGION 2026-12-18 16:27Z, after the probe that showed a hand-merged pull request taken
-at an entry with a rerun still owed, the task leaving its merge with its reruns dropped). -/
-def takesMergeNow (s : State) (t : Task) : Bool := takesMergeAtMove s t && t.reruns.isEmpty
+at an entry with a rerun still owed, the task leaving its merge with its reruns dropped). Since 08819779 no merge is
+taken of a replacement the task's merge is not bound to yet (`replacedAtMerge`): the merge taken is the one its merge
+stands on (`Task.mergePull`), and a replacement's is taken once its reset's stale steps passed (`resetForReplacement`;
+Go `takesMergeNow`, `core/workflow/step.go:561-570` at 08819779; `Faults/MergeTakesReplacement.lean`). -/
+def takesMergeNow (s : State) (t : Task) : Bool := takesMergeAtMove s t && t.reruns.isEmpty && !replacedAtMerge t
 
 def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) : Stepping := Id.run do
   let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
@@ -339,6 +389,13 @@ def rerunWords (t : Task) (why : String) : String :=
   s!"Task {t.id} waits at its merge: {why}. Your step's pass went stale. Run the step again at the task's head; " ++
   "the merger can merge once the stale steps pass again."
 
+/-- Why `t`, standing at its merge, owes the review round of its own pull request (Go `replacedWhy`,
+`core/workflow/words_review.go:37-43` at 08819779; `resetForReplacement`): that pull request replaced the one its merge
+stood on (`Task.mergePull`) and holds no approval of its own. -/
+def replacedWhy (t : Task) : String :=
+  s!"pull request {prName t.pullRepo t.pullNumber} replaced pull request {prName t.pullRepo t.mergePull} " ++
+    "and holds no approval of its own"
+
 /-- S3 (point 3): the held start of a stale step whose agent is busy, keyed to the step's own place (`view` is the task
 as it stood there): its row entered, its owed start withdrawn, and its wait. -/
 def holdRerun (st : Stepping) (view : Task) (step : LineStep) (claim reason : String) : Stepping :=
@@ -359,15 +416,17 @@ task stands at its merge (`rerunStart`, on the task as it stood at that place). 
 waits for nothing: every task is kept as it stood. The task's running agent is forgotten first, as a move's entry
 forgets it (`enter`): a rerun before this one ended, or this start replaces one that has not run, and the start
 remembers its own agent (`enterReady`) or holds for it, as the record reads the task then (the loader's rerun
-occupant). -/
-def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
+occupant). Since 08819779 the start is told why the reruns are owed as the task holds it (`Task.rerunWhy`; Go
+`oweRerun`, `core/workflow/approval.go:109-129` at 08819779), never the reason of whichever pull request the state
+loaded, which can be another task's or a replacement's that never reset (`Faults/RerunToldLoadedWhy.lean`). -/
+def oweRerun (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   match t.reruns.head? with
   | none => st
   | some place =>
     if (stepAt t place).2 && standing t == Merging then
       { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
-          (rerunWords t why) with s.tasks := st.s.tasks }
+          (rerunWords t t.rerunWhy) with s.tasks := st.s.tasks }
     else st
 
 /-- Why the merger holds, A8 (Go `holdWhy`, `core/workflow/approval.go:129-142` at c2101c3a). Where the task's line has
@@ -381,13 +440,14 @@ def holdWhy (pr : PullRequest) (t : Task) : String :=
   else if !t.reruns.isEmpty then "a step whose pass went stale runs again"
   else s!"the approval reads yes at head {pr.head}"
 
-/-- Go's `tellMerger` (`core/workflow/approval.go:144-179` at c2101c3a; INFRA-3570 spec v117, R13 and A8): the merger
+/-- Go's `tellMerger` (`core/workflow/approval.go:146-183` at 08819779; INFRA-3570 spec v117, R13 and A8): the merger
 of the task at `ti`, standing at its merge, is told it may merge the head where no stale step runs again and, on a line
 with a reviewer's step (`needsReview`), the approval reads yes; else to hold. It is told once for each head and status
 (`PullRequest.mergerTold`). A task at a line with a reviewer's step whose approval reads no, never reset, with no rerun
 owed, is told nothing: a pre-upgrade task already at this head has no saved approval, and a fact that leaves no rerun
-owed must not give its merger a hold it cannot lift (`approval.go:151-155`). A line with no reviewer's step merges on
-no stale step, in its own words (`approval.go:174-176`). -/
+owed must not give its merger a hold it cannot lift (`approval.go:153-159`). A replacement pull request at the merge is
+no such case: its reset (`resetForReplacement`) records why before any merger is told (`approval.go:155-156` at
+08819779). A line with no reviewer's step merges on no stale step, in its own words (`approval.go:178-180`). -/
 def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
@@ -409,18 +469,96 @@ def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
   return (emit st { (default : Effect) with
     kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
 
-/-- S3: after a task's entry at `step`, a task that reaches its merge with steps whose pass went stale on the way runs
-the first of them again in place there, and its merger holds (INFRA-3570 R24: "once the last step of the task passed";
-R13; A8). -/
-def afterEntry (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
-  if step.phase == Merging && !t.reruns.isEmpty then
-    let ti := (taskIndex st.s.tasks t.id).1
-    tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
-  else st
+/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
+`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
+that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
+highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
+has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
+def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
+  let (step, ok) := stepAt t place
+  if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
+  else
+    let (run, ran) := entryRun s.runs t.id place step.role
+    ran && run.given &&
+      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
 
+/-- Go's `rerunEntryRaised` (`core/workflow/approval.go:365-375` at 08819779): `run`, the run of the highest entry at
+`place`, is the entry of `t`'s rerun there, as `rerunDelivered` reads a held start and a later owe: no start of the place
+waits for its agent, which raises no entry until the agent is free, and no owe of the place names a later entry than
+`run`'s, whose run is not raised yet. An owe of `run`'s own entry is that entry's start not yet told delivered; its entry
+is raised, so it stands here, though `rerunDelivered` owes it again. `reviewOn` reads it at the reviewer's rerun. -/
+def rerunEntryRaised (s : State) (t : Task) (place : Int64) (run : Run) : Bool :=
+  !s.agentWaiters.any (fun w => w.task == t.id && w.place == place) &&
+    !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == run.role && decide (run.entry < o.entry))
+
+/-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
+(`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
+task's own (`rerunWaits`), through the withdrawal a task's held starts take (`withdrawAgentWaits`). A run already
+delivered is not withdrawn here: at the first place of the joined reruns `rerunAgain` decides whether it stands, and a
+report of one at a later place is judged by the existing rules (not current: rule 10, spent, moving no decision; Main's
+ruling of 2026-12-20 07:2xZ). -/
+def supersedeReruns (st : Stepping) (t : Task) : Stepping := Id.run do
+  let mut st := st
+  for place in t.reruns do
+    let (step, ok) := stepAt t place
+    if ok then
+      st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
+  return withdrawAgentWaits st (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at»)
+    Core.EntrySuperseded
+
+/-- Go's `bindReruns` (`core/workflow/approval.go:267-284` at 08819779), `rerunAgain`'s body before 08819779: the steps
+of `stale` join the reruns of the task at `ti`, in line order, owed for `why` (`Task.rerunWhy`; none, and no reason,
+where the join is empty: `withoutReruns`); the reruns' starts that have not run are withdrawn (`supersedeReruns`), and
+the first of the joined reruns runs again in place where the task stands at its merge, whether or not that first place
+moved. A run's report counts only for the commit that run reviewed (LEGION 2026-12-20 07:20:53Z): on a new commit
+(`newCommit`) a run already delivered at the first place reviewed an older commit, so the start owed there supersedes it
+(rule 7a, refused unspent); with no new commit such a run reviewed the commit that stands and is that place's one
+start, so nothing more is owed. Whether that run was delivered is read before the withdrawal: read after it, a start
+owed or held and then withdrawn reads as delivered, and nothing runs at the first place. -/
+def bindReruns (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
+  let before := st.s.tasks.getD ti default
+  let joined := joinReruns before stale
+  let delivered := match joined.head? with
+    | none => false
+    | some first => before.reruns.contains first && rerunDelivered st.s before first
+  let st := supersedeReruns st before
+  let t := withoutReruns before
+  let t := if joined.isEmpty then t else { t with reruns := joined, rerunWhy := why }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  if newCommit || !delivered then oweRerun st ti else st
+
+/-- Go's `rerunAgain` (`core/workflow/approval.go:259-265` at 08819779): the task at `ti` is bound to its own pull
+request at its merge where it is bound to none (`bindMergePull`), `stale` joins its reruns, owed for `why`
+(`bindReruns`), and the merger is told (A8). -/
+def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
+  tellMerger (bindReruns (bindMergePull st ti) ti why stale newCommit) ti
+
+/-- Go's `afterEntry` (`core/workflow/approval.go:187-206` at a0b5c07f): after a task's entry at `step`, a task that
+reaches its merge with steps whose pass went stale on the way runs the first of them again in place there, and its merger
+holds (INFRA-3570 R24: "once the last step of the task passed"; R13; A8). Since a0b5c07f (commit 250e434d) a reset
+recorded before the merge (an approval that reads no with its reason, `resetOn`) runs its stale steps again here too,
+as a reset at the merge does (`rerunAgain`), testing ones included, since the core keeps no cause of an earlier reset;
+else the merger would hold with nothing to lift it, as no round stands at the merge to set the approval yes again. -/
+def afterEntry (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
+  if step.phase != Merging then st
+  else
+    let ti := (taskIndex st.s.tasks t.id).1
+    if t.reruns.isEmpty then
+      let pr := st.s.pullRequest
+      if rolePlace t Reviewer == 0 || pr.state != PullRequestOpen || pr.approval.yes || pr.resetWhy == "" then st
+      else rerunAgain st ti pr.resetWhy (stalePlaces st.s t true) true
+    else tellMerger (oweRerun st ti) ti
+
+/-- Go's `enter` (`core/workflow/step.go:417-456` at 08819779): `t`'s step starts at the place it stands at, where the
+move holds no start there (`holdsStart`). Since 08819779 a task that enters its merge is bound to its own open pull
+request there, where it is bound to none (`bindMergePull`, `step.go:426-429`), whether or not its merger's start is
+held, and the task is read again after the bind (`Faults/EntryBindsNoMerge.lean`). -/
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
   let st := forgetRunningAgent st t.id
+  let (bi, bound) := taskIndex st.s.tasks t.id
+  let st := if bound then bindMergePull st bi else st
+  let t := if bound then st.s.tasks.getD bi default else t
   let (holds, st) := holdsStart st t movedBack carried reason ended
   if holds then return rememberHeldRetroAgent st t.id
   let mut st := st
@@ -490,19 +628,35 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (why : 
   | none => return effects
   | some at_ => return effects.set at_ { effects.getD at_ default with owe.failed := why }
 
-/-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
-Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
-it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). Since S3
-it also leaves behind the stale steps it owed where it stood (`reruns := []`), as every other return out of the merge
-does (Q2: "that return leaves the merge"; LEGION 2026-12-18 16:54Z for the rejoin, the same rule): its steps run
-again in order on the way back from `place`. -/
+/-- A task the verifying guard holds where it would move: one that passed, or that runs and waits for its attestation
+(Go's `waitVerifying` condition, `core/workflow/attest.go:1280` at 62f305f0). -/
+def holdable (t : Task) : Bool := t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation
+
+/-- Go's `waitVerifying` (`core/workflow/attest.go:1273-1285` at 62f305f0, main's 9b985062): the task at `ti`, where it
+passed or runs waiting for its attestation, waits for the verifying that holds its rejoin or its return
+(`WaitVerifying`), so its next move, the end of that verifying, is read from the task. Any other task keeps its wait.
+The settle that finds no task verifying ends the wait (`releaseVerifying`; LEGION's rule and ruling (a)). -/
+def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
+  if (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  then st
+  else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
+
+/-- Go's `returnInput` (`core/workflow/attest.go:916-951` at 62f305f0): the input `id` goes back to `place`, its last
+implementing place, running, its Pass raised, and that place entered moved back, its owed start carrying `why`. An
+input that leaves its place for it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION
+2026-12-19 04:37:14Z). Since S3 it also leaves behind the stale steps it owed where it stood, and since 08819779 their
+reason with them (`withoutReruns`; Go `core/workflow/attest.go:912-913` at 08819779), as every other return out of the
+merge does (Q2: "that return leaves the merge"; LEGION 2026-12-18 16:54Z for the rejoin, the same rule): its steps run
+again in order on the way back from `place`. Go's `returnInput` opens with the verifying guard (`attest.go:929-932`:
+while a task verifies, `waitVerifying` and no return); the copy keeps that guard at both callers instead, as main's
+copy does: `returnAttested` (`holdInputs`) and `returnLacking`. -/
 def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := st
   let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
-  input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1, reruns := [] }
+  input := { withoutReruns input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ii input }
   let owed := st.effects.length
   st := enter st input true carried "" default
@@ -529,10 +683,23 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
 
+/-- The hold of Go's `returnInput` (`core/workflow/attest.go:929-932` at 62f305f0), over the inputs `returnInputs` would
+return: while a task verifies nothing returns an input (LEGION's rule and ruling (a)), so each input of the list that
+`returnInputs` would send back (`revocable`, with an implementing place: `attest.go:903-909`) stays where it stands, a
+passed one waiting for the verifying (`waitVerifying`), a done or verifying one as it was. Every other input is
+skipped, as `returnInputs` skips it. -/
+def holdInputs (st : Stepping) : List String → Stepping
+  | [] => st
+  | id :: ids =>
+    let ii := (taskIndex st.s.tasks id).1
+    let input := st.s.tasks.getD ii default
+    holdInputs (if (!revocable input || lastImplementation input == 0) = true then st else waitVerifying st ii) ids
+
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
 (`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
 first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
-attestation and each revocable failed input goes back to its last implementation step (`returnInputs`): the status
+attestation and each revocable failed input goes back to its last implementation step (`returnInputs`), or, while a task
+of the stepping verifies, stays where it stands (`holdInputs`, the hold Go's `returnInput` makes): the status
 change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
 decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
@@ -541,7 +708,10 @@ need a failed input are told its failed head only where it can go back: an input
 told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). Since
 c2101c3a a return that carries no report (`carried` empty: a GitHub rejection before the reviewer's report) gives each
 failed input the return's `reason` as its review words, since a linked rejection's words need not be on the attester's
-own decision row (Go `core/workflow/attest.go:882-886` at c2101c3a). -/
+own decision row (Go `core/workflow/attest.go:882-886` at c2101c3a). Go `core/workflow/attest.go:861-914` at 62f305f0:
+the merge keeps S3's `reviewBody` (`:898-902`) and main's guard in each `returnInput` (`:911`, `:929-932`); since no
+return makes a task verify, and a task that verifies when the first input is reached still verifies at the last, the
+copy reads `aTaskVerifies` once, before `waitAttestation` (`verifies`). -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (reason : String) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
@@ -553,12 +723,13 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) (reason : Stri
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
+  let verifies := aTaskVerifies st.s.tasks
   st := waitAttestation st ti
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   let reviewBody := if carried == (default : Handoff) then reason else row.decision.body
-  st := returnInputs st failed { (default : FailedInput) with
+  st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody } carried
   return (true, st)
 
@@ -606,27 +777,31 @@ def stuckWord (r : Round) : String :=
    else "merge-state") ++ "@" ++ r.head
 
 /-- S3: the task at `ti` leaves its merge's reruns: a step that ran again there failed, or a request for changes
-returned it (LEGION's Q2: "that return leaves the merge"). -/
+returned it (LEGION's Q2: "that return leaves the merge"). Since 08819779 their reason goes with them (`withoutReruns`;
+Go `clearReruns`, `core/workflow/approval.go:195-198` at 08819779). -/
 def clearReruns (st : Stepping) (ti : Nat) : Stepping :=
-  { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with reruns := [] } }
+  { st with s.tasks := putTask st.s.tasks ti (withoutReruns (st.s.tasks.getD ti default)) }
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the stale step at `place` passed again in place at the merge. Its run ends
 passed, so the task no longer holds that step's agent (S3OnMain's finding of 2026-12-20 10:58Z: kept, two tasks'
-crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs.
-With none left the merge already made of the task's own pull request is taken here (`takesMergeNow`), since the move
-that would have taken it ran before that merge (CoreDeletions-2's bc1627a4, CHECK's stall of 2026-12-20 22:09Z; Go
-`approval.go:224-247` at bc1627a4); else the merger is told (A8). -/
+crossed reruns each waited for the other's finished agent), it leaves the task's reruns, and the next stale step runs,
+told why the task's reruns are owed (`oweRerun`, `Task.rerunWhy`). With none left their reason goes with them
+(`withoutReruns`, Go `approval.go:214-216` at 08819779) and the merge already made of the task's own pull request is
+taken here (`takesMergeNow`), since the move that would have taken it ran before that merge (CoreDeletions-2's
+bc1627a4, CHECK's stall of 2026-12-20 22:09Z; Go `rerunPassed`, `approval.go:206-227` at 08819779); else the merger is
+told (A8). -/
 def rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   if t.reruns.head? != some place then return st
   let t := { t with reruns := t.reruns.drop 1 }
+  let t := if t.reruns.isEmpty then withoutReruns t else t
   let st := { st with s.tasks := putTask st.s.tasks ti t }
   let st := forgetRunningAgent st t.id
   let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
   let (step, ok) := stepAt t t.«at»
   if ok && takesMergeNow st.s t then
     return takeMerge st t step (claimOf st.s t t.«at») default
-  return tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
+  return tellMerger (oweRerun st ti) ti
 
 /-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge
 forward waits; else the owner hears the review is stuck, once for each head and cause, by a mark on the decision it is
@@ -675,21 +850,46 @@ def stuckRound (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String)
 def tellStuck (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping :=
   if r.cause == .stuckMergeState then tellStuckMergeState st t row r by_ else stuckRound st t row r by_
 
-/-- Go's `tellDeferredReviewExpired` (`core/workflow/review.go:461-466` at c2101c3a): the expiry of a deferred
-merge-state read tells the owner why the round is stuck, where it is, and moves no task. -/
-def tellDeferredReviewExpired (st : Stepping) (t : Task) (row : Row) («at» : Core.Time) : Stepping :=
-  let r := reviewRound st.s t row «at»
-  if r.outcome == .roundStuck then tellStuck st t row r byDeferredReviewExpired else st
+/-- Go's `deferredReviewExpired` (`core/workflow/review.go:461-480` at 08819779), which replaced
+`tellDeferredReviewExpired` (`Faults/ExpiryKeepsWait.lean`): the expiry of the wait for GitHub's merge state that `t`'s
+reviewer's row holds on `pr` (`CauseDeferredReviewExpired`). The engine's timer names the wait by the task, and by the
+pull request at the head the wait is of; the row's completion names the rest (`deferredFor`). Where the row holds that
+wait, the expiry ends it (`withoutDeferred`), wherever the task stands: the engine spends the expiry's key, so no later
+expiry reaches the wait. It then tells the owner why the round stands stuck, where it stands so (`tellStuck`), and moves
+no task. An expiry of a wait the row no longer holds, which an answer of GitHub's or a completion already ended or
+replaced, decides nothing, and a lingering tree leaves the wait pending. -/
+def deferredReviewExpired (st : Stepping) (t : Task) (pr : PullRequest) («at» : Core.Time) : Stepping :=
+  let row := rowAt st.s.rows t.id (rolePlace t Reviewer) Reviewer
+  if st.s.lingers || !deferredFor row pr then st
+  else
+    let row := withoutDeferred row
+    let st := { st with s.rows := putRow st.s.rows row }
+    let r := reviewRound st.s t row «at»
+    if r.outcome == .roundStuck then tellStuck st t row r byDeferredReviewExpired else st
 
 /-- Go's `roundOpens` (`core/workflow/review.go:452-457` at c2101c3a): only the reviewer's completion opens a round;
 another fact settles the episode it opened. -/
 def roundOpens (st : Stepping) (ti : Nat) (by_ : String) : Stepping :=
   if by_ == byCompletion then openRound st ti else st
 
-/-- Go's `settleRound` (`core/workflow/review.go:397-450` at c2101c3a): settles the round of the task at `ti` on `row`,
-its review step's row, at time `at`; `by_` names the fact that caused it, which a notice carries (INFRA-3570 spec v109,
-R27). Each exit that moves no task opens the round at the reviewer's completion (`roundOpens`, LEGION 2026-12-17
-23:07Z). S3 changes three things: a round stuck on any cause is told once for each head and cause (`tellStuck`, N2); a
+/-- Go's `heldInput` (`core/workflow/review.go:458-472` at 62f305f0, a9cc8390): an input the step of the task at `ti`
+failed at its entry and join attempt (`failedInputs`) stands passed and waits for a verifying while a task verifies:
+the hold Go's `returnInput` puts on each input it would return then (`holdInputs` in the copy). -/
+def heldInput (s : State) (ti : Nat) : Bool :=
+  let t := s.tasks.getD ti default
+  let (step, ok) := stepAt t t.«at»
+  if !ok || !aTaskVerifies s.tasks then false
+  else
+    let (entry, _) := entryRun s.runs t.id t.«at» step.role
+    (failedInputs s t t.«at» entry.entry).any fun id =>
+      let input := (taskOf s.tasks id).1
+      input.state == TaskPassed && input.wait == WaitVerifying
+
+/-- Go's `settleRound` (`core/workflow/review.go:397-450` at c2101c3a; `:383-456` at 62f305f0): settles the round of
+the task at `ti` on `row`, its review step's row, at time `at`; `by_` names the fact that caused it, which a notice
+carries (INFRA-3570 spec v109, R27). Each exit that moves no task opens the round at the reviewer's completion
+(`roundOpens`, LEGION 2026-12-17 23:07Z). S3 changes three things: a round stuck on any cause is told once for each
+head and cause (`tellStuck`, N2); a
 request for changes on work that is on main (`onMain`, LEGION 2026-12-18 00:51Z and 03:00Z) returns nothing, the
 reviewer is told once that the failure is main's (`tellRejection`, 22:48Z and 22:52Z), and at the reviewer's completion
 the step passes (N4, 23:05Z; R7: "its step passes"), while at any other fact nothing moves, as main's engine applied no
@@ -700,7 +900,11 @@ that the failure is main's, the next stale step runs, and the merger is told onl
 (R24's order; A8). A rejection that returns no work (`rejectedAttestation`) tells the reviewer what `rejectionTell`
 says (`tellRejection`). Since c2101c3a a rejection that returns work before the reviewer has a handoff to carry (its
 row holds neither commit nor record) carries none (`review.go:429-432`), and an approved round moves on binding the
-approval of the own pull request at the decision's head (`moveOnWithApproval`, `review.go:443`). -/
+approval of the own pull request at the decision's head (`moveOnWithApproval`, `review.go:443`). A request for changes
+on a fact of GitHub (not the reviewer's completion) that holds a passed input for a verifying (`heldInput`, the hold of
+Go's `returnInput`) holds the attester too, waiting for that verifying (`waitVerifying`), as main's engine
+`returnAttested` does (#11141); at the reviewer's completion it waits for its attestation, as main's core does there
+(a9cc8390, `review.go:437-439` at 62f305f0). -/
 def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -728,7 +932,8 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
       st := clearReruns st ti
     -- A GitHub rejection can return work before the reviewer has a handoff to carry (Go `review.go:429-432`).
     let carried := if row.commit == "" && row.record == "" then (default : Handoff) else carried
-    return returnWork st ti 0 carried r.body ended worked
+    st := returnWork st ti 0 carried r.body ended worked
+    return if by_ != byCompletion && heldInput st.s ti then waitVerifying st ti else st
   else if r.outcome == .roundApproved then
     if reviewRerun t then
       return rerunPassed st ti (rolePlace t Reviewer) worked
@@ -741,26 +946,57 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     return roundOpens (tellStuck st t row r by_) ti by_
   return roundOpens st ti by_
 
-/-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
+/-- Go's `releaseVerifying` (`core/workflow/attest.go:1287-1307` at 62f305f0, main's 9b985062), the first pass of a
+`Settle`: where no task verifies, each task that waits for
+a verifying waits again as it did before the hold: a passed task for nothing, and any other for its attestation, a task
+held for its claim since included (record's `HoldTask` keeps a step's wait, and its release makes the task running at
+it), so the passes after it do what the verifying held back (LEGION's ruling (a)). -/
+def releaseVerifying (st : Stepping) : Stepping := Id.run do
+  if aTaskVerifies st.s.tasks then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    if t.wait != WaitVerifying then
+      continue
+    let t := { t with wait := if t.state == TaskPassed then "" else WaitAttestation }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+  return st
+
+/-- A task as `releaseVerifying` leaves it: where it waits for a verifying, passed and waiting for nothing, or waiting
+for its attestation again; else as it was (one task of `attest.go:1297-1306` at 62f305f0). -/
+def releasedTask (t : Task) : Task :=
+  if (t.wait != WaitVerifying) = true then t
+  else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
+
+/-- Go's `rejoinAttester` (`core/workflow/attest.go:1227-1271` at 62f305f0): the task at `ti`, which attests and
+implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
 step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
 round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
 person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). The join is a return out of wherever
-the task stood, so a task that stood at its merge leaves its owed reruns behind (`reruns := []`), as every other return
-out of the merge does (Q2; LEGION 2026-12-18 16:54Z: "the rejoin out of the merge clears the reruns ... its steps all
+the task stood, so a task that stood at its merge leaves its owed reruns behind, and since 08819779 their reason with
+them (`withoutReruns`; Go `core/workflow/attest.go:1205-1206` at 08819779), as every other return out of the merge does
+(Q2; LEGION 2026-12-18 16:54Z: "the rejoin out of the merge clears the reruns ... its steps all
 run again in order from the first attesting place"). A task that held an open round obligation (`round ≠ 0`) leaves its
 round with it: the core moots that episode (kind `round`, `roundSubject`, by `NoLongerWanted`, R7's moot close, which
 the composed route gives the table) and clears `round` (INFRA-6532 spec R7, revised 2026-12-19: the round obligation is
-open only while the round runs unanswered). It moves a task and calls into `review.go`, so it stands here. -/
-def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+open only while the round runs unanswered). A carried join (`carried`, Go's `Join.Carried`) keeps the start the task's
+row holds and names no From or Reason: the settle passes it for a step that never started, whose first join's start
+stands for the join that replaces it. While a task verifies (`aTaskVerifies`) it rejoins nothing, carried or not: the
+task stays where it stands, and a passed task or one that waits for its attestation records that the verifying holds
+it (`waitVerifying`; LEGION's rule and ruling (a)). It moves a task and calls into `review.go`, so it stands here. -/
+def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
   let (step, ok) := stepAt t place
   if implements t || !ok then
     return st
+  if aTaskVerifies st.s.tasks then
+    return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   if t.round != 0 then
@@ -768,17 +1004,18 @@ def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
       kind := EffectMoot
       moot := { kind := ObligationRound, subject := roundSubject st.s.issue t.id, episode := t.round,
                 by_ := Core.NoLongerWanted } }).2
-  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-                joinAttempt := t.joinAttempt + 1, reruns := [], round := 0 }
+  t := { withoutReruns t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
+                              joinAttempt := t.joinAttempt + 1, round := 0 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := clearRejoinedRound st t place step
   st := (emit st { (default : Effect) with
     kind := EffectJoin
-    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
-              reason := rejoinReason } }).2
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase,
+              «from» := if carried then "" else «from», reason := if carried then "" else rejoinReason, carried } }).2
   return st
 
-/-- Go's `settlePass` (`core/workflow/attest.go:1043-1109` at c2101c3a), one whole pass of the settle of the
+/-- Go's `settlePass` (`core/workflow/attest.go:1043-1109` at c2101c3a; `:1076-1145` at 62f305f0, where main's 00148293
+adds the carried rejoin of a task before its first join, `:1098-1102`), one whole pass of the settle of the
 attestations: the finish (`finishAttested`), then, over the tasks the finish left, each stale join rejoined, and each
 wait for attestation whose work stands moved on (its merge's gate read on the way), or rejoined where the task
 implements nothing and its work was rejected, its reviewer's row holds no report on this join, or its join is no longer
@@ -810,6 +1047,13 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      -- A task that implements nothing and waits for attestation before its first join (no joined head, and no run of
+      -- its own at its first attesting place), where a request for changes sent an input back (`returnAttested`), has no
+      -- report of its own that stands: once its inputs pass again (its join ready), it is rejoined, carried, since its
+      -- step never started (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532; the skip of the core's
+      -- `settlePass` in `core/workflow/attest.go`).
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     -- A rejected or stale wait rejoins an attester whose own work is on main too, as main's engine does
@@ -849,14 +1093,16 @@ def settlePass (st : Stepping) : Stepping := Id.run do
                                      body := row.report } ended worked approvedHead pull
   return st
 
-/-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
-nothing. A pass changes nothing where it emits no effect and makes no task done: every other write of a pass comes with
-an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
+/-- Go's loop in `settleAttestations` (`core/workflow/attest.go:1040-1047` at 62f305f0): the whole pass again, at most
+`fuel` passes, returning early when a pass changes nothing. A pass changes nothing where it emits no effect, makes no
+task done and sets no task waiting for a verifying (`verifyingWaits`, `attest.go:1193-1204`, main's 9b985062): every
+other write of a pass comes with an effect it emits (`SettleFixpoint.settle_pass_quiet`). -/
 def settleRounds : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePass st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
 /-- Go's `settleAttestations`: the whole pass (`settlePass`) repeated, reaching a fixpoint in at most one pass more than
@@ -895,9 +1141,10 @@ task's step as work on main (R7: no more work is asked of a merged task, LEGION 
 a report's move does (`carried`, the held completion as the record holds it, so the runner finds its row; `ended`,
 `worked`), and its passed head is the head on main (`head`). Where that head moves, the loader's ancestry fact of the
 head before it falls, as `passAttested` drops it where it writes a passed head (WF-OM1: the loader computes the fact
-from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the
-implementer's row (`Row.commit`), the carried report (`Handoff.head`) and the run's end (`worked.commit`), where the
-loader reads it for the close's unmerged heads. -/
+from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the step's
+row (`Row.commit`, the implementer's under the loader's contract on lines, `Progress.ImplementerSteps`), the carried
+report (`Handoff.head`) and the run's end (`worked.commit`), where the loader reads it for the close's unmerged
+heads. -/
 def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
     (head : String) : Stepping :=
   let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
@@ -948,9 +1195,10 @@ def gatePull (old : PullRequest) (p : PullRequestEvent) : PullRequest :=
   | some (why, _) => if old.approval.yes then { pr with approval := { yes := false, head := "" }, resetWhy := why } else pr
   | none => pr
 
-/-- The implementing gate's own event (S1): the task's own pull request takes the place of the state's (`gatePull`).
-At implementing, the implementer's record at the head moves the task on; off implementing the merger is told what the
-pull request now reads (A8, `tellMerger`, as `changeOn` tells it), so a merge of main at the merge moves its mark to the
+/-- The implementing gate's own event (S1; Go `pullRequestEvent`, `core/workflow/held.go:20-91` at 62f305f0): the task's
+own pull request takes the place of the state's (`gatePull`). At implementing, the record of the step the task stands
+at (`stepRow`, main's 86d67ff9), at the head, moves the task on; off implementing the merger is told what the pull
+request now reads (A8, `tellMerger`, as `changeOn` tells it), so a merge of main at the merge moves its mark to the
 new head. -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
@@ -969,7 +1217,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   -- `record.PhaseAt`, and never raised the event for it).
   if stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
+  -- step (Go `core/workflow/held.go:53-56` at 62f305f0).
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -980,18 +1230,18 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
     if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
@@ -1045,70 +1295,82 @@ def answerSkew : Int64 := 10000
 
 def HeadChecksConcluded : String := "concluded"
 
-/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
-`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
-that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
-highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
-has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
-def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
-  let (step, ok) := stepAt t place
-  if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
+/-- A decision taken back: its review is no decision any more; its told marks stay. -/
+def takenBack (d : ReviewDecision) : ReviewDecision :=
+  { (default : ReviewDecision) with toldHead := d.toldHead, toldState := d.toldState, told := d.told, stuck := d.stuck }
+
+/-- Go's `resetForReplacement` (`core/workflow/approval.go:317-350` at 08819779): the one rule for a replacement pull
+request at the task's merge (`replacedAtMerge`), which the settle (`oweCarriedRerun`) and each pull request event of
+the task (`pullRequestStep`) apply: the replacement is a reset of its own. It inherits neither the approval nor the
+reruns of the pull request it replaced, and holds no approval of its own, so its approval reads no, told why
+(`replacedWhy`), the merger is told to hold while it stands open, and the task is bound to it (`boundToOwn`). What it
+owes in place is joined with the stale steps the replaced one still owed (`bindReruns`): at the head the replaced pull
+request last stood at (`mergePullHead`), the same code, its own review round alone (`stalePlaces` without testing), and
+a delivered start of the first stays; at any other head, or where the record holds no row of the replaced one, what a
+new commit owes (`stalePlaces` with testing), and the first starts again even where an earlier start of it was
+delivered. The bind, the reset and the merger's word happen together, and only where the state's pull request is the
+task's own, the replacement's row: with another one loaded nothing changes, and the rule applies again at the next
+settle or event (`Faults/ReplacementInherits.lean`, `Faults/SettleKeepsReplaced.lean`). -/
+def resetForReplacement (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let pr := st.s.pullRequest
+  if !replacedAtMerge t || pr.state == "" || pr.repo != t.pullRepo || pr.number != t.pullNumber then st
   else
-    let (run, ran) := entryRun s.runs t.id place step.role
-    ran && run.given &&
-      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
+    let why := replacedWhy t
+    let newCode := t.mergePullHead == "" || t.mergePullHead != pr.head
+    let st := { st with s.tasks := putTask st.s.tasks ti (boundToOwn t),
+                        s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
+    -- Since a0b5c07f (Go `approval.go:366-371`, commit c1c7d0b2) the reviewer's decision, a review of the replaced
+    -- pull request, is taken back (`takenBack`), so no rerun of the review round passes on it.
+    let place := rolePlace t Reviewer
+    let (row, ok) := rowOf st.s.rows t.id place Reviewer
+    let st := if place != 0 && ok && row.decision.state != "" then
+        { st with s.rows := putRow st.s.rows { row with decision := takenBack row.decision } }
+      else st
+    tellMerger (bindReruns st ti why (stalePlaces st.s t newCode) newCode) ti
 
-/-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
-(`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
-task's own (`rerunWaits`), through the withdrawal a task's held starts take (`withdrawAgentWaits`). A run already
-delivered is not withdrawn here: at the first place of the joined reruns `rerunAgain` decides whether it stands, and a
-report of one at a later place is judged by the existing rules (not current: rule 10, spent, moving no decision; Main's
-ruling of 2026-12-20 07:2xZ). -/
-def supersedeReruns (st : Stepping) (t : Task) : Stepping := Id.run do
-  let mut st := st
-  for place in t.reruns do
-    let (step, ok) := stepAt t place
-    if ok then
-      st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
-  return withdrawAgentWaits st (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at»)
-    Core.EntrySuperseded
+/-- Whether `resetForReplacement` resets the task at `ti` (Go's `resetForReplacement` returns it since a0b5c07f,
+commit 4187ac3c): its merge stood on a pull request a replacement since took the place of, and the state's pull request
+is that replacement, the task's own. -/
+def resetsForReplacement (st : Stepping) (ti : Nat) : Bool :=
+  let t := st.s.tasks.getD ti default
+  let pr := st.s.pullRequest
+  replacedAtMerge t && pr.state != "" && pr.repo == t.pullRepo && pr.number == t.pullNumber
 
-/-- Go's `rerunAgain`: the steps of `stale` join the reruns of the task at `ti`, the reruns' starts that have not run are
-withdrawn (`supersedeReruns`), and the first of the joined reruns runs again in place where the task stands at its
-merge, whether or not that first place moved, then the merger is told to hold (A8). A run's report counts only for the
-commit that run reviewed (LEGION 2026-12-20 07:20:53Z): on a new commit (`newCommit`) a run already delivered at the
-first place reviewed an older commit, so the start owed there supersedes it (rule 7a, refused unspent); with no new
-commit such a run reviewed the commit that stands and is that place's one start, so nothing more is owed. Whether that
-run was delivered is read before the withdrawal: read after it, a start owed or held and then withdrawn reads as
-delivered, and nothing runs at the first place. -/
-def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
-  let before := st.s.tasks.getD ti default
-  let joined := joinReruns before stale
-  let delivered := match joined.head? with
-    | none => false
-    | some first => before.reruns.contains first && rerunDelivered st.s before first
-  let st := supersedeReruns st before
-  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined } }
-  let st := if newCommit || !delivered then oweRerun st ti why else st
-  tellMerger st ti
+/-- `resetForReplacement` changes nothing of a task whose own pull request replaced none at its merge. -/
+theorem resetForReplacement_of_not (st : Stepping) (ti : Nat)
+    (h : replacedAtMerge (st.s.tasks.getD ti default) = false) : resetForReplacement st ti = st := by
+  unfold resetForReplacement
+  dsimp only
+  rw [h]
+  rfl
+
+/-- Go's `resetOn` reads a task held at its merge as at it (`core/workflow/approval.go:427-428` at a0b5c07f, commit
+250e434d): standing there, or held there, since a hold keeps the task's place and it stands there again once released. -/
+def resetAtMerge (t : Task) : Bool :=
+  standing t == Merging || t.state == TaskHeld && (stepAt t t.«at»).1.phase == Merging
 
 /-- The arm of Go's `resetOn` for an approval that reads yes (`core/workflow/approval.go:304-306` at c2101c3a), kept as
 the copy's own helper so the proofs that read a reset keep their shape: the approval is cleared (`Approval{}`: no, and
-no approved head) with why, and where the task stands at its merge the stale steps run again (`rerunAgain`, with the
-reason the reset just wrote); a task anywhere else gets no reruns (`Faults/ResetJoinsWaiting.lean`). Before c2101c3a
-the reset wrote `approval.yes := false` alone (`Faults/ResetKeepsApprovedHead.lean`). -/
+no approved head) with why, and where the task is at its merge (`resetAtMerge`, since a0b5c07f also held there) the
+stale steps run again (`rerunAgain`, with the reason the reset just wrote); a task anywhere else gets no reruns
+(`Faults/ResetJoinsWaiting.lean`). Before c2101c3a the reset wrote `approval.yes := false` alone
+(`Faults/ResetKeepsApprovedHead.lean`). -/
 def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
   if !st.s.pullRequest.approval.yes then st
   else
     let reset := { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why }
-    if standing (st.s.tasks.getD ti default) == Merging then rerunAgain reset ti why stale newCommit else reset
+    if resetAtMerge (st.s.tasks.getD ti default) then rerunAgain reset ti why stale newCommit else reset
 
-/-- Go's `resetOn` (`core/workflow/approval.go:296-315` at c2101c3a): where the event `x` of the task's own pull request
+/-- Go's `resetOn` (`core/workflow/approval.go:420-437` at a0b5c07f): where the event `x` of the task's own pull request
 is a reset event (`resetBy`), an approval that reads yes is cleared with why (`resetApproval`). Where it already reads
-no, only a head change without a forward merge of main (`testing`) at the merge acts (`approval.go:307-314`): it keeps
-the reason the approval last reset or else takes this one, and the steps it makes stale run again (`rerunAgain`); a
-dismissal without an approval has nothing to reset. Before c2101c3a that arm acted only where a rerun was already owed
-(`Faults/ResetNeedsReruns.lean`). -/
+no, only a head change without a forward merge of main (`testing`) at the merge acts. Since 08819779 each reset that
+applies names its own cause: the approval's reason becomes this one, never an earlier reset's (a dismissal's where a
+head move now makes the testing passes stale too), and the steps it makes stale run again owed for it (`rerunAgain`;
+`Faults/ResetKeepsEarlierWhy.lean`); a dismissal without an approval has nothing to reset. Before c2101c3a that arm
+acted only where a rerun was already owed (`Faults/ResetNeedsReruns.lean`). Since a0b5c07f (commit 250e434d) a task
+held at its merge counts as at it (`atMerge`): it stands there again once released, so its reruns are bound here too,
+and their first start waits for the release (`oweRerun` owes none while it is held; the release's settle starts it). -/
 def resetOn (st : Stepping) (ti : Nat) (x : OwnEvent) : Stepping :=
   match resetBy x with
   | some (why, testing) =>
@@ -1116,21 +1378,48 @@ def resetOn (st : Stepping) (ti : Nat) (x : OwnEvent) : Stepping :=
     if st.s.pullRequest.approval.yes then resetApproval st ti why stale testing
     else
       let t := st.s.tasks.getD ti default
-      if testing && standing t == Merging then
-        let st := if st.s.pullRequest.resetWhy == "" then { st with s.pullRequest.resetWhy := why } else st
-        rerunAgain st ti st.s.pullRequest.resetWhy stale true
+      if testing && resetAtMerge t then
+        rerunAgain { st with s.pullRequest.resetWhy := why } ti why stale true
       else st
   | none => st
-
-/-- A decision taken back: its review is no decision any more; its told marks stay. -/
-def takenBack (d : ReviewDecision) : ReviewDecision :=
-  { (default : ReviewDecision) with toldHead := d.toldHead, toldState := d.toldState, told := d.told, stuck := d.stuck }
 
 /-- The index in `linked` of the pull request `repo`#`number`. -/
 def linkedIndex (linked : List PullRequest) (repo : String) (number : Int64) : Nat × Bool :=
   match linked.findIdx? (fun pr => pr.repo == repo && pr.number == number) with
   | some i => (i, true)
   | none => (0, false)
+
+/-- Go's `roundAsks` (`core/workflow/review.go:669-686` at 08819779): `judge` over the review round of `task` in `s` and
+the pull request `key` names, the task's own (`State.ownsPullRequest`) or one of its linked ones (`linkedIndex`): false
+where the task is not in `s`, its round does not stand (`roundStands`), or the round holds no such pull request. It
+stands here, after `linkedIndex`. -/
+def roundAsks (s : State) (task : String) (key : PullRequestKey) (judge : Task → Row → PullRequest → Bool → Bool) :
+    Bool :=
+  let (ti, ok) := taskIndex s.tasks task
+  let t := s.tasks.getD ti default
+  if !ok || !roundStands t then false
+  else
+    let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
+    if s.ownsPullRequest { (default : PullRequest) with repo := key.repo, number := key.number } then
+      judge t row s.pullRequest true
+    else
+      let (li, found) := linkedIndex s.linked key.repo key.number
+      if found then judge t row (s.linked.getD li default) false else false
+
+/-- Go's exported `RoundWaitsOnMergeState` (`core/workflow/review.go:649-658` at 08819779), named as Go names it: the
+copy's `roundWaitsOnMergeState` is Go's unexported helper of the same letters. The review round of `task` stands in `s`
+and waits on GitHub's merge state for the pull request `pr` names: an approval of it stands, an approval a forward merge
+carried among them, and the merge state the record holds for its head does not end the round (`approvalWaits`). The
+state serves the round's merge wait where it holds; it decides nothing. -/
+def RoundWaitsOnMergeState (s : State) (task : String) (pr : PullRequestKey) : Bool :=
+  roundAsks s task pr approvalWaits
+
+/-- Go's exported `RoundReadOwed` (`core/workflow/review.go:660-667` at 08819779), named beside
+`RoundWaitsOnMergeState`: the review round of `task` stands in `s` on an approval of the pull request `pr` names that
+GitHub's next answer about its head can end (`approvalReads`), whatever merge state the record holds: the read of
+GitHub's merge state the engine asks for that round (the engine's `mergeStateOwed`). It decides nothing. -/
+def RoundReadOwed (s : State) (task : String) (pr : PullRequestKey) : Bool :=
+  roundAsks s task pr approvalReads
 
 /-- The newest deciding review a pull request consumed, by GitHub's order. -/
 def reviewFresh (pr : PullRequest) (rv : Review) : Bool :=
@@ -1195,12 +1484,16 @@ def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (ow
     i := i + 1
   return st
 
-/-- Go's `reviewOn` (`core/workflow/approval.go:397-500` at c2101c3a): the review event (LEGION's Q5) applied in a
-standing or held round (`roundEvent` refuses any other since c2101c3a): who decides, of which run, and what it decides
-(INFRA-3570 spec v109, R27, "Who decides", "A review of an earlier run", "A review round"; the round settles after,
-`roundAfter`), and the approval it sets or resets (A1, A5(c), A5(d); Q3; spec v117, R13). The branch for a review
-outside the round (896d456b's `if !roundStands(t) && !roundHeld(t)` arm: a request for changes that reset the approval
-and returned the task from its merge, or reset it before the merge) is gone with c2101c3a. -/
+/-- Go's `reviewOn` (`core/workflow/approval.go:397-500` at c2101c3a; `:495-612` at 62f305f0): the review event
+(LEGION's Q5) applied in a standing or held round (`roundEvent` refuses any other since c2101c3a): who decides, of
+which run, and what it decides (INFRA-3570 spec v109, R27, "Who decides", "A review of an earlier run", "A review
+round"; the round settles after, `roundAfter`), and the approval it sets or resets (A1, A5(c), A5(d); Q3; spec v117,
+R13). The branch for a review outside the round (896d456b's `if !roundStands(t) && !roundHeld(t)` arm: a request for
+changes that reset the approval and returned the task from its merge, or reset it before the merge) is gone with
+c2101c3a. Since 08819779 an App review of the reviewer's rerun at the merge decides only where it names the rerun's own
+raised entry (`rerunEntryRaised`). A task whose step waits for a verifying (`WaitVerifying`) runs no round: a review
+that would decide is seen (consumed) and decides nothing (main's #11141 guard of the engine's review, which S3 carries
+into the core: cef7f647, a9cc8390; `approval.go:598-605` at 62f305f0). -/
 def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let own := st.s.pullRequest.state != "" && rv.repo == st.s.pullRequest.repo && rv.number == st.s.pullRequest.number
@@ -1235,6 +1528,15 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
     else { st with s.linked := st.s.linked.set li (seenBy pr rv) }
   if rv.byApp && t.wait == WaitAgent then return consume st
   if rv.byApp && rv.entry != 0 && ran && rv.entry != entry.entry then return st
+  -- An App review of the reviewer's rerun at the merge names the rerun's entry: one that names none, as a claim serving
+  -- no task of the rerun or a replay of its submission does, cannot decide it, nor can one of the run before the rerun
+  -- while the rerun's start waits for its agent or a later entry is owed and not raised (`rerunEntryRaised`; Go
+  -- `core/workflow/approval.go:556-562` at 08819779; `Faults/RerunReviewAnyEntry.lean`).
+  -- A task held at its merge is read as running there, since the review of its held round reaches here too
+  -- (Go `approval.go:587-593` at a0b5c07f, commit 805c2686).
+  let rerunning := if t.state == TaskHeld then { t with state := TaskRunning } else t
+  if rv.byApp && reviewRerun rerunning && (rv.entry == 0 || !ran || !rerunEntryRaised st.s t place entry) then
+    return st
   if !rv.byApp && rv.submitted != 0 && entry.raisedAt != 0 && rv.submitted + answerSkew < entry.raisedAt then return st
   if !reviewFresh pr rv then return st
   -- Who decides: the review Legion posted for the step's agent at the head its record holds, or a person with write
@@ -1268,6 +1570,11 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       return st
   else if !rv.canWrite then return st
   let st := consume st
+  -- A task whose step waits for a verifying (the hold of a rejoin or a return while the issue's merged change verifies)
+  -- runs no round: nothing re-attests while a task verifies, so its review is seen and decides nothing, and the next
+  -- change, after the verifying ends, opens the round again (LEGION's rule and ruling (a); main's #11141; Go
+  -- `core/workflow/approval.go:598-605` at 62f305f0).
+  if t.wait == WaitVerifying then return st
   let d : ReviewDecision := { (default : ReviewDecision) with
     state := rv.state, head := rv.head, body := rv.body, person := !rv.byApp, review := rv.id, entry := entry.entry,
     base := rv.base }
@@ -1382,7 +1689,13 @@ already held is not enough, since a read that answers `UNKNOWN` keeps that mark 
 
 The core asks no read of the merge state here, at any fact (CoreDeletions-2's 4acf7572; Go `approval.go:676-701` at
 ee7c1f79): the engine's `askMergeState` asks each read a fact owes until S3b moves the read request to the core
-(`read_merge_state`), and two askers would read GitHub twice. -/
+(`read_merge_state`), and two askers would read GitHub twice.
+
+A task whose step waits for a verifying (`WaitVerifying`) runs no round (`reviewOn`): no fact settles one. A read of
+the merge state that ends its deferred read still ends that wait and tells why the round stands stuck (`tellStuck`), as
+the read's expiry does (`tellDeferredReviewExpired`) and as main's engine does on that read (`finishDeferredReview`,
+which #11141's guard in `settleReview` does not reach). Go `core/workflow/approval.go:688-725` at 62f305f0 (cef7f647,
+a9cc8390). -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
@@ -1390,38 +1703,43 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     let place := rolePlace t Reviewer
     let row := rowAt st.s.rows t.id place Reviewer
     let pr := st.s.pullRequest
-    if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable ||
-          conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
+    let readEnds := by_ == CauseMergeState && deferredFor row pr &&
+      (pr.mergeability == MergeabilityMergeable ||
+        conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded)
+    if readEnds then
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
-    let (word, writer) := handoffOf Reviewing
-    let word := if writer != row.role then "" else word
-    let (entry, _) := entryRun st.s.runs t.id place Reviewer
-    let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
-    st := settleRound st ti row (summaryOf by_) st.«at»
-      { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-        verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+    if t.wait == WaitVerifying then
+      let r := reviewRound st.s t row st.«at»
+      if readEnds && r.outcome == .roundStuck then
+        st := tellStuck st t row r (summaryOf by_)
+    else
+      let (word, writer) := handoffOf Reviewing
+      let word := if writer != row.role then "" else word
+      let (entry, _) := entryRun st.s.runs t.id place Reviewer
+      let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
+      st := settleRound st ti row (summaryOf by_) st.«at»
+        { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return endRound st ti
 
-/-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:604-648` at c2101c3a). The expiry
-of a deferred merge-state read (`CauseDeferredReviewExpired`) only tells the owner why a standing round is stuck, where
-the tree does not linger (`tellDeferredReviewExpired`), and changes nothing else. Since c2101c3a a review, like a change
-only the review round reads (`roundOnly`), changes nothing where the round neither stands nor is held from its place.
-At implementing, any other change of the task's own pull request is the implementing gate's, as before
-(`pullRequestEvent`). Elsewhere the review event or the change applies, then the round settles (`roundAfter`), except
-for a passed task whose work is on main: as S1's `pullRequestEvent` does, the event writes the round's own record and
-moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes such a task except to close it). -/
+/-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:709-750` at 08819779). The expiry
+of a deferred merge-state read (`CauseDeferredReviewExpired`) ends the wait the reviewer's row holds on the event's pull
+request, wherever the task stands, and tells the owner why a round stands stuck, where the tree does not linger
+(`deferredReviewExpired`, `approval.go:718-722`; before 08819779 it told a standing round alone and kept the wait,
+`Faults/ExpiryKeepsWait.lean`), and changes nothing else. Since c2101c3a a review, like a change only the review round
+reads (`roundOnly`), changes nothing where the round neither stands nor is held from its place. At implementing, any
+other change of the task's own pull request is the implementing gate's, as before (`pullRequestEvent`). Elsewhere the
+review event or the change applies, then the round settles (`roundAfter`), except for a passed task whose work is on
+main: as S1's `pullRequestEvent` does, the event writes the round's own record and moves nothing, so the pass is kept
+(LEGION 2026-12-17 22:52Z: no step changes such a task except to close it). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
   if p.cause == CauseDeferredReviewExpired then
-    if !s.lingers && roundStands t then
-      let st := tellDeferredReviewExpired { s, effects := [], «at» } t
-        (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer) «at»
-      return (st.s, st.effects)
-    return (s, [])
+    let st := deferredReviewExpired { s, effects := [], «at» } t p.pullRequest «at»
+    return (st.s, st.effects)
   if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
@@ -1429,17 +1747,39 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   -- An App review from the standing reviewer after its completion answers the notice (R27, "A stuck round"); under
   -- `review_on_github: comment` no review of the review App is (Go `approval.go:628-630` at c2101c3a).
   let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
-    p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
-    p.review.submitted > row.completed + answerSkew
+    p.review.claim == reviewerClaim s t && p.review.claim != "" && p.review.submitted != 0 &&
+    -- Since a0b5c07f (Go `approval.go:781-786`, commit a0b5c07f): a completion of 0 is the zero time, before every
+    -- review with a submission time, as the engine's `reviewersAnswer` read it.
+    (row.completed == 0 || p.review.submitted > row.completed + answerSkew)
   let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
   let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   return (st.s, st.effects)
 
-/-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
+/-- Go's `pullRequestStep` (`core/workflow/approval.go:752-772` at 08819779), `Step` at a `pull_request` event: first the
+rule for a replacement pull request at the merge of the event's task (`resetForReplacement`), whatever the event's
+cause, so that no later rule of the event reads the approval or the reruns of the pull request the replacement replaced
+(`Faults/ReplacementInherits.lean`); then the implementing gate's own event for an event with no cause
+(`pullRequestEvent`), else the widened one (`roundEvent`, S3). The reset's effects come first. -/
 def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
-  if p.cause == "" then pullRequestEvent s «at» p else roundEvent s «at» p
+  let selected := taskIndex s.tasks p.task
+  let st : Stepping := { s, effects := [], «at» }
+  let st := if selected.2 then resetForReplacement st selected.1 else st
+  let out := if p.cause == "" then pullRequestEvent st.s «at» p else roundEvent st.s «at» p
+  (out.1, st.effects ++ out.2)
+
+/-- Where the event's task holds no replacement at its merge, `pullRequestStep` is the gate's or the round's event
+alone, as before 08819779. -/
+theorem pullRequestStep_unreplaced (s : State) («at» : Core.Time) (p : PullRequestEvent)
+    (h : replacedAtMerge (s.tasks.getD (taskIndex s.tasks p.task).1 default) = false) :
+    pullRequestStep s «at» p = if p.cause == "" then pullRequestEvent s «at» p else roundEvent s «at» p := by
+  have hr : resetForReplacement { s, effects := [], «at» } (taskIndex s.tasks p.task).1 =
+      { s, effects := [], «at» } := resetForReplacement_of_not _ _ h
+  unfold pullRequestStep
+  dsimp only
+  rw [hr, ite_self]
+  cases p.cause == "" <;> rfl
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
 that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
@@ -1449,23 +1789,38 @@ def runsFreeAt (tasks : List Task) (id : String) (place : Int64) : Bool :=
   (taskIndex tasks id).2 && (tasks.getD (taskIndex tasks id).1 default).state == TaskRunning &&
     (tasks.getD (taskIndex tasks id).1 default).wait == "" && (tasks.getD (taskIndex tasks id).1 default).«at» == place
 
-/-- Go's `runsStep`: the task `t`, running at `step` at its place, runs that step: it does not wait for its agent (a
-held start, which raises no run while the agent is busy), and no start of it there is owed above the run the record
-holds there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of
-2026-12-19 (#10082 design row 3, option (iii)): a task whose owed start has no run makes no role current, as main,
-which stops such a task, never counts it. A task that runs no run and is owed nothing (a carried task) still runs its
-step. -/
-def runsStep (s : State) (t : Task) (step : LineStep) : Bool :=
-  let entry := (entryRun s.runs t.id t.«at» step.role).1.entry
-  t.wait != WaitAgent && supersedingEntry s.owed t.id t.«at» step.role entry == entry
+/-- Go's `runsStep` (`core/workflow/step.go:710-720` at 62f305f0, which takes `place` since main's c705268a): the task
+`t`, running at `step` at `place`, runs that step: it does not wait for its agent (a held
+start, which raises no run while the agent is busy), and no start of it there is owed above the run the record holds
+there (`supersedingEntry`: a refused start, whose run the record does not hold). LEGION's decision of 2026-12-19
+(#10082 design row 3, option (iii)): a task whose owed start has no run makes no role run its phase (`runsAt`, which
+passes the task's own place), as main, which stops such a task, never counts it; nor does it have a current run there
+(rule 9a, which passes the place `activePlace` admitted). A task that runs no run and is owed nothing (a carried task)
+still runs its step. -/
+def runsStep (s : State) (t : Task) (place : Int64) (step : LineStep) : Bool :=
+  let entry := (entryRun s.runs t.id place step.role).1.entry
+  t.wait != WaitAgent && supersedingEntry s.owed t.id place step.role entry == entry
 
-/-- Go's `runsAt` (doc.go): some running task stands at `p` with `role` on its place and runs that step (`runsStep`). -/
+/-- Go's `runsAt` (doc.go; `core/workflow/step.go:722-730` at 62f305f0): some running task stands at `p` with `role` on
+its place and runs that step (`runsStep`). -/
 def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t step then
+    if ok && t.state == TaskRunning && step.phase == p && step.role == role && runsStep s t t.«at» step then
       return true
   return false
+
+/-- Go's `ReportPlaced` (rule 9a; `core/workflow/step.go:881-914` and `reportPlaced`, `:931-939` at 62f305f0, main's
+c705268a): `r` is of an active place of `t` and of `t`'s own current run there: `rolePlace` gives `r.role` such a
+place, `t` runs its step there (`runsStep`: a task that waits for its agent has no current run, whatever another task
+runs), and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. A task whose own place is no
+active place (it stands at no place of its line) is outside rule 9a, and the rules after it answer its report as
+before. -/
+def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
+  !activePlace t t.id t.«at» ||
+    (activePlace t t.id place && (!(stepAt t place).2 || runsStep s t place (stepAt t place).1) &&
+      (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
+        activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -1541,7 +1896,13 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- at its merge is taken at its own place.
   let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
     entry.given
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role) || rerun
+  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
+  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
+  -- of `t`'s own current run there. A rerun's report is of its stale step's phase, never `Merging`, so it never meets
+  -- this refusal, and `rerun` still makes it current (Go `core/workflow/step.go:134-144` at 62f305f0).
+  if reported == stands && !reportPlaced s t place r then
+    return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -1902,26 +2263,30 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
-/-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
+/-- Go's `returnsLacking` (`core/workflow/settle.go:82-94` at 62f305f0): the settle's last pass returns task `t` of
+`s`: the plan attests, the tree does not linger,
 `t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
 gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
 and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
 head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
 implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
-decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
+decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). While a task verifies
+the pass holds such a task instead (`returnLacking`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
-/-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
+/-- Go's `rejoinsUnread` (`core/workflow/settle.go:96-105` at 62f305f0): the settle's last pass rejoins task `t` of `s`
+(`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
 main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
 merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
 passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
 read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
 asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
-which joins again such a task at its gate too). INFRA-3570. -/
+which joins again such a task at its gate too). While a task verifies `rejoinAttester` holds such a task
+instead. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
@@ -1939,14 +2304,17 @@ def lackingWhy (s : State) (t u : Task) : FailedInput :=
   else
     { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
 
-/-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
+/-- Go's `returnLacking` (`core/workflow/settle.go:119-153` at 62f305f0), the settle's last pass: each task of the
+state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
 it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
 its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
 can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
 (`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
 step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
-stands as merged at the merge's gate. -/
+stands as merged at the merge's gate. While a task of `s0` verifies (`aTaskVerifies`), the pass returns and rejoins
+nothing: each task it would return or rejoin stays where it stands, and a passed one, or one that waits for its
+attestation, records the verifying it waits for (`waitVerifying`; LEGION's rule and ruling (a)). -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1955,46 +2323,59 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if aTaskVerifies s0.tasks then
+        st := waitVerifying st (taskIndex st.s.tasks t.id).1
+      else
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
   return st
 
-/-- Go's `rerunStarted` (`settle.go` at ee7c1f79): something starts or runs `t`'s stale step at `place` in `s`'s
-generation: a start the core owes there, a start held there for its agent in the generation, an open run there of the
-generation, or a run raised there. -/
+/-- Go's `rerunStarted` (`settle.go:77-87` at a0b5c07f): something starts or runs `t`'s stale step at `place` in `s`'s
+generation: a start the core owes there, a start held there for its agent in the generation, or an open run there of the
+generation. A run raised there that is no longer open runs nothing (commit 94eeafa5): the step's pass before the merge,
+or a rerun's run a settle ended. -/
 def rerunStarted (s : State) (t : Task) (place : Int64) : Bool :=
   s.owed.any (fun o => o.task == t.id && o.place == place) ||
     s.agentWaiters.any (fun w => w.generation == s.generation && w.task == t.id && w.place == place) ||
-    s.openRuns.any (fun r => r.generation == s.generation && r.task == t.id && r.place == place) ||
-    s.runs.any (fun r => r.task == t.id && r.place == place)
+    s.openRuns.any (fun r => r.generation == s.generation && r.task == t.id && r.place == place)
 
-/-- One task of Go's `oweCarriedReruns`: the task at `ti`, standing at its merge with reruns, whose first stale step
-nothing starts in the state's generation (`rerunStarted`), has that step started again in place (`oweRerun`, as the
-merge's entry owes it), with the approval's last reset as its reason. -/
+/-- One task of Go's `oweCarriedReruns` (`core/workflow/settle.go:55-66` at 08819779): the task at `ti`, whose merge
+stood on a pull request a replacement since took the place of (`replacedAtMerge`), owes what the replacement owes
+instead (`resetForReplacement`), whether or not something starts its old first rerun
+(`Faults/SettleKeepsReplaced.lean`); else, standing at its merge with reruns whose first stale step nothing starts in
+the state's generation (`rerunStarted`), it has that step started again in place (`oweRerun`, as the merge's entry owes
+it), told why the task's reruns are owed (`Task.rerunWhy`). -/
 def oweCarriedRerun (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
-  match t.reruns.head? with
-  | none => st
-  | some place =>
-    if standing t != Merging || rerunStarted st.s t place then st
-    else oweRerun st ti st.s.pullRequest.resetWhy
+  -- Since a0b5c07f (`settle.go:68-75`, commits 4187ac3c and 54283899): the reset applies only where the settle loaded the
+  -- replacement's row, else the carried first rerun is started as any other's; and a lingering tree starts no rerun.
+  if resetsForReplacement st ti then resetForReplacement st ti
+  else
+    match t.reruns.head? with
+    | none => st
+    | some place =>
+      if st.s.lingers || standing t != Merging || rerunStarted st.s t place then st
+      else oweRerun st ti
 
 /-- Go's `oweCarriedReruns` (`settle.go` at ee7c1f79; CHECK's S3OnMain finding of 2026-12-20 18:16Z): a re-admission
 carries a task's reruns into a new generation, while the end of the old generation's runs and of its held and owed
 starts (`endOverRuns`, the agent wait's withdrawal) leaves none of the rerun's own starts standing, so without this the
-task stays idle at its merge with its merger told to hold. Each task in turn (`oweCarriedRerun`); a start keeps every
-task as it stood, so each reads its task as the pass began. -/
+task stays idle at its merge with its merger told to hold. Each task in turn (`oweCarriedRerun`): a start, and the reset
+of a replacement, write no task but the one at hand, so each reads its task as the pass began, as Go's loop over the
+tasks the pass began with does (`settle.go:56`). -/
 def oweCarriedReruns (st : Stepping) : Stepping :=
   (List.range st.s.tasks.length).foldl oweCarriedRerun st
 
-/-- Go's `settle` (`settle.go`): the attestation settle, the end of the runs that are over, the release of the retro
-held for children, the join of the tasks whose join wait a re-admission carried, the start of each stale step a
-re-admission carried that nothing starts (`oweCarriedReruns`, ee7c1f79), and the return of each task whose own head's
-read lacks an input. -/
+/-- Go's `settle` (`core/workflow/settle.go:28-46` at 62f305f0): where no task verifies, the end of each wait for a
+verifying (`releaseVerifying`) first, then the attestation settle, the end of the runs that are over, the release of
+the retro held for children, the join of the tasks whose join wait a re-admission carried, the start of each stale step
+a re-admission carried that nothing starts, or the reset of a task whose merge a replacement pull request took
+(`oweCarriedReruns`), and the return of each task whose own head's read lacks an input. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none))))
+  let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations
+    (releaseVerifying st)) none))))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/
