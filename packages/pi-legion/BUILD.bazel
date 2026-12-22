@@ -386,7 +386,7 @@ bun_test(
     timeout = "eternal",
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = ["--parallel=8", "--update-timings"],
+    bun_args = ["--parallel=10", "--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
     deadline = 3600,
