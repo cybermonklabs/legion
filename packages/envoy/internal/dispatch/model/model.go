@@ -4492,10 +4492,41 @@ type Handoff struct {
 
 // HandoffRecordedEventPayload is `handoff.recorded`: a session recorded Version of the issue's
 // Phase handoff, the record HandoffID. It never carries the body; a reader fetches the record.
+// WaitsFor is what the body says the handoff waits for (HandoffWaitsFor), as the body lists it, so
+// the event store can tell a handoff that waits inside its stage visit from one that ends it; it is
+// absent where the body names no wait, and on each event a release before it wrote.
 type HandoffRecordedEventPayload struct {
-	HandoffID string `json:"handoff_id"`
-	Phase     string `json:"phase"`
-	Version   int    `json:"version"`
+	HandoffID string   `json:"handoff_id"`
+	Phase     string   `json:"phase"`
+	Version   int      `json:"version"`
+	WaitsFor  []string `json:"waits_for,omitempty"`
+}
+
+// HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the
+// body's order, and nil where the body is no JSON object or its `waits_for` is missing, null, an
+// empty list or anything but a list of texts. The member's name is matched exactly, as the
+// handoff's readers (agent-infra's issue-stages-fill.py) read it. The body is stored as text, which
+// holds an escaped U+0000 (`\u0000`) as written, but the event is jsonb, which holds no U+0000, so
+// each U+0000 a text decodes to rides the event as U+FFFD (text.StorableReplacement): the handoff
+// still waits, and its write never fails on the event.
+func HandoffWaitsFor(body string) []string {
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(body), &object) != nil {
+		return nil
+	}
+	var members []any
+	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
+		return nil
+	}
+	waits := make([]string, 0, len(members))
+	for _, member := range members {
+		wait, ok := member.(string)
+		if !ok {
+			return nil
+		}
+		waits = append(waits, text.StorableReplacement(wait))
+	}
+	return waits
 }
 
 // StepRecord is one run of one step of an issue's workflow, as the Legion daemon wrote it at the
@@ -4584,9 +4615,10 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row. This build adds none, and says so with an empty list rather than none, so a reader
-// tells it from a build of an earlier release.
-var RecordEventFields = []string{}
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
+// none says so with an empty list rather than none, so a reader tells it from a build of an
+// earlier release.
+var RecordEventFields = []string{"handoff.recorded:waits_for"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for

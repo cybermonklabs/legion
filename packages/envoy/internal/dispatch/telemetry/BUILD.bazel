@@ -54,6 +54,11 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_refresh_test": [
         "TestTheStoredTimelineFollowsEachChange",
     ],
+    "telemetry_containers_handoff_waits_test": [
+        "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
+        "TestAStageEndedWithNoExitCodeEndsItsVisit",
+        "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
+    ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
@@ -196,7 +201,9 @@ go_test(
         "timeline_pull_requests_test.go",
         "timeline_stored_test.go",
         "timeline_test.go",
+        "timeline_visit_records_test.go",
         "timeline_volume_test.go",
+        "timeline_waits_test.go",
         "versions_blockers_test.go",
         "visit_versions_test.go",
     ],

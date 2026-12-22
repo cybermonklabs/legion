@@ -1743,7 +1743,6 @@ WHERE source_rank = 0 AND event_id IN (SELECT event_id FROM events.dispatch_even
 
 These numbers need an input that no event or view gives today, so no view gives them and no column stands for them:
 
-- **A wait inside a stage visit.** A farm worker's hand-off body can name a wait (`waits_for`), but `handoff.recorded` carries only `handoff_id`, `phase` and `version`, so a hand-off always ends the visit it joins. It needs the hand-off's wait on the event (Dispatch's `HandoffRecordedEventPayload`).
 - **Working time of a farm-run visit.** A Legion-run visit splits its time by the role's claim states on the state lane where one overlaps the visit (`working_minutes`, `idle_minutes`, `starting_minutes`); any other visit reads `working_source` `none` and the three NULL. It needs each session's working and waiting spans, which LINUX-2194 R6 reads from the session's transcript, outside these tables; a deployment that keeps transcripts joins its spans on `stage_visits.sessions` between `started_at` and `ended_at`.
 - **Waiting for CI** (R16, R26). `events.ci_runs` and `events.ci_jobs` are in the store, but no view joins them to an issue's credited pull requests, so CI time falls inside stage visits and the `handover` and `merge` gaps. It needs a join of CI runs by repository and the credited pull request's head commit.
 - **The time of a return to an earlier stage**, which R32 names as a wait. `stage_visits` marks each return (`return_row`, `returned_to_stage`), but no view gives a figure for how long a return lasts. It needs a rule for when a return ends.
@@ -1800,6 +1799,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
+| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. |
 | `artifact_id` | `String` | The document an `issue.created` (its spec, `primary_artifact_id`), `artifact.created` or `artifact.version` names; empty otherwise. Added by migration `20261222063651_versions_prompts_blockers`. |
 | `artifact_name` | `String` | The document's name at an `artifact.created` or `artifact.version` (`spec.md`, `plan.md`). |
 | `artifact_role` | `LowCardinality(String)` | The part the document plays: `spec` for `issue.created` and a primary document's `artifact.created`, else the role an `artifact.created` carries or its slug names (`plan`, `verification`); empty for `artifact.version`, which carries none. |
@@ -1975,7 +1975,7 @@ Each issue's stage visits, segments and life as `events.stage_visits`, `events.i
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The issue's project. |
 | `issue_key` | `String` | The issue. |
-| `visits` | `Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), start_record String, ended_at Nullable(DateTime64(3, 'UTC')), end_record String, open UInt8, minutes Nullable(Float64), age_minutes Nullable(Float64), session String, sessions Array(String), model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), step_id String, result String, returned_to Nullable(Int64), handoff_id String, handoff_phase String, handoff_at Nullable(DateTime64(3, 'UTC')), return_row String, return_number Nullable(UInt16), return_reason String, return_at Nullable(DateTime64(3, 'UTC')), returned_to_stage String, working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64)))` | Its visits, each with `events.stage_visits`' columns. |
+| `visits` | `Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), start_record String, ended_at Nullable(DateTime64(3, 'UTC')), end_record String, open UInt8, minutes Nullable(Float64), age_minutes Nullable(Float64), session String, sessions Array(String), model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), step_id String, result String, returned_to Nullable(Int64), handoff_id String, handoff_phase String, handoff_at Nullable(DateTime64(3, 'UTC')), return_row String, return_number Nullable(UInt16), return_reason String, return_at Nullable(DateTime64(3, 'UTC')), returned_to_stage String, working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64), wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String))))` | Its visits, each with `events.stage_visits`' columns; a row an earlier release's refresh stored reads `wait_at` and `waits_for` empty until the refresh computes its issue again. |
 | `segments` | `Array(Tuple(issue_type String, position UInt32, from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'), minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8))` | Its segments, each with `events.issue_intervals`' columns, in position order. |
 | `life` | `Tuple(issue_type String, filed_at DateTime64(3, 'UTC'), done_at Nullable(DateTime64(3, 'UTC')))` | Its type, filing and last move to done while it is done, as `events.issue_lives` gives them; the window views count finished issues by it, so an issue filed and done in one instant, which has no segment, is finished all the same. An issue the store holds no issue event of has `('', 1970-01-01 00:00:00.000, NULL)`. |
 | `through` | `Tuple(changed_at DateTime64(3, 'UTC'), project String, issue_key String)` | The refresh's mark after it computed them: a place in `events.timeline_changes`' order before which every change is done. The same in each row of one refresh; the next refresh reads the greatest, from the projection `through_max`. |
@@ -2062,7 +2062,7 @@ Each stretch an open ask of an issue waited on one person, a question or an appr
 
 ### events.stage_visits
 
-Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-stage-visits`; R32's open visits): one visit of one stage, from the issue's records, never a transcript. A visit starts at a `Stage started: <stage> <launch>` comment (ended by the first `Stage ended: <launch>, exit <code>` of that launch), a Legion step run (`step.recorded`, newest write of each record; a merge run is the merger's, a retro run no visit), or a Legion phase a role works (from the moment it first holds a slot in it) where no step record of the issue defines its steps; an issue with step records takes only its `admitted` phase from the phases. A hand-off joins the newest visit of its stage that has started and has not ended by a record of its own, of the hand-off's session where both name one, and the visit ends at the last of its own end and its hand-offs. A hand-off that joins no visit is a visit of its own, which it ends; it starts at the session's launch on the worker lane, else the session's first record on the issue, for the session's first visit, and at the session's first prompt that was not refused after its previous visit for a later one; with none, its start is missing (`start_record` `missing`) and its length NULL, never 0. A `Return <n>: <row>` comment ends no visit: it marks the visit whose record its `Record:` line names, else the newest visit ended before it.
+Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-stage-visits`; R32's open visits): one visit of one stage, from the issue's records, never a transcript. A visit starts at a `Stage started: <stage> <launch>` comment (ended by the first `Stage ended: <launch>, exit <code>` of that launch, where the code may be empty, as the launcher writes it for an empty exit file), a Legion step run (`step.recorded`, newest write of each record; a merge run is the merger's, a retro run no visit), or a Legion phase a role works (from the moment it first holds a slot in it) where no step record of the issue defines its steps; an issue with step records takes only its `admitted` phase from the phases. A step run and a `Stage started` launch of the same stage and session whose times overlap are one visit, as agent-infra's `issue-stages-fill.py` merges them: each step run, in start order, takes the first such launch that no earlier step run took, and the visit has the step run's start, the later of the two ends, the launch's name, exit code and model (the step run's model where the launch names none), the launch's `-r<n>` as its attempt where it has one, else the step run's, and the step run's result and return. A launch's later `Stage ended` comments, before its next start, are records of its visit, which a return's `Record:` line can name. A hand-off joins the newest visit of its stage that has started and has not ended by a record of its own, of the hand-off's session where both name one, and the visit ends at the last of its own end and its hand-offs that name no wait. A hand-off that names what it waits for (`events.issue_facts`' `waits_for`, from the hand-off body's `waits_for`) is a wait inside the visit it joins, never its end, as `issue-stages-fill.py` reads it (INFRA-979 plan row 45): the visit stays open with its waits (`wait_at`, `waits_for`) until its own end or a hand-off that names no wait. A hand-off that joins no visit and names no wait is a visit of its own, which it ends; one that names a wait makes a visit of its session and stage that stays open, which the session's next hand-offs of that stage that join no visit join, each one that names a wait as another wait, until the first that names none ends it. Such a visit starts at the session's launch on the worker lane, else the session's first record on the issue, for the session's first visit, and at the session's first prompt that was not refused after its previous visit for a later one; with none, its start is missing (`start_record` `missing`) and its length NULL, never 0, and it takes its place among the issue's visits at its end, else at its first wait. A hand-off whose event Dispatch wrote before it carried `waits_for` names no wait, so it ends its visit. A `Return <n>: <row>` comment ends no visit: it marks the visit whose record its `Record:` line names, else the newest visit ended before it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2084,12 +2084,12 @@ Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-st
 | `sessions` | `Array(String)` | Every session its records name, its hand-offs' among them. |
 | `model` | `String` | The model its starting record or its session's launch names. |
 | `attempt` | `Nullable(UInt8)` | A step run's attempt, or the n of a farm launch's `-r<n>`; NULL where no record gives one (a phase, a hand-off, a launch with no `-r`). |
-| `slug` | `String` | A farm stage's launch name. |
-| `exit_code` | `Nullable(Int32)` | A farm stage's exit code. |
+| `slug` | `String` | A farm stage's launch name, a step run's too where a launch overlaps it. |
+| `exit_code` | `Nullable(Int32)` | A farm stage's exit code; NULL where its `Stage ended` gives no number. |
 | `step_id` | `String` | A step run's record id. |
 | `result` | `String` | A step run's result. |
 | `returned_to` | `Nullable(Int64)` | A step run's `returned_to`. |
-| `handoff_id` | `String` | The newest hand-off that joined it. |
+| `handoff_id` | `String` | The newest hand-off that joined it and named no wait: the one that ended it, where a hand-off did. |
 | `handoff_phase` | `String` | That hand-off's phase. |
 | `handoff_at` | `Nullable(DateTime64(3, 'UTC'))` | That hand-off's time. |
 | `return_row` | `String` | The row of the return that sent it back: a `Return` comment's row, `step` for a step run that failed or stopped with a `returned_to`, `phase` for a phase followed by an earlier one; empty for none. |
@@ -2101,6 +2101,8 @@ Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-st
 | `working_minutes` | `Nullable(Float64)` | The minutes of it the role's claim stood `working` (a turn or a compaction in flight); NULL where `working_source` is `none`. |
 | `idle_minutes` | `Nullable(Float64)` | The minutes the claim stood `registered`, `ready` or `idle`; NULL where `working_source` is `none`. |
 | `starting_minutes` | `Nullable(Float64)` | The minutes the claim stood `queued`, `launch_uncertain`, `launching` or `shim_connected`; NULL where `working_source` is `none`. |
+| `wait_at` | `Array(DateTime64(3, 'UTC'))` | The time of each hand-off of the visit that names what it waits for, oldest first; empty for none. An open visit with a wait is waiting on what it names, not stuck. |
+| `waits_for` | `Array(Array(String))` | What each of those hand-offs waits for (its sorted list), in the order of `wait_at`. |
 
 ### events.issue_intervals
 
@@ -2206,11 +2208,12 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `finished_last_7_days` | `UInt64` | Of those, the ones in the 7 days before `until`. |
 | `p50_hours_to_finish` | `Nullable(Float64)` | The median hours from filing to done of those finished in the window; NULL where none finished. |
 | `p90_hours_to_finish` | `Nullable(Float64)` | Their 90th percentile; NULL where none finished. |
-| `open_visits` | `UInt64` | Its open stage visits now, of issues not done: an open visit of a done issue is no stuck work. |
+| `open_visits` | `UInt64` | Its open stage visits now that have a start and no wait (`events.stage_visits`' `wait_at` empty), of issues not done: an open visit of a done issue is no stuck work, nor is a visit that waits. |
 | `oldest_open_visit_minutes` | `Nullable(Float64)` | The oldest one's age at the read; NULL where none is open. |
 | `open_visit_minutes` | `Array(Float64)` | Every such open visit's age at the read, oldest first. |
 | `largest_segment` | `Nullable(String)` | The stage or wait (`<kind> <segment>`) with the largest `share` in `events.stage_stats`. |
 | `largest_share` | `Nullable(Float64)` | That share; NULL where the window holds no time. |
+| `waiting_visits` | `UInt64` | Its open stage visits now that wait (a hand-off of the visit named a wait), of issues not done, with a start or not. |
 
 ### events.issue_lives_public
 
@@ -2332,6 +2335,8 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `working_minutes` | `Nullable(Float64)` | As `events.stage_visits`. |
 | `idle_minutes` | `Nullable(Float64)` | As `events.stage_visits`. |
 | `starting_minutes` | `Nullable(Float64)` | As `events.stage_visits`. |
+| `wait_at` | `Array(DateTime64(3, 'UTC'))` | As `events.stage_visits`. |
+| `waits_for` | `Array(Array(String))` | As `events.stage_visits`. |
 
 ### events.issue_intervals_public
 
@@ -2442,6 +2447,7 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 | `open_visit_minutes` | `Array(Float64)` | As `events.issue_type_summaries`. |
 | `largest_segment` | `Nullable(String)` | As `events.issue_type_summaries`. |
 | `largest_share` | `Nullable(Float64)` | As `events.issue_type_summaries`. |
+| `waiting_visits` | `UInt64` | As `events.issue_type_summaries`. |
 
 ## Each stage visit's workflow version
 
