@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -521,15 +522,18 @@ func TestARESTPrimaryLimitLeavesTheRollupQueryGoing(t *testing.T) {
 	noCI, completed, uncarried := head(411), head(412), head(413)
 	for _, row := range []struct {
 		name    string
-		record  func(*ratelimit.Store, context.Context, string, time.Duration) error
+		record  func(*ratelimit.Store, context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error)
+		cause   ratelimit.Cause
 		rollups rollupCounts
 	}{{
 		name:    "a REST primary limit",
 		record:  (*ratelimit.Store).RecordRESTPrimary,
+		cause:   githubrate.CausePrimaryLimit,
 		rollups: rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
 	}, {
 		name:    "a limit of another kind",
 		record:  (*ratelimit.Store).Record,
+		cause:   githubrate.CauseSecondaryLimit,
 		rollups: rollupCounts{heads: 3, unread: 3},
 	}} {
 		t.Run(row.name, func(t *testing.T) {
@@ -542,7 +546,7 @@ func TestARESTPrimaryLimitLeavesTheRollupQueryGoing(t *testing.T) {
 			h.github.setCheckRuns(gitHubRepository, completed.sha,
 				atHead(gitHubRepository, completed.sha, checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
 			scope := githubapp.InstallationScope(h.github.installationID())
-			if err := row.record(h.reconciler.Limits, h.ctx, scope, time.Hour); err != nil {
+			if _, err := row.record(h.reconciler.Limits, h.ctx, scope, time.Hour, row.cause); err != nil {
 				t.Fatalf("record a limit of %s: %v", scope, err)
 			}
 
