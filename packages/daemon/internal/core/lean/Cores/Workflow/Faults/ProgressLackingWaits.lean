@@ -9,7 +9,7 @@ returned, and the read of the same head cannot change: it waited forever (`Fault
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass waitsPass`.
+called only in `settle`, `Step.lean:1495`), and the plant `stepWith` is `stepPass waitsPass`.
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known, which the loader's
 contract asks): `c` implements, needs `a`, passed at `head-c`, its pull request open at `head-c`, its run at place 1
@@ -17,8 +17,8 @@ standing and no read of `head-c`, so its read is due (M4, `before_read`); `c`'s 
 since passed again and is done at `head-a2`. The fact's one act is the engine's write of that read's answer (main's rule
 E1, `EngineWrite.readAnswer`, `Fact.lean:262-264`): `head-c` holds its own head and not `a` at `head-a2`, an answer the
 engine's guard takes (`ReadAnswerOK`), written in place of `c`'s joined inputs with the digest of the inputs the read
-compared (`answeredTask`, `Fact.lean:213-215`), so the read stands (`readStands`, `Attest.lean:781-782`) and lacks `a`
-at `head-a2` (`readLacksInput`, `Attest.lean:802-804`); then its close (`Settle`, `AgentAvailable`).
+compared (`answeredTask`, `Fact.lean:213-215`), so the read stands (`readStands`, `Attest.lean:797-798`) and lacks `a`
+at `head-a2` (`readLacksInput`, `Attest.lean:818-820`); then its close (`Settle`, `AgentAvailable`).
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact meets `FactActs` and leaves `c` open with no next move (`stuck`): passed, its head's read standing, nothing
@@ -35,13 +35,13 @@ open Workflow Workflow.Progress
 /-- The settle's last pass before LEGION's decision of 2026-12-16 22:36Z: none (`Faults/LackingWaits.lean:20`). -/
 def waitsPass (st : Stepping) : Stepping := st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1493-1496`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1503-1518`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -53,6 +53,9 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventSettle then settlePass pass s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else (s, [])
 
 /-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/

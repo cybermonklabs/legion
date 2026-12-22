@@ -361,6 +361,10 @@ DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environmen
 A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
 Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
 The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
+So release.yaml's listener and infra jobs, which call release-envoy-listener.yaml and release-envoy-infra.yaml, pass each secret those workflows' jobs read by its own name (`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`): GitHub's reusable-workflow guide ("Using inputs and secrets in a reusable workflow") says a secret passed by name reaches a called job that names the Environment holding it, and that one the call does not pass is an empty string there, with no error.
+Each called workflow declares them under `on.workflow_call.secrets` with `required: true`, so GitHub refuses a call that drops one at startup, before any build, rather than letting the run fail at the tag push.
+The calls name the secrets rather than pass `secrets: inherit`, which would hand each workflow every secret the caller can read.
+Rule 8 of `.github/scripts/check-workflow-files.sh` refuses any call of this repository's workflows that passes less than the called workflow reads (GITHUB_TOKEN, which every job gets, and secrets the called workflow declares without `required: true` aside), and rule 4 of `.github/scripts/check-release-credentials.sh` holds these two calls to exactly these secrets.
 The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages

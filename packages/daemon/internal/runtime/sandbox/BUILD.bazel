@@ -32,6 +32,7 @@ go_library(
         "podimage.go",
         "podkind.go",
         "probe.go",
+        "project_release.go",
         "provisioning.go",
         "reap_guard.go",
         "relaunch.go",
@@ -70,8 +71,10 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
+        "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
         "@io_k8s_apimachinery//pkg/api/errors",
@@ -99,6 +102,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
+    size = "large",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -114,6 +118,7 @@ go_test(
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
         "controller_test.go",
+        "credential_refresh_caller_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
         "dispatch_tokens_test.go",
@@ -195,6 +200,8 @@ go_test(
         "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
+        "pause_stopped_launch_test.go",
+        "pause_stopped_merged_heads_test.go",
         "plain_cause_test.go",
         "plan_inventory_test.go",
         "plan_read_test.go",
@@ -209,9 +216,12 @@ go_test(
         "podimage_test.go",
         "probe_test.go",
         "prober_test.go",
+        "project_release_test.go",
         "reap_guard_test.go",
         "refresh_overtaken_test.go",
+        "relaunch_deleted_pod_test.go",
         "relaunch_test.go",
+        "release_settle_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
@@ -258,7 +268,10 @@ go_test(
         "resources:memory:2100",
         "x86_64",
     ],  # keep
+    # git: the workspace reads of its origin_held and round-read tests run `git --no-lazy-fetch`,
+    # which a runner's older host git refuses (exit 129).
     tools = [
+        "git",
         "jj",
         "omp",
         "uv",
@@ -313,6 +326,7 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

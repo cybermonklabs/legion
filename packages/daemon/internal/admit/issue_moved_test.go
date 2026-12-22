@@ -526,22 +526,10 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		marked("a re-admission", readmitted, at(5))
 	})
 
-	// A claim that fails takes its issue into held, which is a phase change and so a movement
-	// the record keeps (dispatch://INFRA-2560, R3, and Engine.claimFailed). The measure reads
-	// it: a tree stops at the moment its worker dies, so its quiet time runs from that moment
-	// and not from whatever last touched the issue before it. Without the mark a tree whose
-	// worker died hours into a silent phase reads as quiet for longer than it has been, and the
-	// controller is told it stopped at the wrong moment.
-	//
-	// It is a case of its own because it is reached by a fact of its own: the supervisor's
-	// report that a claim is dead, which no other movement of R3's list carries. The parts
-	// above drive the six movements the requirement names and the four writes of the admission
-	// pass, and none of them reaches this one; with the mark taken off that line, every check
-	// of this issue but this case stays green, which is why the lock is here.
-	//
-	// The second report is the other half: an issue already held writes nothing, so a
-	// supervisor that reports the same dead claim again moves the tree nowhere.
-	t.Run("a failed claim's hold is a movement of its issue", func(t *testing.T) {
+	// A failed claim does not hold or move the issue. The workflow core owes the step's entry
+	// again (worker_lost), and the recorded movement time stays unchanged even if the failure
+	// is reported twice.
+	t.Run("a failed claim moves no issue", func(t *testing.T) {
 		pool := migratedPool(t)
 		const issueKey = "LEGION-780"
 		now := fixedNow
@@ -559,30 +547,17 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Fatalf("the record of %s carries no movement before the failure: every row is stamped when it is written", issueKey)
 		}
 
-		// The clock stands past the row's own stamp, because a movement is only ever written
-		// forwards: a clock behind it would prove nothing.
-		died := before.Add(time.Minute)
-		now = died
-		applyMovement(t, pool, admission, engine, "api", "implementer-failed",
-			intake.ClaimFailed{Issue: issueKey, Role: claim.RoleImplementer})
-
-		if got := issue(t, pool, issueKey).Phase; got != phase.Held {
-			t.Fatalf("%s stands in %s after its implementer's claim failed, want held: the fact must be the phase change this test reads", issueKey, got)
-		}
-		if got := movedAt(t, pool, issueKey); !got.Equal(died) {
-			t.Fatalf("after its worker's claim failed the record says %s last moved at %s, want %s, the moment of that fact: a tree stops when its worker dies",
-				issueKey, got.Format(time.RFC3339Nano), died.Format(time.RFC3339Nano))
-		}
-
-		// The same dead claim reported again: the issue is held already, so nothing is written
-		// and the tree moves nowhere.
-		now = died.Add(time.Hour)
-		applyMovement(t, pool, admission, engine, "api", "implementer-failed-again",
-			intake.ClaimFailed{Issue: issueKey, Role: claim.RoleImplementer})
-
-		if got := movedAt(t, pool, issueKey); !got.Equal(died) {
-			t.Fatalf("after a second report of the same dead claim the record says %s last moved at %s, want %s still: a repeat of a fact the record already took moves no tree",
-				issueKey, got.Format(time.RFC3339Nano), died.Format(time.RFC3339Nano))
+		// The clock stands past the row's own stamp, so a movement the failure wrote would show.
+		for i, name := range []string{"implementer-failed", "implementer-failed-again"} {
+			now = before.Add(time.Duration(i+1) * time.Minute)
+			applyMovement(t, pool, admission, engine, "api", name, intake.ClaimFailed{Issue: issueKey, Role: claim.RoleImplementer})
+			if got := issue(t, pool, issueKey).Phase; got != phase.Implementing {
+				t.Fatalf("%s stands in %s after report %d of its implementer's failed claim, want implementing: a failed claim holds nothing", issueKey, got, i+1)
+			}
+			if got := movedAt(t, pool, issueKey); !got.Equal(before) {
+				t.Fatalf("after report %d of its worker's failed claim the record says %s last moved at %s, want %s still: a failure that holds nothing moves no tree",
+					i+1, issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
+			}
 		}
 	})
 

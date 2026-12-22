@@ -74,9 +74,9 @@ theorem leftFrom_calm (st : Stepping) (t : Task) (d : Int64) : Calm st.s (leftFr
   · exact mootOwed_calm _ _ _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => ho)
 
-theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) (h : AgentInv st.s) :
-    AgentInv (refuse st status code words).1 :=
-  (show Fixed st.s (refuse st status code words).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
+theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) {unspent : Bool} (h : AgentInv st.s) :
+    AgentInv (refuse st status code words unspent).1 :=
+  (show Fixed st.s (refuse st status code words unspent).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
 
 theorem keeps_refuseSpent (st : Stepping) (r : Report) (code words : String) (h : AgentInv st.s) :
     AgentInv (refuseSpent st r code words).1 :=
@@ -107,11 +107,11 @@ theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv 
   · exact Or.inl hx
   · exact Or.inr hw
 
-/-- The task `id` that `runsFreeAt` finds is the only one of its id, and it waits for nothing. -/
+/-- The task `id` that `freeTaskAt` finds is the only one of its id, and it waits for nothing. -/
 theorem runsFree_wait {tasks : List Task} {id : String} {place : Int64} (hd : (tasks.map (·.id)).Nodup)
-    (h : runsFreeAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
+    (h : freeTaskAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
   intro u hu hut
-  unfold runsFreeAt at h
+  unfold freeTaskAt at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨hf, -⟩, hw⟩, -⟩ := h
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf

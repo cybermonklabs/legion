@@ -27,6 +27,10 @@ const destinationsIndex = "events_person_words_destinations"
 // by their payload id. It is the one other read of events the statement makes.
 const askPayloadIndex = "events_ask_payload_id"
 
+// withDeclinesIndex is the partial index of a person's events of the five types by created_at
+// alone, through which a plan can read every person's event in the window and keep the session's.
+const withDeclinesIndex = "events_person_words_with_declines"
+
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
 // (mainQuery) answers, over the answers fixture.
 //
@@ -42,7 +46,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -153,7 +157,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
@@ -179,7 +183,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 // holds something.
 //
 // The twelve reads run at once, each on a connection of its own from the fixture's pool, which
-// store.Open sizes far above twelve (sharedPoolSize, 64), so none waits for another. Each pair is
+// store.Open sizes far above twelve (sharedPoolSize), so none waits for another. Each pair is
 // then compared on the test's goroutine, the one that may fail t, in the order the sessions and
 // windows are listed.
 func requireMainsRows(t *testing.T, f *answersFixture, step string) {
@@ -207,7 +211,7 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 			each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, mainArguments(each.session, each.since))
 		})
 		reads.Go(func() {
-			arguments, err := readArguments(f.database, each.session, each.since)
+			arguments, err := readArguments(f.database, each.session, each.since, serverVisibility)
 			if err != nil {
 				each.gotErr = err
 				return
@@ -314,15 +318,15 @@ func mainArguments(session string, since time.Time) []any {
 	return []any{session, since, agentTopic(session)}
 }
 
-// readArguments are query's arguments for session since since, as List binds them: the session,
-// the window's start and every form of the session's topic the database's projects give
-// (sessionForms).
-func readArguments(database *store.Store, session string, since time.Time) ([]any, error) {
+// readArguments are query's arguments for session since since, read by viewer, as List binds
+// them: the session, the window's start, every form of the session's topic the database's projects
+// give (sessionForms) and the viewer's visibility (access.VisibilityArgument).
+func readArguments(database *store.Store, session string, since time.Time, viewer string) ([]any, error) {
 	forms, err := sessionForms(context.Background(), database.Pool, session)
 	if err != nil {
 		return nil, fmt.Errorf("read %s's forms: %w", session, err)
 	}
-	return []any{session, since, forms}, nil
+	return []any{session, since, forms, viewer}, nil
 }
 
 // readAnswerRows runs statement with arguments (mainArguments, readArguments), and fails t where
@@ -375,14 +379,18 @@ func queryAnswerRows(database *store.Store, statement string, arguments []any) (
 // (explaintest.AnalyzedPlanUnder), both run and measured, with sequential scans off and no other
 // setting.
 //
-// Under each plan, the read must read events through destinationsIndex alone, but for
-// answer_events' read through askPayloadIndex (readsTheSessionsWindow). That Bitmap Index Scan
-// must answer exactly the events the fixture delivered to the reader in the window that are a
-// person's and of the five types, and the Bitmap Heap Scan must answer each of them: so the read
-// reads none of the agents' events and none of the issue.updated events delivered to the reader
-// in the window, none of the 4,000 events delivered to other sessions in the window, and none of
-// the reader's 300 deliveries before it. No scan of the plan may read a relation without an index
-// condition (explaintest.ScansWithoutIndexCond).
+// Under the generic plan, the read must read events through destinationsIndex alone, but for
+// answer_events' read through askPayloadIndex (readsTheSessionsWindow). Under the plan for its
+// values it may read the window through withDeclinesIndex instead, under a condition on its start
+// (readsTheWindowByAnIndex): the planner prices each of the session's forms as a key of
+// destinationsIndex, and the forms number the projects and two more, so with this fixture's two
+// projects it prices the read by time lower. Where a plan reads destinationsIndex, that Bitmap
+// Index Scan must answer exactly the events the fixture delivered to the reader in the window that
+// are a person's and of the five types, and the Bitmap Heap Scan must answer each of them: so the
+// read reads none of the agents' events and none of the issue.updated events delivered to the
+// reader in the window, none of the 4,000 events delivered to other sessions in the window, and
+// none of the reader's 300 deliveries before it. No scan of the plan may read a relation without
+// an index condition (explaintest.ScansWithoutIndexCond).
 // Only commandQuery reads failed receipts: each plan must scan that window once; query must not.
 //
 // The control is main's text, which reads events_person_words_with_declines and filters the
@@ -403,6 +411,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		t.Errorf("the schema holds no index %s, which the read finds the session's events in the window through", destinationsIndex)
 	}
 	since := f.now.Add(-72 * time.Hour)
+	const memberVisibility = `{"person":"alice","open":true,"private":true,"sees":["AN"]}`
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Private work', 'bob', 'private')`)
+	f.send()
 	delivered := f.delivered(answersReader, since)
 	t.Logf("the fixture delivered %d events of a person of the five types to %s in the window", delivered, answersReader)
 	connection, err := f.database.Pool.Acquire(ctx)
@@ -410,7 +421,11 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	reads, err := readArguments(f.database, answersReader, since)
+	reads, err := readArguments(f.database, answersReader, since, serverVisibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberReads, err := readArguments(f.database, answersReader, since, memberVisibility)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,6 +439,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}{
 		{"the legacy answers read", query, reads, false, 0},
 		{"the command-capable answers read", commandQuery, reads, false, 1},
+		{"the member's answers read", query, memberReads, false, 0},
 		{"main's answers read", mainQuery, mains, true, 0},
 	}
 	for number, text := range texts {
@@ -433,13 +449,14 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 			genericPlan, planUnder = explaintest.GenericPlan, explainedUnder
 		}
 		plans := []struct {
-			name string
-			plan json.RawMessage
+			name   string
+			plan   json.RawMessage
+			window func(testing.TB, json.RawMessage, string) *explaintest.BitmapHeapScan
 		}{
 			{"the generic plan", genericPlan(t, ctx, connection, fmt.Sprintf("answers_read_%d", number),
-				text.statement, parameters, literals, "set local enable_seqscan = off")},
+				text.statement, parameters, literals, "set local enable_seqscan = off"), readsTheSessionsWindow},
 			{"the plan for its values", planUnder(t, ctx, f.database.Pool, text.statement,
-				[]string{"set local enable_seqscan = off"}, text.arguments...)},
+				[]string{"set local enable_seqscan = off"}, text.arguments...), readsTheWindowByAnIndex},
 		}
 		for _, plan := range plans {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
@@ -458,7 +475,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 				t.Errorf("%s reads the session's failed receipt window %d times, want %d:\n%s",
 					subject, failedReceiptScans, text.failedReceiptScans, plan.plan)
 			}
-			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
+			if read := plan.window(t, plan.plan, subject); read != nil {
 				if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
 					t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d events the fixture delivered to %s in the window:\n%s",
 						subject, read.Bitmap.Rows, destinationsIndex, read.Bitmap.Loops, delivered, answersReader, plan.plan)
@@ -468,10 +485,15 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 						subject, read.Scan.Rows, read.Bitmap.Rows, read.Scan.RowsRemovedByFilter, plan.plan)
 				}
 			}
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan.plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan.plan)
-			}
+			requireKeyedAnswersPlan(t, plan.plan, subject)
 		}
+	}
+}
+
+func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
 	}
 }
 
@@ -549,6 +571,34 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		return nil
 	}
 	return &reads[0]
+}
+
+// readsTheWindowByAnIndex holds plan to reading events through destinationsIndex as
+// readsTheSessionsWindow does, or else through withDeclinesIndex under a condition on created_at,
+// which keeps the read to the window, beside answer_events' read through askPayloadIndex and the
+// failed receipts' scan, and never by a sequential scan. It answers the read through
+// destinationsIndex where the plan takes one.
+func readsTheWindowByAnIndex(t testing.TB, plan json.RawMessage, subject string) *explaintest.BitmapHeapScan {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	if !slices.ContainsFunc(nodes, func(node explaintest.Node) bool { return node.Index == withDeclinesIndex }) {
+		return readsTheSessionsWindow(t, plan, subject)
+	}
+	for _, node := range nodes {
+		switch {
+		case node.Index == withDeclinesIndex:
+			if !explaintest.CondNamesFirstKey(node.IndexCond, "created_at") {
+				t.Errorf("%s reads %s on `%s`, want a condition on created_at, which keeps the read to the window:\n%s",
+					subject, node, node.IndexCond, plan)
+			}
+		case node.Index == askPayloadIndex, node.Index == destinationsIndex, isFailedReceiptScan(node):
+		case node.Relation == "events" && node.Type == "Bitmap Heap Scan":
+		case node.Relation == "events" || strings.HasPrefix(node.Index, "events_"):
+			t.Errorf("%s reads events by %s, want a read through %s or %s, or an indexed read by ask or session actor:\n%s",
+				subject, node, destinationsIndex, withDeclinesIndex, plan)
+		}
+	}
+	return nil
 }
 
 func isFailedReceiptScan(node explaintest.Node) bool {
