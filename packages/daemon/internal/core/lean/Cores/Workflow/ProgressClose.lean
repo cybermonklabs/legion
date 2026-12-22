@@ -346,7 +346,7 @@ theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWa
         · rw [hm] at hc
           simp only [Bool.not_false, Bool.true_and, Bool.or_eq_true, bne_iff_ne, ne_eq, not_or,
             Decidable.not_not] at hc
-          exact Or.inl hc
+          exact Or.inl hc.2
         · exact Or.inr rfl
 
 namespace MemberWaitKept
@@ -450,9 +450,8 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 
 /-! ## A task that waits for its agent -/
 
-/-- M2, by induction on the index of the held start in the queue: its agent is held (`HeldBlocked`, which the close's
-last `AgentAvailable` leaves); an occupant that holds the agent names a task that waits for nothing at a step or for a
-join (`Occupants`), and an earlier held start of the agent, at a lower index, is its own task's held start. -/
+/-- M2, by induction on the held start's index. A running occupant names an idle task at a step (`Occupants`).
+An earlier held start of that agent, at a lower index, is its own task's held start. -/
 theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
@@ -468,9 +467,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
     · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
       have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
       subst this
-      rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
-      · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
-      · exact NextMove.join hs' hw'
+      exact idle_direct hI hC hR hu hvs.1 (not_unstarted_of_step hvs.2)
     · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
       obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
       have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
