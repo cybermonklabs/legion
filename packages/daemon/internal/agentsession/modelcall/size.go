@@ -51,7 +51,8 @@ func ImageTokens(data, detail string, kind agentloop.Kind) int {
 	return 85 + 170*int(math.Ceil(w/512)*math.Ceil(h/512))
 }
 
-func shapedTokens(req Request, kind agentloop.Kind) int {
+// RequestTokens estimates the input size of an assembled request.
+func RequestTokens(req Request, kind agentloop.Kind) int {
 	n := TextTokens(req.System)
 	for _, messages := range [2][]agentloop.Message{req.History, req.Input} {
 		for _, msg := range messages {

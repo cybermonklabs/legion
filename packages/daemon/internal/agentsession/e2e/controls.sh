@@ -18,6 +18,7 @@ root=$(cd "$daemon/../.." && pwd)
 # The tests each control must fail, and the messages their failure must hold, separated by |:
 # the log must hold each one.
 declare -A runs=(
+	[accept-ineffective-shake]='^TestAcceptedInputsStaySendable$/^(run|split)$/^shake_leaves_the_request_too_large$'
 	[accept-oversized-prompt]='^TestAcceptedInputsStaySendable$/^(run|split)$/^unshrinkable_text$'
 	[authenticate-first-caller]='^TestActorsAcceptance$'
 	[driver-ignores-gone-executors]='^TestAnExecutorThatIsGoneEndsItsCalls$/^(restarted_without_records|replaced_by_a_new_id)$'
@@ -26,10 +27,14 @@ declare -A runs=(
 	[driver-reads-whole-log]='^(TestDriverMemory|TestStepOverhead)$'
 	[executor-ignores-lost-records]='^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$'
 	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
+	[ignore-provider-image-budgets]='^TestAcceptedInputsStaySendable$/^(run|split)$/^provider_(image_count|request_bytes)_across_turns$'
 	[ignore-route-image-limits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^(plain|limited)$'
+	[ignore-summary-size]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_fits_the_larger_fallback$'
 	[log-permits-every-actor]='^TestActorsAcceptance$'
+	[unbound-summary-transcript]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_bounds_the_covered_transcript$'
 )
 declare -A messages=(
+	[accept-ineffective-shake]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 	[accept-oversized-prompt]='want prompt_too_large|refused prompt committed|Code:context_overflow'
 	[authenticate-first-caller]="the peer must not read the owner's session"
 	[driver-ignores-gone-executors]='the call never ended'
@@ -38,8 +43,11 @@ declare -A messages=(
 	[driver-reads-whole-log]='must not grow with the history|a step must read no more as the history grows|a step must cost no more as the history grows'
 	[executor-ignores-lost-records]='the executor kept running without its records'
 	[ignore-anthropic-many-image-limit]='image 21 ended|Code:provider_error|an image exceeds 3000 pixels in a many-image request'
+	[ignore-provider-image-budgets]='third request had 101 images|large image 4 ended provider_error|provider request byte limit exceeded'
 	[ignore-route-image-limits]='model received 2 images, want 0|model received 2 images, want 1|Code:provider_error'
+	[ignore-summary-size]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 	[log-permits-every-actor]="the peer must not read the owner's session"
+	[unbound-summary-transcript]='prompt 2 ended context_overflow|no soft checkpoint kept the session sendable'
 )
 
 controls=("$@")

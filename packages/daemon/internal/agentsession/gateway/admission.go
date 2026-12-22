@@ -21,7 +21,7 @@ func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Acto
 		err := c.g.promptSize(ctx, sid, in)
 		if err != nil {
 			// A retry returns its committed sequence even if the new body would be too large.
-			opts.ValidateInput = func(sessionlog.SessionSpec) error { return err }
+			opts.ValidateInput = func() error { return err }
 		}
 	}
 	return c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)

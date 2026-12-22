@@ -182,14 +182,23 @@ func newRig(t *testing.T, m mode) *rig {
     api_version: "2023-06-01"
     models:
       mock-model: {vision: true}
+      provider-count: {vision: true}
       plain: {vision: false}
       tight-plain: {vision: false, context_window: 250}
       limited: {vision: true, image_limit: 1}
       small-window: {context_window: 1024}
       large-window: {context_window: 8192}
+  azure:
+    api: azure-anthropic
+    base_url: %s
+    token_file: %s
+    account: e2e
+    api_version: "2023-06-01"
+    models:
+      claude-byte-budget: {vision: true}
 roles:
   default: [mock/mock-model]
-`, r.model.url, token))
+`, r.model.url, token, r.model.url, token))
 	r.agentsDir = r.mkdir("agents")
 	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
 	r.recordDir, err = os.MkdirTemp("/dev/shm", "legion-e2e-")

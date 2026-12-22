@@ -179,3 +179,35 @@ go_control_test(
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-anthropic-many-image-limit.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_e2e_accept_ineffective_shake",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/accept-ineffective-shake.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_summary_size",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/ignore-summary-size.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_unbound_summary_transcript",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/reqctx",
+    patch = "controls/unbound-summary-transcript.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_provider_image_budgets",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-provider-image-budgets.patch",
+)

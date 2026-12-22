@@ -201,8 +201,6 @@ type lockedHead struct {
 	root              uuid.UUID
 	owner             event.Actor
 	ancestors         []uuid.UUID
-	agent             string
-	agentDigest       string
 	seq               int64
 	pendingInputs     []int64
 	pendingWake       []int64
@@ -230,10 +228,10 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	h := &lockedHead{sid: sid}
 	var state, owner string
 	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id, agent, agent_digest
+			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id
 		from sessions where `+where+` for no key update`, args...)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root, &h.agent, &h.agentDigest)
+		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -410,7 +408,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		return 0, false, ErrIdle
 	}
 	if ev.Kind == event.KindInput && opts.ValidateInput != nil {
-		if err := opts.ValidateInput(SessionSpec{Agent: h.agent, AgentDigest: h.agentDigest}); err != nil {
+		if err := opts.ValidateInput(); err != nil {
 			return 0, false, err
 		}
 	}

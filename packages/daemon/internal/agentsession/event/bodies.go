@@ -273,7 +273,7 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
-	// Attempts are the methods that fell through before the one that wrote this checkpoint.
+	// Attempts records the tried methods whose result did not become this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
 	// what it spent so far, compaction included.

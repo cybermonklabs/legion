@@ -90,8 +90,8 @@ type AppendOpts struct {
 	IfBusy        bool
 	WakeWhenAllOf []string
 	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
-	// It sees the session's Agent and AgentDigest and must do no I/O: it runs under the row lock.
-	ValidateInput func(SessionSpec) error
+	// It must do no I/O: it runs under the session row lock.
+	ValidateInput func() error
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session

@@ -1,0 +1,9 @@
+--- a/packages/daemon/internal/agentsession/reqctx/compact.go
++++ b/packages/daemon/internal/agentsession/reqctx/compact.go
+@@ -160,5 +160,5 @@
+ 	const prefix = "The conversation to summarize:\n\n"
+ 	text := transcript.String()
+-	if maxInputTokens > 0 && modelcall.TextTokens(summaryInstructions)+modelcall.TextTokens(prefix)+modelcall.TextTokens(text) > maxInputTokens {
++	if false && maxInputTokens > 0 && modelcall.TextTokens(summaryInstructions)+modelcall.TextTokens(prefix)+modelcall.TextTokens(text) > maxInputTokens {
+ 		// Match the route estimate for ASCII, and leave the original text in the log.
+ 		const omitted = "\n[… transcript shortened to fit; original entries remain in the session log …]\n"

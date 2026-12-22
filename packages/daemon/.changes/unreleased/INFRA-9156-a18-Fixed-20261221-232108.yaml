@@ -2,10 +2,11 @@ kind: Fixed
 body: >-
   The harness rejects a prompt whose text and fixed prompt overhead exceed every configured
   model window. It returns prompt_too_large before writing the input. The model request marks
-  images it cannot send because the route does not accept images, the route's image count is
-  full, or Anthropic's limit for requests with more than 20 images applies. The session log
-  keeps the original images. Give a separate gateway the same model table and agent definitions
-  as its drivers.
+  images a route cannot send because it does not accept images or because their count, dimensions,
+  or total size exceed its limits. The session log keeps the originals. If a compaction method
+  leaves the window too large, the harness tries the next method; soft compaction sizes its
+  summary request to fit a model on the route. Give a separate gateway the same model table
+  and agent definitions as its drivers.
 time: 2026-12-21T23:21:08Z
 custom:
     Issue: INFRA-9156

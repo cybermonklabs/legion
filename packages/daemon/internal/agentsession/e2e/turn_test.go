@@ -297,10 +297,14 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		r := newRig(t, m)
 		r.startAll()
 		c := r.dial()
-		session := func(t *testing.T, model string) uuid.UUID {
+		session := func(t *testing.T, model string, order ...string) uuid.UUID {
 			t.Helper()
 			req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
-			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\ncompaction: [shake]\n---\nAnswer briefly.\n"}
+			compaction := "compaction: [shake]\n"
+			if len(order) != 0 {
+				compaction = order[0]
+			}
+			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\n" + compaction + "---\nAnswer briefly.\n"}
 			if err := req.Meta.Set(legionacp.KeyAgentDefinition, definition); err != nil {
 				t.Fatal(err)
 			}
@@ -425,6 +429,49 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			}
 			follow(t, sid, 2)
 		})
+		for _, tc := range []struct {
+			name, model, order, first, second string
+		}{
+			{"shake leaves the request too large", "mock/large-window", "", strings.Repeat("alpha part ", 1640), strings.Repeat("bravo part ", 1640)},
+			{"summary fits the larger fallback", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("fallback text ", 450), "Trigger soft compaction."},
+			{"summary bounds the covered transcript", "mock/large-window", "compaction: [soft]\n", strings.Repeat("long supplied context ", 1470), "Trigger soft compaction."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sid := session(t, tc.model, tc.order)
+				for i, text := range []string{tc.first, tc.second} {
+					end, err := send(t, sid, acp.TextBlock(text))
+					if err != nil || end.Code != string(event.CodeDone) {
+						t.Errorf("prompt %d ended %s (%v), want done", i+1, end.Code, err)
+					}
+				}
+				follow(t, sid, 3)
+				var summarized bool
+				for _, ev := range ofKind(r.events(sid), event.KindCheckpoint) {
+					summarized = summarized || decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+				}
+				if !summarized {
+					t.Error("no soft checkpoint kept the session sendable")
+				}
+			})
+		}
+		t.Run("provider image count across turns", func(t *testing.T) {
+			sid := session(t, "mock/provider-count")
+			for i, count := range []int{50, 50, 1} {
+				blocks := []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Count batch %d.", i+1))}
+				for range count {
+					blocks = append(blocks, acp.ImageBlock(smallPNG, "image/png"))
+				}
+				end, err := send(t, sid, blocks...)
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("batch %d ended %s (%v), want done", i+1, end.Code, err)
+				}
+			}
+			follow(t, sid, 4)
+			req := inputModelRequest(t, r, "provider-count", "Count batch 3.")
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 100 || !bytes.Contains(req, []byte("provider's image count")) {
+				t.Errorf("third request had %d images; want 100 images and a provider count marker", n)
+			}
+		})
 		t.Run("Anthropic many-image history", func(t *testing.T) {
 			sid := session(t, "mock/mock-model")
 			wide := base64.StdEncoding.EncodeToString(pngFixture(t, 3001, 1))
@@ -455,6 +502,38 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			lastImage := decode[event.Input](t, inputs[20])
 			if lastImage.Items[0].Content[1].ImageURL != "data:image/png;base64,"+smallPNG {
 				t.Error("the log did not retain the image that was replaced by a marker")
+			}
+		})
+		t.Run("provider request bytes across turns", func(t *testing.T) {
+			sid := session(t, "azure/claude-byte-budget")
+			// Four accepted 8.3 MB images cross the Foundry request cap, but not its image count cap.
+			data := base64.StdEncoding.EncodeToString(pngFixture(t, 2500, 2500))
+			for i := range 4 {
+				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Read large picture %d.", i+1)), acp.ImageBlock(data, "image/png"))
+				if err != nil || end.Code != string(event.CodeDone) {
+					t.Errorf("large image %d ended %s (%v), want done", i+1, end.Code, err)
+					if end.InputSeq > 0 {
+						evs, readErr := r.log.Range(r.ctx, sid, end.InputSeq+1, end.Seq)
+						if readErr == nil {
+							for _, ev := range ofKind(evs, event.KindModelReply) {
+								t.Logf("large image %d provider fault: %+v", i+1, decode[event.ModelReply](t, ev).Fault)
+							}
+						}
+					}
+				}
+			}
+			follow(t, sid, 5)
+			marked := false
+			for _, ev := range ofKind(r.events(sid), event.KindModelReply) {
+				reply := decode[event.ModelReply](t, ev)
+				for _, item := range reply.Items {
+					for _, part := range item.Content {
+						marked = marked || strings.Contains(part.Text, "provider's request size limit")
+					}
+				}
+			}
+			if !marked {
+				t.Error("the provider did not read a request size marker")
 			}
 		})
 	})

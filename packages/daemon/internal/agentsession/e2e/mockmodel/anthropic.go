@@ -8,13 +8,16 @@ import (
 	_ "image/png"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 )
 
 // request is the part of an Anthropic Messages request the mock reads.
 type request struct {
-	Model    string    `json:"model"`
-	Stream   bool      `json:"stream"`
-	Messages []message `json:"messages"`
+	Model     string          `json:"model"`
+	Stream    bool            `json:"stream"`
+	Messages  []message       `json:"messages"`
+	System    json.RawMessage `json:"system"`
+	MaxTokens int             `json:"max_tokens"`
 }
 
 type message struct {
@@ -51,6 +54,25 @@ func (m message) text() string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+func (r request) contextFault(window int) string {
+	if window == 0 {
+		return ""
+	}
+	system := (message{Content: r.System}).text()
+	n := utf8.RuneCountInString(system)
+	for _, m := range r.Messages {
+		n += utf8.RuneCountInString(m.text())
+	}
+	tokens := (n + 3) / 4
+	if strings.HasPrefix(system, "You write the summary") {
+		tokens += r.MaxTokens
+	}
+	if tokens > window {
+		return fmt.Sprintf("prompt is too long: %d tokens for a window of %d", tokens, window)
+	}
+	return ""
 }
 
 // imageFault models the provider's limits on a complete Messages request, including history.

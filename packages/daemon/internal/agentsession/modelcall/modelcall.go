@@ -162,7 +162,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		req, imagesChanged := routeImages(req, route)
 		if imagesChanged && window > 0 && size > window {
 			// The driver's estimate still counts images that became text on this route.
-			size = shapedTokens(req, route.Model.Endpoint.Kind)
+			size = RequestTokens(req, route.Model.Endpoint.Kind)
 		}
 		skip := window > 0 && size > window
 		var a Attempt

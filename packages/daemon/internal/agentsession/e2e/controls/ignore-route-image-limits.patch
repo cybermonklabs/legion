@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/modelcall/images.go
 +++ b/packages/daemon/internal/agentsession/modelcall/images.go
-@@ -76,10 +76,10 @@
+@@ -79,13 +79,13 @@
  func (p *imagePolicy) omission(data string) string {
  	p.seen++
  	entry := p.route.Entry
@@ -8,8 +8,11 @@
 +	if false && !entry.Vision {
  		return "cannot be shown on a model that does not accept images"
  	}
+ 	if p.providerCount > 0 && p.sent >= p.providerCount {
+ 		return "would exceed the provider's image count for one request"
+ 	}
 -	if entry.ImageLimit > 0 && p.sent >= entry.ImageLimit {
 +	if false && entry.ImageLimit > 0 && p.sent >= entry.ImageLimit {
  		return "exceeds this model's image count limit"
  	}
- 	if anthropicImages(p.route.Model.Endpoint.Kind) {
+ 	if p.byteBudget > 0 && len(data) > p.byteBudget-p.sentBytes {

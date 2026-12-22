@@ -15,15 +15,18 @@ const (
 )
 
 type imagePolicy struct {
-	route      Route
-	seen, sent int
-	wide       bool
+	route                     Route
+	seen, sent                int
+	wide                      bool
+	providerCount, byteBudget int
+	sentBytes                 int
 }
 
 // routeImages walks the wire order, keeping the same decision for each image when a turn appends
 // to the window. Copy only a slice whose contents change; another route may reuse the originals.
 func routeImages(req Request, route Route) (Request, bool) {
-	p := imagePolicy{route: route}
+	count, bytes := providerImageLimits(route)
+	p := imagePolicy{route: route, providerCount: count, byteBudget: bytes}
 	var historyChanged, inputChanged bool
 	req.History, historyChanged = p.messages(req.History)
 	req.Input, inputChanged = p.messages(req.Input)
@@ -79,8 +82,14 @@ func (p *imagePolicy) omission(data string) string {
 	if !entry.Vision {
 		return "cannot be shown on a model that does not accept images"
 	}
+	if p.providerCount > 0 && p.sent >= p.providerCount {
+		return "would exceed the provider's image count for one request"
+	}
 	if entry.ImageLimit > 0 && p.sent >= entry.ImageLimit {
 		return "exceeds this model's image count limit"
+	}
+	if p.byteBudget > 0 && len(data) > p.byteBudget-p.sentBytes {
+		return "would exceed the provider's request size limit"
 	}
 	if anthropicImages(p.route.Model.Endpoint.Kind) {
 		cfg, err := imageConfig(data)
@@ -91,7 +100,32 @@ func (p *imagePolicy) omission(data string) string {
 		p.wide = p.wide || wide
 	}
 	p.sent++
+	p.sentBytes += len(data)
 	return ""
+}
+
+func providerImageLimits(route Route) (count, bytes int) {
+	kind := route.Model.Endpoint.Kind
+	// Keep a quarter of the documented body size for text, tools and JSON framing.
+	// A fixed budget keeps decisions about earlier images stable as text is appended.
+	const mb = 1_000_000
+	switch {
+	case anthropicImages(kind):
+		// https://platform.claude.com/docs/en/build-with-claude/vision#request-limits
+		// https://platform.claude.com/docs/en/api/overview#request-size-limits
+		count = 100
+		if route.Entry.ContextWindow > 200_000 {
+			count = 600
+		}
+		bytes = 96 * mb
+		if kind == agentloop.AzureAnthropic {
+			bytes = 24 * mb
+		}
+	case kind == agentloop.OpenAIResponses || kind == agentloop.OpenAIChat:
+		// https://developers.openai.com/api/docs/guides/images-vision#image-input-requirements
+		count, bytes = 1500, 384*mb
+	}
+	return count, bytes
 }
 
 func anthropicImages(kind agentloop.Kind) bool {

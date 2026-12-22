@@ -6,6 +6,12 @@ image_limits:
   tight-plain: 0
   limited: 1
   mock-model: 600
+  provider-count: 100
+context_windows:
+  small-window: 1024
+  large-window: 8192
+request_bytes:
+  claude-byte-budget: 32000000
 rules:
   - name: tool-identity
     match: e2e-tool-identity
