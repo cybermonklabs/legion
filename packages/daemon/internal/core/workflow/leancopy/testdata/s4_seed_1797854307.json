@@ -347,9 +347,7 @@
     ],
     "Owed": null,
     "LastEffect": 11,
-    "PlanRoles": [
-      "critic"
-    ],
+    "PlanRoles": ["critic"],
     "OutOfWorkflow": false,
     "OwnArchitect": "LEG-7/architect",
     "ChildrenWait": {
@@ -779,9 +777,7 @@
       }
     ],
     "LastEffect": 8,
-    "PlanRoles": [
-      "critic"
-    ],
+    "PlanRoles": ["critic"],
     "OutOfWorkflow": false,
     "OwnArchitect": "LEG-7/architect",
     "ChildrenWait": {

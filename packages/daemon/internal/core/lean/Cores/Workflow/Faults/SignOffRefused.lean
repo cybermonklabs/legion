@@ -12,8 +12,7 @@ validation takes (ClassifyB's `TestTheOwnersSignOffOfATaskThatImplementsNothingM
   commit", `record/attestations.go`, through the head block of `workflow/engine_transition.go`). ClassifyB's line
   `planner acceptance:owner`, no pull request.
 - 'no step before its acceptance' (`refusesNoStepBefore`): the accepted-step lookup fails the sign-off of a task whose
-  acceptance is its first place (`workflow/engine_acceptance.go`'s `acceptedRoleOn`). ClassifyB's line
-  `acceptance:owner`.
+  acceptance is its first place. ClassifyB's line `acceptance:owner`.
 
 Each plant is the copy with no fallback (`passAttestedBefore`, `moveOnBefore`: `passAttestedWith` and `moveOnWith` of
 the record with `namedHead`, then the copy's own gate and move) with one refusal: where it refuses, nothing changes.
