@@ -70,7 +70,7 @@ type inboxAsk struct {
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
 	// A project document's ask has no issue and no gate.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -283,6 +283,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
 	if err != nil {
 		return nil, err
+	}
+	// The rows of one issue share its gate, so each gate's reasons are registered once.
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
