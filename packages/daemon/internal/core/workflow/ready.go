@@ -236,29 +236,28 @@ func (st *stepping) selectReady(r Ready) {
 // step made passed or done (passedOrDone: a move into verifying starts nothing, and a verifying that
 // ends at done is a completion), or a task that merges whose work reached main in the step
 // (needOnMain). The first such task in task key order is the cause, with the role of the step it
-// left. A step that made no task pass and put no work on main selects nothing.
+// left, kept in one pass over the tasks. A step that made no task pass and put no work on main
+// selects nothing.
 func selectAfter(s, next State, effects []Effect) (State, []Effect) {
-	var done []Task
-	var before []Task
+	var cause string
+	var left Task
+	found := false
 	for _, t := range next.Tasks {
+		if found && t.ID >= cause {
+			continue
+		}
 		was, _ := taskOf(s.Tasks, t.ID)
 		if passedOrDone(t) && !passedOrDone(was) || Merges(t) && needOnMain(t) && !needOnMain(was) {
-			done, before = append(done, t), append(before, was)
+			cause, left, found = t.ID, was, true
 		}
 	}
-	if len(done) == 0 || readyHeld(next, ReadyCompletion) {
+	if !found || readyHeld(next, ReadyCompletion) {
 		return next, effects
 	}
-	first := 0
-	for i := range done {
-		if done[i].ID < done[first].ID {
-			first = i
-		}
-	}
-	r := Ready{Generation: next.Generation, Source: ReadyCompletion, CompletedTask: done[first].ID,
-		Cause: fmt.Sprintf("task %s passed its last step", done[first].ID)}
-	if was := before[first]; was.At >= 1 && was.At <= int64(len(was.Line)) {
-		r.CompletedRole = was.Line[was.At-1].Role
+	r := Ready{Generation: next.Generation, Source: ReadyCompletion, CompletedTask: cause,
+		Cause: fmt.Sprintf("task %s passed its last step", cause)}
+	if left.At >= 1 && left.At <= int64(len(left.Line)) {
+		r.CompletedRole = left.Line[left.At-1].Role
 	}
 	st := &stepping{s: next, effects: effects}
 	st.selectReady(r)
