@@ -5242,6 +5242,13 @@ theorem rowsMarkedFrom_putRow {base : List Row} {row x : Row} {d : ReviewDecisio
       have : keyOf z ≠ keyOf { x with decision := d } := by rw [show keyOf { x with decision := d } = keyOf x from rfl, hk]; exact hzk
       exact (keyOf_ne_iff _ _).mp this
 
+theorem rowsMarked_of {s : State} {t : Core.Time} {r : Report} {rows : List Row}
+    (h : rows = takenRows s t r ∨ ∃ d, StuckMarked (completedRow s t r).decision d ∧
+      rows = putRow (takenRows s t r) { completedRow s t r with decision := d }) : RowsMarked s t r rows := by
+  rcases h with rfl | ⟨d, hd, rfl⟩
+  · exact rowsMarkedFrom_refl _ _
+  · exact rowsMarkedFrom_putRow (Or.inr rfl) rfl hd
+
 theorem rowAt_keyOf (rows : List Row) (row : Row) :
     keyOf (rowAt rows row.task row.place row.role) = keyOf row := by
   obtain ⟨h1, h2, h3⟩ := rowAt_key rows row.task row.place row.role
@@ -7058,7 +7065,8 @@ theorem grows_rejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : Li
     Grows a (clearRejoinedRound a t place step) :=
   grows_of_eq (by rw [clearRejoinedRound_eq])
 
-theorem waits_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : WaitsAt i st (rejoinAttester st ti) := by
+theorem waits_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
+    WaitsAt i st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -7141,7 +7149,8 @@ theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Keep
     rw [hm, List.append_assoc]
   · simp at h0
 
-theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (rejoinAttester st ti) := by
+theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
+    KeepsAt i st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -8003,7 +8012,7 @@ theorem Al.waitVerifying {st : Stepping} {ti : Nat} (h : Al L st) : Al L (waitVe
   ok_unfold [Workflow.waitVerifying]
   repeat' al_step
 
-theorem Al.rejoinAttester {st : Stepping} {ti : Nat} (h : Al L st) : Al L (rejoinAttester st ti) := by
+theorem Al.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Al L st) : Al L (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' al_step
 
@@ -12592,6 +12601,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms withoutDeferred_marks
 /-- info: 'Workflow.stuckOther_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stuckOther_marks
+/-- info: 'Workflow.rowsMarked_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rowsMarked_of
 /-- info: 'Workflow.waitAgent_agentWaiters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitAgent_agentWaiters
 /-- info: 'Workflow.valid_report_advances_coverage_0' depends on axioms: [propext] -/
