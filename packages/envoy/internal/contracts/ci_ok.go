@@ -5,17 +5,31 @@ import (
 	"time"
 )
 
-// ciOKCheck is the name of the verdict job of cybermonklabs/legion's .github/workflows/ci.yaml,
-// which needs every other job of its run and judges them (mergebot.CIOKCheck, the check the merge
-// bot requires).
-const ciOKCheck = "ci-ok"
+const (
+	// CIOKJob is the roll-up job in a split CI workflow, not a result for any individual check.
+	CIOKJob = "ci-ok"
+	// CIJob is the merge verdict in the one-job CI workflow.
+	CIJob = "ci"
+)
+
+// CIVerdictJob chooses the whole-run verdict. onlyCI means the job list consists of ci alone.
+func CIVerdictJob(hasCIOK, onlyCI bool) string {
+	switch {
+	case hasCIOK:
+		return CIOKJob
+	case onlyCI:
+		return CIJob
+	default:
+		return ""
+	}
+}
 
 // NamesCIOK reports whether name, a check run's name or a `ci_check` trimmed as the rules read it,
 // names the ci-ok job's check run: `ci-ok`, or `ci-ok (<why>)`, the name the job posts a verdict
 // under where its run tested nothing or is a dispatch, such as `ci-ok (dispatch)`. ci-ok proves no
 // one check: it judges every job of its run, and its run can test nothing at all.
 func NamesCIOK(name string) bool {
-	return name == ciOKCheck || strings.HasPrefix(name, ciOKCheck+" (")
+	return name == CIOKJob || strings.HasPrefix(name, CIOKJob+" (")
 }
 
 // CIOKEvidenceEnd is the instant from which a ci-ok check run (NamesCIOK) proves no check: a
