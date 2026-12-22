@@ -385,14 +385,18 @@ within seconds; and the machine login that sign-in held, so every session it enr
 seconds: it asks the broker whether a token is live and reuses that answer for as long as the
 answer's `valid_for` says, at most eight seconds, rather than asking once per request. The eight
 seconds start when Dispatch sent the question, on its own clock, so an answer that took long to
-arrive is kept that much less. A live socket (`/ws/live`) the token already opened closes
-at the first check of its caller that finds the token ended. Dispatch checks every 15 seconds
-(`StreamHeartbeat`), and a check can still take the answer it reuses, so the check that finds it
-ended can come up to 15 seconds after that answer runs out and wait up to five seconds for the
-broker: up to about 28 seconds after a revoke. Your sign-ins on other machines, and the fleet's own
-machine login, are untouched — the machine goes on reading what its service owns. Nobody sees or
-revokes anyone else's sign-ins: Dispatch names the person from its own session, so another
-person's id is an id the broker does not have.
+arrive is kept that much less. A live socket (`/ws/live`) or a document socket
+(`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,
+`packages/envoy/internal/dispatch/api/server.go`) against the answer Dispatch reuses for requests.
+When that answer runs out, the check asks the
+broker again and waits at most one second more for it: if the broker says the token is no longer
+live, the socket closes as revoked, and if the broker has not answered by then, the socket closes
+with the code on which its client reopens it at once, and Dispatch asks the broker afresh when it
+does. So the socket closes within about eight seconds of a revoke when the broker answers at once,
+and at most about nine seconds after it. Your sign-ins on
+other machines, and the fleet's own machine login, are untouched — the machine goes on reading what
+its service owns. Nobody sees or revokes anyone else's sign-ins: Dispatch names the person from its
+own session, so another person's id is an id the broker does not have.
 
 What it ends is the box key, not your Google grant. `agent-secrets login` keeps Google's refresh
 token on the machine beside that key, and anyone who can read that machine's files can copy both

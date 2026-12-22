@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -298,7 +299,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
 	environ := o.environment()
-	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
+	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, contractDeclarationEvery, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -361,6 +362,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	// Every write the daemon runs under the project barrier names this project's barrier
+	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
+	st.Pool().UseProject(cfg.Project)
+	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
 	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop
@@ -408,6 +413,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	// A project release lives in the process that started it, so a release no boot has ended is
+	// one an earlier process left: this boot ends it before anything of the workflow runs, and the
+	// claims it stopped, still suspended by `project_release`, are started again by the boot's
+	// own fact (workflow's booted). The line is logged after the end has committed: the end runs
+	// in a transaction of its own, which has committed once the call returns nil, so the line never
+	// tells of an end that rolled back.
+	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
+	if err != nil {
+		st.Close()
+		return err
+	}
+	if ended > 0 {
+		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
+			"project", cfg.Project, "releases", ended)
+	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -195,7 +196,7 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 	r.d.stop()
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	client := dispatch.New(r.board.url, transport)
+	client := dispatch.New(r.board.url, api.DaemonAPIVersion(), transport)
 	consumers, err := intake.OpenConsumers(t.Context(), r.js, r.st.Pool(), intake.ConsumerSpec{
 		Project: r.cfg.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
 		AckWait: time.Second, Logger: slog.New(slog.NewJSONHandler(r.logs, nil)),

@@ -758,7 +758,7 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	client.mu.Unlock()
 	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
 	msg := &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`), Header: nats.Header{nats.MsgIdHdr: []string{"reconnect-near-deadline"}}}
-	ack, err := client.sendStored(ctx, msg, false, nats.Context(ctx))
+	ack, err := client.sendStored(ctx, msg)
 	client.mu.Lock()
 	replaced := client.Conn != first
 	client.mu.Unlock()

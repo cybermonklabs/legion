@@ -351,6 +351,20 @@ func chainBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets"})
 }
 
+// chainPeerPatience is the budget a chain row whose stand-in helper, metadata server and broker
+// run in this test process gives each of the child's waits on them (peerPatienceEnv), in place of
+// production's 1.5 s, 2 s, 5 s and 30 s. The test runner's own deadline (go test -timeout) is
+// separate and bounds the whole row. A stand-in that this process leaves unanswered for longer
+// than the budget still fails the row.
+const chainPeerPatience = "5m"
+
+// chainPatientBinary builds agent-secrets with backoffTag, the hooked build that takes
+// peerPatienceEnv (buildRecordingBackoff says why every hooked row shares one link).
+func chainPatientBinary(t *testing.T) string {
+	t.Helper()
+	return buildRecordingBackoff(t)
+}
+
 // writeProjectedToken writes a projected service-account token minted for aud at path.
 func writeProjectedToken(t *testing.T, path string, aud ...string) {
 	t.Helper()
@@ -572,9 +586,13 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 // and reaches the machine, which trades its own identity, registers one enrollment and keeps it in
 // the machine cache. Each backend's row reads the injection line its own store names. The broker
 // is one of this release, whose settings list its declared kinds beside the exchange audience.
+// The stand-in helper, metadata server and broker run in this test process, so the child is the
+// hooked build with peerPatienceEnv set: each of its waits on them, which production holds to
+// 2 s (helper probe), 1.5 s (metadata probe), 5 s (the settings read that names the store) or
+// 30 s (broker calls), gets chainPeerPatience instead.
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	t.Parallel()
-	binary := chainBinary(t)
+	binary := chainPatientBinary(t)
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
@@ -585,6 +603,7 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 			r.withMetadata()
 			sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = sock
+			r.env[peerPatienceEnv] = chainPeerPatience
 
 			assertInjectedFromStore(t, store, r.mustUse())
 			if got := machineExchanges(broker); len(got) != 1 {

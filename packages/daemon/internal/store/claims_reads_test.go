@@ -41,7 +41,7 @@ const claimsWithoutDeduplicationVersion = 20261212194018
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
 // file was written, not the time it merged, so a database can record versions above one it has
 // not run, and Migrate applies each version a database has not recorded, wherever that version
-// stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
+// stands in the order (pg.Pool.Migrate): on such a database it applies claims_reads after them. A
 // database migrated only through the versions below claims_reads' would lack those migrations.
 // A test applies the three, and builds the online indexes, with migrateClaimsAtHead.
 func beforeClaimsReadIndexes(t *testing.T) (string, *Store) {

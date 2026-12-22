@@ -461,14 +461,22 @@ func answersOf(path string, status int, body []byte, positions int) []*oauthwire
 // newVerifier is a Dispatch's verifier of the broker at base, presenting the listed caller's
 // token, through transport, with each introspection bounded by window. Its address bucket is
 // wide, since a holder probing a revoked token every 100 ms introspects ten times a second.
+//
+// The window stands in for introspectTimeout through WaitArm: the verifier bounds each
+// introspection's context at 5 s otherwise, and the transport ends its delay when that context
+// ends and hands back the answer it held, so the exhausted row's answer delayed 9 s would arrive
+// at 5 s, inside its valid_for, and be admitted.
 func newVerifier(base, accountToken string, transport *holderTransport, window time.Duration) (*ciphertoken.Verifier, error) {
 	return ciphertoken.New(ciphertoken.Options{
-		BrokerURL:    base,
-		Account:      staticAccount(accountToken),
-		Origins:      []string{holderOrigin},
-		Replay:       &spentProofs{},
-		Address:      func(*http.Request) string { return "127.0.0.1" },
-		HTTP:         &http.Client{Timeout: window, Transport: transport},
+		BrokerURL: base,
+		Account:   staticAccount(accountToken),
+		Origins:   []string{holderOrigin},
+		Replay:    &spentProofs{},
+		Address:   func(*http.Request) string { return "127.0.0.1" },
+		HTTP:      &http.Client{Timeout: window, Transport: transport},
+		WaitArm: func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+			return context.WithTimeout(ctx, window)
+		},
 		AddressLimit: ratelimit.Limit{Every: time.Millisecond, Burst: 100000},
 	})
 }

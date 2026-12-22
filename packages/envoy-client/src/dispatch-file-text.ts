@@ -76,7 +76,7 @@ function firstNotUtf8(bytes: Uint8Array): number {
  * (packages/envoy/internal/dispatch/api/storable_text.go) finds it, reading the bytes in order with
  * Go's `utf8.DecodeRune`: a NUL (U+0000, `byte` 0) or a byte that is not UTF-8 (`firstNotUtf8`),
  * whichever comes first, or undefined for bytes it stores. `character` is where it stands, counted
- * from 1 in UTF-16 units, as Dispatch counts it (`itemblocks.Units16` of the text before it, plus
+ * from 1 in UTF-16 units, as Dispatch counts it (`text.Units16` of the text before it, plus
  * one); a byte order mark before it is one unit, as U+FEFF.
  */
 function firstUnstorable(

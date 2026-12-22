@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -175,7 +176,7 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 			spec := consumerSpec(&lockedBuffer{})
 			spec.Names = consumernames.ModeFixed
 
-			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if !tc.refused {
 				if err != nil {
 					t.Fatalf("OpenConsumers = %v, want the fixed names opened", err)
@@ -399,7 +400,7 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 		return connect(ctx, name)
 	}
 
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); !errors.Is(err, consumernames.ErrConsumerLimit) {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); !errors.Is(err, consumernames.ErrConsumerLimit) {
 		t.Fatalf("OpenConsumers at the cap = %v, want the cap's refusal", err)
 	}
 	dialMu.Lock()
@@ -523,7 +524,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 			}
 			putRecord(t, pool, dispatch, consumernames.Record{Current: fresh, Start: 1, Op: &consumernames.Op{Kind: consumernames.OpReplace, Owner: "the operator's convert", Old: dispatch, Candidate: fresh, ReservedAt: time.Now()}})
 
-			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if !tc.held {
 				if err != nil {
 					t.Fatalf("the fresh boot over a convert's replace whose fixed name is gone = %v, want it open", err)
@@ -565,7 +566,7 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	refused.Connect = func(context.Context, string) (*nats.Conn, error) {
 		return nil, errors.New("the auth service refused the connection")
 	}
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), refused); err == nil {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), refused); err == nil {
 		t.Fatal("OpenConsumers with every dial refused opened")
 	}
 	line := oneErrorLine(t, logs, dispatch, operationConnect)
@@ -580,8 +581,9 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 // A dial of a fresh name's connection is bounded by the caller's context, even when the dialer
 // ignores it, as natsauth's connect does: the boot stops when its context ends, names op connect,
 // and the connection that arrives late is closed, never kept.
+//
+//nolint:paralleltest // its boot must reach the dial inside a 200 ms context and return before `waited > time.Second`, wall-clock bounds the load of tests beside it can cross.
 func TestADialEndsWithItsContext(t *testing.T) {
-	// Not parallel: its boot must reach the dial inside a 200 ms context and return before `waited > time.Second`, wall-clock bounds the load of tests beside it can cross.
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
@@ -598,7 +600,7 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	bounded, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	began := time.Now()
-	_, err := OpenConsumers(bounded, js, countedFixturePool(pool), spec)
+	_, err := OpenConsumers(bounded, js, testpg.ForProject(pool), spec)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("OpenConsumers with a dial slower than its context = %v, want the context's deadline", err)
 	}
@@ -653,7 +655,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		var boots sync.WaitGroup
 		errs := make([]error, 2)
 		for i := range errs {
-			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, countedFixturePool(pool), spec) })
+			boots.Go(func() { _, errs[i] = OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec) })
 		}
 		boots.Wait()
 		for i, err := range errs {
@@ -713,8 +715,9 @@ func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
 // with every fixed name gone from the stream: the boot's reconcile reads DispatchPosition, the state
 // route reads Lag, a mapping refresh updates the GitHub consumer's filters, and Run consumes. Lag
 // keeps the logical names for display.
+//
+//nolint:paralleltest // it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
-	// Not parallel: it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream, _ := freshJetStream(t)
@@ -830,8 +833,9 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 // holds is adopted with no create; a candidate that lands while the boot waits out the settle age
 // is adopted too; one that never lands is retired once its reservation is two seconds old on this
 // boot's clock, and a fresh one is created at the saved start.
+//
+//nolint:paralleltest // its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
-	// Not parallel: its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 	for _, tc := range []struct {
 		name string
 		// lands is when the candidate reaches the server: before the boot, during it, or never.
@@ -979,7 +983,7 @@ func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
 		t.Fatalf("create the stream on the server announcing v2.10.29: %v", err)
 	}
 	logs := &lockedBuffer{}
-	consumers, err := OpenConsumers(context.Background(), refused, countedFixturePool(pool), freshSpec(t, logs, refused))
+	consumers, err := OpenConsumers(context.Background(), refused, testpg.ForProject(pool), freshSpec(t, logs, refused))
 	if err == nil || !strings.Contains(err.Error(), "2.10.29") || !strings.Contains(err.Error(), natsversion.FixedReleases) {
 		t.Fatalf("OpenConsumers on nats:2.10 on fresh names = %v, %v; want the refusal naming 2.10.29 and %q", consumers, err, natsversion.FixedReleases)
 	}
@@ -1003,7 +1007,7 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
-		handoffs, err := OpenHandoffs(context.Background(), js, countedFixturePool(pool), freshSpec(t, &lockedBuffer{}, js))
+		handoffs, err := OpenHandoffs(context.Background(), js, testpg.ForProject(pool), freshSpec(t, &lockedBuffer{}, js))
 		if err != nil {
 			t.Fatalf("OpenHandoffs on fresh names: %v", err)
 		}
@@ -1024,7 +1028,7 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
-		if _, err := OpenHandoffs(context.Background(), js, countedFixturePool(pool), consumerSpec(&lockedBuffer{})); !errors.Is(err, errStoreConverted) {
+		if _, err := OpenHandoffs(context.Background(), js, testpg.ForProject(pool), consumerSpec(&lockedBuffer{})); !errors.Is(err, errStoreConverted) {
 			t.Fatalf("OpenHandoffs on fixed names over a converted store = %v, want the converted store's refusal", err)
 		}
 		if heldInfo(t, stream, logical) != nil {

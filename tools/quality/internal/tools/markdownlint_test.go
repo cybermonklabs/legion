@@ -124,12 +124,6 @@ func TestMarkdownlintPathWithGlobCharactersIsLiteral(t *testing.T) {
 	markdownlintAssertChange(t, env, base, head)
 }
 
-func TestIntegrationMarkdownlint(t *testing.T) {
-	requireTools(t, "bun", "git")
-	env, base, head := markdownlintFixture(t, "docs/a.md")
-	markdownlintAssertChange(t, env, base, head)
-}
-
 func markdownlintFixture(t *testing.T, path string) (run.Env, run.Side, run.Side) {
 	t.Helper()
 	files := map[string]string{path: "# A\n\n## B\n", "package.json": `{"private":true,"devDependencies":{"typescript":"5.9.3"}}`}

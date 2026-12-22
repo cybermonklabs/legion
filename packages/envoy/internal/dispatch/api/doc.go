@@ -176,9 +176,10 @@
 // admits the browser's sign-in cookie or, with IAP, the assertion on the upgrade, and an access
 // token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
 // reads no other Authorization header. During the connection it rechecks only the credential that
-// admitted it. A room of a document of a project that credential cannot see answers 404 as a room
-// no document has, and an open socket closes at its next heartbeat once that credential can no
-// longer see the project.
+// admitted it, once a second, and reads whether that credential still sees the document's project
+// once each fifteen seconds. A room of a document of a project that credential cannot see answers
+// 404 as a room no document has, and an open socket whose credential can no longer see the project
+// closes within fifteen seconds, at the first project read after.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -280,6 +281,11 @@
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
+// A broker-issued token's socket also closes with 4001 and reason credential expired when its
+// check has no usable broker answer one CredentialCheck past the verifier's kept answer: none, or
+// a live one the verifier cannot hold for any time, which names no valid_for, ran out, or is
+// ciphertoken.ErrStandingLapsed (brokerTokenStillLive and ciphertoken.Verifier.LiveKeptUntil). A
+// validity of 0 at the token's own expiry is the broker's refusal and closes it 1008.
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.

@@ -490,10 +490,9 @@ func TestAPushUnderTheLimitWithEachArgumentAtItsIDsSetsEveryAuthor(t *testing.T)
 	})
 }
 
-// rolePushPartsHistory is how many commits the history of
-// TestAMetaeditPastTheLimitOfACommandRunsInParts has: the `-r <id>` of each takes 60 bytes of a
-// metaedit's command, 18,000 bytes for them all, several times the room rolePushPartsRoom leaves.
-const rolePushPartsHistory = 300
+// Each `-r <id>` takes about 60 bytes. The whole history exceeds the room
+// for one metaedit, without making the fixture write hundreds of commits.
+const rolePushPartsHistory = 80
 
 // rolePushPartsRoom is how many bytes over the push's environment the step's limit of a command in
 // TestAMetaeditPastTheLimitOfACommandRunsInParts is: over what a metaedit of the step's adds to
@@ -540,15 +539,11 @@ func rolePushSize(words ...string) int {
 	return size
 }
 
-// `jj git push -b legion/K-1` of a history of 300 commits that no remote holds, each of which the
-// reviewer authored with the implementer's trailer (mutableHistory), with the step's limit of a
-// command lowered (rolePushArgMaxVariable) to rolePushPartsRoom bytes over the push's environment,
-// which one metaedit of the 300 commits would pass. The push has no revision argument, so the
-// step's decision on the push's command does not stop it: it runs the implementer's metaedit in
-// two parts or more, the command of each, its arguments and its environment, under the limit (a
-// recording jj ahead of the real one measures each, metaeditSizes), and sets every author. The
-// push exits 0, origin's legion/K-1 holds the 300 commits, each with the implementer's author, the
-// step prints one rewrite for each commit and no other line, and no change is divergent.
+// A push with no revision argument must split a history that does not fit in
+// one metaedit. The recorder measures each command, including its arguments
+// and environment. The remote must contain every commit with the
+// implementer's author, and the step must print one rewrite per commit and
+// leave no divergence.
 func TestAMetaeditPastTheLimitOfACommandRunsInParts(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
