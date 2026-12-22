@@ -15,9 +15,10 @@ func TestALaterPlanCannotSelectAWaitCycle(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	text := r.planText(tasksPlan{
-		order: []string{"a", "b", "t"},
-		needs: map[string][]string{"b": {"a"}, "t": {"a", "b"}},
-		steps: map[string]string{"a": "implementer reviewer acceptance:owner", "b": "implementer reviewer", "t": "tester acceptance:owner"},
+		order:   []string{"a", "b", "t"},
+		needs:   map[string][]string{"b": {"a"}, "t": {"a", "b"}},
+		attests: map[string][]string{"t": {"a"}},
+		steps:   map[string]string{"a": "implementer reviewer acceptance:owner", "b": "implementer reviewer", "t": "tester acceptance:owner"},
 	})
 	artifact := r.document("plan.md", text)
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {

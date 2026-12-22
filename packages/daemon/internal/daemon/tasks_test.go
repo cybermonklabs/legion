@@ -567,11 +567,26 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 	yStep, _ := taskStepOf(starts["y"].prompt)
 	r.finishEarlyMergeTask(y, yStep, nil)
 	w, wStep := r.earlyMergeStep("w", phase.Implementing)
-	last := r.finishEarlyMergeTask(w, wStep, func(merge string) {
-		r.waitPhase(phase.Verifying)
-		r.recordEarlyMergeResult(d, "fail", merge)
+	wMerger, wMerge := r.prepareEarlyMergeTask(w, wStep)
+	// The next change waits for the merger's completion. Keep it owed until the
+	// daemon has read the failure at W's merge rather than the initial no_result.
+	_, last := r.publishTaskMerge(wMerge)
+	r.waitPhase(phase.Verifying)
+	initial := d.awaitCloseRead(r.key, "W's final merge before recording its result", time.Time{}, noResultAtMerge(doneByChecksCheck, last))
+	if issue := d.issueRow(r.key); issue.Generation != 1 || issue.NextChange != 0 || !issue.MergerCompletionOwed {
+		t.Fatalf("after W's merge, want generation 1 waiting for the merger's completion, with no next change: %+v", issue)
+	}
+	result := r.recordEarlyMergeResult(d, "fail", last)
+	d.awaitCloseRead(r.key, "the failed result at W's final merge", initial.readAt, func(read doneByChecksRead) error {
+		block, held := read.check(doneByChecksCheck)
+		if !held || mainMergeCommit(block) != last || block.PassStands.Answer != dispatch.PassStandsNo ||
+			block.PassStands.Reason != dispatch.PassStandsReasonFail || !slices.Contains(block.PassStands.Results, result) {
+			return fmt.Errorf("%s = %+v, want result %s deciding no/fail at %s", doneByChecksCheck, block.PassStands, result, last)
+		}
+		return namesMerge(earlyMergeHoldCheck, last)(read)
 	})
-	d.awaitCloseRead(r.key, "W's final merge", time.Time{}, namesMerge(earlyMergeHoldCheck, last))
+	r.completeEarlyMerger(wMerger, wMerge)
+	wMerger.endTurn()
 	r.awaitEarlyMergeChange(d, record.DefectKindDefect, record.DefectKindCheck, record.DefectKindProduction)
 }
 
@@ -654,22 +669,32 @@ func (r *tasksRig) reachEarlyMerge(start takenPrompt) (*stepClaimant, taskStep, 
 
 func (r *tasksRig) completeAndPublishEarlyMerge(merger *stepClaimant, step taskStep) (int, string) {
 	r.t.Helper()
-	if status, body := r.complete(merger, api.HandoffCompleteRequest{
-		Summary: "merging task " + step.task, Commit: r.repo.Head(r.t, step.branch),
-	}); status != http.StatusOK {
-		r.t.Fatalf("the merger's completion before merging task %s: %d %s", step.task, status, body)
-	}
+	r.completeEarlyMerger(merger, step)
 	return r.publishTaskMerge(step)
 }
 
-func (r *tasksRig) finishEarlyMergeTask(c *stepClaimant, step taskStep, afterMerge func(string)) string {
+func (r *tasksRig) completeEarlyMerger(merger *stepClaimant, step taskStep) {
+	r.t.Helper()
+	if status, body := r.complete(merger, api.HandoffCompleteRequest{
+		Summary: "merging task " + step.task, Commit: r.repo.Head(r.t, step.branch),
+	}); status != http.StatusOK {
+		r.t.Fatalf("the merger's completion for task %s: %d %s", step.task, status, body)
+	}
+}
+
+func (r *tasksRig) prepareEarlyMergeTask(c *stepClaimant, step taskStep) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	r.implement(c, step)
 	reviewer, review := r.earlyMergeStep(step.task, phase.Reviewing)
 	r.review(reviewer, review)
 	retro, rating := r.earlyMergeStep(step.task, phase.Retro)
 	r.retroOf(retro, rating)
-	merger, merge := r.earlyMergeStep(step.task, phase.Merging)
+	return r.earlyMergeStep(step.task, phase.Merging)
+}
+
+func (r *tasksRig) finishEarlyMergeTask(c *stepClaimant, step taskStep, afterMerge func(string)) string {
+	r.t.Helper()
+	merger, merge := r.prepareEarlyMergeTask(c, step)
 	_, sha := r.completeAndPublishEarlyMerge(merger, merge)
 	if afterMerge != nil {
 		afterMerge(sha)
@@ -709,7 +734,7 @@ func (r *tasksRig) requireStoredEarlyFailure(d *doneByChecksRig) {
 	}
 }
 
-func (r *tasksRig) recordEarlyMergeResult(d *doneByChecksRig, verdict, commit string) {
+func (r *tasksRig) recordEarlyMergeResult(d *doneByChecksRig, verdict, commit string) string {
 	r.t.Helper()
 	var answer struct {
 		Result struct{ ID string } `json:"result"`
@@ -731,6 +756,7 @@ func (r *tasksRig) recordEarlyMergeResult(d *doneByChecksRig, verdict, commit st
 		}
 		return nil
 	})
+	return id
 }
 
 func (r *tasksRig) reportEarlyMergeDefect(merger *stepClaimant, step taskStep) string {

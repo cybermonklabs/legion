@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,24 +79,20 @@ func seedCoderHandoff(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// A pass of a step of the type implementation that waits for its task's pull request is told to
-// the architect as the implementer's is, by the read a completion queues and by the daemon's start
-// read alike. CAPTURE-1's task a stands at its coder's step, the coder passed at handoff-a, and
-// GitHub lists no open pull request on the task's branch legion/CAPTURE-1: each read lists that
-// branch once and tells the architect pull-request-missing naming the branch and handoff-a.
-//
-// The faults it catches are the reads kept to the built-in implementer standing in implementing:
-// issueRecords.implementing reading only phase.Implementing and tellMissing reading the row of
-// claim.RoleImplementer (the read after a completion lists the branch and tells nobody), and
-// record's handedOffSQL selecting only a run of the role implementer (the start lists nothing).
+// Both reads must recognize the handoff from a custom implementation role, not only
+// from the built-in implementer.
 func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 	t.Parallel()
+	const issue, branch = "CAPTURE-1", "legion/CAPTURE-1.a"
+	const reason = "Task a of CAPTURE-1 stays at its coder step: the coder passed at handoff-a, and GitHub shows no open pull request on acme/widgets legion/CAPTURE-1.a. " +
+		"Tell the coder (envoy_publish to `notifications.role.legion-capture-capture-1-coder`) to open the task's pull request from legion/CAPTURE-1.a; the daemon records it and moves the task to its next step once it is open at handoff-a. " +
+		"When the work should not go on, decide CAPTURE-1's phase as for a pull request closed without merging."
 	for _, tc := range []struct {
 		name string
 		read func(w *workflowRuntime) error
 	}{
 		{"the read a completion queues", func(w *workflowRuntime) error {
-			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "a")
+			_, err := w.readIssuePullRequest(context.Background(), issue, "a")
 			return err
 		}},
 		{"the daemon's start read", func(w *workflowRuntime) error {
@@ -113,13 +108,12 @@ func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			err := tc.read(w)
-			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1" {
-				t.Fatalf("the read listed the open pull requests on %v, %v; want the task's branch legion/CAPTURE-1 once, no error", got, err)
+			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+branch {
+				t.Fatalf("the read listed the open pull requests on %v, %v; want the task's branch %s once, no error", got, err, branch)
 			}
-			reasons := noticeReasons(t, pool, "pull-request-missing")
-			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1") || !strings.Contains(reasons[0], "handoff-a") ||
-				!strings.Contains(reasons[0], "coder") {
-				t.Fatalf("the read told pull-request-missing %q, want one naming the coder, the branch legion/CAPTURE-1 and handoff-a", reasons)
+			notices := noticesOfKind(t, pool, issue, "pull-request-missing")
+			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != reason {
+				t.Fatalf("the read queued pull-request-missing %+v, want one notice to the architect with reason %q", notices, reason)
 			}
 		})
 	}
