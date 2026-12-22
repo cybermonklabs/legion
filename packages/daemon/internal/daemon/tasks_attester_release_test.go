@@ -81,7 +81,7 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 		t.Fatal("x's reviewer started without its pull request")
 	}
 	r.waitProcessed(r.personReviews(pr, "CHANGES_REQUESTED", xHead))
-	failed := api.HandoffCompleteRequest{Summary: "u needs a correction", Commit: xHead, Verdict: "fail", FailedTasks: []string{"u"}}
+	failed := api.HandoffCompleteRequest{Summary: "u needs a correction", Commit: xHead, FailedTasks: []string{"u"}}
 	failed.Report = r.report(reviewer.session, "review")
 	if status, body := r.complete(reviewer, failed); status != http.StatusOK {
 		t.Fatalf("x's failed review of u = %d %s, want 200", status, body)
@@ -143,11 +143,9 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 			t.Fatal("w's physical tester turn ended before u's repair started on the other claim")
 		}
 		t.Log("u's repair started on its claim while w's tester turn remained in flight on its separate claim")
-	}
-	r.workStep(fixer, fix)
-	if shared && fixer.token != tester.token {
 		tester.endTurn()
 	}
+	r.workStep(fixer, fix)
 	fixed := r.lasts["u"]
 	if fixed == oldHead || r.ancestor(fixed, oldHead) {
 		t.Fatalf("u did not push a corrected head: old=%s corrected=%s", oldHead, fixed)
@@ -155,6 +153,9 @@ func walkAttesterRelease(t *testing.T, implementerKey string, otherInput bool) {
 	var passed string
 	if err := r.st.Pool().QueryRow(context.Background(), `select passed_head from plan_tasks where issue = $1 and task = 'u'`, r.key).Scan(&passed); err != nil || passed != fixed {
 		t.Fatalf("u's passed head = %q (%v), want %q", passed, err, fixed)
+	}
+	if state := r.taskStates()["u"]; state != record.TaskPassed {
+		t.Fatalf("u's corrected implementation did not pass: state=%s", state)
 	}
 	postFix := attesterReleaseSnapshot(t, r)
 	if postFix.uRuns != 2 {
