@@ -378,6 +378,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(st.Close)
+				st.Pool().UseProject(pool.Project())
 				project, err := claim.ProjectToken(bootProject)
 				if err != nil {
 					t.Fatal(err)
@@ -460,11 +461,14 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"intake/decode.go:decodeForeignIssueEvent":               "not-a-stored-row",
 		"intake/decode.go:decodeDispatchIssueEvent":              "not-a-stored-row",
 		"intake/decode.go:decodeGitHubFact":                      "not-a-stored-row",
+		"intake/decode.go:decodeStreamConflict":                  "not-a-stored-row",
+		"intake/decode.go:decodeStreamRead":                      "not-a-stored-row",
+		"intake/decode.go:decodeStreamUnwatched":                 "not-a-stored-row",
 		"intake/decode.go:isJSONObject":                          "not-a-stored-row",
 		"intake/event_log.go:walkIssueEvents":                    "not-a-stored-row",
 		"intake/handoff.go:DispatchOf":                           "not-a-stored-row",
 		"intake/status_change.go:StatusChangeOf":                 "not-a-stored-row",
-		"intake/watched_workflows.go:failedRun":                  "not-a-stored-row",
+		"intake/watched_workflows.go:completedRun":               "not-a-stored-row",
 		"reopenreport/report.go:readLog":                         "not-a-stored-row",
 		"reopenreport/report.go:versionOf":                       "not-a-stored-row",
 		"daemon/notice_exceptions.go:exceptionNotice":            "not-a-stored-row",
