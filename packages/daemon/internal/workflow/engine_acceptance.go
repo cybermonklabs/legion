@@ -282,8 +282,9 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return TaskScope{}, nil, err
 	}
-	if step, ok := ownersAcceptance(s); ok && claim.Role(step.role) == claim.RoleSubOwner {
-		owner, err := e.acceptanceOwner(ctx, tx, s, step)
+	// The step's record says "acceptance" even when its owner is a sub-owner.
+	if step, planned := s.walk.stepAt(s.walk.Place); planned && step.OwnerAgent != "" {
+		owner, err := record.StepRunClaim(issue.Project, issue.Key, claim.RoleSubOwner, step, true)
 		if err != nil {
 			return TaskScope{}, nil, err
 		}
