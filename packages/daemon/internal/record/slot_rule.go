@@ -147,11 +147,20 @@ func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	return issue.LiveSlotBinding() != nil && !(at == phase.Retro && HeldForChildren(issue))
 }
 
-// KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the
-// daemon's own: issue is in the workflow (InWorkflow) and stands, as StandsAt reads it, where
-// r keeps a slot (KeepsSlotAt). A failed claim's hold stands at the phase it failed in.
+// KeepsSlot reads both the issue's primary phase and any active CI fix. An
+// implementation worker can need a slot even while the primary phase waits
+// for acceptance or CI. A fix awaiting its agent is not an active run.
 func (r SlotRule) KeepsSlot(issue Issue) bool {
-	return InWorkflow(issue) && r.KeepsSlotAt(issue, StandsAt(issue))
+	return InWorkflow(issue) && r.keepsSlotForWork(issue, StandsAt(issue))
+}
+
+func (r SlotRule) keepsSlotForWork(issue Issue, at phase.Phase) bool {
+	if r.KeepsSlotAt(issue, at) {
+		return true
+	}
+	return slices.ContainsFunc(issue.Running, func(step RunningStep) bool {
+		return step.CIFix && r.KeepsSlotAt(issue, step.Phase)
+	})
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's
@@ -176,7 +185,7 @@ func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
 // forward (classify.ConflictNeedsMerge, workflow's merge forward).
 func (r SlotRule) InSlotlessPhase(issue Issue) bool {
 	at := StandsAt(issue)
-	return slices.Contains(phase.Order, at) && !r.KeepsSlotAt(issue, at)
+	return slices.Contains(phase.Order, at) && !r.keepsSlotForWork(issue, at)
 }
 
 // SignalsLet is what r decides for an entry below P0 that takes one of the cap's slots at a pass of

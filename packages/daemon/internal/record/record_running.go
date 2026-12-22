@@ -81,6 +81,9 @@ type RunningStep struct {
 	// (pods.RunningRow.AgentWaitEffect); the legacy hand-on skips such a step but keeps it as a
 	// FIFO blocker. Zero for a legacy wait or a step that waits for nothing.
 	AgentWaitEffect int64
+	// CIFix is a second attempt at an implementation step. The issue's
+	// primary phase stays at the step that was running when the job failed.
+	CIFix bool
 }
 
 // RunningOf is the running steps of an issue standing where stands says (Issue.Running) from the
@@ -158,7 +161,7 @@ func standsAtStep(p phase.Phase) bool {
 // it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	place := TaskPlace{Kind: row.Kind, Position: row.Position}
-	step := RunningStep{Task: row.Task, Place: place, At: place, AgentWaitEffect: row.AgentWaitEffect}
+	step := RunningStep{Task: row.Task, Place: place, At: place, AgentWaitEffect: row.AgentWaitEffect, CIFix: row.CIFix}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro

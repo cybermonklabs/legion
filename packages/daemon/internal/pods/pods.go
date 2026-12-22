@@ -366,6 +366,7 @@ type RunningRow struct {
 	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
 	// task's wait for its agent (the id of its await-agent effect), zero for a legacy wait or none.
 	AgentWaitEffect int64 `json:"agent_wait_effect"`
+	CIFix           bool  `json:"ci_fix"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -459,7 +460,7 @@ func stepsColumn(key, generation, which, order string, fixes bool) string {
 	if fixes {
 		fixRows = ` union all
 			select t.issue, t.generation, t.task, t.state, 'step', s.position, t.step_wait_since,
-				0, s.role, s.agent_key, s.agent, s.position, s.role
+				0, s.role, s.agent_key, s.agent, s.position, s.role, true
 			from plan_tasks t join plan_steps s on
 				s.issue = t.issue and s.generation = t.generation and s.task = t.task
 				and s.position = (t.ci_fix->>'place')::int
@@ -472,7 +473,8 @@ func stepsColumn(key, generation, which, order string, fixes bool) string {
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
 			a.role, a.agent_key, a.agent, a.position as at,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
-			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
+			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead,
+			false as ci_fix
 			from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s
 			where s.issue = t.issue and s.generation = t.generation and s.task = t.task
 			and (t.running_kind = 'step' and ` + joinedToPlaceSQL + ` and not s.position = any(t.join_reported)
@@ -484,7 +486,8 @@ func stepsColumn(key, generation, which, order string, fixes bool) string {
 			`), ` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'ci_fix', t.ci_fix,
+			'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }

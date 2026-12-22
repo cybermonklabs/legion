@@ -76,6 +76,47 @@ func TestVFixEndChecksBeforeDone(t *testing.T) {
 	})
 }
 
+func TestCIFixReturnsToAdmissionWhenTheCapIsFull(t *testing.T) {
+	r := newCIFixEndRigAtCap(t, endVerification, 1)
+	implementer, _, head, number := r.passTesterWhileCIRuns()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "acceptance to release the sole slot", func() bool {
+		return r.d.state().Issues[r.key].Slot == nil
+	})
+
+	var holder createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": r.cfg.Project, "title": "Occupy the sole admission slot", "spec": "An unrelated change holds the slot.",
+	}, http.StatusCreated, &holder)
+	r.person(http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the unrelated issue to take the only slot", func() bool {
+		return r.d.state().Issues[holder.Key].Slot != nil
+	})
+
+	r.settleCI(number, head, "failure")
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the CI fix to enter the returning slot queue", func() bool {
+		state := r.d.state()
+		got := state.Issues[r.key]
+		line := got.WaitingLine
+		return state.Admission.Cap == 1 && state.Issues[holder.Key].Slot != nil && got.Slot == nil &&
+			line != nil && line.Kind == string(record.LineReturning) && line.Reason != "" && line.Since != nil
+	})
+	r.assertNoPendingFix(implementer)
+
+	r.person(http.MethodPatch, "/api/v1/issues/"+holder.Key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+	fixer, fix := r.takeStep("a", phase.Implementing)
+	if fixer.token != implementer.token || fixer.session != implementer.session || !strings.Contains(fix.text, head) {
+		t.Fatalf("the slot went to the wrong work: %s/%s %s", fixer.token, fixer.session, fix.text)
+	}
+	state := r.d.state()
+	if state.Issues[holder.Key].Slot != nil || state.Issues[r.key].Slot == nil {
+		t.Fatalf("the fix started without getting the holder's released slot: %+v", state.Admission)
+	}
+	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "External failure; no commit.", Commit: head})
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the completed repair to release its slot", func() bool {
+		return r.d.state().Issues[r.key].Slot == nil
+	})
+}
+
 type ciFixEndRig struct {
 	*tasksRig
 	ci         jetstream.KeyValue
@@ -92,6 +133,11 @@ func newCIFixEndRig(t *testing.T) *ciFixEndRig {
 }
 
 func newCIFixEndRigWith(t *testing.T, verification string) *ciFixEndRig {
+	t.Helper()
+	return newCIFixEndRigAtCap(t, verification, 8)
+}
+
+func newCIFixEndRigAtCap(t *testing.T, verification string, cap int) *ciFixEndRig {
 	t.Helper()
 	broker := testnats.URL(t)
 	proof := newLiveProofWith(t, broker, false, true)
@@ -118,6 +164,7 @@ func newCIFixEndRigWith(t *testing.T, verification string) *ciFixEndRig {
 	tasks.githubURL = githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: broker, github: tasks.githubURL})
 	tasks.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, 1, config.Project{}, nil)
+	tasks.cfg.AdmissionCap = cap
 	tasks.document("verification.md", verification)
 	tasks.boot()
 	tasks.registerArchitects()

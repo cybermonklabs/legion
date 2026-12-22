@@ -28,6 +28,9 @@ func TestVFixWaitsForItsAgentOnAnotherTask(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			a := ciFixSteps()
 			a.steps[0] = "implementer:r"
+			// A declared key selects the same claim across roles unless its
+			// stored name is reserved for another role (e.g. "implementer").
+			a.agents[0] = "shared-r"
 			b := planTask{
 				id: "b", steps: []string{string(row.role) + ":r", "tester:b"},
 				agents: []claim.Agent{a.agents[0], "tester-2"}, state: record.TaskWaiting,

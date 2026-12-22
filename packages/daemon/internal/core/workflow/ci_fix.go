@@ -530,7 +530,9 @@ func (st *stepping) afterCIFix(ti int) {
 		return
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	if f.Deferred && (isStepPlace(t, t.At+1) || !ciBlocked(st.s, t)) {
+	// Attesting tasks can ask for their ancestry read as soon as the last
+	// pass stands. Their merge/done gates still enforce the CI checks.
+	if f.Deferred && (st.s.Attests || isStepPlace(t, t.At+1) || !ciBlocked(st.s, t)) {
 		st.resumeCIPass(ti, f.StepReport)
 	}
 }
