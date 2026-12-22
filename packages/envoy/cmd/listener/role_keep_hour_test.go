@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -549,34 +550,50 @@ func (r *hourRig) copyOf(role, eventID string) laneCopy {
 	return laneCopy{}
 }
 
-// deadLetters is every envelope from Envoy on sender's agent subject that names eventID as its
-// source event.
+// deadLetters is every dead letter from Envoy that names eventID as its source event, on sender's
+// agent subject, or, for a Legion daemon's session, on its project's report subject
+// (bus.LegionReportSubject), where a daemon's dead letters and receipts go. A receipt
+// (keptRoleReceipt), Envoy's other message there, is not one.
 func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 	r.t.Helper()
-	return deadLettersOf(r.envelopesOn(contracts.LegacyAgentSubject(sender)), eventID)
+	return deadLettersOf(r.envelopesOn(deadLetterSubject(sender)), eventID)
 }
 
-// deadLettersOf is every envelope of items from Envoy that names eventID as its source event.
+// deadLetterSubject is the subject a dead letter to sender goes to: its agent subject, or, for a
+// Legion daemon's session, its project's report subject (bus.LegionReportSubject).
+func deadLetterSubject(sender string) string {
+	if project, daemon := strings.CutPrefix(sender, ciphertoken.LegionDaemonSessionPrefix); daemon && project != "" {
+		return bus.LegionReportSubject(project)
+	}
+	return contracts.LegacyAgentSubject(sender)
+}
+
+// deadLettersOf is every dead letter of items that names eventID as its source event.
 func deadLettersOf(items []contracts.Envelope, eventID string) []contracts.Envelope {
 	var found []contracts.Envelope
 	for _, item := range items {
-		if item.Source == "envoy" && item.SourceEventID == eventID {
+		if isDeadLetter(item) && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
 	}
 	return found
 }
 
-// envoyLetters is every envelope from Envoy on any session's agent subject.
+// envoyLetters is every dead letter from Envoy on any session's agent subject.
 func (r *hourRig) envoyLetters() []contracts.Envelope {
 	r.t.Helper()
 	var found []contracts.Envelope
 	for _, item := range r.envelopesOn(contracts.AgentTopicPrefix + ">") {
-		if item.Source == "envoy" {
+		if isDeadLetter(item) {
 			found = append(found, item)
 		}
 	}
 	return found
+}
+
+// isDeadLetter reports whether item is a dead letter: from Envoy, under a dead letter's key.
+func isDeadLetter(item contracts.Envelope) bool {
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
 }
 
 // cursor is role's drain cursor.
@@ -616,11 +633,11 @@ func (r *hourRig) waitPassed(role string, seq uint64) {
 	})
 }
 
-// waitDeadLetter waits until the stream holds the dead letter of held on its sender's agent
-// subject.
+// waitDeadLetter waits until the stream holds the dead letter of held on the subject its sender's
+// dead letters go to (deadLetterSubject).
 func (r *hourRig) waitDeadLetter(held laneCopy) {
 	r.t.Helper()
-	subject := contracts.LegacyAgentSubject(held.item.SourceSession)
+	subject := deadLetterSubject(held.item.SourceSession)
 	testwait.Until(r.t, "the dead letter of event "+held.item.EventID, func() (int, bool) {
 		items, gaveUp := r.envelopesOnInWait(subject)
 		letters := len(deadLettersOf(items, held.item.EventID))
