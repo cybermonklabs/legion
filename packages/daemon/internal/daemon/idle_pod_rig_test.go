@@ -68,10 +68,8 @@ type releaseRuntime struct {
 	// while a read is in flight.
 	afterPodRead func()
 	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles), and lacksTaskBranch, when set, is the uid of the live pod that cannot
-	// adopt a task's own branch (runtime.IssuePodTaskBranches).
-	lacks           map[claim.Role]string
-	lacksTaskBranch string
+	// (runtime.IssuePodRoles).
+	lacks map[claim.Role]string
 }
 
 func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
@@ -89,12 +87,6 @@ func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 		return "", lack
 	}
 	return pod, lack
-}
-
-func (r *releaseRuntime) PodLacksTaskBranch(string) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lacksTaskBranch, r.lacksTaskBranch != ""
 }
 
 // PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
