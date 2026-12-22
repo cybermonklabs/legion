@@ -28,7 +28,7 @@ const (
 	writerKVWatchPackage  = writerModule + "/internal/kvwatch"
 )
 
-// Each writing call site maps to one term of the production check. Sent-write terms also name
+// Each write maps to one term of the production check. Sent-write terms also name
 // their counter; the series a call site passes supplies its label.
 const (
 	termUnchangedRegistration   = "unchanged registration"
@@ -78,10 +78,11 @@ var writerCheckedBuckets = []string{bus.SessionBucket, bus.InterestBucket, bus.K
 // describes where it is set, and the term they map to. series is the counter and label the call
 // site passes as the member's series, for a member that takes one: nil, a counter field of
 // productionCheckCounters, or such a field with the one label sentSeries binds to it.
+// If alternateSeries is set, the call site must be able to pass either series and no others.
 type bucketWriterTerm struct {
-	member, caller, within string
-	term                   string
-	series                 string
+	member, caller, within  string
+	term                    string
+	series, alternateSeries string
 }
 
 // bucketWriterTerms maps each bucket-writing member and its production call sites to one term.
@@ -121,7 +122,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.KnownSessions.collectChunks", caller: "session.KnownSessions.pass", term: termKnownChunkCollection},
 	{member: "session.KnownSessions.touch", caller: "session.KnownSessions.touchDue", term: termKnownRefresh},
 	{member: "session.SessionRegistry.BindEdgeWithin", caller: "main.listenerDeps.bindEdgeRegistration", term: termEdgeBindingCreate, series: `EdgeSessionWrites{kind="binding_create"}`},
-	{member: "session.SessionRegistry.ReleaseEdgeBinding", caller: "main.listenerDeps.releaseEdgeBinding", term: termEdgeBindingRelease, series: `EdgeSessionWrites{kind="binding_release"}`},
+	{member: "session.SessionRegistry.ReleaseEdgeBinding", caller: "main.listenerDeps.releaseEdgeBinding", term: termEdgeBindingRelease + " or " + termFullRegistrationWrites, series: `EdgeSessionWrites{kind="binding_release"}`, alternateSeries: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.edgeCheckHandler", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
 	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.relaySockets.checkBinding", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
 	{member: "session.SessionRegistry.RenewWithin", caller: writerOnlyMembersCall, term: termNoProductionCaller},
@@ -263,14 +264,27 @@ func (p *writerProgram) check(t *testing.T, rows []bucketWriterTerm) {
 		if member.sent < 0 {
 			continue
 		}
+		var primary, alternate bool
 		for _, passed := range p.seriesOf(p.seriesArgument(site.call.call, member), site.call.in, 0) {
-			if passed.series != row.series {
+			switch {
+			case passed.series == row.series:
+				primary = true
+			case row.alternateSeries != "" && passed.series == row.alternateSeries:
+				alternate = true
+			default:
 				origin := ""
 				if passed.where != "" {
 					origin = " (set at " + passed.where + ")"
 				}
-				t.Errorf("%s, passing the series %s%s where its row names %s, of the term %s", site.describe(p), passed.series, origin, row.series, row.term)
+				want := row.series
+				if row.alternateSeries != "" {
+					want += " or " + row.alternateSeries
+				}
+				t.Errorf("%s, passing the series %s%s where its row names %s, of the term %s", site.describe(p), passed.series, origin, want, row.term)
 			}
+		}
+		if row.alternateSeries != "" && (!primary || !alternate) {
+			t.Errorf("%s, its row requires both %s and %s, of the term %s", site.describe(p), row.series, row.alternateSeries, row.term)
 		}
 	}
 	for index, row := range rows {

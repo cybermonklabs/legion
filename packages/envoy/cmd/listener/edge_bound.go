@@ -198,13 +198,17 @@ func wrongEdgeBinding() *edgeRefusal {
 	return refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "this session belongs to a different credential", "session_id")
 }
 
-func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, id string, revision uint64) {
+func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, id string, revision uint64, edge bool) {
 	if revision == 0 {
 		return
 	}
 	release, cancel := clock.WithShownTimeout(d.clk(), context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_ = d.sessions.ReleaseEdgeBinding(release, id, revision, sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_release"))
+	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
+	if edge {
+		sent = sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_release")
+	}
+	_ = d.sessions.ReleaseEdgeBinding(release, id, revision, sent)
 }
 
 func edgeCheckHandler(d *listenerDeps) http.HandlerFunc {

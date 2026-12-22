@@ -156,6 +156,11 @@ func runRegistrationCounterRows(t *testing.T) {
 			}
 			w.require(t, fullCounterWants(w, full, unchanged))
 			outcomes := w.outcomes(t)
+			if path == "first full" {
+				if sent, answered := w.sent(0), outcomes[0]["answered"]; sent != 2 || answered != 2 {
+					t.Errorf("first full registration sent %d session writes, %d answered; want two answered writes, to reserve and then settle the session", sent, answered)
+				}
+			}
 			if path == "clear refused after chunks" {
 				if outcomes[2]["refused"] != 1 || w.sent(2) <= 1 {
 					t.Errorf("clear outcomes = %v, sends %d; want chunks, a refused head and chunk cleanup", outcomes[2], w.sent(2))
@@ -455,7 +460,7 @@ func counterEdgeWrite(t *testing.T, r *termWeightRig, kind string, socket bool) 
 	revision := counterBind(t, r, id, caller)
 	if kind == "binding_release" {
 		return func() {
-			r.deps.releaseEdgeBinding(ctx, id, revision)
+			r.deps.releaseEdgeBinding(ctx, id, revision, true)
 			if entry, found, err := r.deps.sessions.StoredByWriter(ctx, id); err != nil || found {
 				t.Fatalf("after releasing the placeholder: entry %+v, found %t, error %v; want no record", entry, found, err)
 			}

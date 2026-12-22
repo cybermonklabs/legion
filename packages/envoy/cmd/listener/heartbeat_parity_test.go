@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -198,10 +199,8 @@ func parityRowGap(t *testing.T) {
 	})
 }
 
-// parityRowEdgeDropped registers at an edge listener serving PRIV a session whose interest row
-// another listener stored with a subject of no project: the first registration drops it from the
-// row and warns of it, and neither the unchanged heartbeat nor a second edge listener's full
-// registration after it, whose row no longer holds it, does.
+// Seed only the interest row so the first edge registration can bind the session while still
+// having a stored topic to drop.
 func parityRowEdgeDropped(t *testing.T) {
 	const slack, privIssues = "notifications.slack.>", "notifications.dispatch.issue.PRIV.>"
 	url := testnats.URL(t)
@@ -209,7 +208,9 @@ func parityRowEdgeDropped(t *testing.T) {
 	second, secondMet := newEdgeHeartbeatRig(t, url, false, io.Discard)
 	wire := watchCauseWire(t, url)
 	s := newCauseSession(t, "parity_edge", privIssues)
-	edge.placeElsewhereFollowing(t, s.id, []string{}, slack)
+	if _, err := edge.deps.registry.Upsert(store.Interest{SessionID: s.id, MachineID: "shared-listener"}, []string{slack}); err != nil {
+		t.Fatalf("seed %s's interest row: %v", s.id, err)
+	}
 	token := edge.personToken(s.id, "PRIV")
 	first, _ := edgeRegistration(t, edge, met, wire, s, token, "the first registration at the edge", wantFullPath)
 	requireWarnedWith(t, first, slack+" was removed from the session's interests")

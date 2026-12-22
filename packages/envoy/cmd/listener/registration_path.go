@@ -93,6 +93,9 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID, admissi
 	// registration, so it writes a new admission token as the full path does: the absence census
 	// reads a session whose token stops changing as absent.
 	binding := hold.edgeBinding()
+	if binding == nil && (registered.entry.Edge != nil || entry.Edge != nil) {
+		return registeredSession{}, nil, nil
+	}
 	if binding != nil {
 		if !registered.entry.BoundTo(binding.Token()) || !entry.BoundTo(binding.Token()) ||
 			binding.CheckedAt() < entry.Edge.CheckedAt() {

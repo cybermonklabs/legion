@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -427,7 +428,10 @@ func rewriteRowOrderedStop(t *testing.T) {
 // context, its uncertain outcome must prompt a rewrite before the client drains.
 func rewriteRowLateProducer(t *testing.T) {
 	r := newFilterRewriteRow(t, "late-producer", rewriteKept, rewriteDropped)
-	r.storeNewer(t, rewriteKept)
+	// Write a narrower row without changing the consumer, so refollow has a write to make.
+	if removed, err := r.writer.deps.registry.Remove(testwait.Context(t), r.s.id, []string{rewriteDropped}, store.RoleReleaseAuthority{}, nil); err != nil || !slices.Equal(removed, []string{rewriteDropped}) {
+		t.Fatalf("prepare stored filter change: removed %v, error %v", removed, err)
+	}
 	server := httptest.NewServer(r.writer.mux)
 	t.Cleanup(server.Close)
 	rowRead, updated := newCausePause(t, ""), newCausePause(t, "")
@@ -448,7 +452,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	if !rowRead.reachedBefore(t, "the refollow to read the row before its update", passDone) {
 		t.Fatalf("the plant did not take: refollow made no filter write of %s", r.s.id)
 	}
-	r.storeNewer(t, rewriteKept, rewriteAdded)
+	r.storeNewer(t, rewriteKept)
 	rowRead.release()
 	if !updated.reachedBefore(t, "the refollow to stand once its update returned", passDone) {
 		t.Fatalf("the refollow of %s ended without its hold", r.s.id)

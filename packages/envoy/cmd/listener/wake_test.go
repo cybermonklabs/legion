@@ -512,6 +512,7 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 		rig := newEdgeRigServing(t, []string{"PRIV"})
 		const sender = "ses_wake_refusal_edge_sender"
 		token := rig.personToken(sender, "PRIV")
+		requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
 		for _, topic := range []string{
 			"notifications.legion.wake",
 			"notifications.legion.acme.wake",

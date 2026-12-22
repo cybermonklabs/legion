@@ -1810,11 +1810,14 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		// At the edge a publish is the session's own, as a send is (edgeSenderRefusal).
-		bindCtx, cancelBind := clock.WithShownTimeout(d.clk(), r.Context(), 2*time.Second)
-		defer cancelBind()
-		if refusal := edgeSenderRefusal(bindCtx, d.sessions, r, strings.TrimSpace(request.Source), strings.TrimSpace(request.SourceSession)); refusal != nil {
-			refusal.record(w, record)
-			return
+		if _, edge := agentCallerOf(r); edge {
+			bindCtx, cancelBind := clock.WithShownTimeout(d.clk(), r.Context(), 2*time.Second)
+			refusal := edgeSenderRefusal(bindCtx, d.sessions, r, strings.TrimSpace(request.Source), strings.TrimSpace(request.SourceSession))
+			cancelBind()
+			if refusal != nil {
+				refusal.record(w, record)
+				return
+			}
 		}
 		// Source dispatch and source github are their publishers' own (publisherLanes): a session
 		// reads a message under either as that publisher's, so the route takes neither from any
@@ -4578,14 +4581,32 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		admissionToken := id.New()
-		revision, bindingRefusal, err := d.bindEdgeRegistration(ctx, r, body.SessionID, machineID, admissionToken)
-		defer d.releaseEdgeBinding(ctx, body.SessionID, revision)
-		if bindingRefusal != nil {
-			bindingRefusal.write(w)
-			return
+		var revision uint64
+		var bindingRefusal *edgeRefusal
+		var bindingErr error
+		bindingChecked := false
+		checkBinding := func() error {
+			if !bindingChecked {
+				revision, bindingRefusal, bindingErr = d.bindEdgeRegistration(ctx, r, body.SessionID, machineID, admissionToken)
+				bindingChecked = true
+			}
+			if bindingRefusal != nil {
+				return session.ErrEdgeNotBound
+			}
+			return bindingErr
 		}
-		if err != nil {
-			writeStoreError(ctx, w, fmt.Errorf("session registry unavailable: %w", err), http.StatusServiceUnavailable)
+		writeBindingFailure := func() {
+			if bindingRefusal != nil {
+				bindingRefusal.write(w)
+			} else {
+				writeStoreError(ctx, w, fmt.Errorf("session registry unavailable: %w", bindingErr), http.StatusServiceUnavailable)
+			}
+		}
+		defer func() { d.releaseEdgeBinding(ctx, body.SessionID, revision, hold != nil) }()
+		// An edge must own the session before it changes any other record. A shared
+		// unchanged registration can instead write at its retained session revision.
+		if hold != nil && checkBinding() != nil {
+			writeBindingFailure()
 			return
 		}
 		// A registration as another principal than the session's known-session record names is
@@ -4612,6 +4633,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held string) error {
+				if err := checkBinding(); err != nil {
+					return err
+				}
 				if hold == nil && revision == 0 && strings.HasPrefix(held, edgeTokenPrincipalPrefix) {
 					if err := interestChangeAuthority(r, d.sessions, body.SessionID)(ctx); err != nil {
 						return err
@@ -4620,6 +4644,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return nil
 			})
+		if bindingRefusal != nil || bindingErr != nil {
+			writeBindingFailure()
+			return
+		}
 		if errors.Is(err, session.ErrEdgeNotBound) {
 			wrongEdgeBinding().write(w)
 			return
@@ -4754,6 +4782,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			d.consumers.registrations.mark(body.SessionID)
 		}
+		if checkBinding() != nil {
+			writeBindingFailure()
+			return
+		}
 		// A registration whose admission cleared another principal was counted on the full path
 		// as that clear began (session.KnownSessions.AdmitRegistration).
 		if !admission.ClearTried() {
@@ -4779,6 +4811,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
+		// The successful session write consumed the reservation. Its former revision
+		// is no longer a record we need to release.
+		revision = 0
 		answer, uncaptured := registrationAnswer(ctx, body, requested, hold, released, registered)
 		// The answer goes through answerRegistration, which writes the session's known-session
 		// record first, fenced on the admission above, and the registration's "listener subscribe"

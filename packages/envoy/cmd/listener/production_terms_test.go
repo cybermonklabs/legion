@@ -8,8 +8,8 @@ import (
 
 // TestEveryWriterOfTheSessionInterestAndKnownBucketsHasATerm holds bucketWriterTerms to the code:
 // every write of the session, interest and known-session buckets the production check reads is
-// made through a member of the inventory, and every production call site of a member maps to
-// exactly one term of the check, passing the series its row names.
+// made through a member of the inventory. Each production call site maps to one row of the
+// inventory, which names the exact series it can pass.
 //
 // It type-checks internal/session, internal/store and cmd/listener from the checkout's source
 // (testcheckout), with every package they import read from its export data (go list -export), as
@@ -29,9 +29,10 @@ import (
 // a member, outside the members themselves, that no row maps to a term or that two rows map; for a
 // row whose call site the code no longer has; for a member whose term says it writes none of the
 // three buckets and that writes one; and, for a member that takes a series (a parameter of type
-// bus.Sent, or such a field of its request), for a call site that passes another counter or label
-// than its row names. The inventory is keyed by the innermost production call into a member, so a
-// reaper whose pass reaches several (store.Registry.StartReaper) has a call site for each. A caller
+// bus.Sent, or such a field of its request), for a call site that passes a counter or label
+// its row does not name or omits one of the two series a row requires. The inventory is keyed
+// by the innermost production call into a member, so a reaper whose pass reaches several
+// (store.Registry.StartReaper) has a call site for each. A caller
 // that hands a member a series it was given (recordFollowedTopics) is a member of its own, keyed by
 // its own callers, and a series kept in a field is read where the field is set and where its
 // setter is called.

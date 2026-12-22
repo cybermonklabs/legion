@@ -42,14 +42,24 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 
 	assertListRefilling(t, rig.get(pathFor("", project+".marker")))
 	// The edge refuses the list and other sessions before reading from the registry.
-	for _, path := range []string{pathFor("", project+".marker"), pathFor("", ""), pathFor(stopped, "")} {
+	for _, path := range []string{pathFor("", project+".marker"), pathFor("", "")} {
 		response := filteredQueryAtEdge(t, rig.handler, path, ownSession, "TEST")
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
 	}
+	foreign := pathFor(stopped, "")
+	requireEdgeRefusal(t, filteredQueryAtEdge(t, rig.handler, foreign, ownSession, "TEST"), http.StatusForbidden, "session_not_bound", "GET "+foreign)
 
 	release()
 	rig.awaitServed(t, "both copies to finish reading")
-	if err := rig.sessions.Put(ownSession, session.SessionEntry{MachineID: "machine-a", Projects: []string{"TEST"}}); err != nil {
+	bound := session.SessionEntry{
+		MachineID: "machine-a", Projects: []string{"TEST"},
+		Edge: session.NewEdgeBinding("token-"+ownSession, "outside@example.com", time.Now().UnixMilli()),
+	}
+	if _, revision, err := rig.sessions.BindEdgeWithin(t.Context(), ownSession, bound, func() error { return nil }, nil); err != nil || revision == 0 {
+		t.Fatalf("bind %s: revision %d, error %v", ownSession, revision, err)
+	}
+	bound.Delivery = session.DeliveryConsumer
+	if err := rig.sessions.Put(ownSession, bound); err != nil {
 		t.Fatalf("register %s: %v", ownSession, err)
 	}
 	entry, err := rig.sessions.Get(ownSession)
