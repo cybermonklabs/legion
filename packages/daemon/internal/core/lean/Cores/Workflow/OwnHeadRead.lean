@@ -189,15 +189,10 @@ theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s 
 
 /-! ## What `ReadFound` reads -/
 
-theorem implementationInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
-    implementationInputs ts t = implementationInputs ts u := by
-  unfold implementationInputs needsFuel
-  rw [h]
-
 theorem joinInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
     joinInputs ts t = joinInputs ts u := by
   unfold joinInputs
-  rw [implementationInputs_needs h, h]
+  rw [implementationInputs_congr_needs h, h]
 
 theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» : String) :
     ∀ (fuel : Nat) (id : String) (seen : List String),
@@ -231,7 +226,7 @@ theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.ta
     (hi : T.joinedInputs = U.joinedInputs) (h : ReadFound a T) : ReadFound b U := by
   have hJ : joinInputs b.tasks U = joinInputs a.tasks T := by rw [← joinInputs_needs hn, joinInputs_view hv]
   have hI : implementationInputs b.tasks U = implementationInputs a.tasks T := by
-    rw [← implementationInputs_needs hn, implementationInputs_view hv]
+    rw [← implementationInputs_congr_needs hn, implementationInputs_view hv]
   obtain ⟨h1, h2, h3, h4, h5⟩ := h
   refine ⟨hj ▸ h1, ?_, hJ ▸ h3, ?_, ?_⟩
   · unfold ownKey at h2 ⊢

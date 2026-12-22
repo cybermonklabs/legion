@@ -31,9 +31,9 @@ def view (u : Task) : String × List String × List LineStep × String × String
 /-! ## A task whose attestation is complete -/
 
 /-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
-attester of it and of each input they co-read covered its inputs, its join holds the head at which each input was
-attested by an attester that does not read it, and its own head is current: a read of it stands for the inputs it needs
-now (`readStands`, main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
+attester of it and of each input they co-read covered its inputs, its join holds each head required by the current
+plan's attesters that do not read it, and its own head is current: a read of it stands for the inputs it needs
+now (`readStands`). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
@@ -77,8 +77,8 @@ instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instan
 (`inputDone`: its own pull request merged, LEGION's decision of 2026-12-16 22:42Z), and `t`'s own pull request merged to
 main (`onMain`: `t` stands as merged at its gate, LEGION's decision of 2026-12-17 04:13Z, the spec's R7
 and R24 at v104 and v105) or `t`'s attestation is complete: its own head is current, its needs are done, its join is
-current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
-each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
+current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the heads
+required by the current plan's attesters that do not read `t` (`AttestationComplete`). -/
 def GateOpen (s : State) (t : Task) : Prop :=
   (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
 

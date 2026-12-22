@@ -257,9 +257,8 @@ own pull request, where it has one, is at its joined head. -/
 def enginePassedHeadCurrent (s : State) (t : Task) : Bool :=
   engineOwnHeadCovered s t && (t.pullState == "" || t.pullHead == t.joinedHead)
 
-/-- One round of the engine's `finishAttested` (`attestation.go:100-152`): each passed task's attested heads told
-(`tellAttestedHeads`, the told marks the core loads), its read asked, and each passed task whose join is current,
-attested and covered, whose needs are done (`engineInputsDone`) and whose passed head is current, made done. -/
+/-- One round of the engine's `finishAttested`: tell passing heads from attesters in the current plan
+(`tellAttestedHeads`), ask for reads, and mark each passed task done when its inputs and attestation are current. -/
 def engineFinishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
   let mut st := st

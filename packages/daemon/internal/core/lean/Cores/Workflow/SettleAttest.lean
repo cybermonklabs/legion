@@ -202,10 +202,12 @@ theorem finishPass_tasks (st : Stepping) :
         if (!implements t || !stepsPassed t) = true then pure (ForInStep.yield st_1)
         else do
           let __s ←
-            forIn st.s.evidence st_1 fun a current =>
+            forIn st.s.evidence st_1 fun a __s =>
+              have current := __s;
               if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
                   attestationNamed st.s.tasks a) = true then
-                pure (ForInStep.yield (tellInputHead current t.id t.passedHead "passed" a.readHead))
+                have updated := tellInputHead current t.id t.passedHead "passed" a.readHead;
+                pure (ForInStep.yield updated)
               else pure (ForInStep.yield current)
           have st : Stepping := __s
           pure (ForInStep.yield st) : Id Stepping) → X.s.rows = st.s.rows ∧ X.s.tasks = st.s.tasks := by

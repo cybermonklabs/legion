@@ -771,7 +771,7 @@ theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t
   unfold implementationInputs needsFuel
   rw [h]
 
-/-- A change to the state of a task does not itself change which evidence its plan names. -/
+/-- The predicate depends only on the attesting task's identity, line, and resolved inputs. -/
 theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
     (hfound : (taskOf tasks a.attester).2 = (taskOf tasks' a.attester).2)
     (hid : (taskOf tasks a.attester).1.id = (taskOf tasks' a.attester).1.id)
@@ -855,8 +855,8 @@ def lackingInputs (s : State) (t : Task) : List Input :=
   (readInputs s t).1.filter fun «in» => headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head
 
 /-- Go's `readLacksInput`: `t` implements, its needs are done, a read of its own current head stands for the inputs it
-needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or the head at
-which an input was attested by an attester that does not read `t` (`containsAttestationHeads`). The head cannot
+needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or a head
+required by a test or review step of the current plan (`containsAttestationHeads`). The head cannot
 change, so no read of it says otherwise: the settle returns `t` to its last implementation step (`returnLacking`,
 `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570; main's
 `workflow/attestation.go:216-229` at 22fa0ba1). -/
