@@ -87,7 +87,7 @@ go_test(
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
-    size = "large",
+    size = "medium",
     args = [
         "--",
         "bash",
@@ -100,7 +100,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 900,
+    deadline = 300,
     env = {"MODELS_JOB_LIMIT": "6"},
     tags = [
         "block-network",
@@ -126,7 +126,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_go_tests",
-    size = "large",
+    size = "medium",
     args = [
         "--",
         "bash",
@@ -139,7 +139,7 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
-    deadline = 900,
+    deadline = 300,
     tags = [
         "block-network",
         "cpu:16",
