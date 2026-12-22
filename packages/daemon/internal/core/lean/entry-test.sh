@@ -172,9 +172,8 @@ case $mode in
     echo "LEANCOPY_SEED=$LEANCOPY_SEED LEANCOPY_COUNT=${LEANCOPY_COUNT:-} LEANCOPY_DURATION=${LEANCOPY_DURATION:-}"
     for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
     ;;
-  # Four workers on any box, the CPUs of the hosted runner the daily run takes: each worker is a
-  # process with the Lean runtime, and one for each CPU a large box reports (nproc reads 288 on a
-  # dev box with no CPU limit) fills its memory and stalls the run.
+  # Four workers on any machine. Each worker loads the Lean runtime. One worker per reported
+  # CPU can exhaust memory and stall the run.
   fuzz) [ -z "$fuzz_index" ] || fuzz "${LEANCOMPARE_FUZZTIME:-30m}" 4 & ;;
 esac
 wait
