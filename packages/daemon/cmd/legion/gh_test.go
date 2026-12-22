@@ -346,10 +346,8 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 // The git gh runs makes pushes of its own (`gh repo create --source=. --push`), and git runs the
 // pre-push hook for each, `legion leak-check pre-push`, under the environment gh was handed. So
 // gh keeps every variable of its caller's that the hook's guard reads, each with its value: the
-// shared check (PUBLIC_LEAK_CHECK), the deployment's rule file (LEGION_PRIVATE_NAME_RULES_FILE),
-// without which the hook would run the shared check alone and none of the role's private-name
-// rules, and the git wrapper's loop guard (WRAPPED_GIT_AT). The stand-in gh prints each as it
-// reads it, and "unset" for one it was not handed.
+// shared check, both private-name rule file paths, and the git wrapper's loop guard. Without
+// the paths, a git push started by gh cannot use the rules its deployment names.
 func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -358,21 +356,23 @@ func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := filepath.Join(t.TempDir(), "gh")
-	script := ghStandInPrefix(help) + "printf '%s|%s|%s\\n' " +
-		"\"${" + leakguard.CheckVar + "-unset}\" \"${" + leakguard.RulesFileVar + "-unset}\" \"${" + wrappedGitAt + "-unset}\"\n"
+	script := ghStandInPrefix(help) + "printf '%s|%s|%s|%s\\n' " +
+		"\"${" + leakguard.CheckVar + "-unset}\" \"${" + leakguard.RulesFileVar + "-unset}\" \"${PRIVATE_NAMES_GITLEAKS_CONFIG-unset}\" \"${" + wrappedGitAt + "-unset}\"\n"
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	check := leakguardtest.Write(t, t.TempDir(), ghCheckPasses)
 	rules := leakguardtest.WriteRules(t, t.TempDir())
+	privateNames := filepath.Join(t.TempDir(), "private-names.toml")
 	const chain = "0:/usr/bin/git"
 	env := map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "XDG_STATE_HOME": t.TempDir(),
 		leakguard.CheckVar: check, leakguard.RulesFileVar: rules, wrappedGitAt: chain,
+		"PRIVATE_NAMES_GITLEAKS_CONFIG": privateNames,
 	}
 	args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a clean title", "--body", "a clean body"}
 	code, stdout, stderr := legionGhIn(t, t.TempDir(), env, "", args...)
-	if want := check + "|" + rules + "|" + chain + "\n"; code != 0 || stdout != want {
+	if want := check + "|" + rules + "|" + privateNames + "|" + chain + "\n"; code != 0 || stdout != want {
 		t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and gh handed %q", args, code, stdout, stderr, want)
 	}
 }
@@ -2666,8 +2666,9 @@ func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 // row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
 // (legionWithTheProductsBounds) or the test binary's deadline (boundByTheEnvironment), and a row
 // can shorten neither.
+//
+//nolint:paralleltest // it sets the package variable visibilityAnswerBound.
 func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
-	// Not parallel: it sets the package variable visibilityAnswerBound.
 	if visibilityAnswerBound != 15*time.Second {
 		t.Fatalf("visibilityAnswerBound is %v, want 15s: the lookup's gh must stop well inside the 20 s the check gives each try", visibilityAnswerBound)
 	}
