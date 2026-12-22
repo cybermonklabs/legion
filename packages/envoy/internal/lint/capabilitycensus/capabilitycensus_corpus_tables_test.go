@@ -384,6 +384,7 @@ var corpusTables = map[string]corpusTable{
 		resolution: []corpusWrite{
 			{site: corpusSite{"api.server.touchAgentToken", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 			{site: corpusSite{"api.server.spendProof", "Exec", 1}, table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
+			{site: corpusSite{"api.sendTokenWrite", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 		},
 	},
 	"writesformat": {

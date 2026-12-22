@@ -186,12 +186,12 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 	}
 	read := w.readSQL(text)
 	switch {
-	case transactionControl.MatchString(text):
+	case read.control:
 		if !w.admits(statement, at, "", nil) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which begins or ends a transaction: a commit would end the check's read-only mode, and the capability route "+
 				"begins and ends its own transaction alone")
 		}
-	case writeLock.MatchString(text) || slices.ContainsFunc(read.calls, lockingFunction):
+	case read.locks || slices.ContainsFunc(read.calls, lockingFunction):
 		if !w.admits(statement, at, "", nil) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction "+
 				"still lets it: a judge takes no lock and changes nothing another transaction sees")
@@ -203,7 +203,9 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 		}
 	case at.onTx:
 		writing := slices.ContainsFunc(read.calls, writingFunctionName)
-		if (!read.readOnly || writing) && !w.admits(statement, at, "", nil) {
+		switch {
+		case w.admits(statement, at, "", nil):
+		case !read.readOnly || writing:
 			what := "which is neither a read nor DDL"
 			if writing {
 				what = "which calls a function that writes"
@@ -211,6 +213,10 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", "+what+", so the check's read-only transaction can run it: a write reaches "+
 				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives "+
 				"the check on its connection: send only reads there")
+		case len(read.unproven) > 0:
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which calls "+strings.Join(read.unproven, ", ")+", which the census cannot show changes nothing "+
+				"outside the check's read-only transaction, as a call such as pg_current_xact_id's does: call only a built-in readOnlyBuiltins names, with why it changes "+
+				"nothing")
 		}
 	case keyedwrite.Writes(text) || slices.ContainsFunc(read.calls, writingFunctionName):
 		table, columns := writeColumns(text)
@@ -225,13 +231,26 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 }
 
 // sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
-// text calls (calledName), and why the census cannot read those, "" where it can; and whether each
-// statement of the text only reads (reads), and whether a read-only transaction runs each as a
-// read or refuses it whatever it names (readOnly), as statementReads reads them.
+// text calls (calledName), each of those it calls that provenCall cannot show changes nothing
+// outside the statement's transaction (unproven), why the census cannot read those, "" where it
+// can, and what it reads of the text's statements, each as statementReads reads it: whether each
+// only reads, whether a read-only transaction runs each as a read or refuses it, and whether any
+// begins or ends a transaction, or takes a lock or notifies.
 type sqlRead struct {
-	calls           []string
+	calls, unproven []string
 	unread          string
-	reads, readOnly bool
+	statementRead
+}
+
+// statementRead is what statementReads reads of one statement.
+type statementRead struct {
+	reads, readOnly, control, locks bool
+}
+
+// takes reports whether read begins or ends a transaction, takes a lock, notifies, or calls a
+// function of lockingFunctions.
+func (read sqlRead) takes() bool {
+	return read.control || read.locks || slices.ContainsFunc(read.calls, lockingFunction)
 }
 
 // readSQL reads text, a statement's collapsed text, with Postgres's scanner, once for each text.
@@ -276,6 +295,9 @@ func scanSQL(text string) (read sqlRead) {
 			}
 			if name != "" {
 				read.calls = append(read.calls, name)
+				if !provenCall(text, tokens[:index]) {
+					read.unproven = append(read.unproven, name)
+				}
 			}
 		}
 	}
@@ -285,48 +307,75 @@ func scanSQL(text string) (read sqlRead) {
 		if index < len(tokens) && tokens[index].GetToken() != pg_query.Token_ASCII_59 {
 			continue
 		}
-		reads, readOnly := statementReads(tokens[start:index])
-		read.reads, read.readOnly = read.reads && reads, read.readOnly && readOnly
+		each := statementReads(tokens[start:index])
+		read.reads, read.readOnly = read.reads && each.reads, read.readOnly && each.readOnly
+		read.control, read.locks = read.control || each.control, read.locks || each.locks
 		start = index + 1
 	}
 	return read
 }
 
-// The first keyword of a statement that only reads, of one that writes a table, and of DDL.
+// The first keyword of a statement that only reads, of one that writes a table, of DDL, of one
+// that begins or ends a transaction or a part of one (or one of controlPairs), and of one that
+// takes a lock or notifies; and lockClauses, a select's locking clauses.
 var (
 	readKeywords  = []pg_query.Token{pg_query.Token_SELECT, pg_query.Token_WITH, pg_query.Token_VALUES, pg_query.Token_TABLE}
 	writeKeywords = []pg_query.Token{pg_query.Token_INSERT, pg_query.Token_UPDATE, pg_query.Token_DELETE_P, pg_query.Token_MERGE, pg_query.Token_COPY}
 	ddlKeywords   = []pg_query.Token{pg_query.Token_CREATE, pg_query.Token_ALTER, pg_query.Token_DROP, pg_query.Token_COMMENT, pg_query.Token_GRANT, pg_query.Token_REVOKE,
 		pg_query.Token_TRUNCATE}
+	controlKeywords = []pg_query.Token{pg_query.Token_BEGIN_P, pg_query.Token_START, pg_query.Token_COMMIT, pg_query.Token_END_P, pg_query.Token_ROLLBACK,
+		pg_query.Token_ABORT_P, pg_query.Token_SAVEPOINT, pg_query.Token_RELEASE}
+	controlPairs = [][]pg_query.Token{{pg_query.Token_PREPARE, pg_query.Token_TRANSACTION}, {pg_query.Token_SET, pg_query.Token_TRANSACTION}}
+	lockKeywords = []pg_query.Token{pg_query.Token_LOCK_P, pg_query.Token_NOTIFY}
+	lockClauses  = [][]pg_query.Token{{pg_query.Token_FOR, pg_query.Token_UPDATE}, {pg_query.Token_FOR, pg_query.Token_NO, pg_query.Token_KEY, pg_query.Token_UPDATE},
+		{pg_query.Token_FOR, pg_query.Token_SHARE}, {pg_query.Token_FOR, pg_query.Token_KEY, pg_query.Token_SHARE}}
 )
 
-// statementReads reads one statement, its tokens, past the block comments and the parentheses it
-// starts with: reads is whether it only reads, a select, a with, a values or a table that holds no
-// write's keyword and no into, with which a select creates the table it names; readOnly is whether
-// a read-only transaction runs it as a read or refuses it whatever it names, as Postgres refuses
-// DDL and a select into there, of a temporary table too. Postgres runs a write there where its
-// table is temporary, which a name with no schema is once the session has made one, so a write is
-// neither, and nor is any other statement, such as a set, a prepare or a listen.
-func statementReads(tokens []*pg_query.ScanToken) (reads, readOnly bool) {
-	first := pg_query.Token_NUL
-	writes, into := false, false
+// statementReads reads one statement, its tokens, past the block comments it holds. reads is
+// whether it only reads, a select, a with, a values or a table, past the parentheses it starts
+// with, that holds no write's keyword and no into, with which a select creates the table it names;
+// readOnly is whether a read-only transaction runs it as a read or refuses it whatever it names, as
+// Postgres refuses DDL and a select into there, of a temporary table too. Postgres runs a write
+// there where its table is temporary, which a name with no schema is once the session has made
+// one, so a write is neither, and nor is any other statement, such as a set, a prepare or a
+// listen. control is whether it begins or ends a transaction or a part of one, and locks whether
+// it takes a lock or notifies: a lock or a notify, or a select's locking clause anywhere in it.
+func statementReads(tokens []*pg_query.ScanToken) statementRead {
+	var kinds []pg_query.Token
 	for _, token := range tokens {
-		kind := token.GetToken()
-		if first == pg_query.Token_NUL && kind != pg_query.Token_C_COMMENT && kind != pg_query.Token_ASCII_40 {
-			first = kind
+		if kind := token.GetToken(); kind != pg_query.Token_C_COMMENT {
+			kinds = append(kinds, kind)
 		}
+	}
+	if len(kinds) == 0 {
+		return statementRead{reads: true, readOnly: true}
+	}
+	read := statementRead{
+		control: slices.Contains(controlKeywords, kinds[0]) || slices.ContainsFunc(controlPairs, func(pair []pg_query.Token) bool { return startsWith(kinds, pair) }),
+		locks:   slices.Contains(lockKeywords, kinds[0]),
+	}
+	writes, into := false, false
+	for index, kind := range kinds {
 		writes = writes || slices.Contains(writeKeywords, kind)
 		into = into || kind == pg_query.Token_INTO
+		read.locks = read.locks || slices.ContainsFunc(lockClauses, func(clause []pg_query.Token) bool { return startsWith(kinds[index:], clause) })
+	}
+	first := pg_query.Token_NUL
+	if at := slices.IndexFunc(kinds, func(kind pg_query.Token) bool { return kind != pg_query.Token_ASCII_40 }); at >= 0 {
+		first = kinds[at]
 	}
 	switch {
-	case first == pg_query.Token_NUL:
-		return true, true
 	case slices.Contains(readKeywords, first) && !writes:
-		return !into, true
+		read.reads, read.readOnly = !into, true
 	case slices.Contains(ddlKeywords, first):
-		return false, true
+		read.readOnly = true
 	}
-	return false, false
+	return read
+}
+
+// startsWith reports whether kinds starts with prefix.
+func startsWith(kinds, prefix []pg_query.Token) bool {
+	return len(kinds) >= len(prefix) && slices.Equal(kinds[:len(prefix)], prefix)
 }
 
 // calledName is the name of the function a parenthesis after tokens, tokens of text, calls, as
@@ -359,6 +408,52 @@ var callsNothing = []pg_query.Token{
 	pg_query.Token_ASCII_40, pg_query.Token_ASCII_41, pg_query.Token_ASCII_44,
 }
 
+// namesNoCall are the tokens before a name, past its schema's, after which a parenthesis is no
+// call's: an alias's, a type's or a table's column or modifier list (as, ::, a from item's closing
+// parenthesis, into, table, copy, only), a common table expression's (with, recursive), and a
+// clause after an aggregate (a closing parenthesis before filter or over).
+var namesNoCall = []pg_query.Token{pg_query.Token_AS, pg_query.Token_TYPECAST, pg_query.Token_ASCII_41, pg_query.Token_INTO, pg_query.Token_TABLE, pg_query.Token_COPY,
+	pg_query.Token_ONLY, pg_query.Token_WITH, pg_query.Token_RECURSIVE}
+
+// provenCall reports whether the parenthesis after tokens, tokens of text, calls a built-in of
+// readOnlyBuiltins, by its name alone or in pg_catalog, or no function: where the name is a keyword
+// Postgres's grammar reads there itself (a reserved or a column-name keyword, unquoted and with no
+// schema, which no function can be named), or follows a token of namesNoCall. A function the
+// migrations create is none of these, though it writes nothing, since one can still take a lock
+// or notify (priority_members_lock, the *_notify functions).
+func provenCall(text string, tokens []*pg_query.ScanToken) bool {
+	at := previousToken(tokens, len(tokens))
+	if at < 0 {
+		return true
+	}
+	name, schema, before := tokens[at], "", previousToken(tokens, at)
+	if before >= 0 && tokens[before].GetToken() == pg_query.Token_ASCII_46 {
+		owner := previousToken(tokens, before)
+		if owner < 0 {
+			return false
+		}
+		schema, before = tokenName(text, tokens[owner]), previousToken(tokens, owner)
+	}
+	switch kind := name.GetKeywordKind(); {
+	case schema == "" && name.GetToken() != pg_query.Token_IDENT && (kind == pg_query.KeywordKind_RESERVED_KEYWORD || kind == pg_query.KeywordKind_COL_NAME_KEYWORD):
+		return true
+	case before >= 0 && slices.Contains(namesNoCall, tokens[before].GetToken()):
+		return true
+	}
+	_, builtin := readOnlyBuiltins[tokenName(text, name)]
+	return builtin && (schema == "" || schema == "pg_catalog")
+}
+
+// previousToken is the index of the last token of tokens before before that is no block
+// comment, -1 where there is none.
+func previousToken(tokens []*pg_query.ScanToken, before int) int {
+	at := before - 1
+	for at >= 0 && tokens[at].GetToken() == pg_query.Token_C_COMMENT {
+		at--
+	}
+	return at
+}
+
 // tokenName is the name token, an identifier or a keyword of text, names: a quoted identifier's
 // within its quotes.
 func tokenName(text string, token *pg_query.ScanToken) string {
@@ -377,6 +472,22 @@ func lockingFunction(name string) bool {
 // writingFunctionName reports whether name is a function of keyedwrite.WritingSQLFunctions.
 func writingFunctionName(name string) bool {
 	return slices.Contains(keyedwrite.WritingSQLFunctions, name)
+}
+
+// postgresMajors are the major versions of Postgres whose documentation each entry of
+// readOnlyBuiltins was read against: each the Dispatch server's database runs
+// (TestEachBuiltinIsReadForThePostgresDispatchRuns).
+var postgresMajors = []string{"16", "18"}
+
+// readOnlyBuiltins are the built-in functions a statement on the check's transaction may call,
+// each with why it changes nothing outside the statement: it computes its result from its
+// arguments or its rows alone, so Postgres runs it in a read-only transaction, assigns that
+// transaction no id, and leaves no state of the session or the cluster behind. Each was read
+// against the documentation of each major of postgresMajors.
+var readOnlyBuiltins = map[string]string{
+	"cardinality": "the count of an array's elements, computed from the array alone",
+	"count":       "an aggregate: the count of its rows, or of its argument's non-null values",
+	"jsonb_agg":   "an aggregate: its rows' values gathered into one jsonb array",
 }
 
 // runtimeTable reports whether text, a statement fn's code sends, writes a table that code builds
@@ -499,7 +610,7 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 				}
 			}
 			for _, piece := range pieces {
-				if keyedwrite.Writes(piece) || writeLock.MatchString(piece) || transactionControl.MatchString(uncommented(piece)) {
+				if keyedwrite.Writes(piece) || pieceTakes(piece) {
 					built.writes = append(built.writes, strconv.Quote(piece))
 				}
 			}
@@ -509,6 +620,27 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 		return built
 	}
 	return builtText{}
+}
+
+// pieceTakes reports whether piece, a string literal of the code that builds a statement's text,
+// begins or ends a transaction, takes a lock, notifies or calls a function of lockingFunctions, as
+// Postgres's scanner reads it. A piece is a part of a statement, which can hold one end of a
+// string literal, so it is read as it stands, as the end of a literal before it, as the start of
+// one after it, and as both: it takes where any of those readings the scanner reads does, and
+// where the scanner reads none.
+func pieceTakes(piece string) bool {
+	scanned := false
+	for _, reading := range []string{piece, "'" + piece, piece + "'", "'" + piece + "'"} {
+		read := scanSQL(reading)
+		if read.unread != "" {
+			continue
+		}
+		if read.takes() {
+			return true
+		}
+		scanned = true
+	}
+	return !scanned
 }
 
 // admits reports whether Census.Resolution admits statement on this reading: its site is an
