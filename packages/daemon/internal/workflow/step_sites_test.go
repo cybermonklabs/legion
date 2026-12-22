@@ -900,7 +900,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				pool, engine := seed(t, phase.Reviewing)
 				move(t, pool, engine, "LEGION-209", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				told := noticesOf(t, pool, "LEGION-209", record.OwnerStepNotice)
-				want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+				want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1, Generation: 3}
 				if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting ||
 					!strings.Contains(told[0].Reason, "LEGION-209") {
 					t.Fatalf("the move into accepting told %+v, want one owner-step on LEGION-209 of run %+v with the acceptance's task", told, want)

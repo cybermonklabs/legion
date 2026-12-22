@@ -106,7 +106,7 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	move(t, pool, stepEngine(nil), root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 
 	told := ownerSteps(t, pool, root.Key)
-	want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+	want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1, Generation: root.Generation}
 	if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || told[0].Phase != phase.Accepting || told[0].Role != "acceptance" {
 		t.Fatalf("the move into accepting told %+v, want one owner-step of run %+v in accepting", told, want)
 	}
@@ -142,7 +142,7 @@ func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 
 		applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1))
 		told := ownerSteps(t, pool, root.Key)
-		want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+		want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1, Generation: root.Generation}
 		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
 			t.Fatalf("the pass told %+v, want the one owner-step of run %+v with the resume task of the acceptance", told, want)
 		}
@@ -280,7 +280,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the kept decision", caught)
 			}
 			told := ownerSteps(t, pool, root.Key)
-			run := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
+			run := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1, Generation: root.Generation}
 			if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != run {
 				t.Fatalf("after the hand-over the outbox holds the owner-steps %+v, want exactly one of run %+v", told, run)
 			}
