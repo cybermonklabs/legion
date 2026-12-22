@@ -437,7 +437,7 @@ func (r *outbox) recoverRaises(ctx context.Context) error {
 		if book.Has(raise.id) {
 			continue
 		}
-		entry := raises.Entry{ID: raise.id, Kind: raise.kind, Issue: raise.issue, CreatedAt: raise.createdAt.UTC(), NextAt: now}
+		entry := raises.Entry{ID: raise.id, Kind: raise.kind, SubKind: raise.identity.subKind, Issue: raise.issue, CreatedAt: raise.createdAt.UTC(), NextAt: now}
 		if raise.kind == string(record.OutboxKindUpdateAsk) {
 			if err := r.dropLostAsk(ctx, raise); err != nil {
 				return err
@@ -521,7 +521,7 @@ func (r *outbox) carryLegacyMessages(ctx context.Context, book *raises.Book) err
 				e.ID, e.Issue, e.Kind, identity.SubKind, identity.Role, identity.Claim, string(refs), e.CreatedAt); err != nil {
 				return fmt.Errorf("carry message row %d: %w", e.ID, err)
 			}
-			e.NextAt, e.CreatedAt = e.NextAt.UTC(), e.CreatedAt.UTC()
+			e.SubKind, e.NextAt, e.CreatedAt = identity.SubKind, e.NextAt.UTC(), e.CreatedAt.UTC()
 			carried = append(carried, e)
 		}
 		return nil

@@ -45,15 +45,18 @@ func Kinds() []string { return slices.Clone(kinds) }
 // IsMessage is whether kind is one a raise carries rather than an outbox row.
 func IsMessage(kind string) bool { return slices.Contains(kinds, kind) }
 
-// Entry is one raise as the book holds it: its identity, its words and its lane's state. Payload
-// is nil, and Lost true, for a raise whose words this process never had, one an earlier process
-// committed and lost at its abrupt stop. NextAt is when it is due, Attempts how many of its runs
-// ended unfinished and LastError the error the last of them ended on, Running whether a run holds
-// it now. HeldByPause is the pause whose resume found it held (record's MarkPauseHeldRows), which a
-// start of its role wakes it under.
+// Entry is one raise as the book holds it: its identity, its words and its lane's state. SubKind
+// is its identity row's sub_kind (Identity.SubKind), so a reader asks the book which raises of a
+// kind and word it holds without decoding their words. Payload is nil, and Lost true, for a raise
+// whose words this process never had, one an earlier process committed and lost at its abrupt
+// stop. NextAt is when it is due, Attempts how many of its runs ended unfinished and LastError the
+// error the last of them ended on, Running whether a run holds it now. HeldByPause is the pause
+// whose resume found it held (record's MarkPauseHeldRows), which a start of its role wakes it
+// under.
 type Entry struct {
 	ID          int64
 	Kind        string
+	SubKind     string
 	Issue       string
 	Payload     json.RawMessage
 	CreatedAt   time.Time
@@ -229,6 +232,26 @@ func (b *Book) heldOn(conn *pgx.Conn, id int64) (Entry, bool) {
 		return p.entry, true
 	}
 	return Entry{}, false
+}
+
+// heldOnWhere is every entry keep keeps among those the book holds and those the transaction open
+// on conn wrote and has not committed (heldOn), by id.
+func (b *Book) heldOnWhere(conn *pgx.Conn, keep func(Entry) bool) []Entry {
+	b.mu.Lock()
+	var held []Entry
+	for _, e := range b.entries {
+		if keep(*e) {
+			held = append(held, *e)
+		}
+	}
+	for id, p := range b.pending {
+		if _, committed := b.entries[id]; !committed && conn != nil && p.conn == conn && keep(p.entry) {
+			held = append(held, p.entry)
+		}
+	}
+	b.mu.Unlock()
+	slices.SortFunc(held, func(x, y Entry) int { return cmpID(x.ID, y.ID) })
+	return held
 }
 
 // Get is the entry of id and whether the book holds one.
@@ -447,7 +470,7 @@ func Insert(ctx context.Context, tx pgx.Tx, kind, issue string, payload []byte, 
 		nextAt = at
 	}
 	if book != nil {
-		entry := Entry{ID: id, Kind: kind, Issue: issue, Payload: slices.Clone(json.RawMessage(payload)), CreatedAt: at.UTC(), NextAt: nextAt.UTC()}
+		entry := Entry{ID: id, Kind: kind, SubKind: identity.SubKind, Issue: issue, Payload: slices.Clone(json.RawMessage(payload)), CreatedAt: at.UTC(), NextAt: nextAt.UTC()}
 		book.hold(tx.Conn(), xact, entry)
 		pg.OnCommit(ctx, func() { book.Put(entry) })
 	}
@@ -524,4 +547,15 @@ func Held(tx pgx.Tx, id int64) (Entry, bool) {
 		return Entry{}, false
 	}
 	return book.heldOn(tx.Conn(), id)
+}
+
+// HeldWhere is every entry keep keeps, by id, of those tx's database's book holds and those tx
+// wrote and has not committed (Held): a reader asks the book which raises it should lock rather
+// than reading and locking every identity row of a kind.
+func HeldWhere(tx pgx.Tx, keep func(Entry) bool) []Entry {
+	book := Of(tx)
+	if book == nil {
+		return nil
+	}
+	return book.heldOnWhere(tx.Conn(), keep)
 }

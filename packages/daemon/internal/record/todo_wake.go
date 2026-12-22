@@ -2,7 +2,9 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,37 +25,41 @@ var TodoHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 // none stands. covered says a publishable todo already waits for the project, so the held wake
 // can be consumed instead of released. An ordinary event coalesces through ControllerNoticePending,
 // which counts held raises too; under intake's fact lock that leaves at most one held wake per
-// project. The paying pass keeps every todo raise of the project locked until its release or
-// consumption commits. A raise is held where the carrier holds it due at TodoHeldAt, and
-// publishable where it holds it due at any other moment.
+// project. A raise is held where the carrier holds it due at TodoHeldAt, and publishable where it
+// holds it due at any other moment, so the book names both (raises.HeldWhere, a raise this
+// transaction wrote among them), and the statement reads and locks only the oldest held raise
+// whose identity still stands, and asks only whether one of the publishable ones still stands: the
+// paying pass keeps that one raise locked until its release or consumption commits, as it kept the
+// one held row, and reads no other todo raise of the project.
 func HeldTodoWake(ctx context.Context, tx pgx.Tx, project string) (held OutboxRow, covered bool, err error) {
-	rows, err := tx.Query(ctx, `select id, kind, issue, created_at from message_raises
-		where kind = 'controller_notice' and project = $1 and sub_kind = 'todo'
-		order by id for update`, project)
+	todos := raises.HeldWhere(tx, func(e raises.Entry) bool {
+		owner, _, _ := strings.Cut(e.Issue, "-")
+		return e.Kind == string(OutboxKindControllerNotice) && e.SubKind == string(TodoNotice) && owner == project
+	})
+	entries := make(map[int64]raises.Entry, len(todos))
+	var heldIDs, publishable []int64
+	for _, e := range todos {
+		if e.NextAt.Equal(TodoHeldAt) {
+			heldIDs = append(heldIDs, e.ID)
+			entries[e.ID] = e
+		} else {
+			publishable = append(publishable, e.ID)
+		}
+	}
+	if len(heldIDs) == 0 {
+		return OutboxRow{}, false, nil
+	}
+	err = tx.QueryRow(ctx, `select id, kind, issue, created_at,
+			exists (select 1 from message_raises publishable where publishable.id = any($2))
+		from message_raises where id = any($1) order by id limit 1 for update`, heldIDs, publishable).
+		Scan(&held.ID, &held.Kind, &held.Issue, &held.CreatedAt, &covered)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutboxRow{}, false, nil
+	}
 	if err != nil {
 		return OutboxRow{}, false, fmt.Errorf("read the held todo wake of %s: %w", project, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.CreatedAt); err != nil {
-			return OutboxRow{}, false, fmt.Errorf("read the held todo wake of %s: %w", project, err)
-		}
-		entry, ok := raises.Held(tx, row.ID)
-		if !ok {
-			continue
-		}
-		if !entry.NextAt.Equal(TodoHeldAt) {
-			covered = true
-			continue
-		}
-		if held.ID == 0 {
-			row.Payload, row.NextAt, row.Attempts, row.LastError = entry.Payload, entry.NextAt, entry.Attempts, entry.LastError
-			held = row
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return OutboxRow{}, false, fmt.Errorf("read the held todo wake of %s: %w", project, err)
-	}
+	entry := entries[held.ID]
+	held.Payload, held.NextAt, held.Attempts, held.LastError = entry.Payload, entry.NextAt, entry.Attempts, entry.LastError
 	return held, covered, nil
 }
