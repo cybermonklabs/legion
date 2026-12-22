@@ -12,14 +12,18 @@ import (
 )
 
 // S5 (INFRA-3570, s5-plan.md:74): a version of the plan that cancels the last unfinished task asks
-// the workflow core's issue-final decision itself. Task a takes its own merge early, while b still
-// works; the owner stops b and gives version 2 of the plan, which holds a alone. No link holds the
-// close and no boot is awaited, so the version enters the issue into verifying once, with no second
-// take, no merger and no second taken merge: no later link or boot is there to ask.
+// the workflow core's issue-final decision itself. Task a takes its own merge early, while b, which
+// never started (s5UnstartedB), is unfinished; the owner stops b and gives version 2 of the plan,
+// which holds a alone. No link holds the close and no boot is awaited, so the version enters the
+// issue into verifying once, with no second take, no merger and no second taken merge: no later
+// link or boot is there to ask. b holds no implementation work: Legion refuses a version that
+// removes a task that holds some (removalRefusal), and the owner stops b before a's merge, since a
+// waiting b that needs nothing would start at a's take.
 //
 // Controls: the same version while a link holds the close, which holds the issue out of verifying
 // (the link's door then clears it: TestLinkOrBootClearsAnIssueWithNoMergeCandidate); and a version
-// that keeps b and changes only its text, so the issue still has unfinished work.
+// that keeps b, still at work at its first step, and changes only its text, so the issue still has
+// unfinished work.
 //
 // The fault it catches: a version that asks no issue-final decision (afterVersion before
 // recheckMerges), under which a, the plan's last selected task, stands done with its merge taken and
@@ -42,7 +46,14 @@ func TestAVersionThatCancelsTheLastUnfinishedTaskEntersVerifying(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), noCheckEngine()
 			root := stepRoot(t, pool, phase.Implementing)
-			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[0])
+			sibling, b := s5Siblings()[0], record.TaskRunning
+			if tc.cancel {
+				sibling, b = s5UnstartedB(), record.TaskStopped
+			}
+			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
+			if tc.cancel {
+				stopTasks(t, pool, root.Key, root.Generation, "b")
+			}
 			apply := applyFacts(t, pool, engine)
 			if tc.link {
 				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
@@ -50,13 +61,10 @@ func TestAVersionThatCancelsTheLastUnfinishedTaskEntersVerifying(t *testing.T) {
 			own := pulls["a"]
 			mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-version-final-a-merged", intake.PullRequestMerged{Repo: own.Repo,
 				Number: own.Number, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock.Add(30 * time.Minute)}))
-			if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskDone || b != record.TaskRunning {
-				t.Fatalf("premise: after a's merge a stands %q and b %q, want a done early and b running", a, b)
+			if gotA, gotB := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); gotA != record.TaskDone || gotB != b {
+				t.Fatalf("premise: after a's merge a stands %q and b %q, want a done early and b %q", gotA, gotB, b)
 			}
 			s5NotVerifying(t, pool, root, "a's early merge")
-			if tc.cancel {
-				stopTasks(t, pool, root.Key, root.Generation, "b")
-			}
 			mark := lastOutboxID(t, pool)
 			mustTake(t, "version 2", apply("s5-version-final-version-2", laterVersion(t, root.Key, root.Generation, 2, tc.version...)))
 			if want := len(tc.version) - 1; s5PlanTasks(t, pool, root, "b") != want {

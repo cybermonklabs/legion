@@ -157,11 +157,12 @@ func (r *recordedMerges) Merge(ctx context.Context, tx pgx.Tx, issue, key, task 
 	return r.CoreEvents.Merge(ctx, tx, issue, key, task, pr, cause, at)
 }
 
-// rechecksOf is each key of keys that names a merge_recheck of issue (recheckMerges).
+// rechecksOf is each key of keys that names a merge_recheck or the merge_final of issue
+// (recheckMerges).
 func rechecksOf(keys []string, issue string) []string {
 	var rechecks []string
 	for _, key := range keys {
-		if strings.HasPrefix(key, "merge_recheck:"+issue+":") {
+		if strings.HasPrefix(key, "merge_recheck:"+issue+":") || strings.HasPrefix(key, "merge_final:"+issue+":") {
 			rechecks = append(rechecks, key)
 		}
 	}
@@ -175,9 +176,8 @@ func rechecksOf(keys []string, issue string) []string {
 // acme/deploy#6990 and its read each judge the issue's merge wait again (judgeMergeWait).
 //
 // Control: the same door once every selected task is finished, a done at its merge after its early
-// take and b dropped by version 2, asks the core's issue-final decision (the merge_recheck that names
-// no task), which enters the issue into verifying once: the recorder sees the ask the case at work
-// must not make.
+// take and b dropped by version 2, asks the core's issue-final decision (merge_final), which enters
+// the issue into verifying once: the recorder sees the ask the case at work must not make.
 //
 // The fault it catches: a recheck that asks the issue-final decision of every issue no task of which
 // stands at its merge, under which the link and its read of the issue at work each load the core.
@@ -224,7 +224,7 @@ func TestALinkChangeOfAnIssueAtWorkAsksTheCoreNoMergeRecheck(t *testing.T) {
 			merged := deployMerged
 			merged.MergedAt = stepClock.Add(time.Hour)
 			mustSpend(t, "the merge of "+linkedPR, apply("s5-asks-link-merged", merged))
-			final := fmt.Sprintf("merge_recheck:%s:%d:", root.Key, root.Generation)
+			final := fmt.Sprintf("merge_final:%s:%d", root.Key, root.Generation)
 			if got := rechecksOf(door.keys[asked:], root.Key); !slices.Contains(got, final) {
 				t.Fatalf("the merge of %s asked the workflow core %v, want its issue-final decision %s: every selected task of %s is finished",
 					linkedPR, got, final, root.Key)

@@ -6,6 +6,8 @@ body: |-
   the task ends done there, and only the last task's take enters verifying. A merge before the last
   task of a plan ends only its own task, and the issue keeps working its other tasks. A link or the
   boot holds only that last take. The take reads the pull request the task's own run selected.
+  A run with no plan rows is one task, which takes its merge at a link's change and at the boot as
+  a task of a plan does.
   Each task keeps one witness that its work is on main: the merge it took, or an earlier merge of
   its own pull request to main, observed before the task reached its merge place. A witness alone
   is no take: such a task still takes its merge at its merge place.

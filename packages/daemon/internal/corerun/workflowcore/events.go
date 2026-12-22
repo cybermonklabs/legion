@@ -71,14 +71,15 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // Merge applies the core's pull_request event of a merge under key to issue, for task (S5,
 // INFRA-3570): cause is workflow.CauseMerge or CauseMergeBatch, the engine's observation of the
 // merge outside or inside a batch; CauseMergeBatchRound, that batch's flush; CauseMergeRecheck, the
-// recheck of task at its merge place, or, where task is "", the issue-final decision of an issue
-// none of whose tasks stands at its merge; CauseMergeEntry, the engine's own entry of task into its
-// merge. pr is the row the record holds, read as PullRequest reads it; nil carries the zero pull
-// request, which a recheck reads as no observation and an entry as the known absence of a
-// selection. It answers what the core decided of task's merge, read from the event's effects and
-// never judged here: a take_merge of task, a tell_close_holds, each with the pull request it names,
-// a pr-merged notice of task; and of the issue-final decision, an enter_verifying or a
-// merge_waiting. at is the event's source time.
+// recheck of task at its merge place, task "" of a run with no plan rows among them;
+// CauseMergeEntry, the engine's own entry of task into its merge; CauseMergeFinal, the issue-final
+// decision of an issue none of whose tasks stands at its merge, which names no task. pr is the row
+// the record holds, read as PullRequest reads it; nil carries the zero pull request, which a
+// recheck reads as no observation and an entry as the known absence of a selection. It answers
+// what the core decided of task's merge, read from the event's effects and never judged here: a
+// take_merge of task, a tell_close_holds, each with the pull request it names, a pr-merged notice
+// of task; and of the issue-final decision, an enter_verifying or a merge_waiting. at is the
+// event's source time.
 func (e Events) Merge(ctx context.Context, tx pgx.Tx, issue, key, task string, pr *record.PullRequest, cause string, at time.Time) (record.MergeDecision, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {

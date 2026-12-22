@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// S5 (INFRA-3570, s5-plan.md:74,103): a merge recheck that names no task is the issue-final decision
+// S5 (INFRA-3570, s5-plan.md:74,103): merge_final, which names no task, is the issue-final decision
 // the engine asks where no task stands at its merge. Task a took its merge early (done, with its
 // taken merge o/r#7) and no other selected task is left: the issue enters verifying over a, with no
 // take, and nothing else. Where the close is held, the decision says so (merge_waiting) and tells
@@ -16,10 +16,10 @@ import (
 // merge, and where the issue already has an own state (verifying, done), it decides nothing. The
 // state is the same after the step in every case: the runner writes the move.
 //
-// The fault it catches: a recheck that names no task deciding nothing (mergeRecheck before
+// The fault it catches: an issue-final decision that decides nothing (merge_final not reaching
 // issueFinal), under which an issue whose last selected task was cancelled after an early take
 // never enters verifying.
-func TestARecheckNamingNoTaskDecidesTheIssueFinalMove(t *testing.T) {
+func TestAMergeFinalDecidesTheIssueFinalMove(t *testing.T) {
 	t.Parallel()
 	takenEarly := func(s *State) {
 		s.Tasks[0].State, s.Tasks[0].TakenMerge, s.OpenRuns = TaskDone, s5Key7, nil
@@ -54,13 +54,13 @@ func TestARecheckNamingNoTaskDecidesTheIssueFinalMove(t *testing.T) {
 			for i := range want {
 				want[i].ID = s.LastEffect + core.EffectID(i+1)
 			}
-			next, effects := s5Step(t, s, NewPullRequest(300, PullRequestEvent{Cause: CauseMergeRecheck}))
+			next, effects := s5Step(t, s, NewPullRequest(300, PullRequestEvent{Cause: CauseMergeFinal}))
 			if !reflect.DeepEqual(effects, want) && (len(effects) != 0 || len(want) != 0) {
-				t.Fatalf("the issue-final recheck emitted %+v (kinds %v), want %+v", effects, effectKinds(effects), want)
+				t.Fatalf("the issue-final decision emitted %+v (kinds %v), want %+v", effects, effectKinds(effects), want)
 			}
 			if !slices.EqualFunc(next.Tasks, s.Tasks, func(a, b Task) bool { return reflect.DeepEqual(a, b) }) || next.CloseHeld != s.CloseHeld ||
 				!reflect.DeepEqual(next.Owed, s.Owed) || !reflect.DeepEqual(next.OpenRuns, s.OpenRuns) {
-				t.Fatalf("the issue-final recheck changed the tasks to %+v, owed %+v, open runs %+v; want them as they were", next.Tasks, next.Owed, next.OpenRuns)
+				t.Fatalf("the issue-final decision changed the tasks to %+v, owed %+v, open runs %+v; want them as they were", next.Tasks, next.Owed, next.OpenRuns)
 			}
 		})
 	}
@@ -133,12 +133,12 @@ func TestTheIssueFinalMoveStandsOverATakeAtItsMergePlaceAndNotAWitness(t *testin
 			for i := range want {
 				want[i].ID = s.LastEffect + core.EffectID(i+1)
 			}
-			next, effects := s5Step(t, s, NewPullRequest(400, PullRequestEvent{Cause: CauseMergeRecheck}))
+			next, effects := s5Step(t, s, NewPullRequest(400, PullRequestEvent{Cause: CauseMergeFinal}))
 			if !reflect.DeepEqual(effects, want) && (len(effects) != 0 || len(want) != 0) {
-				t.Fatalf("the issue-final recheck emitted %+v (kinds %v), want %+v", effects, effectKinds(effects), want)
+				t.Fatalf("the issue-final decision emitted %+v (kinds %v), want %+v", effects, effectKinds(effects), want)
 			}
 			if !slices.EqualFunc(next.Tasks, s.Tasks, func(a, b Task) bool { return reflect.DeepEqual(a, b) }) || next.CloseHeld != s.CloseHeld {
-				t.Fatalf("the issue-final recheck changed the tasks to %+v; want them as they were", next.Tasks)
+				t.Fatalf("the issue-final decision changed the tasks to %+v; want them as they were", next.Tasks)
 			}
 		})
 	}
