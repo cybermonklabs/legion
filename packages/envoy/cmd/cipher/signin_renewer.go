@@ -52,7 +52,6 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,13 +83,9 @@ const (
 	renewalLockFile = "lock"
 	// renewalUsedFile's modification time is when a command last used the sign-in.
 	renewalUsedFile = "used"
-	// renewalPendingDir holds one file for each request a command left or found waiting for a
-	// person, named by the request's id and holding what the command knows of it (pendingNote).
+	// renewalPendingDir holds one empty file for each request a command left or found waiting for
+	// a person, named by the request's id.
 	renewalPendingDir = "pending"
-	// renewalPendingLockFile is the file whose flock orders the commands that write a note in
-	// renewalPendingDir (writePendingNote). It is beside that directory, not in it: the renewer
-	// reads every name there as a request's id.
-	renewalPendingLockFile = "pending.lock"
 	// renewalLogFile is the renewer's standard output and standard error.
 	renewalLogFile = "renewer.log"
 	// renewalRenewersDir holds one empty file for each renewer that holds the lock, named by its
@@ -226,15 +221,13 @@ func keepSignIn(person string) error {
 
 // keepPending records that signer's request requestID waits for a person, where signer is a
 // person's sign-in, so its renewer keeps the enrollment until the request is decided, cancelled or
-// expired, with note, what the command knows of it, for the sign-in's next use command to wait on
-// it rather than ask again (recordedPending). A request it could not record is said on stderr: the
-// command goes on.
-func keepPending(signer Signer, requestID string, note pendingNote, stderr io.Writer) {
+// expired. A request it could not record is said on stderr: the command goes on.
+func keepPending(signer Signer, requestID string, stderr io.Writer) {
 	person, ok := signInPerson(signer)
 	if !ok {
 		return
 	}
-	if err := renewalOf(person).notePending(requestID, note); err != nil {
+	if err := renewalOf(person).notePending(requestID); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets: %s\n", notKept(person, err))
 	}
 }
@@ -286,8 +279,8 @@ func notKept(person string, err error) string {
 }
 
 // notePending records requestID, which the renewer reads back with GET /v1/requests/{id}: an id
-// that call would refuse (pathID) is refused here, and its note (writePendingNote).
-func (r keptSignIn) notePending(requestID string, note pendingNote) error {
+// that call would refuse (pathID) is refused here.
+func (r keptSignIn) notePending(requestID string) error {
 	if err := pathID("a request id", requestID); err != nil {
 		return err
 	}
@@ -297,51 +290,14 @@ func (r keptSignIn) notePending(requestID string, note pendingNote) error {
 	if err := r.prepare(); err != nil {
 		return err
 	}
-	if err := writePendingNote(r.dir, requestID, note); err != nil {
-		return err
+	f, err := os.OpenFile(filepath.Join(r.dir, renewalPendingDir, requestID), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
 	}
 	return r.ensureRenewer()
-}
-
-// writePendingNote writes note as requestID's file in the pending directory of renewal directory
-// dir, unless that file already says what the request asked for at note's own source and note does
-// not: that is the more a later command can know of it. Sessions of one sign-in write the same
-// request's note at once, as when several of them are refused over it in the same minute, so the
-// read of the file and the write that follows it hold the flock of renewalPendingLockFile, and no
-// note written between them is lost. The note is written to a temporary file in dir and renamed
-// into the pending directory, so a reader that takes no lock (recordedPending, the renewer) reads
-// the whole note or the one before it, never part of one.
-func writePendingNote(dir, requestID string, note pendingNote) error {
-	release, err := lockPendingNotes(filepath.Join(dir, renewalPendingLockFile))
-	if err != nil {
-		return fmt.Errorf("lock the pending requests in %s: %w", renewalName, redact.File(err))
-	}
-	defer release()
-	path := filepath.Join(dir, renewalPendingDir, requestID)
-	if kept, ok := readPendingNote(path); ok && kept.asked() && !note.asked() && kept.noteSource == note.noteSource {
-		return nil
-	}
-	body, err := json.Marshal(note)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".pending-*")
-	if err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	// Nothing to remove once the rename has moved it; a write that failed leaves no file behind.
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(body); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("record the pending request in %s: %w", renewalName, redact.File(err))
-	}
-	return nil
 }
 
 // prepare makes the renewal directory, its pending and renewers directories and its used file

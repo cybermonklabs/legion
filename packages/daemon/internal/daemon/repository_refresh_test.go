@@ -161,7 +161,7 @@ func startRefresher(t *testing.T, w *workflowRuntime) {
 	running, stop := context.WithCancel(context.Background())
 	refreshed := make(chan struct{})
 	go func() { w.refreshRepositories(running); close(refreshed) }()
-	t.Cleanup(func() { stop(); <-refreshed })
+	t.Cleanup(func() { stop(); testwait.Receive(t, "the refresher to return after its stop", refreshed) })
 	testwait.Eventually(t, "the refresher's first job keeping GitHub's answer for acme/widgets and zeta/tools", func() bool {
 		return prepared(w, "acme/widgets") && prepared(w, "zeta/tools")
 	})
@@ -357,23 +357,29 @@ func TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled(t *testin
 // repository is heard from the record that names it (R5).
 func TestAnIssueOnARepositoryNoRecordNamesIsAdmittedAsDispatchNowShowsIt(t *testing.T) {
 	t.Parallel()
+	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name   string
-		now    dispatch.Issue
-		wantOn string
+		name      string
+		now       dispatch.Issue
+		eventDate time.Time
+		wantDate  time.Time
+		wantOn    string
 	}{
-		{"still handed over in todo", dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "orbit/gadgets", LastSeq: 2}, "orbit/gadgets"},
-		{"withdrawn before its event was prepared", dispatch.Issue{Key: "LEGION-302", Status: "backlog", ResolvedRepo: "orbit/gadgets", LastSeq: 2}, ""},
-		{"on another repository with no event of its own", dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}, "acme/widgets"},
+		{name: "still handed over in todo", now: dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "orbit/gadgets", LastSeq: 2, CreatedAt: created}, wantDate: created, wantOn: "orbit/gadgets"},
+		{name: "withdrawn before its event was prepared", now: dispatch.Issue{Key: "LEGION-302", Status: "backlog", ResolvedRepo: "orbit/gadgets", LastSeq: 2}},
+		{name: "on another repository with no event of its own", now: dispatch.Issue{Key: "LEGION-302", Status: "todo", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}, eventDate: created, wantDate: created, wantOn: "acme/widgets"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			w, client, _, stream := repositoryRig(t, map[string]bool{})
 			client.issue = tc.now
-			fact := intake.DispatchIssue{Key: "LEGION-302", Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
+			fact := intake.DispatchIssue{Key: "LEGION-302", CreatedAt: tc.eventDate, Seq: 1, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
 			prepared, err := prepareAsDelivered(t, w, fact)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if !prepared.CreatedAt.Equal(tc.wantDate) {
+				t.Fatalf("prepared creation time = %s; want %s", prepared.CreatedAt, tc.wantDate)
 			}
 			engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(w.records, engine, 1, "LEGION", quietLogger())
@@ -799,7 +805,11 @@ func TestAnUnreadEventIsAcknowledgedSoTheBootAdmitsRootsOnServedRepositories(t *
 	go func() { done <- w.consumers.Run(run, engine, admission) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
-	t.Cleanup(func() { cancel(); <-done; <-polled })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the consumers to return after the cancel", done)
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 
 	if !within(10*time.Second, func() bool { return recordedIssue(t, w, served.Key) != nil }) {
 		position, _ := w.consumers.DispatchPosition(ctx)
@@ -1242,7 +1252,11 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 	go func() { done <- w.consumers.Run(run, engine, admission) }()
 	polled := make(chan struct{})
 	go func() { w.pollHoldRelease(run); close(polled) }()
-	t.Cleanup(func() { cancel(); <-done; <-polled })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the consumers to return after the cancel", done)
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 	testwait.Eventually(t, first+" admitted once the consumer caught up", func() bool {
 		return recordedIssue(t, w, first) != nil && slices.Contains(slotHolders(t, w.pool), first)
 	})
@@ -2049,7 +2063,11 @@ func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func
 	run, cancel := context.WithCancel(context.Background())
 	polled := make(chan struct{})
 	go func() { h.w.pollHoldReleaseWith(run, poll); close(polled) }()
-	t.Cleanup(func() { h.pause(); cancel(); <-polled })
+	t.Cleanup(func() {
+		h.pause(t)
+		cancel()
+		testwait.Receive(t, "the hold-release poller to return after the cancel", polled)
+	})
 	return h
 }
 
@@ -2071,10 +2089,11 @@ func (h *heldRecovery) consume() {
 	go func() { h.done <- h.w.consumers.Run(run, h.w.handlers...) }()
 }
 
-func (h *heldRecovery) pause() {
+func (h *heldRecovery) pause(t *testing.T) {
+	t.Helper()
 	if h.cancel != nil {
 		h.cancel()
-		<-h.done
+		testwait.Receive(t, "the consumers to return after the pause", h.done)
 		h.cancel = nil
 	}
 }
