@@ -4,10 +4,11 @@
 -- 20261118011208_embeddings_window_embedded.up.sql — the first of the two indexes the search
 -- coverage statement reads the window kinds through, built concurrently.
 --
--- Why it exists. GET /api/v1/search/coverage and the boot pass's log line count, for every row of
--- a window kind whose text has something to embed, its kind, whether its vector is current,
--- whether it is dead and how long it has waited (internal/dispatch/embedqueue/coverage.go,
--- coverageQuery). The statement before this one ran the blank test over every window's whole
+-- Why it exists. GET /api/v1/search/coverage and the boot pass's log line counted, for every row
+-- of a window kind whose text has something to embed, its kind, whether its vector is current,
+-- whether it is dead and how long it has waited (embedqueue's coverageQuery, since replaced by
+-- the counts 20261124011834 keeps; 20261124011837 drops this index). The statement before this
+-- one ran the blank test over every window's whole
 -- text, about 10 µs a row because the regex engine converts the whole string before it matches,
 -- and joined every window back to its own row: 10 to 30 s in production, reaching the coverage
 -- probe's 30 s limit (dispatch://INFRA-4241). Every such row is in exactly one of two halves,
@@ -56,6 +57,7 @@
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
 -- over the table and a wait for every older snapshot between them.
 -- replaces: 20261118011208_embeddings_window_embedded.up.sql sha256:2ca9a646f56825b281e8a6736a60c7738bc79d3ab010d026b7507d874ce6dcda
+-- replaces: 20261118011208_embeddings_window_embedded.up.sql sha256:6e93b4f58ffc3e872de4a59d6151bbfa33016ec1f98e564c8ee03f4bd5938bc6
 --
 -- What a failed build leaves, which a transactional one cannot leave at all. CREATE INDEX
 -- CONCURRENTLY commits its catalog rows before it scans, so a build that fails, is cancelled or
