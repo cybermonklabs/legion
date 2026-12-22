@@ -231,6 +231,15 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The transaction sampler tests use fixed records and a synthetic sample clock.
+# gazelle:exclude xactsampler_test.go
+# keep
+go_test(
+    name = "loadtest_xact_sampler_test",
+    srcs = ["xactsampler_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
 # a deployment file names by a bare name from this directory's committed mixes.
