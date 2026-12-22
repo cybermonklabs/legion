@@ -644,6 +644,14 @@ const (
 	StepOtherIssueCode = "STEP_OTHER_ISSUE"
 )
 
+const (
+	AssigneeAcceptanceTask       = "assignee-acceptance"
+	AssigneeAcceptancePlace      = 1
+	AssigneeAcceptanceKind       = "step"
+	AssigneeAcceptanceRole       = "acceptance"
+	AssigneeAcceptanceGeneration = 1
+)
+
 // The states of a step of an issue's plan in the steps read beside the results of a run that
 // ended: not started before any run of it, and running while its newest run has no end.
 // Generated from PLANNED_STEP_STATES in packages/contracts: Dispatch's steps read writes them.
