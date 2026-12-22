@@ -216,7 +216,8 @@ jobs:
           out=$(mktemp -d "$RUNNER_TEMP/layout-outputs.XXXXXXXX")
           echo "dir=$out" >> "$GITHUB_OUTPUT"
           mkdir -p "$out/"{shard-blobs,blob-report,rows,dispatch-e2e-record,test-results}
-          for shard in 1 2; do
+          shards=(1 2)
+          for shard in "${shards[@]}"; do
             src="$logs/e2e_layout_shard_$shard/test.outputs"
             # Keep the shared destinations writable when Bazel's output directories are read-only.
             if [[ -d "$src/blob-report" ]]; then
@@ -231,14 +232,8 @@ jobs:
               fi
             done
           done
-          total=0
-          for shard in 1 2; do
-            test -s "$out/shard-blobs/report-layout-shard-$shard.zip"
-            count=$(cat "$out/rows/layout-shard-$shard.txt")
-            [[ $count =~ ^[0-9]+$ ]]
-            total=$((total + 10#$count))
-          done
           # The merge job expects one blob and one count for the layout leg, not one per shard.
+          # A failed shard can leave a blob but no count. Merge before checking the counts.
           status=0
           PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report" \
             PLAYWRIGHT_BLOB_OUTPUT_NAME=report-alone-chromium-layout.zip \
@@ -247,6 +242,13 @@ jobs:
             echo "::error::The layout shard reports did not merge into a blob (exit $status)"
             exit 1
           fi
+          total=0
+          for shard in "${shards[@]}"; do
+            test -s "$out/shard-blobs/report-layout-shard-$shard.zip"
+            count=$(cat "$out/rows/layout-shard-$shard.txt")
+            [[ $count =~ ^[0-9]+$ ]]
+            total=$((total + 10#$count))
+          done
           printf '%s\n' "$total" > "$out/rows/alone-chromium-layout.txt"
       # why: .github/ci-notes/dispatch-browser.md#alone-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
