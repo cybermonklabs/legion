@@ -14,7 +14,7 @@ It runs where Go, Bun, Playwright's Chromium and PostgreSQL 18 are installed, a 
 ```bash
 OUT=<directory> [MODE=gate|profile] [SAMPLES=20] [KINDS=<kind>,<kind>] \
   [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] [PROBE=off|insertion] \
-  [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
+  [REPORT=on|off] [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
   bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
 ```
@@ -76,6 +76,8 @@ Just before the first timed press the spec takes a checkpoint, so the checkpoint
 The report puts both beside its verdict, in `report.json`'s `pressure` and at the head of `report.md`: for each file's `some` and `full` line, its stall over the timed presses in microseconds and as a share of that time, and its avg10 and avg60 at each end, so a stall another tenant of the node caused shows in the run's own record; no gate reads them.
 `e2e/acceptance/inbox-open-press-report.ts` reads the run (`e2e/inbox-open-press-record.ts` holds its shapes) and writes `$OUT/report.md` and `$OUT/report.json`;
 given the web build it also attributes a profile run's CPU time to the source.
+`REPORT=off`, the default where `TIMING_SIDE` is `base`, writes no report: the run exits 0 only when the spec passed and every press of `SAMPLES` x two sequences x `KINDS` x `LAYOUTS` wrote its record.
+The judge is the head's code for both builds, and a base build's tree does not carry it, so the head's report, run from the head's tree as `bun e2e/acceptance/inbox-open-press-report.ts <the base run's OUT>`, judges a base run afterwards.
 For each case, a layout and a kind, and each sequence, it holds:
 every press made a mark that reached the receiver;
 each measured mark is the paint of an element of the result (`render_source` `element`), at which the result was visible and held each turn of its thread;

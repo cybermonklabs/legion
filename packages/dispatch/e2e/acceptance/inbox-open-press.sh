@@ -12,7 +12,7 @@
 # judges.
 #
 #   OUT=<directory> [MODE=gate|profile] [PROBE=off|insertion] [SAMPLES=20] [KINDS=<kind>,<kind>]
-#     [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1]
+#     [LAYOUTS=desktop,intermediate,phone] [SEED=production|small] [PG_DIAG=1] [REPORT=on|off]
 #     [RUNNER_CLASS=<class>] [RUNNER_IMAGE=<image>] bash e2e/acceptance/inbox-open-press.sh
 #   OUT=<directory> MODE=production INBOX_REPAIR=<manifest> \
 #     bash e2e/acceptance/inbox-open-press.sh -- <reader arguments>
@@ -34,6 +34,12 @@
 # the candidate's gates run with it off, the default. It tags the elements of the build that
 # TIMING_SIDE names (candidate or base), which timing-job-launch.sh exports, and refuses to run
 # without it.
+#
+# REPORT=off records the presses and writes no report: the run exits 0 only when the spec passed
+# and every press of SAMPLES x two sequences x KINDS x LAYOUTS wrote its record, and 1 otherwise.
+# It is the default where TIMING_SIDE is base, since the judge is the head's code for both builds
+# and a base build's tree does not carry it: the head's report, run from the head's tree, judges
+# the base run's out directory afterwards.
 #
 # production runs the reader with `--inbox-repair "$INBOX_REPAIR"` and the arguments after `--`,
 # as packages/dispatch/README.md ("Expert-path timing report") runs it, keeps its record in
@@ -117,6 +123,14 @@ fi
 # it, in run.json and on report.md's first line.
 placement=$(bash e2e/acceptance/timing-placement.sh end "$out/run.json") ||
   echo "the run's placement was not written into run.json" >&2
+report=${REPORT:-$([[ ${TIMING_SIDE:-} == base ]] && echo off || echo on)}
+if [[ $report == off ]]; then
+  want=$(jq '.samples * 2 * (.kinds | length) * (.layouts | length)' "$out/run.json")
+  got=$(find "$out" -mindepth 3 -maxdepth 3 -regextype posix-extended -regex '.*/(first|repeated)-[0-9]+\.json' | wc -l)
+  echo "presses recorded: $got of $want (REPORT=off: the head's report judges this run)"
+  [[ $status -eq 0 && $got -eq $want ]] && exit 0
+  exit 1
+fi
 if [[ -n $placement ]]; then printf '%s\n\n' "$placement"; fi >"$out/report.md"
 bun e2e/acceptance/inbox-open-press-report.ts "$out" web/dist >>"$out/report.md" 2>"$out/report.err"
 verdict=$?
