@@ -137,17 +137,19 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-/-- Only named attesters attest work (`workflow/attest.go`, `attestedInputs`).
-Ordinary needs order the join. A task's own attesting step runs on its implementation
-from the final implementation place onward. -/
+/-- The step reads its plan's explicit implementing targets. Ordinary needs do not select
+attestation targets. A step also reads its own implementation strictly after the last
+implementation place (`workflow/attest.go`, `plannedAttestedInputs`). -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   let (step, ok) := stepAt t place
   let last := lastImplementation t
-  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner || place < last then []
+  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner then []
   else
-    (if last != 0 then [t.id] else []) ++ (t.attestationTargets.getD []).filter (fun id =>
+    let own := if last != 0 && place > last then [t.id] else []
+    let others := (t.attestationTargets.getD []).eraseDups.filter fun id =>
       let (input, found) := taskOf s.tasks id
-      id != t.id && t.needs.contains id && found && !input.endedUnmerged)
+      id != t.id && found && implements input && !input.endedUnmerged
+    own ++ others
 
 def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
   (List.range t.line.length).any fun i => (attestedInputs s t (Int64.ofNat (i + 1))).contains id
@@ -549,7 +551,7 @@ yet, the implementer's row records it, `t` stays in implementing, and the pull r
 request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). A completion at a merged pull request's
 head applies (`appliesImplementation`). -/
 def implementsOnSettledPullRequest (s : State) (t : Task) (r : Report) : Bool :=
-  standing t == Implementing &&
+  implementationCompletion t (standing t) r.verdict &&
     (s.pullRequest.state == PullRequestClosed ||
       s.pullRequest.state == PullRequestMerged && s.pullRequest.head != r.commit)
 
