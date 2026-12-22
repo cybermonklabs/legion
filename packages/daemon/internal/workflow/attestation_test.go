@@ -1104,13 +1104,24 @@ func TestTheAdapterGateLetsAMergeReleaseItsDependentWhileAnotherMergerWorks(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "left", merges: true, steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-left", "test-left"},
-					needs: tc.needs, state: record.TaskPassed, place: stepPlace(2)},
+					needs: tc.needs, state: record.TaskWaiting},
 				planTask{id: "right", merges: true, steps: []string{"implementer"}, agents: []claim.Agent{"impl-right"},
 					state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "combine", steps: []string{"implementer"}, agents: []claim.Agent{"impl-combine"},
 					needs: []string{"left", "right"}, state: record.TaskWaiting})
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), f.engine.store
+				plan, err := records.Plan(ctx, tx, f.issue.Key, 1)
+				if err != nil {
+					return err
+				}
+				left, _ := plan.TaskOf("left")
+				if err := records.MoveTask(ctx, tx, left.ID, stepPlace(2), record.TaskRunning); err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, f.issue.Key, 1, "left", "head-left"); err != nil {
+					return err
+				}
 				a := record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "left", Attester: "left", Position: 2, Entry: 1,
 					SourceHead: "head-left", ReadHead: "head-left", Verdict: "pass"}
 				if err := records.PutAttestation(ctx, tx, a); err != nil {

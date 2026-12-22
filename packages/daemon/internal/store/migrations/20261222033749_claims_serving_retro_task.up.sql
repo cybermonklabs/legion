@@ -1,0 +1,13 @@
+-- A claim that serves a retro names the task whose retro it serves (claims.serving_retro_task, ''
+-- for none), since a run can hold one retro per task. The store's read and write of every claim
+-- name the column, so it stands in a migration of its own that reads no other table; the next one,
+-- 20261222033750_task_retros, fills it from each run's retro.
+--
+-- Way back, with every daemon sharing this database stopped (run 20261222033750_task_retros's way
+-- back first): the release before names no such column.
+--
+-- begin;
+-- alter table claims drop column if exists serving_retro_task;
+-- delete from schema_version where version = 20261222033749;
+-- commit;
+alter table claims add column serving_retro_task text not null default '';

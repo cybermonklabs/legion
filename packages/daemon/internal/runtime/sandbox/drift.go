@@ -888,7 +888,7 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 	if pod == nil || string(pod.UID) != podUID {
 		return nil, nil
 	}
-	agents, err := r.store.PlanAgents(ctx, r.project, issue)
+	agents, err := r.issueAgents(ctx, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: read the agents of its issue's plan: %w", issue, err)
 	}

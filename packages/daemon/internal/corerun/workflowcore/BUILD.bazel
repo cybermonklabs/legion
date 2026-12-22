@@ -44,6 +44,7 @@ go_test(
         "agent_test.go",
         "applied_report_test.go",
         "auxiliary_attestation_test.go",
+        "carried_merge_readmit_test.go",
         "carriers_test.go",
         "close_holds_test.go",
         "closers_test.go",

@@ -3991,41 +3991,6 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 		"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "current", current, "claim", string(token), "role", payload.Role)
 }
 
-// workerToken is the claim of the worker on role's step of issue as the record holds it at the
-// call, read in a standalone read-only transaction (store.ReadOnly around roleWorkerTx; the API
-// reads the role's open run for a claim named by its issue and role, its workerToken). A step's
-// agent can be a second agent of the role, on its own numbered claim, so the role's own token
-// would reach the wrong agent.
-//
-// Its one caller is mergeQueueRemoval, which reads it while a merge-queue removal row runs, with
-// that row's own issue (record.OutboxRow.Issue), for the merger's step, and delivers the row's
-// message to that claim's Envoy topic (deliverHeld, under notify.RoleTopicPrefix). phaseEnded,
-// hookPrompt and updateAsk publish to the claim their row names, else the role's own token, and
-// roleDecline names the claim its workspace check names, else the role's own token, in the role
-// message of a decline (record.ClaimOrOwn): none of them reads the record for it.
-func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
-	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
-		return roleWorkerTx(ctx, tx, r.records, r.project, issue, role)
-	})
-	if err != nil {
-		return "", fmt.Errorf("the %s of %s: %w", role, issue, err)
-	}
-	return token, nil
-}
-
-// roleWorkerTx is the claim of the agent that works role's step of issue now, in project (a
-// project token, claim.ProjectToken), read in tx from the issue's open runs
-// (record.Store.OpenRuns) by workflow.RoleWorker's rule, which refuses a role whose open runs name
-// two claims, for the daemon's reader that holds an issue's key and no read of its runs: the merge
-// queue's message (workerToken).
-func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) (claim.Token, error) {
-	runs, err := records.OpenRuns(ctx, tx, []string{issue})
-	if err != nil {
-		return "", fmt.Errorf("read the open runs of %s: %w", issue, err)
-	}
-	return workflow.RoleWorker(project, issue, role, runs)
-}
-
 // publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
 // (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
 // delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with
@@ -4962,11 +4927,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		// So does a step of a task on a branch of its own where a daemon below the contract whose
-		// shim adopts a task's branch made the live pod (taskBranchWaitsForItsPod).
-		if err := r.taskBranchWaitsForItsPod(issue, payload); err != nil {
-			return err
-		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
 		// the old tree's close held its suspension, which that close's row, and the stop the move
@@ -5005,23 +4965,22 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("start %s of %s: %w", payload.Role, issue.Key, held.RuleHoldError())
 			}
 		}
-		// A task of a next change written before the generation's start at the branch ran
-		// starts the working copy at the branch its merge moved before it is sent
-		// (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt). The start carries the
-		// final head of the merge the change's branch starts from, which the shim's frame requires
-		// (shimwire.StartAtBranch), and that head is found here, before any claim is created or
+		// A task of a next change names the start of its role's working copy at the branch its
+		// merge moved (record.SuperviseRequest.StartAt, supervise.Delivery.StartAt), which its role
+		// makes with `legion working-copy` before it changes a file, as the task's first line names.
+		// The start carries the final head of the merge the change's branch starts from, which that
+		// command is given, and that head is found here, before any claim is created or
 		// told of the start (startMergedHead): the head the start was written with, else the head
 		// the issue's start merge names now (record.Issue.NextChangeStart.Head), else the head
 		// GitHub answers for the pull request that start merge names. Where none of them gives one,
 		// the role's start waits: the owning architect is told once which head is missing
 		// (noStartMergedHead), and the row answers a routine wait (mergedHeadWait), so no claim is
 		// created, no role starts and no task is queued. The row runs again on its backoff, and the
-		// attempt that finds a head starts the role at the branch with that head. A start that
-		// carries no start at the branch skips all of this and waits for no head: a start of a next
-		// change whose run merged nothing in the issue's own repository carries none (workflow's
-		// nextChangeStartAt).
+		// attempt that finds a head starts the role with that head. A start that carries no start
+		// at the branch skips all of this and waits for no head: a start of a next change whose run
+		// merged nothing in the issue's own repository carries none (workflow's nextChangeStartAt).
 		carriesTask := payload.Task != "" || payload.Awaiting != nil || payload.News
-		var startAt runtime.StartAt
+		var startAt supervise.StartAt
 		if at := payload.StartAt; at != nil && carriesTask {
 			head, err := r.startMergedHead(ctx, issue, *at)
 			if err != nil {
@@ -5033,7 +4992,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				return mergedHeadWait(issue, payload, at.Bookmark)
 			}
-			startAt = runtime.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
+			startAt = supervise.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
 		}
 		// A retro's start in a tree past its linger reopens the tree's lifecycle first, once the
 		// linger's cleanup is confirmed, so the claim it resumes, relaunches or creates below binds
@@ -7938,34 +7897,6 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
-// taskBranchWaitsForItsPod is roleWaitsForItsPod's fence for a start of a step on a task's own
-// branch (record.SuperviseRequest.Branch) where the issue's live pod records a maker below the
-// first contract whose shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption), or
-// records none (runtime.IssuePodTaskBranches): that pod's shim cannot adopt the working copy of a
-// task's branch, which the delivery of this start would ask of it. The image the pod runs decides
-// nothing. It answers the same wait in the same words, naming the branch too, which is
-// runtime.ErrAwaitsPodUpdate. The row tries again on its own backoff; once the pod is gone, the
-// start creates or reaches its claim, whose launch builds the new pod, which records this daemon's
-// contract. The pod's roles keep working in it: the waiting start opens the pod's update round
-// over a draining kind (waitingStartDrift, waitBegan), as roleWaitsForItsPod's wait does, so the
-// round asks each role to push first and keeps a pod that holds work origin does not hold
-// (roundKeeps). A start on the issue's own branch names no branch and never waits here, and a
-// runtime with no pods answers nothing.
-func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
-	if start.Branch == "" {
-		return nil
-	}
-	branches, ok := r.supervisor.deps.Runtime.(runtime.IssuePodTaskBranches)
-	if !ok {
-		return nil
-	}
-	pod, lacks := branches.PodLacksTaskBranch(issue.Key)
-	if !lacks {
-		return nil
-	}
-	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
-}
-
 // checkLookHolds reads the check, opening, look and look ID named by the start row.
 // A current retained-merge reassessment may run beside its next change, but not on token, the
 // row's claim, while that claim works a step of the change: the start then waits
@@ -8645,8 +8576,9 @@ func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repo
 
 // noStartMergedHead tells the owning architect that the daemon starts no role of issue's next
 // change at branch, because it knows no head of the merge the change's branch starts from, from
-// the record or from GitHub (supervise): the start the shim's frame would refuse is not sent, and
-// each role's start waits (mergedHeadWait) until a head is recorded on the issue's start merge or
+// the record or from GitHub (supervise): the task's line that starts the working copy at the
+// branch (`legion working-copy --merged-head`) needs that head, so no task is sent, and each
+// role's start waits (mergedHeadWait) until a head is recorded on the issue's start merge or
 // read from GitHub. It tells once per issue generation (noStartMergedHeadSource), so the starts of
 // the change's several roles, and each attempt of each, tell it once. The branch row tells the
 // architect of the same want in its own words (branchLeftNotice); this names the start.

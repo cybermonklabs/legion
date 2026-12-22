@@ -43,11 +43,11 @@ import (
 // held from reviewing whose review round is already decided (retryPhase -> settleRound ->
 // Engine.transition), which the "retry" row drives.
 //
-// A parent held before its retro cannot meet another task running its agent: only the unique sink
-// (StoredPlan.MergingTask) has a retro, every other task is needed by it, and issuePhaseOfTasks
-// leaves record.HeldForChildren false while another task runs or is held at an earlier phase, so
-// no record the daemon writes stands such a parent held for its children with x running on k,
-// and StartHeldRetro, which starts only a parent that stands so, has no row.
+// A parent held before its retro cannot meet another task running its agent: only a task that
+// merges by itself (StoredPlan.MergesTask) has a retro, and issuePhaseOfTasks leaves
+// record.HeldForChildren false while another task runs or is held at an earlier phase, so no
+// record the daemon writes stands such a parent held for its children with x running on k, and
+// StartHeldRetro, which starts only a parent that stands so, has no row.
 //
 // The fault it catches is any start of a step that the workflow core does not decide (its
 // controls: Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start that makes

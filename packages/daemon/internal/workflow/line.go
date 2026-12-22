@@ -57,11 +57,11 @@ type Walk struct {
 	// Line is the phases the task walks: one for each step, then, where the task merges, retro and
 	// merging, or merging alone where RetroBesideMerge.
 	Line []phase.Phase
-	// Merges says whether the task is the task of the plan in force whose work is the issue's that
-	// merges (record.StoredPlan.MergingTask, the one task no task needs), so its line ends with
-	// Legion's merge, and its retro, whether on the line or beside the merge; a task another task
-	// needs is done at its last step. It is true for a run with no plan rows and for a plan of one
-	// task.
+	// Merges says whether the task merges by itself in the plan in force
+	// (record.StoredPlan.MergesTask: each task no task needs, and each task that says it merges), so
+	// its line ends with Legion's merge of its own pull request, and its own retro, whether on the
+	// line or beside the merge; a task another task needs is done at its last step unless it says it
+	// merges. It is true for a run with no plan rows.
 	Merges bool
 	// RetroBesideMerge says the run walks the retro beside the merge (record.RunRetro's mark, read
 	// with the plan: record.StoredPlan.RetroBesideMerge): the pass of the last step of its task that
