@@ -1,8 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { agentRow, listedSession, openAgents, setLiveSessions } from "./agents";
-import { listAgentComments, listAgents, replyToDirectPost } from "./api";
-import { expect, type Locator, type Page, test } from "./test";
-
 /**
  * A person's Send from the Agents page is a direct post to the session they chose (c-direct-post's
  * browser step). The shard rows run on a stack whose sessions are the fake Envoy's: Send stores one
@@ -16,7 +11,14 @@ import { expect, type Locator, type Page, test } from "./test";
  * resets nothing; the session answers for itself, so the row writes no reply, and shows the
  * session's own answer beneath the post. The live test reads the run's report for exactly this
  * row, by this title, passed.
+ *
+ * @stack real the server stores the Send as a post of the chosen session's direct conversation and
+ * threads the session's reply beneath it, and the page reads both back after a reload
  */
+import { randomUUID } from "node:crypto";
+import { agentRow, listedSession, openAgents, setLiveSessions } from "./agents";
+import { listAgentComments, listAgents, replyToDirectPost } from "./api";
+import { expect, type Locator, type Page, test } from "./test";
 
 const STACK_ROW = "c-direct-post: a person's Send from the Agents page reaches the stack's session";
 
