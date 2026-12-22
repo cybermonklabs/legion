@@ -551,12 +551,17 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // task of its plan takes nothing for it. A release before left such a task in merging, waiting for
 // the issues beneath it, and so does a merge this process applied before its boot's fact
 // (AwaitBoot): the core takes each, the task done and, at the last take, the issue into verifying,
-// whose close waits for those issues as a term (takeCarried; D16, door 4). Each issue is re-read
-// before its recheck: a child's close may have moved the merged issues above it. An issue whose last
-// take moves it into verifying is told close-waits once, at that move. The core takes no merge
-// recorded as a merge into another issue's branch (record.PullRequest.MergedIntoIssueBase), and
-// holds the issue's last take while a pull request of its set still holds the close. Then it reads
-// again, completes the
+// whose close waits for those issues as a term (takeCarried; D16, door 4). Where no task stands at
+// its merge, the core's issue-final decision moves an issue whose selected tasks are all finished,
+// one of them having taken its merge, into verifying (recheckMerges): such an issue, its last
+// selected task cancelled after an early take while the boot held its close, has no own state and
+// its copy may stand at done, so the sweep passes over an issue by its own state (verifying, or done:
+// out of the workflow) and by a copy in verifying, never by a copy at done alone. Each issue is
+// re-read before its recheck: a child's close may have moved the merged issues above it. An issue
+// whose last take moves it into verifying is told close-waits once, at that move. The core takes no
+// merge recorded as a merge into another issue's branch (record.PullRequest.MergedIntoIssueBase),
+// and holds the issue's last take while a pull request of its set still holds the close. Then it
+// reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
 // none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
@@ -570,11 +575,11 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if listed.Phase == phase.Verifying || listed.Phase == phase.Done {
+		if !sweptForMerges(listed) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || issue.Phase == phase.Verifying || issue.Phase == phase.Done {
+		if err != nil || issue == nil || !sweptForMerges(*issue) {
 			if err != nil {
 				return err
 			}
@@ -610,4 +615,10 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return e.judgeEachOnChecks(ctx, tx, issues)
+}
+
+// sweptForMerges says whether the boot's sweep rechecks the merges of issue (sweepMerged): an issue
+// whose copy is not in verifying and whose own state is neither verifying nor done.
+func sweptForMerges(issue record.Issue) bool {
+	return issue.Phase != phase.Verifying && issue.OwnState != record.IssueVerifying && issue.OwnState != record.IssueDone
 }

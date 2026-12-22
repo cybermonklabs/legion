@@ -169,13 +169,19 @@ type MergeTake struct {
 }
 
 // MergeDecision is what the workflow core decided of one task's merge at a merge cause of its
-// pull_request event (workflow's CoreEvents.Merge), read from the effects of that event: Taken, it
-// took the merge; Held, a hold of the issue's close keeps it (tell_close_holds); Told, it told the
-// owner of an own merge outside the merge place (pr-merged).
+// pull_request event, or of its issue at a recheck that names no task (workflow's CoreEvents.Merge),
+// read from the effects of that event: Taken, it took the merge; Held, a hold of the issue's close
+// keeps it (tell_close_holds), or keeps an issue none of whose tasks stands at its merge out of
+// verifying (merge_waiting); Verified, such an issue entered verifying with no take
+// (enter_verifying); Told, it told the owner of an own merge outside the merge place (pr-merged).
+// Merge is the pull request the take or the hold names, as the core names it (Effect.Merge), and
+// the zero value where it names none: the issue-final decision's.
 type MergeDecision struct {
-	Taken bool
-	Held  bool
-	Told  bool
+	Taken    bool
+	Held     bool
+	Verified bool
+	Told     bool
+	Merge    RunPullRequest
 }
 
 // PullRequestSnapshot keeps the selection made when saved task text was composed.

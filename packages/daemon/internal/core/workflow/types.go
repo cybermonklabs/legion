@@ -641,6 +641,17 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectEnterVerifying has the runner enter the issue into verifying with no take, where no task
+// stands at its merge and the issue-final decision moves it (issueFinal): Step.Task names the task
+// whose taken merge the verifying stands over; no other field is set.
+const EffectEnterVerifying EffectKind = "enter_verifying"
+
+// EffectMergeWaiting is the issue-final decision held where no task stands at its merge: a link or
+// this process's boot holds the close of an issue whose selected tasks are all finished
+// (issueFinal). It carries nothing, writes nothing, tells no one and opens no wait; the merge
+// recheck answers it as held.
+const EffectMergeWaiting EffectKind = "merge_waiting"
+
 // EffectCarryDefects has the carrier record the open defects of the task's generation, which a move
 // back out of the retro or the merge carries and the start of the place it reaches names, before it
 // carries that start. Step names the task, the place it left and that place's role.

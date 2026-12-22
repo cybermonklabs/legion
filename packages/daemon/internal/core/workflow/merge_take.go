@@ -111,13 +111,44 @@ func mergeObserved(s State, at core.Time, p PullRequestEvent) (State, []Effect) 
 // mergeRecheck is Step at the core's recheck of the event's task at its merge place (merge_recheck):
 // the merge its merge run selected, whatever pull request the event carries, decided as an
 // observation of it would be (standAtMerge). A task at no merge place is not rechecked. A recheck
-// has no implementing gate or notice.
+// has no implementing gate or notice. A recheck that names no task is the issue-final decision
+// (issueFinal), which the engine asks where no task stands at its merge.
 func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	if p.Task == "" {
+		return issueFinal(s, at)
+	}
 	st := &stepping{s: s, at: at}
 	if ti, found := taskIndex(s.Tasks, p.Task); found {
 		if step, standsAt := mergePlaceOf(s.Tasks[ti]); standsAt {
 			st.standAtMerge(ti, step)
 		}
+	}
+	return st.s, st.effects
+}
+
+// issueFinal is the issue-final decision where no merge candidate remains (s5-plan.md:74,103): no
+// take is left to move the issue, since each selected task that merged took its merge early, and
+// the last unfinished one was cancelled. Where the issue has no own state, every task of its plan
+// is finished (lastToFinish of no task: a task at its merge, or any other unfinished one, holds
+// it), and a task took its merge on this generation (TakenMerge), the issue enters verifying:
+// enter_verifying names the last such task in plan order, the task the verifying stands over, with
+// no take, merger, check or taken merge of its own. Where CloseHeld holds that move, merge_waiting
+// says so, and nothing more. Anything else decides nothing. No state changes: the runner writes the
+// issue's own state, which the next load reads.
+func issueFinal(s State, at core.Time) (State, []Effect) {
+	st := &stepping{s: s, at: at}
+	over := ""
+	for _, t := range s.Tasks {
+		if isDone(t) && t.TakenMerge.Repo != "" && t.TakenMerge.Number > 0 {
+			over = t.ID
+		}
+	}
+	switch {
+	case s.OwnState != "" || over == "" || !lastToFinish(s.Tasks, ""):
+	case s.CloseHeld:
+		st.emit(Effect{Kind: EffectMergeWaiting})
+	default:
+		st.emit(Effect{Kind: EffectEnterVerifying, Step: StepRecord{Task: over}})
 	}
 	return st.s, st.effects
 }

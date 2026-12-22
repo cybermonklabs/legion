@@ -123,6 +123,14 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	// The issue-final move with no take: the engine writes it as the core named it, over Step.Task.
+	workflow.EffectEnterVerifying: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.EnterVerifyingAtNoTake(ctx, tx, issue, f.Step.Task)
+	}},
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)

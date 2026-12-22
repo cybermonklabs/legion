@@ -289,8 +289,10 @@
 //     engine's observation of a merge outside a batch; merge_batch, that observation at a batch's
 //     trigger; merge_batch_round, the implementing gate of a merge_batch whose effects held the
 //     early own merge notice, at the batch's flush; merge_recheck, the recheck of Task at its merge
-//     place; and merge_entry, the engine's handed merge entry, right after its own move wrote Task
-//     into its merge with no merger started, carrying the pull request that move selected.
+//     place, or, where Task is "", the issue-final decision of an issue none of whose tasks stands
+//     at its merge; and merge_entry, the engine's handed merge entry, right after its own move
+//     wrote Task into its merge with no merger started, carrying the pull request that move
+//     selected.
 //
 // # Effects
 //
@@ -400,6 +402,15 @@
 //     verifying with what that move writes: the change it ends, the stored wait, the merge forward
 //     cleared, the row that writes close-wait.md, the first read of the checks and the close-waits
 //     notice. It opens no wait.
+//   - enter_verifying: the issue-final decision with no take (a merge_recheck that names no task):
+//     the runner enters the issue into verifying over Step.Task, the task whose taken merge it
+//     stands over (the engine's Engine.EnterVerifyingAtNoTake): the issue's merge snapshot at the
+//     newest merge of its run, the change it ends, its own state verifying over Step.Task, the
+//     status testing, the stored wait, the merge forward cleared, the row that writes
+//     close-wait.md, the first read of the checks and the close-waits notice. No merge step, merger,
+//     production check or taken merge. It opens no wait.
+//   - merge_waiting: the issue-final decision held by CloseHeld. It carries nothing, and the
+//     runner writes, tells and opens nothing: the engine's recheck answers it as held.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
@@ -863,6 +874,11 @@
 //   - merge_entry: where T stands at its merge place, p's pull request (the zero pull request for a
 //     known absence) becomes T's selection (DepartingPull, Known), decided as merge_recheck decides
 //     it; where nothing is taken, the engine starts the merger.
+//   - merge_recheck that names no task (p.Task ""), the issue-final decision the engine asks where
+//     no task stands at its merge (s5-plan.md:74,103): where OwnState is "", every task is finished
+//     (lastToFinish of no task) and a task done holds a TakenMerge, enter_verifying names the last
+//     such task in plan order, or, where CloseHeld holds the move, merge_waiting. Nothing else
+//     follows, and no state changes.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

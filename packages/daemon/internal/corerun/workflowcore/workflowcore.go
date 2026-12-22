@@ -56,6 +56,10 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// EnterVerifyingAtNoTake enters the issue into verifying over task, the task whose taken merge
+	// the core named (its enter_verifying): no task stands at its merge, every selected task is
+	// finished and no hold stands, so the move takes no merge. It chooses nothing.
+	EnterVerifyingAtNoTake(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
 	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
 	// reason, a retry's reason (workflow.Owe.Reason), is named last in the work sent.
@@ -275,7 +279,8 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 }
 
 // Effect: an obligation effect is kept for the composed step, which holds the obligation table; a
-// refusal is the answer alone (AnswerOf); a round is dropped. Every other kind is carried, and
+// refusal is the answer alone (AnswerOf); a round and a merge_waiting are dropped, the second read
+// by the merge recheck alone (Events.Merge). Every other kind is carried, and
 // Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
 // it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
 // until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
@@ -299,6 +304,9 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectRound:
 		// Main's engine tells nobody of a review round that moved nothing, and no obligation
 		// is opened on one, so the round sends nothing.
+	case workflow.EffectMergeWaiting:
+		// The issue-final decision held: the merge recheck answers it (Events.Merge), and it
+		// writes, tells and opens nothing.
 	case workflow.EffectAwaitAgent:
 		view.Keep, view.Carry = f.Owe.AuxiliaryRead != nil, f.Owe.AuxiliaryRead == nil
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
