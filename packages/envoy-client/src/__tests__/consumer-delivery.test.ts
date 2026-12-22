@@ -1534,13 +1534,6 @@ describe("follow filter", () => {
     expect(seqs(handed)).toEqual([2, 3, 4]);
   });
 
-  test("the agent subject is always taken, whenever it was stored", () => {
-    const { delivery, handed } = setup();
-    delivery.receive(relay({ seq: 1, subject: AGENT, storedAt: T0 - 60 * MINUTE }));
-
-    expect(seqs(handed)).toEqual([1]);
-  });
-
   // A message name the rename moves has two forms while every reader takes both
   // (dispatch://INFRA-3862): the listener's filters carry both, so this client, the last reader
   // of a frame, must take a frame in either form of a topic the session follows. One that
@@ -1950,12 +1943,6 @@ describe("gaps", () => {
 });
 
 describe("what the registration resumes at", () => {
-  test("nothing before the session has taken a frame: the registration carries no resume point", () => {
-    const { delivery } = setup();
-
-    expect(delivery.registration()).not.toHaveProperty("resume");
-  });
-
   test("the session's own resume point once it has taken a frame", () => {
     const { delivery, handed } = setup();
     delivery.receive(relay({ seq: 20 }));

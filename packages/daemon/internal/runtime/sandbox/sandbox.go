@@ -84,6 +84,8 @@ type Runtime struct {
 	// dispatchProject is Options.DispatchProject, the project the issues of project are recorded
 	// under, which the gateway-class mapping's read of the shown claims names (sandboxIssueKey).
 	dispatchProject string
+
+	retireProjectRulesConfigMap string
 	// probeRun tells this runtime's image probe Sandbox from every other creator's (probeName): ""
 	// for the daemon's runtime, whose probe is one per project and image, and a suffix drawn for
 	// each run by a Prober (newProber), so a probe-boot and a booting daemon never take each other's
@@ -399,6 +401,7 @@ func configure(opts Options) (*Runtime, error) {
 	if err := checkSupervision(opts); err != nil {
 		return nil, err
 	}
+	r.retireProjectRulesConfigMap = opts.RetireProjectRulesConfigMap
 	return r, nil
 }
 
@@ -1629,18 +1632,25 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located = append(located, *k.Locator)
 	}
 	r.adopt(located)
+	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
 		r.warnPodDrift(u)
-		if age := r.now().Sub(u.GetCreationTimestamp().Time); age < grace {
-			continue
+		if age := r.now().Sub(u.GetCreationTimestamp().Time); age >= grace {
+			if err := r.sweep(ctx, u, controllers); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
-		if err := r.sweep(ctx, u, controllers); err != nil {
-			errs = append(errs, err)
+		if target := r.retireProjectRulesConfigMap; target != "" && projectRulesCandidate(u, target) {
+			retirementCandidates = append(retirementCandidates, u)
 		}
+	}
+	if len(retirementCandidates) != 0 {
+		r.retireProjectRulesTemplates(ctx, retirementCandidates)
 	}
 	return errors.Join(errs...)
 }

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `legion` tool's text for `sign_off` names the refusal `SIGNOFF_JOIN_WAITING`: the task stands
-  at its acceptance but still waits for the join of its needs, the sign-off changes nothing, and the
-  architect signs it off once that join lands.
-time: 2026-12-20T06:21:53Z
-custom:
-    Issue: INFRA-6532

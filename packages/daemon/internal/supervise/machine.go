@@ -1380,8 +1380,9 @@ type Event interface{ isEvent() }
 // Store is the persistence a machine writes through. A claim and its pending delivery are
 // written separately: the delivery changes on every send, the claim far less often.
 type Store interface {
-	// AdmitClaim binds a new or reactivated claim to an open durable tree lifecycle and writes it
-	// in that same short transaction. A cleanup reservation refuses before runnable work exists.
+	// AdmitClaim binds a claim to an open lifecycle and writes it in the same transaction.
+	// It returns the bound tree and epoch, which a retry may have changed.
+	// A cleanup reservation refuses before runnable work exists.
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
@@ -5470,6 +5471,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
+				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
@@ -5633,9 +5640,6 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe is relaunchAfter at the probe interval: the retry of the two tries that started
-// nothing and were refused by nothing about the claim, a write the store did not take
-// (tryUnwritten) and a hold of the session the store did not answer (launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchAfter(l, m.deps.Timeouts.Probe)
 }
@@ -5643,9 +5647,7 @@ func (m *Machine) relaunchAtProbe(l launchTry) {
 // relaunchAfter leaves the launch launchTries was making to be tried again after delay
 // (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind that launch
 // waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin lane keeps the
-// refresh credit that launch was admitted on. Besides relaunchAtProbe's two, it is the retry of a
-// spec that waits for what it reads (ErrLaunchWaits, launchTries), after the probe interval or, for
-// a reviewer whose issue records no pull request yet, reviewPullRequestRetry.
+// refresh credit that launch was admitted on.
 func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
 	m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
 }

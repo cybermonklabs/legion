@@ -1,9 +1,9 @@
 package record
 
-// TaskPullRequestsClose closes, as the implement App, each pull request Numbers names, of tasks
-// removed from a plan, with Comment written once on each before its close. It leaves their branches
-// intact. A retry after a lost answer looks for the marker kept in close_comments (CloseComment)
-// before writing again. An already closed pull request requires no further write.
+// TaskPullRequestsClose closes each open pull request in Numbers as the implement App without
+// removing its branch. It writes Comment once per pull request before closing it; a retry looks
+// for the marker kept in close_comments (CloseComment) before writing again. Rows queued by
+// earlier releases still run, whether a merge or a plan that removed a task queued them.
 type TaskPullRequestsClose struct {
 	// Generation is the issue generation the pull requests were recorded at. A row of an earlier
 	// generation finishes without acting.
