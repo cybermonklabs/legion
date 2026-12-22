@@ -476,9 +476,12 @@ func TestAHoldCarryPassLogsTheCarryItCouldNotMake(t *testing.T) {
 // The carry continues a run of strikes whose hold has ended less than ratelimit.StrikeReset ago,
 // the hour both sides' strike rules keep a run for (redeliver's hold.struck, the ledger's Strike),
 // so a limit the listener meets soon after doubles the earlier sweep's run rather than starting at
-// one minute. Here the earlier Dispatch's sweep met three limits, so its last hold was four
-// minutes, and that hold ended six minutes ago; after a carry the listener meets a limit with
-// GitHub's wait of one second, and its hold is the run's fourth strike, eight minutes.
+// one minute. The hold it carries is the ended one, so it holds no sweep back: a hold whose until
+// has passed stops no request (redeliver's limitHeld), and the carry never moves that until
+// forward. Here the earlier Dispatch's sweep met three limits, so its last hold was four minutes,
+// and that hold ended six minutes ago; after the carry the bucket's hold is that ended one with
+// its three strikes, the ledger's row is not moved forward, a sweep sends its listing, and the
+// limit GitHub answers it with, a wait of one second, makes the run's fourth strike, eight minutes.
 func TestTheCarryContinuesARunOfStrikesWhoseHoldEndedLessThanAnHourAgo(t *testing.T) {
 	t.Parallel()
 	h := newHandoff(t, "")
@@ -488,10 +491,22 @@ func TestTheCarryContinuesARunOfStrikesWhoseHoldEndedLessThanAnHourAgo(t *testin
 	}
 	limit, _ := h.row(scope)
 	h.age(scope, time.Until(limit.Until)+6*time.Minute)
+	ended, _ := h.row(scope)
 	h.carryOnce()
+	carried := h.bucketHold()
+	if !carried.Until.Equal(ended.Until) || carried.Strikes != 3 {
+		t.Fatalf("after the carry the listener's hold is %+v, want the ended hold until %s with its three strikes: the carry moves no deadline forward",
+			carried, ended.Until.Format(time.RFC3339Nano))
+	}
+	if !carried.Until.Before(time.Now()) {
+		t.Fatalf("the carried hold ends %s, which has not passed: an ended hold carried as one in force would hold the listener's sweep again", carried.Until.Format(time.RFC3339Nano))
+	}
+	if after, found := h.row(scope); !found || !after.Until.Equal(ended.Until) {
+		t.Fatalf("after the carry the earlier sweep's backoff is %+v (found %v), want the ended row until %s unmoved", after, found, ended.Until.Format(time.RFC3339Nano))
+	}
 	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}})
 	if _, listings, _ := h.sweep(); listings != 1 {
-		t.Fatalf("the listener's sweep sent %d listings, want the one GitHub limited", listings)
+		t.Fatalf("the listener's sweep sent %d listings, want the one GitHub limited: the carried hold held it back", listings)
 	}
 	hold := h.bucketHold()
 	if hold.Strikes != 4 || hold.Until.Sub(hold.StruckAt) < 8*time.Minute {
