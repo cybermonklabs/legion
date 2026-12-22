@@ -285,9 +285,22 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			}
 			for _, h := range holds {
 				hold := h.reason
+				// No seed of this release holds an issue for its children (recordtest.SeedAt): such an
+				// issue is held for a failed claim first, and the reason its release wrote goes over
+				// its rows after (seedChildrenHold).
+				if hold.Reason == record.HoldForChildren {
+					hold.Reason = ""
+				}
 				project := strings.SplitN(h.key, "-", 2)[0]
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
+				if h.reason.Reason == record.HoldForChildren {
+					if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+						return seedChildrenHold(ctx, tx, h.key, 1)
+					}); err != nil {
+						t.Fatalf("hold %s for its children: %v", h.key, err)
+					}
+				}
 			}
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)

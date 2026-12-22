@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldBeneath is the open issue beneath the parent holdForChildren holds for its children.
+// heldBeneath is the open issue beneath the parent whose retro waits for its children.
 const heldBeneath = "LEGION-10"
 
 // ownersArchitect is the architect of key's own claim, the owner a plan these tests give names.
@@ -119,7 +119,7 @@ func workStarts(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // resumes its retro.
 func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Parallel()
-	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
+	t.Run("a stopped task and a parent whose retro waits for its children", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 		stopByOwner(t, pool, admission, engine, heldTesting)
