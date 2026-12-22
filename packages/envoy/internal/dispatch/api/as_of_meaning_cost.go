@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // asOfSyntheticCounts are the counts of the synthetic corpus: its items, the events of its log
@@ -617,7 +618,8 @@ func finishAsOfSyntheticIndexes(ctx context.Context, database *store.Store, memo
 
 // asOfMigrationIndex is the statement that creates the index name in the newest migration that
 // creates it, as the migration writes it. Comments are read past, so a comment that quotes the
-// statement is not taken for it.
+// statement is not taken for it. Baselines are also ignored: pg_dump rewrites the syntax of
+// indexes created in the migrations a baseline covers.
 func asOfMigrationIndex(name string) (string, error) {
 	migrations := store.Migrations()
 	files, err := fs.Glob(migrations, "migrations/*.up.sql")
@@ -632,6 +634,9 @@ func asOfMigrationIndex(name string) (string, error) {
 		body, err := fs.ReadFile(migrations, file)
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", file, err)
+		}
+		if pgmigrate.IsBaselineText(string(body)) {
+			continue
 		}
 		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
 			statement = string(found)

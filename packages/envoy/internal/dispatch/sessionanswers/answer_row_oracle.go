@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -87,9 +89,23 @@ func (r answerRows) without(index int) answerRows {
 	return out
 }
 
-// queryAnswerRows runs either SQL text with the same inputs as List and collects its raw rows.
-func queryAnswerRows(ctx context.Context, database *store.Store, statement, session string, since time.Time) (answerRows, error) {
-	rows, err := database.Pool.Query(ctx, statement, session, since, contracts.LegacyAgentSubject(session))
+// Use the production encoding as text because the plan reader writes string arguments as
+// SQL literals for PREPARE/EXECUTE. The current statement casts it to jsonb.
+var serverVisibility = string(access.VisibilityArgument(*model.ServerViewer))
+
+// Only current statements bind visibility; the frozen main query takes three arguments.
+func answerRowArguments(session string, since time.Time, viewer ...string) []any {
+	args := make([]any, 0, 3+len(viewer))
+	args = append(args, session, since, contracts.LegacyAgentSubject(session))
+	for _, visibility := range viewer {
+		args = append(args, visibility)
+	}
+	return args
+}
+
+// queryAnswerRows runs either SQL text with its arguments and collects its raw rows.
+func queryAnswerRows(ctx context.Context, database *store.Store, statement, session string, since time.Time, viewer ...string) (answerRows, error) {
+	rows, err := database.Pool.Query(ctx, statement, answerRowArguments(session, since, viewer...)...)
 	if err != nil {
 		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
 	}

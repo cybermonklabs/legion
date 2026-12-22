@@ -38,4 +38,3 @@ func percentileTime(times []time.Duration, percent int) time.Duration {
 	rank := (percent*len(sorted) + 99) / 100
 	return sorted[max(rank, 1)-1]
 }
-

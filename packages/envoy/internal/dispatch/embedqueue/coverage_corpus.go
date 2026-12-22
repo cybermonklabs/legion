@@ -22,7 +22,7 @@ const (
 	foreignIdentity    = embed.BedrockModel
 )
 
-//go:embed testdata/coverage_corpus.sql
+//go:embed measuredata/coverage_corpus.sql
 var coverageCorpusSQL string
 
 const coverageScaleTables = "issues, artifacts, artifact_versions, embeddings, embedding_issue_sources"

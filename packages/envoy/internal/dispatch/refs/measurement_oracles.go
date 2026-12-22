@@ -423,4 +423,3 @@ func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...an
 	r.statements = append(r.statements, recordedStatement{sql: sql, args: args})
 	return r.Queryer.QueryRow(ctx, sql, args...)
 }
-

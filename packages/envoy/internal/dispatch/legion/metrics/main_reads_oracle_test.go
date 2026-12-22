@@ -128,7 +128,7 @@ func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn fun
 }
 
 // TestEachFactsReadAnswersMainsRows (R2, ca-same-reads): each of the four rewritten statements
-// answers the exact rows main's frozen statement (testdata/main-6fe28d84/) answers, for every
+// answers the exact rows main's frozen statement (main-6fe28d84/) answers, for every
 // caller and key set — a narrow pass (ReadIssues: P = placedKeys(scope) and Q = scope), every key
 // of the project (ReadProject), and the board's keys (legion.PhaseWorkOf over the issues the
 // daemon reports nothing of, api/legion_board.go:861-879) — after pre-trigger events populated by
@@ -147,10 +147,22 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	// Seed pre-trigger history before issue_sessions and its triggers exist.
 	fixture := legiontest.SeedOneTree(t, database.Pool, now)
 
-	// Find issues the daemon reports nothing of (the board's PhaseWorkOf walk climbs onto these).
-	current, err := legion.ReadCurrent(ctx, database.Pool, fixture.Project)
+	// Find issues the daemon reports nothing of (the board's PhaseWorkOf walk climbs onto these),
+	// by legion.ReadCurrent's rule for a reported issue. The schema here stops before
+	// issue_sessions, so it has no legion_current.changed_at, which legion.ReadCurrent reads.
+	reportedRows, err := database.Pool.Query(ctx,
+		`select distinct issue_key from legion_current where project = $1 and (value <> 'null' or field = 'phase')`,
+		fixture.Project)
 	if err != nil {
 		t.Fatalf("read daemon-reported issues: %v", err)
+	}
+	reportedKeys, err := pgx.CollectRows(reportedRows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read daemon-reported issues: %v", err)
+	}
+	current := struct{ Reported map[string]bool }{Reported: map[string]bool{}}
+	for _, key := range reportedKeys {
+		current.Reported[key] = true
 	}
 	var unobserved []string
 	for _, key := range fixture.Keys {
@@ -214,6 +226,12 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	// Apply this change's migrations and run the boot fill at IssueSessionsFillRows = 3.
 	if err := database.MigrateThrough(ctx, lastIssueSessionsMigration); err != nil {
 		t.Fatalf("migrate through issue_sessions and its read indexes: %v", err)
+	}
+	// The reads below read legion_current.changed_at through legion.ReadCurrentOf, a column a later
+	// migration (20261222194300_legion_current_changed_at) adds; it holds null on these rows, which
+	// the reads take as observed_at, so the schema here gains the column alone.
+	if _, err := database.Pool.Exec(ctx, `alter table legion_current add column changed_at timestamptz`); err != nil {
+		t.Fatalf("add legion_current.changed_at: %v", err)
 	}
 	database.IssueSessionsFillRows = 3
 	written, err := database.FillIssueSessions(ctx)

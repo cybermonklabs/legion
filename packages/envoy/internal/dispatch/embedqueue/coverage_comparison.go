@@ -15,16 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These are the two frozen versions of main's coverage statement and the route's settings.
-// Do not edit them to follow a schema change: the comparisons use what Dispatch actually served.
+// Keep the frozen coverage SQL as Dispatch served it, even when the schema changes.
 //
-//go:embed testdata/main_coverage_query.sql
+//go:embed measuredata/main_coverage_query.sql
 var mainCoverageQuery string
 
-//go:embed testdata/main_route_coverage_statement.sql
+// mainRouteCoverageStatement is the old route's full-corpus count. The row oracle and
+// coverage-measure reads use it as a baseline for the current counts read. Dispatch's process
+// tests read the same frozen SQL file through readCoverageOracles.
+//
+//go:embed measuredata/main_route_coverage_statement.sql
 var mainRouteCoverageStatement string
 
-//go:embed testdata/main_route_coverage_settings.sql
+// mainRouteCoverageSettings holds the old route's transaction-local settings. The process
+// tests read this file too.
+//
+//go:embed measuredata/main_route_coverage_settings.sql
 var mainRouteCoverageSettings string
 
 type coverageRow struct {

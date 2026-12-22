@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -39,6 +40,9 @@ type expertPressCase struct {
 	status             int
 	bearer             bool
 	treePath           string
+	// withoutTrees omits Dispatch-Trees for cookie requests. importFirst forces the Inbox
+	// read to import the exported snapshot on a second connection (inbox.WithImportFirst).
+	withoutTrees, importFirst bool
 }
 
 func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
@@ -299,8 +303,12 @@ type expertPressMeasurement struct {
 }
 
 func expertPressPool(ctx context.Context, pool *store.Pool) (*store.Pool, error) {
+	return tracedCorpusPool(ctx, pool, expertPressTracer{})
+}
+
+func tracedCorpusPool(ctx context.Context, pool *store.Pool, tracer pgx.QueryTracer) (*store.Pool, error) {
 	config := pool.Config()
-	config.ConnConfig.Tracer = expertPressTracer{}
+	config.ConnConfig.Tracer = tracer
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, err
@@ -362,11 +370,16 @@ func (rig *expertPressMeasurement) request(ctx context.Context, logf func(string
 		request.Header.Set("Authorization", "Bearer agent-token")
 	} else {
 		request.AddCookie(rig.cookie)
-		request.Header.Set(displayTreesHeader, "1")
+		if !tc.withoutTrees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
 		if tc.method == http.MethodPost {
 			request.Header.Set(contracts.DispatchLoginHeader, expertPressOperatorLogin)
 			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		}
+	}
+	if tc.importFirst {
+		ctx = inbox.WithImportFirst(ctx)
 	}
 	trace := &expertPressRequestTrace{}
 	observeListener := tc.name == expertPressSendName

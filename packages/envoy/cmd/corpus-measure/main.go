@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/pprof"
 	"strings"
 	"syscall"
 
@@ -191,6 +192,29 @@ func run(ctx context.Context, args []string, out, diagnostics io.Writer) error {
 			return errors.New("expert-press requires --database-url for a private clone and --scale of 1 or 0.001")
 		}
 		return api.MeasureExpertPress(ctx, out, *databaseURL, *scale, *responseDir, os.Getenv("PGSERVICE") != "")
+	case "inbox-speed":
+		databaseURL := flags.String("database-url", "", "PostgreSQL URL of the private dispatch_press_trace clone")
+		scale := flags.String("scale", "", "seed scale: 1 or 0.001")
+		cpuProfile := flags.String("cpu-profile", "", "new file to write a CPU profile with reads labeled by arm")
+		if err := parseFlags(flags, args); err != nil {
+			return err
+		}
+		if *databaseURL == "" || *scale == "" {
+			return errors.New("inbox-speed requires --database-url for a private clone and --scale of 1 or 0.001")
+		}
+		if *cpuProfile == "" {
+			return api.MeasureMeInboxSpeed(ctx, out, *databaseURL, *scale)
+		}
+		profile, err := os.OpenFile(*cpuProfile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("create the CPU profile: %w", err)
+		}
+		if err := pprof.StartCPUProfile(profile); err != nil {
+			return errors.Join(fmt.Errorf("start CPU profiling: %w", err), profile.Close())
+		}
+		err = api.MeasureMeInboxSpeed(ctx, out, *databaseURL, *scale)
+		pprof.StopCPUProfile()
+		return errors.Join(err, profile.Close())
 	case "--help", "-help", "-h":
 		fmt.Fprintln(out, `usage: corpus-measure <operation> [flags]
 
@@ -211,6 +235,7 @@ Operations:
   browser-list-corpus       seed the priority-list corpus for the browser lab
   search-origin-capture     record the inputs and outputs of search snippets
   expert-press              trace routes on a private clone of the expert-press seed
+  inbox-speed               compare Inbox read latency and payload size on a private clone
   dismissed-scale           measure Inbox reads on three dismissal corpora
 
 Run corpus-measure <operation> --help for its flags.`)

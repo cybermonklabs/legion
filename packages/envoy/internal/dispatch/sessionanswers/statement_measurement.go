@@ -9,7 +9,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,9 +31,8 @@ func MeasureStatements(ctx context.Context, databaseURL string, out io.Writer) e
 	var failures error
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
-		args := []any{session.Session, subjects.AnswersSince, contracts.LegacyAgentSubject(session.Session)}
-		mains := benchtime.Statement{SQL: mainQuery, Args: args}
-		reads := benchtime.Statement{SQL: query, Args: args}
+		mains := benchtime.Statement{SQL: mainQuery, Args: answerRowArguments(session.Session, subjects.AnswersSince)}
+		reads := benchtime.Statement{SQL: query, Args: answerRowArguments(session.Session, subjects.AnswersSince, serverVisibility)}
 		failures = errors.Join(failures, checkAnswerRows(ctx, out, database, session, subjects.AnswersSince), runner.Pair(name, mains, reads))
 		_, _, err := runner.PairBuffers(name, mains, reads)
 		failures = errors.Join(failures, err)
@@ -47,7 +45,7 @@ func checkAnswerRows(ctx context.Context, out io.Writer, database *store.Store, 
 	if err != nil {
 		return err
 	}
-	got, err := queryAnswerRows(ctx, database, query, session.Session, since)
+	got, err := queryAnswerRows(ctx, database, query, session.Session, since, serverVisibility)
 	if err != nil {
 		return err
 	}

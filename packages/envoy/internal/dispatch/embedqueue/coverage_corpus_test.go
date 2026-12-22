@@ -13,28 +13,20 @@ import (
 
 const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorpus)"
 
-// openSmallCoverageCorpus clones a shared template at 0.005 times production's size. No
-// autovacuum changes each test's visibility map and statistics. The template freezes every
-// loaded row: without that, a later asynchronous commit in the same commit-log group can
-// prevent a clone's VACUUM marking the loaded pages all-visible. A snapshot on the template may
-// keep a first freeze from advancing relfrozenxid, so wait until the last unfrozen row is gone.
+// openSmallCoverageCorpus clones a shared template at 0.005 times production's size. The
+// corpus is loaded into a copy of storetest's migrated template, which already has autovacuum
+// off for embeddings so it cannot change a test's visibility map or statistics. The template
+// freezes every loaded row: a later asynchronous commit in the same commit-log group could
+// otherwise stop a clone's VACUUM from marking the loaded pages all-visible. If a snapshot
+// prevents the first freeze from advancing relfrozenxid, wait until no unfrozen rows remain.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, smallCoverageCorpusKey, func(databaseURL string) error {
-		ctx := context.Background()
+	return storetest.OpenBuilt(t, storetest.Built{Key: smallCoverageCorpusKey, Build: func(ctx context.Context, databaseURL string) error {
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the corpus's template: %w", err)
 		}
 		defer database.Pool.Close()
-		if err := database.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate the corpus's template: %w", err)
-		}
-		// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
-		if _, err := database.BuildSearchIndexes(ctx); err != nil {
-			return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
-		}
-		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		prose, err := repositoryProse(filepath.Join("..", "..", "..", "..", ".."))
 		if err != nil {
 			return err
@@ -53,5 +45,5 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		})
 		mustExec(t, database.Pool, `analyze `+coverageScaleTables)
 		return nil
-	})
+	}})
 }

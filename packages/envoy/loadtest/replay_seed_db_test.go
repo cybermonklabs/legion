@@ -1,3 +1,5 @@
+//go:build bazel
+
 package main
 
 import (
@@ -91,5 +93,39 @@ func TestReplaySeedReadsPublicUnderAShadowingUserSchema(t *testing.T) {
 	}
 	if local, ok := resumed.get(idComment, "c1"); !ok || local != "local-c1" {
 		t.Errorf("the resumed replay mapped c1 to %q (found %t), want local-c1", local, ok)
+	}
+
+	// Give both schemas a valid tuple log. An unqualified read would return a
+	// different answer, not a missing-table error.
+	seedTestExec(t, pool, fmt.Sprintf(`
+		create table public.asks (
+			id text, state text, answer jsonb, node_kind text, block_artifact_id text, block_id text);
+		create table public.graph_tuples (
+			seq bigint, from_kind text, from_id text, kind text, to_kind text, to_id text, asserted boolean);
+		create table %[1]s.asks (like public.asks);
+		create table %[1]s.graph_tuples (like public.graph_tuples);
+		insert into public.asks values ('ask-1', 'open', null, 'ask', 'doc-1', 'block-1');
+		insert into public.graph_tuples values
+			(1, 'ask', 'ask-1', 'answer_state', 'value', 'answered', true),
+			(2, 'ask', 'ask-1', 'answer', 'value', 'public answer', true);
+		insert into %[1]s.graph_tuples values
+			(1, 'ask', 'ask-1', 'answer_state', 'value', 'answered', true),
+			(2, 'ask', 'ask-1', 'answer', 'value', 'shadow answer', true);
+	`, schema))
+	conn, err := shadowed.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	served, err := servedAnswers(ctx, conn.Conn(), "doc-1")
+	if err != nil {
+		t.Fatalf("read served answers under the shadow: %v", err)
+	}
+	answer := served["block-1"]
+	if len(served) != 1 || answer.state != "answered" || answer.text == nil {
+		t.Fatalf("served answers under the shadow = %v, want one answered block-1 with text", served)
+	}
+	if *answer.text != "public answer" {
+		t.Errorf("served answer under the shadow = %q, want public answer", *answer.text)
 	}
 }

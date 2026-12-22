@@ -18,7 +18,7 @@ go_library(
         "segments.go",
         "timeline.go",
     ],
-    embedsrcs = glob(["testdata/main-6fe28d84/*.sql"]),  # keep
+    embedsrcs = glob(["main-6fe28d84/*.sql"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -104,8 +104,8 @@ exports_files(
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
-    name = "files_testdata_main_6fe28d84_any_sql",
-    srcs = glob(["testdata/main-6fe28d84/*.sql"]),
+    name = "files_main_6fe28d84_any_sql",
+    srcs = glob(["main-6fe28d84/*.sql"]),
     visibility = [
         "//packages/envoy/internal/dispatch/legionfacts:__pkg__",
     ],

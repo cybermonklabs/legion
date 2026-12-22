@@ -59,10 +59,10 @@ measurement_library(
     ],
     embed = [":embedqueue"],
     embedsrcs = [
-        "testdata/coverage_corpus.sql",
-        "testdata/main_coverage_query.sql",
-        "testdata/main_route_coverage_settings.sql",
-        "testdata/main_route_coverage_statement.sql",
+        "measuredata/coverage_corpus.sql",
+        "measuredata/main_coverage_query.sql",
+        "measuredata/main_route_coverage_settings.sql",
+        "measuredata/main_route_coverage_statement.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
     visibility = ["//packages/envoy/internal/dispatch/embedqueue/cmd/coverage-measure:__pkg__"],
@@ -101,24 +101,23 @@ go_test(
         "pace_claim_test.go",
         "queue_backoff_test.go",
         "queue_test.go",
-        "recount_gap_draw_test.go",
         "sqlstate_sites_test.go",
     ],
     args = [
         "-test.skip",
         anchored(ALONE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
+    data = [
         "//:files_docs_all",  # keep
         "//docs/site:all_files",  # keep
         "//skills:tree",  # keep
     ],
     embed = [":embedqueue"],
     embedsrcs = [
-        "testdata/coverage_corpus.sql",
-        "testdata/main_coverage_query.sql",
-        "testdata/main_route_coverage_settings.sql",
-        "testdata/main_route_coverage_statement.sql",
+        "measuredata/coverage_corpus.sql",
+        "measuredata/main_coverage_query.sql",
+        "measuredata/main_route_coverage_settings.sql",
+        "measuredata/main_route_coverage_statement.sql",
     ],  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
@@ -166,9 +165,9 @@ go_test_part(
 # keep
 exports_files(
     [
-        "testdata/main_coverage_query.sql",
-        "testdata/main_route_coverage_settings.sql",
-        "testdata/main_route_coverage_statement.sql",
+        "measuredata/main_coverage_query.sql",
+        "measuredata/main_route_coverage_settings.sql",
+        "measuredata/main_route_coverage_statement.sql",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",

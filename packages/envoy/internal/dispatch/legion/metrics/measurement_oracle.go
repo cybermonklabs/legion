@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-//go:embed testdata/main-6fe28d84/*.sql
+//go:embed main-6fe28d84/*.sql
 var mainStatements embed.FS
 
 func readMainSQL(name string) (string, error) {
-	text, err := mainStatements.ReadFile(path.Join("testdata/main-6fe28d84", name))
+	text, err := mainStatements.ReadFile(path.Join("main-6fe28d84", name))
 	if err != nil {
 		return "", fmt.Errorf("read main's statement %s: %w", name, err)
 	}
@@ -234,4 +234,3 @@ func (r *metricsStatementTracer) statement(caller, wantNormalized string) (trace
 
 // insertTrigger populates issue_sessions from a newly inserted event.
 const insertTrigger = "events_issue_sessions_inserted"
-

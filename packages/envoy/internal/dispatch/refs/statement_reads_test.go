@@ -93,7 +93,7 @@ type copyTable struct {
 // tables, copies each table's rows (copyText) in the order of tables, each after every table its
 // foreign keys name, turns the triggers on again and commits, then analyzes every table of
 // tables, so the planner plans from the tables' real sizes. The triggers are on again before the
-// commit, so no other session sees them off, as testdata/coverage_corpus.sql of embedqueue loads
+// commit, so no other session sees them off, as measuredata/coverage_corpus.sql of embedqueue loads
 // its corpus; one test login owns every table, so it may turn them off. They write the search
 // vectors, the owed queues, the user threads, the watermarks and the embeddings, which no read
 // of these tests reads, and they were most of a load's time. artifacts_ref_key is one of them, so

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,10 +35,10 @@ func dismissedBy(t *testing.T, response *httptest.ResponseRecorder) int {
 // shown in it and what a dismissal of that row carries (seen_replies): for a Reply row the
 // caller's own user_threads.version, and for an Agent row the newest session reply in the root's
 // thread with the ids drawn as unread there, read through the list route's own lateral
-// (myAgentRootsWithFacts), so a test draws what the page draws.
-var seenAgentDrawn = myAgentMarks + `
+// (inboxsql.MyAgentRootsWithFacts), so a test draws what the page draws.
+var seenAgentDrawn = inboxsql.MyAgentMarks + `
 	roots as (select $3::uuid as root_id)
-	select agent.reply_id::text, agent.unread_reply_ids` + myAgentRootsWithFacts
+	select agent.reply_id::text, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts
 
 // seenRepliesOf is the seen_replies a page would carry for the rows named: one entry per row,
 // read out of the state the test seeded rather than written down. A Reply row the caller has no

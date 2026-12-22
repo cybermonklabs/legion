@@ -217,7 +217,7 @@ func checkAsOfCorpusPairs(t testing.TB, database *store.Store, counts map[string
 // TestAsOfCorpusDerivePopulatesIssueSessions derives asOfCorpusFixture's copy twice.
 //
 // (i) A fresh derivation, on a database migrated to this head whose public.events is empty, so
-// 20261204124952 wrote no progress row: deriveAsOfCorpus runs testdata/asof_corpus_derive.test.sql
+// 20261204124952 wrote no progress row: deriveAsOfCorpus runs asof_corpus_derive.sql
 // whole, which turns the events' triggers off while it copies the log into public.events, and so
 // writes the (issue, session) pairs itself. public.issue_sessions must equal main's group by over
 // public.events, with more than 0 pairs, issue_sessions_fill must hold no row, and the counts

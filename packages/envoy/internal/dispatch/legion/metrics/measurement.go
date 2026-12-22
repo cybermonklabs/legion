@@ -44,7 +44,7 @@ const (
 )
 
 // measuredRead is one of the four statements this change rewrites: main's frozen text
-// (testdata/main-6fe28d84), the head's text as ReadIssues sends it, and the comparison of what the
+// (main-6fe28d84), the head's text as ReadIssues sends it, and the comparison of what the
 // two answer.
 type measuredRead struct {
 	name string
@@ -970,4 +970,3 @@ func logInsertCost(logf func(string, ...any), r insertCostResult, commit string)
 			s.toplevel, s.calls, s.rowsPerCall(), s.buffersPerCall(), s.hit, s.read, s.dirtied, s.meanExecutionMillisecond, normalizedSQL(s.query))
 	}
 }
-

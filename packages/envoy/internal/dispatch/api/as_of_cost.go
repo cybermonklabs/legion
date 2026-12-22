@@ -35,7 +35,7 @@ import (
 
 // asOfCorpusSQL derives the present tables from corpus.events.
 //
-//go:embed testdata/asof_corpus_derive.test.sql
+//go:embed asof_corpus_derive.sql
 var asOfCorpusSQL string
 
 var asOfCorpusDerived = []string{
@@ -604,7 +604,7 @@ func measureAsOfCorpusCounts(ctx context.Context, out io.Writer, database *store
 		counts[table] = rows
 		lines = append(lines, fmt.Sprintf("%s %d", table, rows))
 	}
-	_, err := fmt.Fprintf(out, "tables derived from the copy of the event log (testdata/asof_corpus_derive.test.sql), with their rows: %s\n",
+	_, err := fmt.Fprintf(out, "tables derived from the copy of the event log (asof_corpus_derive.sql), with their rows: %s\n",
 		strings.Join(lines, ", "))
 	return counts, err
 }
