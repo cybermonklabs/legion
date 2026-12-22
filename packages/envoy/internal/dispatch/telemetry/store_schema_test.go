@@ -352,7 +352,8 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // by setting one to 0, which ClickHouse reads as no limit; a read past a limit fails, and no query
 // of it runs on more than 2 threads. Each limit's control is the same query as legion_reader, which
 // runs under no such limit and answers it. Both roles carry the join setting
-// (query_plan_join_swap_table = 0) with no setting on the query; its control is the admin login.
+// (query_plan_join_swap_table = 0) and read with the query condition cache off
+// (use_query_condition_cache = 0) with no setting on the query; their control is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
@@ -401,17 +402,19 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if got, want := store.Query(t, telemetrytest.DispatchReader, settings), "5\t2\t2000000000\t200000000\t100000\tthrow\tthrow\tthrow"; got != want {
 		t.Errorf("legion_dispatch_reader's limits are %q, want %q", got, want)
 	}
-	// Both roles keep each join's right side as a view writes it, from the role, with no setting
-	// on the query (the timeline migration's ALTER ROLE, which kept the limits above). The control
-	// is the admin login, which holds neither role and reads ClickHouse's default.
-	const swap = "SELECT getSetting('query_plan_join_swap_table')"
+	// Both roles keep each join's right side as a view writes it (the timeline migration's ALTER
+	// ROLE) and read with the query condition cache off (the reader query condition cache
+	// migration's, INFRA-9398), from the role, with no setting on the query, and both migrations
+	// kept the limits above. The control is the admin login, which holds neither role and reads
+	// ClickHouse's defaults.
+	const roleSettings = "SELECT getSetting('query_plan_join_swap_table'), getSetting('use_query_condition_cache')"
 	for _, login := range []telemetry.Login{telemetrytest.DispatchReader, telemetrytest.Reader} {
-		if got := store.Query(t, login, swap); got != "false" {
-			t.Errorf("%s reads with query_plan_join_swap_table %q, want false from its role", login.User, got)
+		if got := store.Query(t, login, roleSettings); got != "false\tfalse" {
+			t.Errorf("%s reads with query_plan_join_swap_table and use_query_condition_cache %q, want false and false from its role", login.User, got)
 		}
 	}
-	if got := store.Query(t, telemetrytest.Admin, swap); got != "auto" {
-		t.Errorf("control: the admin login, of no reader role, reads with query_plan_join_swap_table %q, want ClickHouse's default auto", got)
+	if got := store.Query(t, telemetrytest.Admin, roleSettings); got != "auto\ttrue" {
+		t.Errorf("control: the admin login, of no reader role, reads with query_plan_join_swap_table and use_query_condition_cache %q, want ClickHouse's defaults auto and true", got)
 	}
 	for _, row := range []struct {
 		what, query string
