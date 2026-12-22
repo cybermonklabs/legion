@@ -23,17 +23,32 @@ work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/entry-test-contract
 rm -rf "$work"
 src=$work/runfiles
 mkdir -p "$src/_main/packages/daemon/internal/core/lean/entries" "$src/_main/fake/pkg/pkg_test_" \
-  "$src/_main/stub" "$work/bin"
+  "$src/_main/fake/pkg/testdata/fuzz/FuzzStub" "$src/_main/stub" "$work/bin"
+printf 'go test fuzz v1\nuint64(1)\n' > "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
 : > "$src/_main/packages/daemon/internal/core/lean/entries/step-stub.json"
 cat > "$src/_main/stub/leancores" <<'EOF'
 #!/usr/bin/env bash
+set -euo pipefail
 case $1 in
   info) printf '2100\tfake/pkg\tFuzzStub\n' ;;
+  output) cat "$2" ;;
+  verdict)
+    [ "$#" = 6 ] && [ "$5" = --replay ] && [ "$6" = seed-1 ] || exit 2
+    if ! grep -Fxq '{"Action":"pass","Package":"fake/pkg","Test":"FuzzStub/seed-1"}' "$3"; then
+      echo 'FAIL: FuzzStub/seed-1 did not pass'
+      exit 1
+    fi
+    ;;
+  *) exit 2 ;;
 esac
 EOF
 # The fuzz stand-in records what it was given, and prints what FUZZ_STUB says the engine printed.
 cat > "$src/_main/stub/fuzz" <<'EOF'
 #!/usr/bin/env bash
+case ${FUZZ_FAILURE:-} in
+  new) printf 'go test fuzz v1\nuint64(2)\n' > testdata/fuzz/FuzzStub/new-failure; exit 1 ;;
+  none) exit 1 ;;
+esac
 echo "GOMAXPROCS=${GOMAXPROCS-unset} $*" > "$FUZZ_RECORD"
 case ${FUZZ_STUB:-clean} in
   clean) echo "fuzz: elapsed: 3s, execs: 40 (13/sec), new interesting: 0 (total: 8)"
@@ -60,6 +75,12 @@ EOF
 cat > "$src/_main/fake/pkg/pkg_test_/pkg_test" <<'EOF'
 #!/usr/bin/env bash
 case ${BINARY_STUB:-seeds} in
+  replay)
+    [[ ! ${LEANCOPY_SEED+x} && ! ${LEANCOPY_DURATION+x} && ! ${LEANCOPY_COUNT+x} &&
+       ! ${LEANCOPY_FAILURES+x} && ! ${LEANCOMPARE_PLANT+x} ]] || exit 2
+    [ -f testdata/fuzz/FuzzStub/seed-1 ] || exit 2
+    printf '{"Action":"%s","Package":"fake/pkg","Test":"FuzzStub/seed-1"}\n' "$REPLAY_RESULT"
+    ;;
   seeds | noplant)
     if [ -n "${LEANCOPY_COUNT:-}" ] && [ -n "${LEANCOPY_DURATION:-}" ]; then
       echo "    stub_test.go:2: LEANCOPY_COUNT and LEANCOPY_DURATION are both set"
@@ -140,6 +161,28 @@ for cpus in 288 2; do
   esac
 done
 
+for failure in new none; do
+  run=$work/fuzz-failure-$failure
+  mkdir -p "$run/tmp" "$run/outputs"
+  status=0
+  env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" "TEST_TIMEOUT=60" \
+    "TEST_UNDECLARED_OUTPUTS_DIR=$run/outputs" "LEANCORES=_main/stub/leancores" \
+    "FUZZ_BINARY=_main/stub/fuzz" "FUZZ_FAILURE=$failure" "FUZZ_RECORD=$run/record" \
+    bash "$script" fuzz _main/packages/daemon/internal/core/lean/entries/step-stub.json \
+    _main/fake/pkg/pkg_test_/pkg_test > "$run/out" 2>&1 || status=$?
+  if [ "$status" != 1 ] || [ -e "$run/outputs/FuzzStub/seed-1" ]; then
+    echo "FAIL: failed fuzz run $failure must not export a checked-in seed" >&2
+    failed=1
+  elif [ "$failure" = new ] && [ -s "$run/outputs/FuzzStub/new-failure" ]; then
+    echo 'PASS: failed fuzz run saved the new reproducer'
+  elif [ "$failure" = none ] && grep -Fq 'No new reproducer was written' "$run/out"; then
+    echo 'PASS: failed fuzz run did not claim to save a reproducer'
+  else
+    cat "$run/out" >&2
+    failed=1
+  fi
+done
+
 run seeded-clean seeded LEANCOPY_SEED=100
 exits seeded-clean zero
 line_is seeded-clean ' target=step_stub_seeded_compare seeds=5 differences=0 first_seed=100 last_seed=104 '
@@ -214,4 +257,47 @@ else
   fail "fixed-blind: no failure names the control"
 fi
 
+# Check replays last: the missing-corpus control removes the input other cases share.
+# A skipped replay can return zero from the Go binary; only an explicit pass is enough.
+for result in skip pass duplicate missing; do
+  replay_result=$result
+  case $result in
+    duplicate)
+      overlay=$src/_main/packages/daemon/internal/core/lean/replay/step-stub
+      mkdir -p "$overlay"
+      printf 'go test fuzz v1\nuint64(2)\n' > "$overlay/seed-1"
+      replay_result=pass
+      ;;
+    missing)
+      rm "$overlay/seed-1" "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
+      ;;
+  esac
+  run=$work/replay-$result
+  mkdir -p "$run/tmp"
+  status=0
+  env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" \
+    "LEANCORES=_main/stub/leancores" "REPLAY_RESULT=$replay_result" BINARY_STUB=replay \
+    LEANCOPY_SEED=1 LEANCOPY_DURATION=1h LEANCOPY_COUNT=12 LEANCOPY_FAILURES=ignore LEANCOMPARE_PLANT=1 \
+    bash "$script" entry 2100 _main/packages/daemon/internal/core/lean/entries/step-stub.json \
+    _main/fake/pkg/pkg_test_/pkg_test > "$run/out" 2>&1 || status=$?
+  case "$result:$status" in
+    skip:1)
+      grep -Fx 'FAIL: FuzzStub/seed-1 did not pass' "$run/out" || failed=1
+      ;;
+    duplicate:1)
+      grep -Fq 'duplicate replay filename seed-1' "$run/out" || failed=1
+      ;;
+    missing:1)
+      grep -Fx 'FAIL: no checked-in replay corpus for fake/pkg/FuzzStub' "$run/out" || failed=1
+      ;;
+    pass:0)
+      echo 'PASS: the entry ran the corpus without host seed overrides or random fuzzing'
+      ;;
+    *)
+      echo "FAIL: corpus replay returned $result, but the entry runner exited $status" >&2
+      cat "$run/out" >&2
+      failed=1
+      ;;
+  esac
+done
 exit "$failed"
