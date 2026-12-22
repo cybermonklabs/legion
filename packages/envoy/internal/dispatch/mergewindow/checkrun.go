@@ -227,7 +227,7 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 // noPublicIssue, true of both and the same bytes for both; the pass's log names the issue
 // (admissionRank).
 func rankText(r DeliveryRank, private bool) string {
-	if !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private) {
+	if readsAsNoPublicIssue(r, private) {
 		return noPublicIssue
 	}
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
@@ -236,6 +236,12 @@ func rankText(r DeliveryRank, private bool) string {
 // noPublicIssue is the rank text of a public repository's pull request that has no Dispatch issue
 // a reader of the repository may see (rankText).
 const noPublicIssue = "no public Dispatch issue"
+
+// readsAsNoPublicIssue says whether rankText writes r as noPublicIssue: on a public repository, a
+// rank read with no issue or with an own issue of a private project.
+func readsAsNoPublicIssue(r DeliveryRank, private bool) bool {
+	return !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private)
+}
 
 // rankWords is rankText with each place written by place, which answers false for an issue whose
 // place the text must not name, and the text then names nothing of that issue.
@@ -333,16 +339,25 @@ func unreadText(v PullRequestVerdict) string {
 func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	p := w.prs[i]
 	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
-	shared := ""
-	if len(tops) > 0 && !slices.Contains(tops, p.Number) && v.Kind != Queued {
+	if v.Kind == Queued {
+		return name + " is in the merge queue and lands."
+	}
+	notes := ""
+	if len(tops) > 0 && !slices.Contains(tops, p.Number) {
 		others := pullNames(tops, nil)
-		shared = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
+		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
+	}
+	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
+	// A line whose rank reads noPublicIssue gets the advice too, so on a public repository a pull
+	// request whose own issue is of a private project reads the same, byte for byte, as one with no
+	// issue, and the check does not tell a reader which of the two it is.
+	if p.Rank.Known && !p.Rank.HasIssue || readsAsNoPublicIssue(p.Rank, w.s.Private) {
+		notes += fmt.Sprintf(" If the issue belongs to a repository other than %s, add #%d's URL as an external link on the Dispatch issue. "+
+			"Use `dispatch issue-update --issue KEY --external-link URL`.", w.s.Repo, p.Number)
 	}
 	switch v.Kind {
-	case Queued:
-		return name + " is in the merge queue and lands."
 	case ConflictsWithBase:
-		return fmt.Sprintf("%s conflicts with %s: GitHub holds it until %s is merged into it, and the window judges it then.%s", name, w.s.DefaultBranch, w.s.DefaultBranch, shared)
+		return fmt.Sprintf("%s conflicts with %s: GitHub holds it until %s is merged into it, and the window judges it then.%s", name, w.s.DefaultBranch, w.s.DefaultBranch, notes)
 	case Held:
 		var b strings.Builder
 		for k, h := range v.Holders {
@@ -351,17 +366,17 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 			}
 			b.WriteString(w.heldSentence(p, h))
 		}
-		return name + ": " + b.String() + shared
+		return name + ": " + b.String() + notes
 	case NotJudged:
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), shared)
+		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), notes)
 	case GivesWay:
-		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), shared)
+		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), notes)
 	case WaitsForCap:
-		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
+		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), notes)
 	case WaitsForLayer:
-		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), shared)
+		return fmt.Sprintf("%s waits for %s.%s", name, layerWaitText(v.LowerLayer), notes)
 	}
-	return name + ": no ready pull request of higher delivery rank conflicts with it." + shared
+	return name + ": no ready pull request of higher delivery rank conflicts with it." + notes
 }
 
 // heldSentence is the sentences of one holder h in a held line of p.
