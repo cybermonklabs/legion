@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type twoTreeBuild struct {
@@ -208,7 +209,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 
 func twoTreeCommandOutput(t *testing.T, path string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(path, args...)
+	cmd := exec.CommandContext(testwait.Context(t), path, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("tree-identities: %s %v: %v", path, args, err)
@@ -410,7 +411,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	}
 	// The selected build's own `legion config check` reads the file start reads, in start's
 	// environment, so the build names a refusal of the file this harness writes before it runs.
-	check := exec.Command(path, "config", "check", "--config", cfg)
+	check := exec.CommandContext(testwait.Context(h.t), path, "config", "check", "--config", cfg)
 	check.Dir, check.Env = h.home, env
 	check.ExtraFiles = []*os.File{h.socket}
 	checked, err := check.CombinedOutput()
@@ -535,7 +536,7 @@ func (h *twoTreeHarness) stop() {
 	if h.process == nil {
 		return
 	}
-	stopLegion(h.process, h.exited)
+	stopLegion(h.t, h.process, h.exited)
 	h.captureServerObservations()
 	h.process = nil
 }

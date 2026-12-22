@@ -23,11 +23,8 @@ import (
 // handshake timeout (TLSTimeoutRecorder): its curl, the directory of its rate limit's stamps and the
 // bound of its probes. Each is zero in a released binary, where the record runs /usr/bin/curl,
 // keeps its stamps under the system's temporary directory and bounds each probe at 5 s
-// (tlstimeout.Recorder). Only tests set them: a test binary's TestMain (cmd/legion's own, and
-// legiontest.Hermetic for the others), and the `legion` a test builds, which
-// leakguardtest.LegionLinkFlags links with -X by this package's import path. The linker ignores a
-// -X name it does not find, so a rename or move of the first two changes LegionLinkFlags in the
-// same commit.
+// (tlstimeout.Recorder). Tests set them in cmd/legion's TestMain, legiontest.Hermetic, or the pre-push fixture;
+// cmd/legion/BUILD.bazel links the first two by this package's import path.
 var (
 	TLSTimeoutCurl     string
 	TLSTimeoutStampDir string

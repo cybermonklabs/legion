@@ -134,12 +134,15 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		// fail its handshake with GitHub rather than reach it.
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
 	}
-	// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what each
-	// `legion gh` here waits for (boundByTheDeadline), and an exit with no sleep of the race
-	// detector's.
+	// What a copy takes from this binary (legionCopyEnviron): its deadline and span, which bound
+	// what each `legion gh` here waits for (boundByTheDeadline), and an exit with no sleep of the
+	// race detector's.
 	base = append(base, legionCopyEnviron()...)
+	// Each run is killed at the end of testwait.Context's span from its start, and a gh or git it
+	// started that still holds the output then has commandWaitDelay to let go of it.
 	runIn := func(dir string, env []string, name string, args ...string) (int, string) {
-		cmd := exec.Command(name, args...)
+		cmd := exec.CommandContext(testwait.Context(t), name, args...)
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Env, cmd.Dir = append(append([]string{}, base...), env...), dir
 		out, err := cmd.CombinedOutput()
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -486,7 +489,8 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		{[]string{"preview", "prompter", "markdown-editor"}, 0},
 	} {
 		what := "legion gh " + strings.Join(tc.args, " ")
-		cmd := exec.Command(legionCopy(t), append([]string{"gh"}, tc.args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), legionCopy(t), append([]string{"gh"}, tc.args...)...)
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Env = append(append(append([]string{}, base...), ghEnv...), editors...)
 		cmd.Dir, cmd.Stdin = home, strings.NewReader("e\ne\ne\n")
 		out, err := cmd.CombinedOutput()
@@ -547,6 +551,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 		cmd := exec.CommandContext(ctx, legionCopy(t), "gh", "api", "repos/acme/widgets")
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Env, cmd.Dir = append(append([]string{}, base...), ghEnv...), home
 		out, err := cmd.CombinedOutput()
 		cancel()

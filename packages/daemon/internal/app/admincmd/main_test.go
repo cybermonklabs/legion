@@ -23,10 +23,10 @@ func TestMain(m *testing.M) {
 	fixtureenv.MustGuard("LEGION_GH_PATH")
 	testtransport.Install()
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		programbound.SetDeadline(deadline)
+		programbound.SetDeadline(deadline, testwait.DefaultSpan)
 	}
 	controllerLegionExecutable = os.Executable
-	os.Exit(testpg.Main("legion_admincmd_test", m.Run))
+	os.Exit(testpg.Main("legion_admincmd_test", func() int { return testwait.Run(m) }))
 }
 
 func run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {

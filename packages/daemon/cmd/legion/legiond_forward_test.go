@@ -34,6 +34,10 @@ func legionForForwardTest(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
+	// The prebuilt CLI reads its deadline beside its executable, even with a stand-in daemon.
+	if err := os.Symlink(binary+".deadline", copy+".deadline"); err != nil {
+		t.Fatal(err)
+	}
 	return copy
 }
 

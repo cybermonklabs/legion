@@ -1,6 +1,7 @@
 package textcheck
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -12,9 +13,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The transaction boundary of the daemon: every transaction, every connection taken from a pool
@@ -56,8 +60,8 @@ type allowance struct {
 // second such call, a missing one, and a call in a function of the same name in another package
 // all fail the guard.
 var allowances = []allowance{
-	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and
-	// the transitional session forms; its text methods send their callers' statements.
+	// The Postgres layer is the boundary. Its one acquire feeds transactions, cursors and the pooled
+	// session form (pg.Session); its text methods send their callers' statements.
 	{"internal/platform/pg", "TransactRaw", "R2", 1},
 	{"internal/platform/pg", "(*Pool).BeginRaw", "R2", 1},
 	// Pool.Write and Pool.Read open the typed transaction through TransactRaw, which begins on the
@@ -71,22 +75,35 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
-	{"internal/store", "(*Pool).acquire", "R2", 1},
+	// A dialled connection (pg.Dial) and the session store's (pg.SessionStoreConn) begin on their own
+	// connection, which no pool holds; a dialled connection also sends the one statement PostgreSQL
+	// runs only outside a transaction (store's concurrently, below).
+	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
+	{"internal/platform/pg", "(*Conn).Exec", "R3", 1},
+	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
+	// A pooled session's transaction begins on the session's connection, once; each later begin is
+	// an outcome read of a commit whose reply was lost, on the pool.
+	{"internal/platform/pg", "(*sessionBegin).BeginTx", "R2", 2},
 	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},
 	{"internal/store", "(*Pool).Exec", "R3", 1},
-	// A migration commits with its schema_version row on the connection acquire took. A lost reply
+	// A migration commits with its schema_version row on its session's connection. A lost reply
 	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
 	// The migration registers no hook.
-	{"internal/store", "(*Store).apply", "R1", 1},
-	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
-	{"internal/store", "releaseMigrationConn", "R3", 2},
-	// The session-lock operations send through a pinned connection or a transaction.
+	{"internal/platform/pg", "(*Session).Migrate", "R1", 1},
+	{"internal/platform/pg", "(*Pool).applyMigration", "R3", 2},
+	{"internal/platform/pg", "widenSchemaVersion", "R3", 2},
+	{"internal/platform/pg", "versionRecorded", "R3", 1},
+	{"internal/platform/pg", "SchemaVersionExists", "R3", 1},
+	// The session-lock operations send through a pinned connection or a transaction; a session's
+	// end frees its locks, then runs DISCARD ALL and pgx's DeallocateAll on a migration's connection
+	// before it goes back.
 	{"internal/platform/pg", "TryLock", "R3", 1},
 	{"internal/platform/pg", "Unlock", "R3", 1},
-	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
-	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
+	{"internal/platform/pg", "(*Session).TryLock", "R3", 1},
+	{"internal/platform/pg", "(*Session).Unlock", "R3", 1},
+	{"internal/platform/pg", "(*Session).end", "R3", 3},
 	// The build of an index of claims while the daemon serves (store.Store.BuildClaimIndexes): its
 	// one send of a create index concurrently or a drop index concurrently, which PostgreSQL runs
 	// only outside a transaction, on the build's own connection. Its other statements run in
@@ -96,20 +113,22 @@ var allowances = []allowance{
 
 // excludedPackages are the packages the guard does not walk, each with its reason.
 var excludedPackages = map[string]string{
-	// The session database is one *pgx.Conn that the CLI and the launcher hold, with no second
-	// connection on which Transact could read a lost commit's outcome. The client runs a transaction
-	// again only on a server connection it could not repair and only before it sent COMMIT, where
-	// nothing of the transaction can have committed, and on a lost COMMIT it closes the connection
-	// and returns the error, running nothing again: the launcher's keeper reads that error as a save
-	// that may have landed, which a later refusal that the row moved to it adopts, and an import run
-	// again answers Identical.
+	// The session database is one connection that the CLI and the launcher hold
+	// (pg.SessionStoreConn), with no second connection on which Transact could read a lost commit's
+	// outcome. The client runs a transaction again only on a server connection it could not repair
+	// and only before it sent COMMIT, where nothing of the transaction can have committed, and on a
+	// lost COMMIT it closes the connection and returns the error, running nothing again: the
+	// launcher's keeper reads that error as a save that may have landed, which a later refusal that
+	// the row moved to it adopts, and an import run again answers Identical.
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
 // linkedPackages lists the module's own packages that legion or legiond links.
-func linkedPackages(dir string) ([]string, error) {
-	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legiond")
+// Wait gives a child that still holds go's output a second after ctx ends.
+func linkedPackages(ctx context.Context, dir string) ([]string, error) {
+	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legiond")
 	list.Dir = dir
+	list.WaitDelay = time.Second
 	out, err := list.Output()
 	if err != nil {
 		return nil, fmt.Errorf("go list -deps ./cmd/legion ./cmd/legiond: %w", err)
@@ -126,21 +145,32 @@ func linkedPackages(dir string) ([]string, error) {
 // boundaryLines is the transaction-boundary guard over the module at dir. It reads
 // linkedPackages first, and on its own, then loads exactly those patterns and compares the two. It
 // returns the guard's result lines, or an error that starts with UNKNOWN when that list is empty
-// or the load falls short of it. It returns that error before it walks any call.
-func boundaryLines(dir string, overlay map[string][]byte) ([]string, error) {
-	expected, err := linkedPackages(dir)
+// or the load falls short of it. It returns that error before it walks any call. The list ends
+// within testwait's span (testwait.Context), and the load within loadSpan, after which the test
+// fails.
+func boundaryLines(t *testing.T, dir string, overlay map[string][]byte) ([]string, error) {
+	expected, err := linkedPackages(testwait.Context(t), dir)
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
 	if len(expected) == 0 {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
+	// loadSpan bounds the load: it type-checks both binaries, past 300 s on 2 busy CPUs
+	// (the textcheck_go_list_test target in BUILD.bazel, which takes a long timeout for it), longer
+	// than testwait.DefaultSpan. Its context stops the load's go list; the type-check reads no
+	// context, so the wait for Load is bounded by the same span itself.
+	loadSpan := testwait.Span(15 * time.Minute)
 	cfg := &packages.Config{
+		Context: testwait.Context(t, loadSpan),
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:     dir,
 		Overlay: overlay,
 	}
-	loaded, err := packages.Load(cfg, expected...)
+	var loaded []*packages.Package
+	testwait.Returns(t, "go/packages to load and type-check the daemon's linked packages", func() {
+		loaded, err = packages.Load(cfg, expected...)
+	}, loadSpan)
 	errored := 0
 	for _, pkg := range loaded {
 		if len(pkg.Errors) > 0 {
@@ -695,7 +725,7 @@ func plantedDotOwner(ctx context.Context, raw *pgxpool.Pool) error {
 	return BeginFunc(ctx, raw, func(Tx) error { return nil })
 }
 `
-	lines, err := boundaryLines(dir, map[string][]byte{path: []byte(source)})
+	lines, err := boundaryLines(t, dir, map[string][]byte{path: []byte(source)})
 	if err != nil {
 		t.Fatal(err)
 	}

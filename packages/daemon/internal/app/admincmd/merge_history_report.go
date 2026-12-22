@@ -17,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
-
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -190,7 +190,7 @@ func readMergeCandidates(ctx context.Context, cfg config.Config, project string,
 		return report, err
 	}
 	read := daemon.CensusRead{
-		Dispatch:  dispatch.New(cfg.DispatchURL, dispatch.BearerTransport(token, nil)),
+		Dispatch:  dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)),
 		Tokens:    appauth.New(apps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,

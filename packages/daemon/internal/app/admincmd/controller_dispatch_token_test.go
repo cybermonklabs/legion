@@ -291,12 +291,13 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 // TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout: `legion controller start`'s trade. A
 // broker that takes the connection and never answers TLS ends the start's one trade in net/http's
 // own TLS handshake timeout, after http.DefaultTransport's 10 s and inside the trade's wait
-// (controllerDispatchTradeWait: what is left of this binary's deadline through programbound, else
-// its 60 s), and the start is refused naming the broker. The record under the trade's client
-// (daemon.RecordBrokerTLSTimeouts) writes one line on the start's stderr naming legion, the host
-// and port alone and the handshake timeout as its event, with neither the subject token the trade
-// carried nor its path. The record keeps its stamps in a directory of the test's own and gives each
-// probe a second, as tlsRecordEnv has a run of `legion` do, and runs no curl (TestMain).
+// (controllerDispatchTradeWait: testwait.DefaultSpan, or what is left of this binary's deadline
+// where that comes first, through programbound, else its 60 s), and the start is refused naming the
+// broker. The record under the trade's client (daemon.RecordBrokerTLSTimeouts) writes one line on
+// the start's stderr naming legion, the host and port alone and the handshake timeout as its event,
+// with neither the subject token the trade carried nor its path. The record keeps its stamps in a
+// directory of the test's own and gives each probe a second, as tlsRecordEnv has a run of `legion`
+// do, and runs no curl (TestMain).
 func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process, the package variables clicmd.TLSTimeoutStampDir and clicmd.TLSTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)

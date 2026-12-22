@@ -15,6 +15,19 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# The config-check test compares a linked plugin pair with one set in legion.yaml.
+# keep
+go_binary(
+    name = "legiond_plugin_fixture",
+    testonly = True,
+    embed = [":legiond_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion": "9.6.1",
+        "github.com/sjawhar/legion/daemon/internal/app.piLegionVersion": "9.7.0",
+    },
+)
+
 go_test(
     name = "legiond_test",
     srcs = [
@@ -45,6 +58,7 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
     ],
 )

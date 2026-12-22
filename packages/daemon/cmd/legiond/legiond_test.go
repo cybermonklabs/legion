@@ -27,9 +27,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legiond_cmd_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legiond_cmd_test", func() int { return testwait.Run(m) }))
+}
 
 func legionState(t *testing.T) string {
 	t.Helper()

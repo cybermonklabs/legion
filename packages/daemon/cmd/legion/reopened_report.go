@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -98,13 +99,13 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 		if err != nil {
 			return nil, err
 		}
-		return dispatch.New(cfg.DispatchURL, cipherclient.NewTokenTransport(client, nil)), nil
+		return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), cipherclient.NewTokenTransport(client, nil)), nil
 	case cfg.DispatchTokenFile != "":
 		token, err := config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile)
 		if err != nil {
 			return nil, err
 		}
-		return dispatch.New(cfg.DispatchURL, dispatch.BearerTransport(token, nil)), nil
+		return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
 	}
 	return nil, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file, or dispatch_token_broker: true where this machine proves an identity of its own")
 }

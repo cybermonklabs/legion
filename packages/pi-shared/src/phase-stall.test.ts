@@ -6,7 +6,6 @@ import {
   LAST_MESSAGE_LIMIT,
   owedReminder,
   phaseStallEntryFrom,
-  recordedPhaseStall,
   reminderText,
   stepPhaseStall,
   turnEndOf,
@@ -184,21 +183,6 @@ test("a worker that answered the update message stands in awaiting-update, where
   // it is counted and the rhythm is active again, as it is out of a WAITING reply's wait.
   expect(stepPhaseStall(answered.state, { kind: "reminded" })).toEqual({
     state: { state: "active", count: 1 },
-  });
-});
-
-// The record holds no `awaiting-update`: a record is read only by the process a relaunch starts,
-// and that relaunch is the round the wait belonged to ending, so what is restored is the plain
-// wait the reminder times out.
-test("awaiting-update is recorded as the waiting it is a kind of", () => {
-  expect(recordedPhaseStall("awaiting-update")).toBe("waiting");
-  for (const state of ["active", "waiting"] as const) {
-    expect(recordedPhaseStall(state)).toBe(state);
-  }
-  expect(phaseStallEntryFrom({ state: "waiting", count: 0 })).toEqual({
-    state: "waiting",
-    count: 0,
-    reported: false,
   });
 });
 

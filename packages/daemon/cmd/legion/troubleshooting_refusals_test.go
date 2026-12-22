@@ -207,8 +207,11 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		// grammar is named by its line instead (the `unknown key` row).
 		return refusalFile{project: "    experiments: {plan_length: {variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
-	`projects.<KEY>.experiments.<NAME>.mode must be off, on, or random (got "…")`: func(t *testing.T) string {
+	`projects.<KEY>.experiments.<NAME>.mode must be off, on, random, or hash (got "…")`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {mode: sometimes, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
+	},
+	"projects.<KEY>.experiments.<NAME>: mode hash requires unit: issue": func(t *testing.T) string {
+		return refusalFile{project: "    experiments: {plan-length: {mode: hash, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
 	`projects.<KEY>.experiments.<NAME>.unit must be tree or issue (got "…")`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {unit: pod, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)

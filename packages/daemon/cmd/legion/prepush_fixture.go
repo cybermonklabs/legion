@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
@@ -17,7 +18,7 @@ func init() {
 	// The credential helper can reach this executable through a second name. It must still run
 	// Legion, with no access to the pod's state, even when no kit settings apply to that name.
 	const noState = "/nonexistent/legion-prepush-fixture"
-	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, noState
+	clicmd.TLSTimeoutCurl, clicmd.TLSTimeoutStampDir = leakguardtest.NoCurl, noState
 	ghRoleStateBase = noState
 	prepushRepositoriesFile, prepushCheckPath = noState, noState
 	if filepath.Base(os.Args[0]) == leakguardtest.PrepushFixtureName {
@@ -47,11 +48,17 @@ func configurePrepushFixture(invoked string) error {
 		if err != nil {
 			return err
 		}
-		programbound.SetPrepushFixtureDeadline(deadline)
+		within, err := time.ParseDuration(config.Span)
+		if err != nil || within <= 0 {
+			return fmt.Errorf("the span %q beside the deadline %q is no positive duration", config.Span, config.Deadline)
+		}
+		programbound.SetPrepushFixtureDeadline(deadline, within)
+	} else if config.Span != "" {
+		return fmt.Errorf("the span %q is given with no deadline", config.Span)
 	}
 	dir := filepath.Dir(invoked)
 	ghRoleStateBase = filepath.Join(dir, "role-state")
-	tlsTimeoutStampDir = filepath.Join(dir, "tls-stamps")
+	clicmd.TLSTimeoutStampDir = filepath.Join(dir, "tls-stamps")
 	prepushRepositoriesFile = config.TrustedList
 	prepushCheckPath = filepath.Join(dir, "hooks", "prepush-check")
 	return nil

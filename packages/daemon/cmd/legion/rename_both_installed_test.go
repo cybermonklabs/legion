@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // installedOnBoth is namedTokens with the App installed on both accounts of the configured pair:
@@ -211,7 +212,8 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 		// child's Env holds (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md), so a bare name would run whatever gh this machine
 		// has first on its PATH. The child's PATH holds bin first, so every gh the wrapper resolves
 		// for itself is this helper's.
-		cmd := exec.Command(filepath.Join(bin, "gh"), args...)
+		cmd := exec.CommandContext(testwait.Context(t), filepath.Join(bin, "gh"), args...)
+		cmd.WaitDelay = commandWaitDelay
 		cmd.Dir = home
 		cmd.Env = []string{
 			"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home,
@@ -220,8 +222,8 @@ func bothInstalledGh(t *testing.T) func(t *testing.T, args ...string) (int, stri
 			"GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root, "LEGION_GH_PATH=" + filepath.Join(bin, "real-gh"),
 			"PUBLIC_LEAK_CHECK=" + check,
 		}
-		// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
-		// the `legion gh` the wrapper runs waits for (boundByTheDeadline), and GORACE.
+		// What a copy takes from this binary (legionCopyEnviron): its deadline and span, which bound
+		// what the `legion gh` the wrapper runs waits for (boundByTheDeadline), and GORACE.
 		cmd.Env = append(cmd.Env, legionCopyEnviron()...)
 		out, err := cmd.CombinedOutput()
 		if exit, ok := err.(*exec.ExitError); ok {
