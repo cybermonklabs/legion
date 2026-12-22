@@ -402,7 +402,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -2414,13 +2414,18 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
 	// before the issue is written at its new generation, because that write reads where the issue
 	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
-	// put the carried run at admitted beside the start its open children hold.
+	// put the carried run at admitted beside the start its open children hold. The write takes the
+	// copy at its new generation as unheld, so a carried plan with no one task that merges holds the
+	// issue anew there, whose hold begins there, and tells the architect of the tree it is in now
+	// (workflow's putStanding, which begins the plan-sinks hold).
+	written := stored
 	if orphan {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
+		written.Phase, written.Hold = phase.Admitted, nil
 	}
-	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
+	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
@@ -3681,10 +3686,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						continue
 					}
 					// The operator opened a tree under this root's key: this root waits until
-					// that tree's cleanup confirms, and the candidates behind it go on.
+					// the operator's close of that tree confirms its cleanup, and the candidates
+					// behind it go on. Its own word says so (record.PassedOperatorTree), apart from
+					// the reserved cleanup above: the operator's close is its next move.
 					if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
 						a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
+						moves.pass(candidate, place, record.PassedOperatorTree)
 						continue
 					}
 					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
@@ -4095,7 +4102,8 @@ func (a *Admission) ReleaseCatchUp(key string) {
 }
 
 // TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
-// its tree's cleanup (record.PassedTreeCleanup), as ReleaseCatchUp owes the pass that decides a
+// its tree's cleanup (record.PassedTreeCleanup) or for the operator's close of a tree the operator
+// opened under its key (record.PassedOperatorTree), as ReleaseCatchUp owes the pass that decides a
 // released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
 // tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
 // the root would wait for whatever pass came next, a controller tick or an entry sweep up to a

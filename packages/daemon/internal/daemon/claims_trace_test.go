@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // claimsTrace records statements, their arguments and the calling methods.
@@ -88,6 +89,7 @@ func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
+	testpg.ForProject(st.Pool())
 	t.Cleanup(st.Close)
 	return st
 }
@@ -205,7 +207,7 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 //     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
-//     QueuedRootsUnder, UnfilledIssues and UnnamedIssues;
+//     QueuedRootsUnder, UnfilledIssues, UnnamedIssues and PublicationIssues;
 //   - store.(*PodRecords).listenerClaim is ClaimByToken's and ClaimBySession's;
 //   - store.claimInRelease is ClaimInReleaseByToken's and ClaimInReleaseBySession's.
 //
@@ -357,12 +359,12 @@ func TestClaimsReadCallers(t *testing.T) {
 	}
 }
 
-// projectReads identifies callers whose plan rows read a project, a page or the whole database.
+// projectReads identifies callers whose plan rows read a project or a page of it.
 // A call stack cannot establish a query's selectivity.
 func projectReads(reads []claimsRead) []claimsRead {
 	return slices.DeleteFunc(slices.Clone(reads), func(read claimsRead) bool {
 		return !slices.ContainsFunc(read.methods, func(method claimsMethod) bool {
-			return method.kind == "project" || method.kind == "project-page" || method.kind == "boot-database"
+			return method.kind == "project" || method.kind == "project-page"
 		})
 	})
 }

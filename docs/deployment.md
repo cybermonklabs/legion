@@ -5,7 +5,7 @@ launches run on one machine.
 Every pane runs as the daemon's own Unix user, which gives no filesystem boundary between the
 daemon and its panes, unless `runtime.tmux.pane_user` names a user of the panes' own
 ([Running panes as their own user](#running-panes-as-their-own-user)).
-Kubernetes deployments (`docs/kubernetes.md`) get a pod boundary instead.
+Kubernetes deployments (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`) get a pod boundary instead.
 
 The daemon gets GitHub App installation tokens from the secrets broker; the App private keys
 stay in the broker.
@@ -208,7 +208,7 @@ Until then every bundle built for the pane succeeds and the refresh keeps writin
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
-What an install changes for a running pod is in `docs/kubernetes.md`.
+What an install changes for a running pod is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`.
 
 Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
 See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rotation procedure.
@@ -262,7 +262,7 @@ of its own, `renames.txt`, the configured renames the project's pairs resolve to
 wrappers route a repository a rename moved by and read from there and from nowhere else
 (`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
 deployment's `prepush_repositories` list, read-only to every role ([Anatomy of a Sandbox
-pod](kubernetes.md#anatomy-of-a-sandbox-pod)); a pane's bundle holds none, since no pre-push hook
+pod](kubernetes/anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)); a pane's bundle holds none, since no pre-push hook
 runs in a pane. `legion gh` runs the real gh with the token from
 the one directory every repository the command targets is routed to: its
 owner's, or for a repository a configured rename moved, the directory of the owner it moved to,
@@ -541,7 +541,7 @@ The shared check's fork-parent lookup of such a repository prints that refusal, 
 The refusal of a repository a configured rename moved to an owner the bundle holds no directory for names the pair around that line, and stays a setup error.
 Where GitHub refuses the guard's REST visibility read for a spent rate limit, the guard waits for the reset GitHub names, at most 2 minutes, and reads again, but only where that wait and the reads after it end before the deadline the guard runs under; otherwise it reads the visibility another way at once, through GraphQL for a spent core limit.
 A caller with a bound of its own gives `legion gh` that deadline in `LEGION_GH_DEADLINE`, in Unix milliseconds (one that is unset, does not parse or has passed is no deadline, and gh is never handed it), and the capability report's `github` row gives it the end of its own 8 s.
-Where the real gh of a call whose output is the caller's, or the leak guard's own gh read, fails with `net/http: TLS handshake timeout`, `legion gh` writes one record line on its standard error, `legion-gh: tls handshake timeout recorded: host=<host> event=handshake_timeout …`, naming the host alone with a fresh Go and a `curl` handshake's phases to it (each probe bounded at 5 s), the process's CPU, gh's CPU for the call's real gh alone (the guard's read's record has none), and the cgroup's CPU quota, usage and process count, at most once a minute and, for the guard's read, once the call is over, changing neither the call's status nor what the guard allows; a role's command's standard error stays in the role's transcript and does not reach Cloud Logging (docs/kubernetes.md, the capability report's `github` row, has every field).
+Where the real gh of a call whose output is the caller's, or the leak guard's own gh read, fails with `net/http: TLS handshake timeout`, `legion gh` writes one record line on its standard error, `legion-gh: tls handshake timeout recorded: host=<host> event=handshake_timeout …`, naming the host alone with a fresh Go and a `curl` handshake's phases to it (each probe bounded at 5 s), the process's CPU, gh's CPU for the call's real gh alone (the guard's read's record has none), and the cgroup's CPU quota, usage and process count, at most once a minute and, for the guard's read, once the call is over, changing neither the call's status nor what the guard allows; a role's command's standard error stays in the role's transcript and does not reach Cloud Logging (docs/kubernetes/the-deployments-capability-report.md, the capability report's `github` row, has every field).
 The leak guard's own gh read is recorded the same way, with `event=guard_bound`, where the guard's 8 s bound, and not a shorter one a caller's deadline made, stops it before GitHub sent any answer, since the real gh prints its timeout only at net/http's 10 s; `legion leak-check pre-push` records the guard's read as `legion gh` does, after its answer.
 That read goes on to `curl` after either event, so a record of it, a `guard_bound` one among them, can follow a call or a push that succeeded.
 Outside a terminal, gh's standard error reaches the caller through a pipe `legion gh` copies on at once, so where gh's standard output and standard error are one file, a line gh writes to its standard error can come out in another order against its standard output.
@@ -567,8 +567,9 @@ guard's curl read and `legion git-credential`'s fork read do the same. With the 
 `GH_TOKEN` or `GITHUB_TOKEN`, which under `agent-secrets GH_TOKEN` is the airlock's placeholder,
 gh keeps the airlock's proxy, which alone puts the real token in its place: that read works where
 the machine's trust store holds the airlock's roots and fails verifying the airlock where it does
-not. The airlock is known by its URL's user, `agent-secrets` (`cipheraddr.NamesAirlockProxy`), a
-convention and no proof: any proxy URL with that user is left out the same way. Two limits
+not. The airlock is known by its URL's user, `agent-secrets` alone or `agent-secrets+` and the
+caller's session, machine and invocation (`cipheraddr.NamesAirlockProxy`), a convention and no
+proof: any proxy URL with such a user is left out the same way. Two limits
 follow. A deployment whose only route to GitHub is a proxy has none for a read with a directory's
 token inside such a command, for one of two causes: `agent-secrets` replaced a proxy named in
 `HTTPS_PROXY` or `https_proxy` with the airlock's, and the guard itself leaves out a proxy named
@@ -608,7 +609,7 @@ on the issue's repository; a marker a person set, or one a renamed remote carrie
 In a pod, the sweep that knives runs after each write to a fork's shared ledger (`knives ledger
 sweep`) pushes this machine's own ref, `refs/knives/<machine>`, to the fork's ledger repository
 with plain git, from a directory that is no clone. The git configuration entries every role is
-given (`gitConfigPairs`, [Anatomy of a Sandbox pod](kubernetes.md#anatomy-of-a-sandbox-pod)) name
+given (`gitConfigPairs`, [Anatomy of a Sandbox pod](kubernetes/anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)) name
 `!legion git-credential` there too, so it answers that push as it answers the shared clone's, and
 no person's token is used.
 
@@ -773,7 +774,7 @@ after the step's snapshot stays in the working copy for the next jj command.
 Those ids stay valid unless another jj command, such as a `jj st` in the same workspace, rewrites
 those commits between the step's read and the real push.
 The daemon tells every workflow role's pane `LEGION_ROLE_IDENTITIES`, the git identity of each
-role of the issue as one JSON object (`docs/kubernetes.md`, contract entry `20261125161436`).
+role of the issue as one JSON object (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`, contract entry `20261125161436`).
 The step reads what the push sends from a dry run of the same push, and reads the author and the
 first `Legion-Role` trailer of each of those commits.
 jj keeps each of `--config` and `--config-file` only from the deepest of the three places of the
@@ -906,18 +907,17 @@ No leak guard runs in a pane's `git` or `jj`.
 In a pod, the worker image's pre-push hook clears with no check a push that can only write to a
 local path, and runs the leak guard over every other push.
 Legion's leak-guard wrappers and its pre-push hook are the worker image's, root-owned under
-`/opt/legion` in a filesystem no role can write ([Worker image](kubernetes.md#worker-image)), and
+`/opt/legion` in a filesystem no role can write ([Worker image](kubernetes/worker-image.md#worker-image)), and
 a shared box has no such boundary: the daemon, its panes and the operator are one Unix user, so a
 wrapper put first on a pane's `PATH` would be one the pane can replace, and a `core.hooksPath`
 pinned for it one the pane can override.
 A copy of them here would read as a guard and hold nothing.
 What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
-public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs the deployment's private-name
-rule file that the pane's launch hands it, or no private-name rule where the deployment names none
-([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)).
-The daemon resolves it rather than the pane: one resolution per launch, in the daemon's own
+public leak check from the pane's own `PUBLIC_LEAK_CHECK` and runs any private-name rules the pane's launch hands it.
+The daemon resolves the shared check once per launch in its own
 environment, so every pane of this deployment runs the check the machine the daemon runs on
 holds, found where the daemon finds it.
+The wrapper also checks [GitHub writes to Legion](kubernetes/the-deployments-private-name-rules.md) with a separate rules file.
 A pane inherits the operator's `PUBLIC_LEAK_CHECK`, `PATH` and configuration home, which name
 whatever check that shell was set up with, and the runtime writes the daemon's answer over that
 name on every pane.
@@ -929,14 +929,14 @@ An operator who points one pane at another copy still wins: `runtime.tmux.pane_e
 own `Env` are told after the resolved one, and the last value of a name is what the pane holds.
 Legion installs no check on a shared box.
 The pinned install is a pod's: the daemon reads the check at the tag the worker image carries and
-pushes it to the pod's launcher, which installs it ([Worker image](kubernetes.md#worker-image)).
+pushes it to the pod's launcher, which installs it ([Worker image](kubernetes/worker-image.md#worker-image)).
 So a box that writes to public repositories carries the check through the check's own installer,
 run on the machine the daemon runs on.
 A daemon that resolves none tells that pane no `PUBLIC_LEAK_CHECK`.
 What a pane's `legion gh` writes then meet is the deployment's leak check setting, which a tmux
 daemon reads from its process environment as a Kubernetes daemon does:
 `LEGION_LEAK_CHECK_REPOSITORY` and `LEGION_LEAK_CHECK_MANIFEST_SHA256`, or the `leak_check` block
-of `legion.yaml` ([Worker image](kubernetes.md#worker-image)).
+of `legion.yaml` ([Worker image](kubernetes/worker-image.md#worker-image)).
 With the setting, every pane is told the check's manifest digest as
 `LEGION_LEAK_CHECKER_MANIFEST_SHA256`, the daemon logs one line per launch naming a pane it
 resolved no check for, and every write that pane's `legion gh` makes to a public repository is
@@ -958,7 +958,7 @@ With no setting, the daemon logs once at boot that the deployment leak check is 
 a pane's `legion gh` with no check named anywhere writes under the guard's visibility read and the
 deployment's private-name rules alone, where the deployment names a rule file; where it names
 none either, the call is cleared with nothing read
-([The deployment's private-name rules](kubernetes.md#the-deployments-private-name-rules)).
+([The deployment's private-name rules](kubernetes/the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
 
 The real gh is a compiled program, so when the first `gh` on the daemon's `PATH` past `bin/`
 is a script (a `gh` wrapper of the box's own, as the devbox's login `PATH` heads with, or asdf's
@@ -1004,7 +1004,7 @@ apply to that server and to the daemon's sessions and windows.
 A pane's Dispatch bearer is the file `dispatch_token_file` names, never the daemon's own
 credential: the daemon's own Dispatch calls present the token it trades at the secrets broker under
 `dispatch_token_broker`, which a daemon that configures `dispatch_url` must set
-(`docs/kubernetes.md`, "The daemon's own Dispatch credential"). The daemon reads
+(`docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md`, "The daemon's own Dispatch credential"). The daemon reads
 `dispatch_token_file` once at boot (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and
 writes the value to `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in
 a 02750 directory of the pane user's group under a pane user), with
@@ -1026,12 +1026,12 @@ the pane's `legion gh` reads through `LEGION_PRIVATE_NAME_RULES_FILE`. The daemo
 once at boot, from `private_name_rules_file` in `legion.yaml` or else
 `LEGION_PRIVATE_NAME_RULES_FILE` in its own environment, and hands its bytes to every launch. A
 pane keeps the copy its launch was handed, so a changed file reaches a pane after the daemon
-restarts and that pane launches again. Where neither setting names a file, no launch carries the
-secret, and a pane's `legion gh` runs no private-name rule and prints nothing of it; the daemon
-logs once, at boot, that the deployment names no rule file.
+restarts and that pane launches again.
+Where neither setting names a file, no launch carries the secret, and `legion gh` skips the deployment's rule file.
+The daemon logs this once at boot.
 `legion controller start` passes the operator's own environment to its controller, so an operator
 who wants that controller's guard to run the rules exports `LEGION_PRIVATE_NAME_RULES_FILE` there.
-`docs/kubernetes.md`, "The deployment's private-name rules", has the rest.
+`docs/kubernetes/the-deployments-private-name-rules.md`, "The deployment's private-name rules", has the rest.
 
 When `dispatch_token_file` holds one of the deployment's shared agent tokens
 (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bearer against them (`MatchesSharedAgentToken`,
@@ -1046,7 +1046,7 @@ experiment and its commits, a plan, an issue's role holders) whatever session th
 them with its own traded token, never with the file's. `dispatch whoami` in a pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
-(`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes.md`,
+(`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`,
 "Anatomy of a Sandbox pod". A person's own session on the same box trades the person's sign-in
 (`agent-secrets login`), or, on a machine with no identity of its own, a Dispatch sign-in the
 person approved for chosen scopes (`dispatch login --device --scope`); a personal token minted
@@ -1056,7 +1056,7 @@ from Dispatch's Settings → Agent tokens serves only where neither does
 The agent-secrets helper holds a credential of its own: the machine login a person approves for
 `agent-secrets machine login`. The helper spends that credential on the broker's own routes
 (`packages/envoy/internal/cipher/helper/broker.go`) and asks the broker for no Dispatch token. The
-broker can exchange such a login's access token for one (`docs/kubernetes.md`, "The Dispatch
+broker can exchange such a login's access token for one (`docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md`, "The Dispatch
 identity the broker can issue"), and nothing on this box does that at this release.
 `dispatch://INFRA-267` is where the daemon and its workers get Dispatch tokens of their own, a dev
 box session writing under an approved machine login included, and `dispatch://INFRA-264` is where
@@ -1081,7 +1081,7 @@ this release. A GitHub Actions job trades its run's token with
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` and sends its requests with `dispatch api`
 (`packages/envoy-client/README.md`, "The `dispatch` command"). A machine's token that names a
 service under the project scope `person`, of a machine nobody has signed in on and no job entry
-lists, still reads and is refused every write `403 SIGN_IN_REQUIRED` (`docs/kubernetes.md`, "The
+lists, still reads and is refused every write `403 SIGN_IN_REQUIRED` (`docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md`, "The
 Dispatch identity the broker can issue").
 
 ## Replace a built-in step role's job text
@@ -1178,7 +1178,7 @@ phase workers alone, since the architect's loop and the controller's are proven 
 and it runs them under either runtime — a tmux
 pane here, and an issue pod under `runtime: kubernetes`, whose worker image carries the
 claude-envoy plugin and Claude Code's pin, from which the pod installs and verifies the pinned
-Claude Code at every launch (`docs/kubernetes.md`). The loader refuses a role on a harness that does
+Claude Code at every launch (`docs/kubernetes/configuration.md`). The loader refuses a role on a harness that does
 not run it, naming both, a role named twice, and any other value. The
 controller always runs on Oh My Pi.
 
@@ -1236,7 +1236,7 @@ generation's own directory on the issue's volume, holds it to the lockfile's int
 pinned version, and fails the launch, loudly, when the fetch fails or does not verify. The launch
 shapes both runtimes build from those paths — the agent command, the session id and transcript
 rules, the MCP document and Claude Code's own variables — are one package,
-`packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes.md`.
+`packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes/configuration.md`.
 
 The daemon names no model for Claude Code under either runtime but the `model` of a role of `roles` ("Roles the deployment defines").
 In a pane its key reaches it the
@@ -1247,7 +1247,7 @@ Claude Code roles alone goes in the claim's directory instead, before the claim 
 `settings.json` there whose `apiKeyHelper` prints the key, as `scripts/e2e/claude-backend-tmux.sh`,
 the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
 carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
-credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes.md`, "Configuration").
+credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes/configuration.md`, "Configuration").
 
 ### How a harness plugs in
 
@@ -1418,7 +1418,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `AGENT_SECRETS_MACHINE_AUDIENCE` | removes | The audience that identity is proved for. |
 | `AGENT_SECRETS_POOL_ACCOUNT` | removes | The account a pool identity is proved as. |
 | `AGENT_SECRETS_POOL_AUDIENCE` | removes | The audience a pool identity is proved for. |
-| `GIT_CONFIG_COUNT` | removes | Git configuration carried in the environment outranks every file a repository holds and can name a credential helper, so provisioning strips the same names from the git commands it runs. |
+| `GIT_CONFIG_COUNT` | removes | A pane has its own Git credentials; it does not inherit the daemon's numbered Git configuration. |
 | `GIT_CONFIG_KEY_*` | removes | The numbered keys that count names. |
 | `GIT_CONFIG_VALUE_*` | removes | The numbered values beside them. |
 | `GIT_CONFIG_PARAMETERS` | removes | The other form of the same thing. |
@@ -1501,7 +1501,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   `omp config get retry.modelFallback --json` under each named role's list and on each of its files
   alone, and refuses the boot when Oh My Pi exits non-zero (`boot gate: role_config_files.<role>:
   the <role>'s Oh My Pi would not start: Oh My Pi refuses <file>: error: …`), rather than letting
-  every launch of that role fail. `docs/kubernetes.md` ("Operator configuration") has the rest of
+  every launch of that role fail. `docs/kubernetes/operator-configuration.md` ("Operator configuration") has the rest of
   the key's rules.
   Every pane runs as one Unix user, the daemon's own or the pane user, so each
   role can read every role's overlay file; only loading is per role, so never put a secret in one.
@@ -1587,7 +1587,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   `role_config_files`, and an `instructions` file it cannot read or that holds nothing; neither
   reads the mode either.
   `legion config check` makes every one of these refusals and starts nothing.
-  `docs/kubernetes.md` ("Operator configuration") has what the block does under `runtime:
+  `docs/kubernetes/operator-configuration.md` ("Operator configuration") has what the block does under `runtime:
   kubernetes`.
 - **`projects.<KEY>.experiments`**, the project's own mapping, declares the experiments it draws
   its trees and its issues into, by the name each draw records
@@ -1651,17 +1651,15 @@ A name in no row of this table is the pane's as the daemon holds it.
   `legion config check` makes every one of these refusals and starts nothing.
   `legion config reference --json` prints every key of the block with its default and what it
   does.
-  `docs/kubernetes.md` ("Operator configuration") has what the block does under `runtime:
+  `docs/kubernetes/operator-configuration.md` ("Operator configuration") has what the block does under `runtime:
   kubernetes`, where an arm's newly declared overlay file replaces every live issue pod.
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
-  An issue of `default` runs the project's `default_steps`.
-  Legion takes from its owner only a version that changes nothing but the text of its running
-  task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
-  A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
-  notice.
+  An issue of `default` normally runs the project's `default_steps`.
+  Its owner can edit only the text of a running task; other `register_plan` calls and `stop_task`
+  are answered `409 PLAN_NOT_TAKEN`.
+  The first step passes over an earlier plan without implementation work. If that would drop
+  unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
@@ -1692,14 +1690,14 @@ A name in no row of this table is the pane's as the daemon holds it.
   key trusts no repository, as `prepush_repositories: []` does, so no push runs the step until a
   repository is listed. The loader refuses an entry that is no repository URL, or that holds a
   credential, under either runtime, naming the key and the entry's index and never the entry
-  (`docs/kubernetes.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
+  (`docs/kubernetes/anatomy-of-a-sandbox-pod.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
   refuses and how a push's URL matches one).
 - **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
   under `runtime: kubernetes` recorded on the same store ([Moving a project onto
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
   claim whose recorded process is a pod is refused, naming the claim and the key, and the boot does
   not start: two daemons must never drive one store's claims at once.
-  With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
+  With or without the key, the store's hold makes a second daemon of the project on the same database wait at least 90 seconds for the first to stop, and then stop ([One daemon of a project on a database](kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
 - **`provider_keys`** values of the form `file:/abs/path` are read once at boot, as the daemon,
   into the same daemon-held 0600 files a secretsd key lands in. The file is read by the rules every
   other secret file the daemon reads follows: one that cannot be read, is not a regular file, holds
@@ -2222,10 +2220,6 @@ The acts, the op each sends and its bound:
 A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
 
 Every request the daemon sends on the worker stream waits on a process of the pane user's too, though none is an act of a helper: under a pane user the pane's own shim, through which each request is answered, and the Oh My Pi it runs, which answers some of them, are that user's.
-Among the requests that have the shim run commands before it answers, and so wait longer than the RPC timeout (`worker_rpc_timeout_seconds`), are these two.
-The adoption of a working copy, which gives the issue's working copy, or the working copy of a task on a branch of its own, the role's identity before the daemon sends the pane that task, waits for the shim's answer for `slow_command_timeout_seconds` and `worker_rpc_timeout_seconds` more.
-The start of a pane's working copy at the issue's branch, which the daemon asks for before the first task of an issue's next change, waits for the shim's answer for `slow_command_timeout_seconds` and `worker_rpc_timeout_seconds` more.
-A shim that answers neither of these two in that time fails the request as one with no answer, and the daemon keeps its connection to that shim for the next request.
 
 What a helper logs during an act reaches the daemon's log as the act's own lines: a provision's and a review preparation's as warnings, and the boot gate's as the gate logs them where there is no pane user.
 No process of the pane user's can write on a helper's output through `/proc/<pid>/fd/1`: that output is a pipe the daemon's user made, which the kernel opens for no other user.
@@ -2261,7 +2255,7 @@ has it. A launch waits for a provision or removal of the same issue that is unde
 
 Where `legion.yaml` sets `git_base_url`, the clone, its fetches and the fetch of a review's
 recorded commits reach `<git_base_url>/<owner>/<repo>` in place of GitHub, and `git_ca_file` names
-the one bundle git trusts for that base alone; `docs/kubernetes.md`, "The deployment's git server",
+the one bundle git trusts for that base alone; `docs/kubernetes/the-deployments-git-server.md`, "The deployment's git server",
 says what each key does, where each process reads it and what it guarantees and does not.
 
 Provisions of different issues run side by side. Everything a provision does to the shared clone
@@ -2270,15 +2264,18 @@ the workspace's registration with no files (`jj workspace add --sparse-patterns 
 bookmark, and the clone's git configuration. The checkout of the working copy (`jj sparse reset`
 in the new workspace) writes only that workspace and runs with the lock released; at most 16
 checkouts run at once, and a provision waiting on its repository's store lock holds no place
-among them. Right after `jj workspace add` registers a fresh workspace, before any later step of
+among them.
+If the issue has no local bookmark and origin has no issue branch, the workspace starts on the default branch without creating a local issue bookmark.
+
+Right after `jj workspace add` registers a fresh workspace, before any later step of
 the provision, `Provision` writes `.jj/legion-checkout` without following a link, and removes it
 once a `jj sparse reset` succeeds. A daemon stopped between the checkout's end and that removal
 leaves the marker on a whole workspace; the next launch provisions that workspace before its pane
 starts, and the provision removes the marker and nothing else, so no pane works beside a marker.
 A workspace whose provision failed or was cut short anywhere between that add and its checkout's
 end holds no sparse pattern and keeps that marker; no pane starts before `Provision` returns, so
-its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` where
-the stopped provision set it on the working-copy commit, renaming the directory aside to
+its next provision takes the workspace away under the store lock (deleting `legion/<KEY>` if
+it points at the unfinished working-copy commit, renaming the directory aside to
 `<dir>.removing`, forgetting the workspace in the shared clone and removing its git worktree
 entry — logged as `workspace-reset` on Kubernetes), adds it again from nothing
 (`workspace-registration`), and, with the lock released, deletes `<dir>.removing` without
@@ -2334,11 +2331,10 @@ The reviewer uses the runtime's normal Git path and configuration, without a rev
 Ordinary Git configuration can select external diff commands and text conversions.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
 Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
-In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes.md#contract-discipline)).
-A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes.md#contract-discipline)).
+In issue pods, reviewers have no separate contract-floor launch or delivery wait; the general paced update round replaces a below-floor pod for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
+A role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.
 The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
-A review role's phase task adopts no working copy, and its turns, sends and background work hold another role's adoption of the shared working copy as every role's do.
 
 Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current review role process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
@@ -2353,7 +2349,7 @@ review role another head is not raised a second time for that head: the task wai
 line, until the record holds another head.
 
 When Dispatch moves an admitted issue onto another repository, the daemon corrects its record
-([An issue's repository](kubernetes.md#operator-configuration)) and replaces nothing here, because
+([An issue's repository](kubernetes/operator-configuration.md#operator-configuration)) and replaces nothing here, because
 a pane runs in no pod: each pane goes on in the workspace of the repository the issue left until
 its next launch, which provisions the new repository's workspace.
 Whatever that pane never pushed stays in the old workspace directory.
@@ -2363,7 +2359,7 @@ Whatever that pane never pushed stays in the old workspace directory.
 A tmux daemon can take over the store of a daemon that ran the project under `runtime: kubernetes`,
 when its `legion.yaml` sets `runtime.tmux.take_over: kubernetes`.
 Without that key it refuses every claim whose recorded process is a pod, and does not start.
-The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes.md#one-daemon-of-a-project-on-a-database)).
+The store's hold refuses a second live daemon of the project on the same database, whatever its runtime: its boot waits at least 90 seconds for the first daemon to let the project go, and then stops ([One daemon of a project on a database](kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
 The instance lock of `legion start` is still a file on each machine, claim records are written by whichever daemon wrote last, and an issue pod, which outlives its daemon, is outside the hold and still the operator's to stop (step 1), so the order matters:
 
 1. Stop the Kubernetes daemon. Its issue pods outlive it: push every issue's unpushed work, the
@@ -2463,7 +2459,7 @@ waits on `/readyz` instead, with a bound on each try, since a try during the boo
 A Kubernetes deployment declares it as the daemon container's readiness probe. Those manifests are
 in another repository, not this one; the probe to declare on that container, and why it is a
 readiness probe and never a liveness probe, are in the Kubernetes guide's Configuration section
-(`docs/kubernetes.md`).
+(`docs/kubernetes/configuration.md`).
 
 ## Serving on a socket the harness holds
 

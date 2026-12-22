@@ -83,19 +83,21 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 					}
 				}
 				record.Topics = []string{"notifications.next"}
-				call := func() error { return known.writeWithin(r.ctx, record, false, nil) }
+				call := func() error { return known.writeWithin(r.ctx, record, false, nil, nil) }
 				switch name {
 				case "clearPrincipal":
-					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two"); return err }
+					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
 				case "writeWithin admission update":
-					admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal)
+					admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal, nil, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
-					call = func() error { return known.writeWithin(r.ctx, record, false, &admission) }
+					call = func() error { return known.writeWithin(r.ctx, record, false, &admission, nil) }
 				case "touch":
 					touchedAt := time.Now().Add(knownSessionTouchAge + time.Minute)
-					call = func() error { return known.touch(r.ctx, known.watch(), sessionID, touchedAt) }
+					call = func() error {
+						return known.touch(r.ctx, known.watch(), ListedSession{SessionID: sessionID, UpdatedAt: touchedAt.UnixMilli()}, touchedAt)
+					}
 					if err := r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 						t.Fatalf("touch answered %v, want the loss", err)
 					}
@@ -118,7 +120,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 					if got.PrincipalRecorded || got.Principal != "" {
 						t.Fatalf("lost clear left a principal: %+v", got)
 					}
-					if _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two"); err != nil {
+					if _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); err != nil {
 						t.Fatalf("next admission: %v", err)
 					}
 				} else {
@@ -126,7 +128,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 						t.Fatalf("lost write did not land: %+v", got)
 					}
 					record.Topics = []string{"notifications.after"}
-					if err := known.RecordWithin(r.ctx, record); err != nil {
+					if err := known.RecordWithin(r.ctx, record, nil); err != nil {
 						t.Fatalf("next caller's write: %v", err)
 					}
 				}
@@ -167,14 +169,14 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				t.Fatal(err)
 			}
 			prefix := "$JS.API.DIRECT.GET.KV_" + bus.SessionBucket + ".$KV." + bus.SessionBucket + "." + sessionID
-			call := func() error { _, err := reg.judgeGone(r.ctx, kv, sessionID); return err }
+			call := func() error { _, _, err := reg.judgeGone(r.ctx, kv, sessionID); return err }
 			switch name {
 			case "readLatest":
 				call = func() error { _, err := readLatest(r.ctx, kv, sessionID, false); return err }
 			case "deleteGone":
 				prefix = "$KV." + bus.SessionBucket + "." + sessionID
 				call = func() error {
-					_, err := reg.deleteGone(r.ctx, goneCandidate{sessionID: sessionID, revision: revision})
+					_, err := reg.deleteGone(r.ctx, goneCandidate{sessionID: sessionID, revision: revision}, nil)
 					return err
 				}
 			}
@@ -182,7 +184,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				t.Fatalf("session caller answered %v, want the loss", err)
 			}
 			if name == "deleteGone" {
-				if got, err := reg.judgeGone(r.ctx, kv, sessionID); err != nil || got != 0 {
+				if got, _, err := reg.judgeGone(r.ctx, kv, sessionID); err != nil || got != 0 {
 					t.Fatalf("next pass judged revision %d, %v; want the landed delete's absence", got, err)
 				}
 			} else if err := call(); err != nil {
@@ -291,7 +293,7 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	refused := errors.New("the head's own refusal")
 	write := func() error {
 		_, err := known.writeRecord(testwait.Context(t), watcher, kv, epoch, record.SessionID, record, buf, nil, kvchunk.Layout{},
-			func(context.Context, []byte) (uint64, error) { return 0, refused }, nil)
+			func(context.Context, bus.KeyValue, []byte) (uint64, error) { return 0, refused }, nil)
 		return err
 	}
 	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket)

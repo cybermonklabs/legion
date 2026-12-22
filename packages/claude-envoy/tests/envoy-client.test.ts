@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
@@ -242,7 +242,10 @@ test("a send whose credential's trade never answers sends nothing on its first a
       credential: waitingCredential(
         "this machine",
         undefined,
-        (identity) => new TradeUnansweredError(identity),
+        (identity) =>
+          new TradeUnansweredError(
+            `the trade of ${identity} has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 4.0 s ago`,
+          ),
       ).credential,
       targetSession: "ses_receiver",
       message: "sent without a credential",
@@ -274,13 +277,13 @@ test("a listener that wants a credential answers 401, and the send's error names
   try {
     const refused = await sendEnvoyMessage({
       baseUrl: wanting.url.origin,
-      credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
+      credential: waitingCredential("the trade had no answer").credential,
       targetSession: "ses_receiver",
       message: "refused",
     }).catch((error: unknown) => error)
     expect(refused).not.toBeInstanceOf(EnvoySendUnconfirmedError)
     expect((refused as Error).message).toBe(
-      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the secrets broker has not yet answered the trade`,
+      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the trade had no answer`,
     )
   } finally {
     wanting.stop(true)
@@ -298,7 +301,13 @@ test("envoy-send sends to the listener and with the bearer its envoy.json names"
     }),
   )
   const send = Bun.spawn(
-    ["bun", resolve(import.meta.dir, "../bin/envoy-send.ts"), "ses_receiver", "file", "send"],
+    [
+      process.execPath,
+      resolve(import.meta.dir, "../bin/envoy-send.ts"),
+      "ses_receiver",
+      "file",
+      "send",
+    ],
     {
       cwd: scratch,
       env: {
@@ -329,6 +338,10 @@ function envoyConfig(token: string): string {
   return file
 }
 
+// A printed resend command starts `bun` by name, under a HOME of this file's own, where a version
+// manager's shim of bun exits 1, so the running bun's directory goes first on its PATH.
+const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
+
 /**
  * Runs `envoy-send` as a person does, against the stand-in listener, with a bearer file: with
  * `args`, or as `command` through bash. `env` replaces the environment it runs in, which is
@@ -345,14 +358,14 @@ async function runEnvoySend(
   const file = envoyConfig(options.token ?? fixtureSecret("listener"))
   const send = Bun.spawn(
     options.command === undefined
-      ? ["bun", resolve(import.meta.dir, "../bin/envoy-send.ts"), ...args]
+      ? [process.execPath, resolve(import.meta.dir, "../bin/envoy-send.ts"), ...args]
       : ["bash", "-c", options.command],
     {
       cwd: scratch,
       env: {
         ...NO_TRANSPILER_CACHE,
         ...(options.env ?? {
-          PATH: process.env["PATH"] ?? "",
+          PATH: bunFirstPath,
           HOME: scratch,
           ENVOY_CONFIG_FILE: file,
         }),
@@ -625,7 +638,7 @@ test("the printed resend goes to the send's listener from a shell whose settings
     )
     const again = await runEnvoySend([], {
       command: resend,
-      env: { PATH: process.env["PATH"] ?? "", HOME: scratch, XDG_CONFIG_HOME: xdg },
+      env: { PATH: bunFirstPath, HOME: scratch, XDG_CONFIG_HOME: xdg },
     })
     expect(again.code).toBe(0)
     expect(other).toEqual([])

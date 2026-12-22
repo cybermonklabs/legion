@@ -205,7 +205,7 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
 	// The fixture's own git runs under an environment that reaches no repository, remote,
-	// credential or configuration but the test's (docs/testing.md), and with no GIT_TRACE.
+	// credential or configuration but the test's (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md), and with no GIT_TRACE.
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)

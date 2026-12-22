@@ -22,8 +22,9 @@ import (
 
 // TestTheRecordRouteAnswersAtTheObservedProjectSize uses the observed issue count, one synthetic
 // pull request per added issue, and the three-second readOwnerAccepting deadline.
+//
+//nolint:paralleltest // the record read has a three-second deadline that load from other tests could use up.
 func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
-	// Not parallel: the record read has a three-second deadline that load from other tests could use up.
 	r := newObservedRig(t)
 	ctx := t.Context()
 	const issueCount = 5978
@@ -102,8 +103,8 @@ func TestTheRecordRouteAnswersAtTheObservedProjectSize(t *testing.T) {
 // the project: over the observed rig's issues in every phase, done children with retired claims
 // and a role with two claims among them, beside the fixture's history of 10,000 retired claims of
 // other issues and trees, each issue's record equals its entry in the whole state the same source
-// answers (source.State), its slot state and stall arms included; the trace sees no call to a
-// known project-wide or paged claims read, and no claims statement names an issue of the history.
+// answers (source.State), its slot state and stall arms included; every claims read the trace sees
+// is of a kind in recordRouteKinds, and no claims statement names an issue of the history.
 // One issue holds an observation of a pod that no
 // path could read and a person's confirmation of it, which its record carries as its entry does.
 // It also checks scoped pull-request and hold reads, unrecorded and missing issues, and a control
@@ -242,8 +243,13 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			t.Errorf("record of %s sent %d standing hold reads, want one", key, holdReads)
 		}
 		reads := claimsReads(t, sent)
-		if every := projectReads(reads); len(every) != 0 {
-			t.Errorf("the record of %s read every claim of the project: %v", key, every)
+		for _, read := range reads {
+			for _, method := range read.methods {
+				if !slices.Contains(recordRouteKinds, method.kind) {
+					t.Errorf("the record of %s sent a claims read of kind %s (%s), which reads beyond its issue, its live tree and the live claims: %v",
+						key, method.kind, method.key, read)
+				}
+			}
 		}
 		for _, read := range reads {
 			if slices.ContainsFunc(read.stringArgs(), historyKey) {
@@ -280,6 +286,12 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	t.Logf("control: omitting root %s changes %s's root rank from %q to %q",
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
+
+// recordRouteKinds are the kinds of the claims statement inventory
+// (store/testdata/claims-statements.txt) whose reads the record route may send: a claim by its
+// token, one issue's or the named issues' claims, a session's, a tree's and the live claims. Every
+// other kind, shown among them (Store.ShownClaimsTx), reads claims across the project.
+var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
 
 // omitRecordIssue removes a related issue from the projection's input as a negative control.
 type omitRecordIssue struct {

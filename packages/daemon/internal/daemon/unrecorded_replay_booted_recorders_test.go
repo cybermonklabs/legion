@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -125,8 +127,9 @@ func checkRecorded(t *testing.T, r *replayRow, when, second, first string) {
 // test waits until pg_locks shows it waiting on that lock (legion_take_pull_request_keys), or it
 // reaches the seam right after that lock, which it can reach only once the first one's transaction
 // ended; the first then commits. Each order runs on a boot of its own.
-// The facts take no fact lock (intake.TestHooks.Unserialized), so only the identity lock can put
-// the two in series.
+// The fact transactions take no project barrier and no fact gate anywhere, their handlers included
+// (testpg.TransactUnserialized), so the second recorder has to wait on the pull request's identity
+// lock.
 //
 // A run passes when the second recorder waited, the pull request is recorded with nothing kept and
 // the kept settlement's checks on its row both once the two recorders committed and once the reads
@@ -138,6 +141,72 @@ func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 			t.Parallel()
 			raceBootRecorders(t, first)
 		})
+	}
+}
+
+// A boot recorder that skips serialization (testpg.TransactUnserialized) must not take the project
+// barrier from its workflow handler. A normal fact can already hold the barrier and be waiting for
+// the recorder's identity key.
+//
+//nolint:paralleltest // intake.UseTestHooksFor changes the hook for #86, which other tests use.
+func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T) {
+	r := heldReadsRig(t, &atomic.Bool{})
+	ctx, cancel := context.WithTimeout(t.Context(), recorderHoldBound)
+	var facts sync.WaitGroup
+	defer func() {
+		cancel()
+		facts.Wait()
+	}()
+
+	held, release := make(chan struct{}), make(chan struct{})
+	restore := sync.OnceFunc(intake.UseTestHooksFor(86, intake.TestHooks{
+		Transact: testpg.TransactUnserialized,
+		AfterPullRequestKeys: func(ctx context.Context, _, _ string, _ intake.Fact) {
+			close(held)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		},
+	}))
+	defer restore()
+
+	booted := make(chan error, 1)
+	facts.Go(func() {
+		booted <- r.w.applyBoot(ctx, intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
+			Issues: map[string]intake.IssueLinks{"CAPTURE-1": {Links: []intake.PullRequestLink{{Repo: "acme/widgets", Number: 86}}}},
+			Reads:  []intake.PullRequestLinkReadDone{bootLinkRead(86, "legion/CAPTURE-1")},
+		}})
+	})
+	select {
+	case <-held:
+	case err := <-booted:
+		t.Fatalf("boot ended before taking #86's identity lock: %v", err)
+	case <-ctx.Done():
+		t.Fatal("boot did not reach the hold after #86's identity lock")
+	}
+
+	// ApplyFact already captured the boot's hooks. Removing the hook makes the next fact take
+	// the project barrier first. Its wait on #86's identity lock then proves it reached the second lock.
+	restore()
+	serialized := make(chan error, 1)
+	facts.Go(func() {
+		_, err := intake.ApplyFact(ctx, r.w.pool, "github", "serialized-opened:86", intake.PullRequestOpened{
+			Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: captureHead,
+		})
+		serialized <- err
+	})
+	testwait.WithinPolling(t, recorderHoldBound/2, 10*time.Millisecond, "the serialized fact to wait on #86's identity lock",
+		func() bool { return identityLockWaitersOf(t, r.pool, 86) > 0 })
+	close(release)
+	if err := <-booted; err != nil {
+		t.Errorf("apply the boot: %v", err)
+	}
+	if err := <-serialized; err != nil {
+		t.Errorf("apply the serialized fact: %v", err)
+	}
+	if !t.Failed() && !r.recorded86() {
+		t.Fatal("the boot did not record #86")
 	}
 }
 

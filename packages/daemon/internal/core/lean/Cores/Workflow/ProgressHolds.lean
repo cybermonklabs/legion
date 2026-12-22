@@ -95,9 +95,13 @@ macro "inv_dec" : tactic =>
 
 /-! ## Reading no next move -/
 
-/-- A task neither running nor passed has no next move: every case needs it running or passed. -/
+/-- A task neither running nor passed has no next move where no verifying holds it: every other case needs it running
+or passed. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a verifying while a task of `s`
+verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
-    (hp : t.state ≠ TaskPassed) : ¬ NextMove reaches s t := by
+    (hp : t.state ≠ TaskPassed)
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hr hi.1
@@ -116,6 +120,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady _ hu _ => exact hr hu.1
+  | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
@@ -152,6 +157,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
+  | heldByVerifying hv _ => rw [hw] at hv; exact absurd hv (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -175,6 +181,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
+  | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default
@@ -405,24 +412,23 @@ theorem unheld_moved {a : Bool} {t' t : Task} (hm : Writes.MovedTask a t' t) (hu
   · rcases hS.1.1 with h | h | h | h <;> (unfold Unheld; rw [h]; decide)
   · exact running_unheld hS.1.1
 
-/-- **A write of the engine's review handler holds no task** (`EngineWrite.reviewHandler`), its reviewed task loaded,
-from a state that keeps the invariant within a fact: each task it leaves is a task it moved (`Writes.moves_reviewHandler`,
-`unheld_moved`). -/
+/-- **The review handler puts no task in a held state** (`EngineWrite.reviewHandler`). A wait for a verifying is
+not a held state. From the invariant, every resulting task is unheld (`Writes.moves_reviewHandler`, `unheld_moved`). -/
 theorem reviewHandler_unheld {P : List (String × Int64)} {s : State} {«at» : Core.Time} {v : ReviewFact}
     (hI : InvAt P s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) :
     ∀ t ∈ (Workflow.reviewHandler s «at» v).1.tasks, Unheld t := by
   intro t' ht'
-  obtain ⟨t, ht, hm⟩ := (Writes.moves_reviewHandler hI.1.1.2.2 hl).mem ht'
+  obtain ⟨t, ht, hm⟩ := (Writes.moves_reviewHandler hI.1.1.2.2 (Writes.passedAtEnd_of_ledger hI.2.2.1) hl).mem ht'
   exact unheld_moved hm ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
 
-/-- **A write of the engine's settle of a review round holds no task** (`EngineWrite.roundSettle`), its task loaded
-(`Writes.moves_roundSettle`, `unheld_moved`). -/
+/-- **The engine's settle of a review round puts no task in a held state**, its task loaded
+(`EngineWrite.roundSettle`, `Writes.moves_roundSettle`, `unheld_moved`). -/
 theorem roundSettle_unheld {P : List (String × Int64)} {s : State} {«at» : Core.Time} {task : String}
     {before : Round} {said : String} {answered : Bool} (hI : InvAt P s)
     (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) :
     ∀ t ∈ (roundSettle s «at» task before said answered).1.tasks, Unheld t := by
   intro t' ht'
-  obtain ⟨t, ht, hm⟩ := (Writes.moves_roundSettle hI.1.1.2.2 hl).mem ht'
+  obtain ⟨t, ht, hm⟩ := (Writes.moves_roundSettle hI.1.1.2.2 (Writes.passedAtEnd_of_ledger hI.2.2.1) hl).mem ht'
   exact unheld_moved hm ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
 
 /-- A write of the engine's two holds of a ready task's start (`EngineWrite.stopTask`, `EngineWrite.childrenHold`). -/

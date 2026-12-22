@@ -68,7 +68,7 @@ type dispatchPair struct {
 	a, b     *dispatchProcess
 	database *store.Store
 	// natsServer is the server nats names, for a row that reads the server's own connection
-	// listing rather than a client's view; nil for a pair started without one (startHookPair).
+	// listing rather than a client's view; nil for a pair started without one.
 	natsServer *testnats.Server
 	nats       string
 	proxies    map[*dispatchProcess]*testnats.Proxy
@@ -150,8 +150,7 @@ func stop(t *testing.T, processes ...*dispatchProcess) {
 // otherBuild keeps a row of the registry live for a process of the build commit, as a process of
 // that build serving beside this tree's registers one (processes.Register): with the key set,
 // dashboard build, embedder, file store and owner lock protocol of the newest process of the build
-// beside, so it is admitted beside this tree's processes and leaves the owner lock out of its
-// legacy mode, as the base release, which registers store.OwnerLockProtocol too, does; and with
+// beside, so it is admitted beside this tree's processes; and with
 // the schema numbers of the last release that reads an ask's answer from its markdown
 // (pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable), as a
 // process of it registers them. So this tree's fleet guard (docs' anotherBuildServes) reads two
@@ -215,24 +214,12 @@ func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside stri
 	if err != nil || tag.RowsAffected() != 1 {
 		return nil, fmt.Errorf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
-	// The row carries the owner lock protocol of the build beside, as a process of the base
-	// release registers the same one (processes.Register, store.OwnerLockProtocol): a row at the
-	// column's default, 0, would fire owner_lock_legacy_registration and hold every owner lock of
-	// the database in the legacy mode for store.OwnerLockMarkWindow, past stop, which no roll
-	// beside the base release takes.
 	var protocol int
-	var marked, legacy bool
-	if err := conn.QueryRow(ctx, `
-		select (select owner_lock_protocol from server_processes where instance = $1::uuid),
-			exists (select from owner_lock_legacy_mark),
-			public.owner_lock_fleet($2, $3)`,
-		instance, store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockMarkWindow.Seconds(),
-	).Scan(&protocol, &marked, &legacy); err != nil {
-		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %w", commit, err)
+	if err := conn.QueryRow(ctx, `select owner_lock_protocol from server_processes where instance = $1::uuid`, instance).Scan(&protocol); err != nil {
+		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s: %w", commit, err)
 	}
-	if protocol != store.OwnerLockProtocol || marked || legacy {
-		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
-			commit, protocol, marked, legacy, store.OwnerLockProtocol)
+	if protocol != store.OwnerLockProtocol {
+		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d; want %d", commit, protocol, store.OwnerLockProtocol)
 	}
 	done := make(chan struct{})
 	var wait sync.WaitGroup
