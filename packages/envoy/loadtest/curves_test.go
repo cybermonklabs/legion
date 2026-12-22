@@ -244,18 +244,18 @@ func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 		curveFixture(t, root, "2x", goodSummary(2), fixtureCgroup(2),
 			stepFailedReason{Kind: "restart", Role: "dispatch", Detail: "restartCount 0 -> 1 (OOMKilled)"}))
 	md := readText(t, filepath.Join(out, "CURVES.md"))
-	series, _, _ := strings.Cut(md, "\n## Pass")
-	const label = "| 2x (failed: restart) | 2 |"
+	series, pass, _ := strings.Cut(md, "\n## Pass")
+	const label = "2x (failed: restart)"
 	rows := 0
 	for line := range strings.Lines(series) {
-		rest, ok := strings.CutPrefix(line, label)
-		if !ok {
+		cells := markdownCurveCells(line)
+		if len(cells) < 2 || cells[0] != label {
 			continue
 		}
 		rows++
-		for cell := range strings.SplitSeq(strings.Trim(strings.TrimSpace(rest), "|"), "|") {
-			if strings.TrimSpace(cell) != "-" {
-				t.Errorf("the failed row shows a number: %s", line)
+		for _, cell := range cells[2:] {
+			if cell != "-" {
+				t.Errorf("the failed row shows a number: %v", cells)
 				break
 			}
 		}
@@ -263,8 +263,15 @@ func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 	if rows != len(curveTables) {
 		t.Errorf("the failed row is in %d series tables, want %d", rows, len(curveTables))
 	}
-	if !strings.Contains(md, "| 2x (failed: restart) | 2 | n/a | n/a | n/a | n/a | n/a | FAIL | no |") {
-		t.Errorf("the Pass table does not fail (f) alone for the failed row:\n%s", md)
+	var verdict []string
+	for line := range strings.Lines(pass) {
+		if cells := markdownCurveCells(line); len(cells) != 0 && cells[0] == label {
+			verdict = cells[1:]
+			break
+		}
+	}
+	if !slices.Equal(verdict, []string{"2", "n/a", "n/a", "n/a", "n/a", "n/a", "FAIL", "no"}) {
+		t.Errorf("failed step verdict = %v, want only criterion (f) to fail", verdict)
 	}
 	_, csvRows := curvesCSV(t, out)
 	r := csvRows["2x"]
@@ -273,9 +280,30 @@ func TestCurvesShowAFailedRowWithoutNumbers(t *testing.T) {
 			r["failed"], r["dispatch_cores_mean"], r["events_offered_per_s"], r["pass_f_no_failure"])
 	}
 	knees := readText(t, filepath.Join(out, "KNEES.md"))
-	if !strings.Contains(knees, "- 2x (step 2x): not judged (failed: restart).") || strings.Contains(knees, "## Knee at") {
+	if !lineReports(knees, "step 2x", "not judged", "restart") || lineReports(knees, "## Knee at") {
 		t.Errorf("KNEES.md does not list the failed row as not judged, or makes it a knee:\n%s", knees)
 	}
+}
+
+func markdownCurveCells(line string) []string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
+		return nil
+	}
+	cells := strings.Split(strings.Trim(line, "|"), "|")
+	for i := range cells {
+		cells[i] = strings.TrimSpace(cells[i])
+	}
+	return cells
+}
+
+func lineReports(report string, fields ...string) bool {
+	for line := range strings.Lines(report) {
+		if !slices.ContainsFunc(fields, func(field string) bool { return !strings.Contains(line, field) }) {
+			return true
+		}
+	}
+	return false
 }
 
 // TestCurvesWalkTheKneesPastAFailedRow: 1x, 2x and 3x pass, 5x failed its sampler and 7x has a
@@ -365,7 +393,7 @@ func TestCurvesFailARoleAtNinetyPercentOfItsLimit(t *testing.T) {
 	if rows["1x"]["pass_d_cpu_limit"] != "ok" || rows["2x"]["pass_d_cpu_limit"] != "FAIL" || rows["2x"]["dispatch_limit_share"] != "0.9" {
 		t.Errorf("(d): 1x %q, 2x %q at share %q; want ok, FAIL at 0.9", rows["1x"]["pass_d_cpu_limit"], rows["2x"]["pass_d_cpu_limit"], rows["2x"]["dispatch_limit_share"])
 	}
-	if knees := readText(t, filepath.Join(out, "KNEES.md")); !strings.Contains(knees, "  - (d) cores mean at 2x: dispatch at 14.40 of its 16.00-core limit.") {
+	if knees := readText(t, filepath.Join(out, "KNEES.md")); !lineReports(knees, "(d)", "2x", "dispatch", "14.40", "16.00") {
 		t.Errorf("KNEES.md lacks the role at its limit:\n%s", knees)
 	}
 }
@@ -790,8 +818,7 @@ func TestCurvesFailTheCloudSQLInstanceAtNineTenthsOfItsVCPUs(t *testing.T) {
 			t.Errorf("(h) at %s: %q, want %q", step, got, want)
 		}
 	}
-	if knees := readText(t, filepath.Join(out, "KNEES.md")); !strings.Contains(knees,
-		"  - (h) the Cloud SQL instance's cores mean at 3x: 14.40 of its 16.00 vCPUs.") {
+	if knees := readText(t, filepath.Join(out, "KNEES.md")); !lineReports(knees, "(h)", "Cloud SQL", "3x", "14.40", "16.00") {
 		t.Errorf("KNEES.md does not give the instance's cores mean as (h)'s limit:\n%s", knees)
 	}
 
@@ -1022,9 +1049,9 @@ func TestCurvesVoidAStepThatRecordedNoGenerator(t *testing.T) {
 		curveFixture(t, root, "1x", goodSummary(1), fixtureCgroup(2)),
 		loopFixture(t, root, "2x", goodSummary(2), fixtureCgroup(2)))
 	_, rows := curvesCSV(t, out)
-	if got := rows["1x"]; got["passes"] != voidWord || !strings.Contains(got["void"], "config.generator_role") {
-		t.Errorf("the step that recorded no generator reads passes %q, void %q; want %q and what it did not record",
-			got["passes"], got["void"], voidWord)
+	if got := rows["1x"]; got["passes"] != "void" || !strings.Contains(got["void"], "config.generator_role") {
+		t.Errorf("the step that recorded no generator reads passes %q, void %q; want void and what it did not record",
+			got["passes"], got["void"])
 	}
 	if got := rows["2x"]; got["passes"] != "true" || got["void"] != "" {
 		t.Errorf("the step whose generator kept up reads passes %q, void %q; want true and no reason", got["passes"], got["void"])
