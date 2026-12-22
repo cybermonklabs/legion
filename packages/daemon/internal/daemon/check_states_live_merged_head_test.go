@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The case group merged-head-ci: Dispatch keeps the CI runs of each merged pull request's final
@@ -485,8 +487,11 @@ func (r *statesProof) keptPastRecord(m *mergedHeadRun) {
 }
 
 // psql runs query on Dispatch's own database with psql, unaligned, tuples only, fields split by |.
+// psql is killed at the end of testwait's span from this call, and Wait then gives a child that
+// still holds its output a second before it closes the pipe.
 func (r *statesProof) psql(query string) (string, error) {
-	command := exec.Command("psql", "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1", "-d", r.dispatch.database, "-c", query)
+	command := exec.CommandContext(testwait.Context(r.t), "psql", "-X", "-q", "-A", "-t", "-F", "|", "-v", "ON_ERROR_STOP=1", "-d", r.dispatch.database, "-c", query)
+	command.WaitDelay = time.Second
 	out, err := command.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
