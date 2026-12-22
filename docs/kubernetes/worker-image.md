@@ -63,7 +63,7 @@ It carries:
 - watchman at `/usr/local/bin/watchman`, the release `ARG WATCHMAN_TOOL` pins, which needs nothing of the image but its C and C++ runtime libraries, and the empty directory `/var/run/legion/watchman`, owned by the runtime user, for the socket every role is told, watchman's listener, its statefile and its log: the pod's launcher runs it as jj's file monitor for the issue's workspace ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod));
 
 - pinned Bun, `jj` (a fork of jj, the version the dogfood daemon runs) and `gh` at `/usr/local/bin`, and `git` at `/usr/bin/git` from the `debian:trixie-slim` base
-  — jj's git backend requires git >= 2.42 (bookworm's 2.39.5 made every `jj git clone` in the init container fail), so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes refuses a git anywhere but `/usr/bin/git`;
+  — jj's git backend requires git >= 2.42, so the build also proves the image's jj accepts its git with a network-free `jj git clone` of a scratch bare repository before the probes run, and the step that runs the probes refuses a git anywhere but `/usr/bin/git`;
 
 - Legion's wrappers of those two and their pre-push hook, which make a pod's own pushes pass Legion's leak guard before a byte reaches a remote, all but a push that can only write to a local path (the next item):
   `/opt/legion/bin/git` and `/opt/legion/bin/jj`, root-owned wrappers that lead every pod's `PATH`, and `/opt/legion/githooks/pre-push`, root's hook in a root-owned directory no role can write (`packages/daemon/docker/git`, `docker/jj` and `docker/githooks/pre-push`).
