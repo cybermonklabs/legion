@@ -2472,10 +2472,11 @@ async function savedRecordOf(file: string, key: string) {
 }
 
 // This release saves each record with `rv` 1: its handed save, as every save of it, is durable
-// before the write it permits, so a reserved record so marked was never handed over. An earlier
-// release saves none, and its handed save may not have been durable, so a reserved record it saved
-// shows no such thing. The restore reads the mark record by record, and later saves keep each as it
-// was read: this release's own steps on a record an earlier release saved leave it unmarked.
+// before the write it permits, so a reserved record so marked has had no write its record does not
+// show. An earlier release saves none, and its handed save may not have been durable, so a reserved
+// record it saved may have had a write its record does not show. The restore reads the mark record
+// by record, and later saves keep each as it was read: this release's own steps on a record an
+// earlier release saved leave it unmarked.
 // Controls: a save that drops the mark (`P2-save-drops-rv`), and a restore that reads every record
 // marked (`P2-restore-marks-all`).
 test("a file holding records with and without rv restores each by its own mark, and later saves keep each mark", async () => {
@@ -2616,6 +2617,33 @@ test("a write a restart cut reads unknown, and a later refusal and hand-over kee
   expect((await savedRecordOf(file, key))?.wrote).toBe("unknown")
 })
 
+// A write the mod answered with a failure after which it may have written stays so through a later
+// refusal and hand-over, also after a restart, as a write a restart cut short does: no later write
+// takes back the earlier one, which may still have run. Control: a hand-over that saves the write
+// open over a failed one (`P2f-handover-opens-failed`).
+test("a failed write stays failed through a later refusal and hand-over, also after a restart", async () => {
+  const file = userTurnStateFile(commandState(), "failed-write")
+  const key = "failed#1"
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    `${JSON.stringify({
+      handled: [key],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "reserved"]],
+      attempts: [{ key, state: "handed", since: 5_000, wrote: "failed", rv: 1 }],
+    })}\n`,
+  )
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.unhand(key)
+  expect(state.record(key)).toMatchObject({ state: "reserved", wrote: "failed" })
+  await state.handOver(key, 9_000)
+  expect(state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+  const restarted = userTurnState(file, await readUserTurnState(file))
+  expect(restarted.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+})
+
 // A write that ends unanswered while a Stop covers it may have written: the mark the cover becomes
 // saves the write unknown beside the person's wait start. Control: a cover's end that leaves the
 // write open (`P2-cover-keeps-open`).
@@ -2700,8 +2728,9 @@ test("a saved write history of failed restores as it is, and one this release do
 
 // Beside a bridge that takes receipts the turn state keeps no record, so it keeps the person's wait
 // start of each reservation this process hands over beside its receipt, saved, and a restarted
-// process reads it while the reservation stays reserved; one confirmed since keeps none. Control: a
-// save that leaves the wait start out (`P2-receipts-since-unsaved`).
+// process reads it while the reservation stays reserved; the file keeps none for one confirmed
+// since. Controls: a save that leaves the wait start out (`P2-receipts-since-unsaved`), and one
+// that keeps it for a confirmed reservation (`P2f-receipts-saves-confirmed-since`).
 test("beside a bridge that takes receipts, a reservation this process hands over keeps its wait start across a restart while it stays reserved", async () => {
   const file = userTurnStateFile(commandState(), "receipts-handed-since")
   const [held, confirmed] = ["held#1", "confirmed#1"]
@@ -2712,7 +2741,9 @@ test("beside a bridge that takes receipts, a reservation this process hands over
   await state.handOver(confirmed, 6_000)
   expect([state.handedSince(held), state.handedSince(confirmed)]).toEqual([5_000, 6_000])
   await state.confirmReceipt(confirmed)
-  const restarted = receiptState(file, await readUserTurnState(file))
+  const saved = await readUserTurnState(file)
+  expect(saved.handed_since).toEqual([[held, 5_000]])
+  const restarted = receiptState(file, saved)
   expect([restarted.handedSince(held), restarted.handedSince(confirmed)]).toEqual([
     5_000,
     undefined,
@@ -2720,7 +2751,8 @@ test("beside a bridge that takes receipts, a reservation this process hands over
 })
 
 // The wait start is saved before the line goes out, so a hand-over whose save fails rejects and
-// keeps none: no line goes out of it.
+// keeps none: no line goes out of it. Control: a failed save that keeps the wait start in memory
+// (`P2f-receipts-failed-save-kept`).
 test("beside a bridge that takes receipts, a hand-over whose save fails rejects and keeps no wait start", async () => {
   const file = userTurnStateFile(commandState(), "receipts-handed-since-unsaved")
   const key = "unsaved#1"

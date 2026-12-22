@@ -216,8 +216,8 @@ const SavedWithdrawalSchema = z.object({
 })
 /** The guarantee this release saves each record under (`rv`): the record's handed save, as every
  *  save of it, was durable before the write it permits (`writeDurableStateFile`), so a reserved
- *  record saved under it was never handed over. A later guarantee raises it. An earlier release
- *  saves none (`AttemptRecord.earlierRelease`). */
+ *  record saved under it has had no write its record does not show (`AttemptRecord.wrote`). A
+ *  later guarantee raises it. An earlier release saves none (`AttemptRecord.earlierRelease`). */
 const RECORD_RV = 1
 /** One attempt's record (`./attempt-record`) as the file holds it. A naming or a cause this
  *  release no longer gives, as an unreleased build saved them, reads as words and as a row gone

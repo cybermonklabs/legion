@@ -2181,6 +2181,84 @@ test("in a Legion pane beside a released bridge, a Stop's line says it left a me
   }
 })
 
+// In a Legion pane beside a released bridge, the bridge refuses a Send's line having written
+// nothing, so its record goes back to reserved, keeping the person's wait start, and the process
+// ends. The restore's read of the transcript fails. The person's retry, attempt 2, has its line at
+// the bridge when a Stop comes, and the bridge answers that it withdrew a line of the message, which
+// may be either attempt's: the Stop withdraws and names the retry alone, and leaves the restored
+// Send unknown. As far as the Stop can tell the bridge may still hold a line of that Send, so its
+// cannot-tell reply waits for its bound from the wait start its record kept, rather than coming at
+// the first pass. Control: an unhand that drops the wait start, after which the reply comes at once
+// (`P2f-refused-mark-at-once`).
+test("in a Legion pane beside a released bridge, a Send its bridge refused, restored with a failed transcript read and left unknown by a Stop beside its retry, gets its cannot-tell reply at its bound, not at once", async () => {
+  let clock = 1_000_000
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async () => {
+      throw new Error("the bridge refused the line")
+    },
+    inboxRows: "message",
+    now: () => clock,
+  })
+  await expect(first.router.route(frame(personSends("ship it")))).rejects.toThrow(
+    "the bridge refused the line",
+  )
+  await first.close()
+  resetUserTurnAcceptsForTests()
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
+    state: "reserved",
+    wrote: "refused",
+  })
+  clock += 1_000
+  const again: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      again.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "message",
+    nativeRows: { read: async () => new Set<string>() },
+    now: () => clock,
+  })
+  try {
+    expect(restarted.state.transcriptUnread(key)).toBe(true)
+    void restarted.router
+      .route(
+        frame(personSends("ship it", { messageId: MESSAGE, attempt: 2, eventId: "evt-retry" })),
+      )
+      .catch(() => undefined)
+    await waitFor(async () => again.length === 1, "the retry's line to the bridge")
+    const stop = stopChannel(restarted, true).markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([MESSAGE])).toEqual([{ id: MESSAGE, attempt: 2 }])
+    expect(restarted.state.record(key)).toMatchObject({
+      state: "cannot-tell",
+      cause: "unknown",
+      posted: false,
+    })
+    await restarted.recover()
+    expect(restarted.replies).toEqual([])
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS - 1
+    await restarted.recover()
+    expect(restarted.replies).toEqual([])
+    clock += 1
+    await restarted.recover()
+    expect(restarted.replies).toMatchObject([
+      { delivery: { id: MESSAGE, attempt: 1 }, error: NATIVE_WRITE_UNKNOWN_REPLY },
+    ])
+  } finally {
+    await restarted.close()
+  }
+})
+
 // A terminal Send whose write the mod answered late, which a Stop leaves unknown after its bound
 // already passed: its wait for a row of its words ends with that bound, so the first pass after
 // the Stop posts its cannot-tell reply, and a row of its words that lands after it is no Send's and

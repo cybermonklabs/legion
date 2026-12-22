@@ -133,8 +133,8 @@ interface RecordFields {
   /** What the hosts answered of the Send's writes so far, kept as `since` is. */
   readonly wrote?: WriteHistory
   /** An earlier release saved the record, with no guarantee that its handed save was durable
-   *  before the write: a reserved record it saved does not show that the Send was never handed
-   *  over. This release saves every other record as one whose handed save was. */
+   *  before the write: a reserved record it saved may have had a write its record does not show.
+   *  This release saves every other record as one whose handed save was. */
   readonly earlierRelease?: true
   /** For a Stop's unknown mark of a terminal Send that awaits a row of its words: the key those
    *  words are matched on, a SHA-256 digest (`wordsKey`, `./user-turn-router`) and never the words,
