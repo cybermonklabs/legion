@@ -1387,7 +1387,6 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "tester"))))
 
 		firstStep(t, pool, engine, root.Key)
-		seedTaskPRs(t, pool, root.Key, "a")
 
 		want := []string{"implementer/implementation", "tester/testing"}
 		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !reflect.DeepEqual(got, want) {

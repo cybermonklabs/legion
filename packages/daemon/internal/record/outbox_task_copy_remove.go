@@ -7,8 +7,7 @@ package record
 // so that a row already in an outbox runs. It runs on the lifecycle lane, one at a time with the
 // issue's starts, its stops and its workspace's removal. Branch is the branch the removed task
 // held, and never the issue's own: the task that holds that branch works in the issue's own working
-// copy, which only the issue's removal takes (WorkspaceRemove). If another task already uses the
-// same branch, the removal leaves its checkout in place.
+// copy, which only the issue's removal takes (WorkspaceRemove).
 type TaskCopyRemove struct {
 	// Task is the id of the task the version removed, as the plan's rows named it.
 	Task string `json:"task"`

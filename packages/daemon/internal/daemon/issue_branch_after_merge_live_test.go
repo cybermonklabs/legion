@@ -58,7 +58,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// afterMergePlan gives the default task an implementer and tester step on the issue branch.
+// afterMergePlan is the plan each arm's issue is given: one task a, the implementer then the
+// tester, so an implementer's completion the daemon takes moves the issue into testing.
 var afterMergePlan = []string{"implementer", "tester"}
 
 // afterMergeRequestEnv names the variable issue-branch-after-merge.ts reads its request from.
@@ -366,10 +367,7 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 // no issue_branch row of the issue unfinished in the outbox. It answers the implementer.
 func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 	l.t.Helper()
-	artifact := l.document("plan.md", planOfTask("default", afterMergePlan...))
-	if status, body := l.registerPlan(artifact, 1); status != http.StatusOK {
-		l.t.Fatalf("register the default task's plan for %s: %d %s", l.key, status, body)
-	}
+	l.givePlan(afterMergePlan...)
 	l.openGate(phase.Implementing)
 	implementer := l.worker(claim.RoleImplementer)
 	implementer.take()

@@ -4214,9 +4214,9 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 }
 
 // A path that deletes a merged pull request row saves the row's merge first, so the issue's
-// evidence of its merge outlives the row. A closed issue holds a retained merged row and no
-// snapshot, as an issue a release before the snapshot merged does. Each clear of a generation, on
-// its own copy of that seed, leaves the snapshot holding the row's number, repository, merge
+// evidence of its merge outlives the row. The positive fixture keeps a merged row explicitly marked
+// as the issue's own and no snapshot.
+// Each clear of a generation on its own copy of the seed leaves the snapshot holding the row's number, repository, merge
 // commit, base, final head and merged_at — or no time when the row holds a null merged_at, as a
 // row written before the column existed does. A write of a later pull request from the same
 // branch, #42, deletes and replaces no row, since a second pull request from one branch replaces
@@ -4237,7 +4237,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status, issue.Repo = "ACME", "ACME-1", nil, phase.Done, "done", "acme/widgets"
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 41, Branch: "legion/ACME-1", Base: "main",
-				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt}))
+				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt, MergedAsOwn: state == PullRequestMerged}))
 		})
 		return st
 	}

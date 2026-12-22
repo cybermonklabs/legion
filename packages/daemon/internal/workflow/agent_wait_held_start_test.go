@@ -29,11 +29,11 @@ const legacyWaitConversionStamp = 20261218200127
 // seedReadColumns are the migrations after legacyWaitConversionStamp that add a column this
 // release's reads of a plan name (record's planTaskColumns, planVersionColumns and
 // planTaskAttestations) or of an issue (record's issueColumns): 20261221042130_ended_unmerged,
-// 20261221042131_verifying_over, 20261221082259_fixed_task_branches, 20261221101726_plan_task_attests,
+// 20261221042131_verifying_over, 20261221101726_plan_task_attests,
 // 20261221181800_carried_task_attestations, 20261222023602_start_fresh, 20261222043544_task_merger_debts,
 // 20261222060122_plan_needs_recorded, 20261222064132_task_started_base,
 // 20261222134103_released_for_declared_wait and 20261222171059_task_was_on_main.
-var seedReadColumns = map[int]bool{20261221042130: true, 20261221042131: true, fixedTaskBranchesMigration: true,
+var seedReadColumns = map[int]bool{20261221042130: true, 20261221042131: true,
 	20261221101726: true, 20261221181800: true, 20261222023602: true, 20261222043544: true, 20261222060122: true, 20261222064132: true,
 	20261222134103: true, 20261222171059: true}
 
@@ -81,14 +81,17 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// poolBeforeTheLegacyWaitConversion applies every migration below legacyWaitConversionStamp
-// and the later ones in seedReadColumns. Those migrations give the current seed writers their
-// plan columns, including branch_allocation and attests, without converting any waits.
-// The pool defaults runs to legacy mode. Calling Migrate on the store applies the missing
-// migrations, including the conversion that gives the seeded wait its held start.
+// poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
+// conversion of legacy waits left it: every embedded migration stamped below
+// legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The
+// fixtures seed it through this release's store, whose plan reads and writes need the columns of
+// seedReadColumns, including attests. Those migrations add columns and touch no wait. The helper
+// answers a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate
+// is the deploy of this release: it applies what the binary embeds that the database lacks.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := context.Background()
 	url := testdb.Database(t, "legion_workflow_deploy")
 	st, err := store.Open(ctx, url)
 	if err != nil {

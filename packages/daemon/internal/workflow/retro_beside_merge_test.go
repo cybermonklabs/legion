@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -151,7 +150,7 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "tester"}}
+	seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "tester")
 	firstStep(t, r.pool, r.engine, "LEGION-208")
 	r.walkTo(t, "LEGION-208", phase.Testing)
 
@@ -636,7 +635,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		const key = "LEGION-208"
 		r := newRetroRig(t)
 		r.root(t, phase.Admitted)
-		r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
+		seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
 		firstStep(t, r.pool, r.engine, key)
 		r.walkTo(t, key, phase.Reviewing)
 		approvesReviewOf(t, r.pool, r.engine, key)
@@ -898,7 +897,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
+	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
 	firstStep(t, r.pool, r.engine, key)
 	r.walkTo(t, key, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, key)
@@ -956,7 +955,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
+	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
 	firstStep(t, r.pool, r.engine, key)
 	r.walkTo(t, key, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, key)

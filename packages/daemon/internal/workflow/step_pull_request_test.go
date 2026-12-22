@@ -21,12 +21,15 @@ func pullRequestOfWrite(write *record.StepRecord) string {
 	return prName(write.StepPullRequest.Repo, write.StepPullRequest.Number)
 }
 
+// replacePullRequest records LEGION-208's #42 closed and #43 open at headTwo on the issue's
+// branch, as a pull request replaced while a run of the issue is open.
 func replacePullRequest(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	branch := claim.IssueBranch("LEGION-208")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-		Branch: stepCommitBranch, HeadSHA: "head", Failing: []string{}, Cancelled: []string{}})
+		Branch: branch, HeadSHA: "head", Failing: []string{}, Cancelled: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 43,
-		Branch: stepCommitBranch, HeadSHA: headTwo, Failing: []string{}, Cancelled: []string{}})
+		Branch: branch, HeadSHA: headTwo, Failing: []string{}, Cancelled: []string{}})
 }
 
 // assertEndPairs fails unless run's start names no pull request and its end names #43 beside the
@@ -60,7 +63,7 @@ func TestEachRunOfATaskNamesItsOwnPullRequest(t *testing.T) {
 	if got := issueOf(t, pool, engine, "LEGION-208").Phase; got != phase.Implementing {
 		t.Fatalf("after the request for changes LEGION-208 stands in %s, want implementing", got)
 	}
-	taskMoves(t, pool, engine, "LEGION-208", "a", TriggerImplementationReady, "")
+	move(t, pool, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 
 	for _, run := range []struct {
 		starts int64
@@ -91,7 +94,7 @@ func TestARunWithNoPullRequestNamesNone(t *testing.T) {
 	seedTreeLifecycle(t, pool, "LEGION-208")
 	seedStepsPlan(t, pool, "LEGION-208", 1, "planner", "implementer", "reviewer")
 	firstStep(t, pool, engine, "LEGION-208")
-	taskMoves(t, pool, engine, "LEGION-208", "a", TriggerPlannerCompleted, "")
+	move(t, pool, engine, "LEGION-208", TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 
 	start, end := runRecords(t, pool, 1, 1)
 	if start == nil || end == nil || start.StepPullRequest != nil || end.StepPullRequest != nil {
@@ -102,10 +105,9 @@ func TestARunWithNoPullRequestNamesNone(t *testing.T) {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer", "reviewer")
-		seedStepCommitPR(t, pool, root)
 		engine := returnEngine()
 		firstStep(t, pool, engine, root.Key)
-		taskMoves(t, pool, engine, root.Key, "a", TriggerPlannerCompleted, "")
+		move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
 		_, end := runRecords(t, pool, 1, 1)
 		if got := pullRequestOfWrite(end); got != "sjawhar/legion#42" {
 			t.Fatalf("the end of the planner's run with #42 open = %+v names %q, want sjawhar/legion#42", end, got)
@@ -165,9 +167,8 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "acceptance:owner")
-		seedStepCommitPR(t, pool, root)
 		firstStep(t, pool, engine, root.Key)
-		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		replacePullRequest(t, pool)
 		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key))
 		start, end := runRecords(t, pool, 2, 1)
@@ -179,7 +180,7 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 	t.Parallel()
 	pool, engine := reviewingRun(t)
 	const repo = "sjawhar/legion"
-	branch := stepCommitBranch
+	branch := claim.IssueBranch("LEGION-208")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
 		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
 	applyRefusingNothing(t, pool, engine, personApprovalAt(headOne, stepClock))
@@ -222,7 +223,7 @@ func TestAReviewReturnedToItsOwnPlaceKeepsTheDecisionPullRequest(t *testing.T) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)})
-	branch := claim.TaskBranch(root.Key, "a")
+	branch := claim.IssueBranch(root.Key)
 	seedTaskBranch(t, pool, root.Key, "a", branch)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: repo, Number: 42,
 		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})

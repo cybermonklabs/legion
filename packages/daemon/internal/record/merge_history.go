@@ -40,8 +40,8 @@ const (
 // MergeHistoryClasses are the three classes, in the order a census prints them.
 var MergeHistoryClasses = []MergeHistoryClass{MergeHistoryAnswered, MergeHistoryPartial, MergeHistoryNone}
 
-// MergeEvidencePullRequest is an issue's own pull_requests row, its row on the issue's branch
-// (mergeHistory), as the evidence reads it: its repository, number and state, the base, final
+// MergeEvidencePullRequest is an issue's own pull_requests row, selected by its recorded identity
+// (mergeHistory): its repository, number and state, the base, final
 // head and merge commit it holds, each empty where unread, and whether its merge went into another
 // issue's branch (PullRequest.MergedIntoIssueBase), false where the schema records no such decision.
 type MergeEvidencePullRequest struct {
@@ -270,27 +270,23 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	if schema.intoIssueBase {
 		intoIssueBaseColumn = "pull_requests.merged_into_issue_base"
 	}
-	ownFirst := ""
+	markedOwn, runPull := "false", "false"
+	if schema.runPull {
+		runPull = `exists (select 1 from step_starts r where r.issue = i.key and r.generation = i.generation
+			and lower(r.pr_repo) = lower(pull_requests.repo) and r.pr_number = pull_requests.number)`
+		if schema.links {
+			runPull += " and not " + pullRequestLinked
+		}
+	}
+	issueMerge := "(state = 'merged' and not " + intoIssueBaseColumn + ")"
 	if schema.mergedAsOwn {
-		ownFirst = "pull_requests.merged_as_own desc, "
+		// A run can name a pull request without taking its merge as the issue's work.
+		markedOwn = "pull_requests.merged_as_own"
+		runPull = "(" + runPull + " and not " + issueMerge + ")"
 	}
-	ownBranch := "'legion/' || i.key"
-	if schema.taskBranches {
-		ownBranch = `case when exists (select from plan_tasks t where t.issue = i.key and t.generation = i.generation)
-			then (select case when count(*) = 1 then max(case
-				when t.branch <> '' then t.branch
-				when ` + legacyTaskOwnsBare("t", "'legion/' || i.key") + ` then 'legion/' || i.key
-				end) end from plan_tasks t where t.issue = i.key and t.generation = i.generation
-				and not exists (select from plan_tasks next where next.issue = t.issue and next.generation = t.generation
-					and t.task = any(next.needs)))
-			else 'legion/' || i.key end`
-	}
-	ownFilter := ""
-	if schema.retiredTask {
-		ownFilter += " and not " + pullRequestRetired
-	}
-	if schema.taskRefStarts {
-		ownFilter += " and not " + pullRequestRefPreparing
+	recentMerge := ""
+	if schema.mergedAt {
+		recentMerge = "case when " + issueMerge + " then merged_at end desc nulls last, "
 	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, i.default_branch, i.phase, i.dispatch_status, `+snapshotColumns+`,
 		pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, coalesce(pr.into_issue_base, false), `+checkColumns+`, `+clockColumns+`
@@ -298,11 +294,10 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		left join lateral (
 			select repo, number, state, base, head_sha, merge_sha, `+intoIssueBaseColumn+` as into_issue_base
 			from pull_requests
-			where issue = i.key and branch = `+ownBranch+`
-				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))`+ownFilter+`
-			order by `+ownFirst+`case state when 'closed' then 1 else 0 end,
-				coalesce(base = nullif(i.default_branch, ''), false) desc,
-				case state when 'closed' then -number else number end
+			where issue = i.key and (`+markedOwn+` or `+runPull+`)
+				and (coalesce(nullif(i.github_repo, ''), i.repo) = '' or lower(repo) = lower(coalesce(nullif(i.github_repo, ''), i.repo)))
+			order by `+issueMerge+` desc, `+recentMerge+`case state when 'closed' then 1 else 0 end,
+				case when `+issueMerge+` or state = 'closed' then -number else number end
 			limit 1
 		) pr on true`+checkJoin+clockJoin+`
 		where `+where+` order by i.key`, args...)
@@ -400,12 +395,10 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 	return e
 }
 
-// mergeSchema is what the catalog shows of the parts of the record the projection reads that a
-// release before this one can lack: the merge snapshot's columns of issues (snapshot), the columns
-// pull_requests.merged_into_issue_base (intoIssueBase) and pull_requests.merged_as_own
-// (mergedAsOwn), and the tables cleared_pull_requests (cleared) and production_checks (checks).
+// mergeSchema records which parts of the pull request, run and snapshot history the database
+// knows how to read.
 type mergeSchema struct {
-	snapshot, intoIssueBase, mergedAsOwn, cleared, checks, taskBranches, retiredTask, taskRefStarts bool
+	snapshot, intoIssueBase, mergedAsOwn, mergedAt, cleared, checks, runPull, links bool
 }
 
 // readMergeSchema reads the catalog before the projection reads the record, so a part the catalog
@@ -421,13 +414,13 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_number' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_into_issue_base' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_as_own' and attnum > 0 and not attisdropped),
+		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_at' and attnum > 0 and not attisdropped),
 		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null,
-		exists (select 1 from pg_attribute where attrelid = to_regclass('plan_tasks') and attname = 'branch' and attnum > 0 and not attisdropped),
-		exists (select 1 from pg_attribute where attrelid = to_regclass('cleared_pull_requests') and attname = 'retired_task' and attnum > 0 and not attisdropped),
-		exists (select 1 from pg_attribute where attrelid = to_regclass('plan_tasks') and attname = 'branch_allocation' and attnum > 0 and not attisdropped)
-			and exists (select 1 from pg_attribute where attrelid = to_regclass('task_ref_starts') and attname = 'written' and attnum > 0 and not attisdropped)`).
-		Scan(&issues, &pullRequests, &schema.snapshot, &schema.intoIssueBase, &schema.mergedAsOwn, &schema.cleared, &schema.checks,
-			&schema.taskBranches, &schema.retiredTask, &schema.taskRefStarts); err != nil {
+		(select count(*) = 2 from pg_attribute where attrelid = to_regclass('step_starts')
+			and attname in ('pr_repo', 'pr_number') and attnum > 0 and not attisdropped),
+		to_regclass('pull_request_links') is not null`).
+		Scan(&issues, &pullRequests, &schema.snapshot, &schema.intoIssueBase, &schema.mergedAsOwn, &schema.mergedAt,
+			&schema.cleared, &schema.checks, &schema.runPull, &schema.links); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}
 	if !issues || !pullRequests {

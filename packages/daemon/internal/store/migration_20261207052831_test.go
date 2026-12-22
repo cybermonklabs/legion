@@ -31,22 +31,26 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
+// featureTreeFencesVersion is the version of 20261222161309_feature_task_tree_fences, which fences
+// task_retros with the tree fence's legion_tree_fence, so every database applies it after both.
+const featureTreeFencesVersion = 20261222161309
+
 // notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
 // applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261221082259_fixed_task_branches, which drops plan_branches.one_task, which this
-// migration writes; 20261221115720_experiment_owner_plan_selections, which reads each run's
-// generation and plan version; and 20261222033750_task_retros and 20261222043544_task_merger_debts,
-// which read the runs of step_starts by generation and entry. Those columns come from the step runs.
+// either; 20261221115720_experiment_owner_plan_selections, which reads each run's generation
+// and plan version; and 20261222033750_task_retros and 20261222043544_task_merger_debts, which
+// read the runs of step_starts by generation and entry. Those columns come from the step runs.
 // It also holds the tree fence, 20261222035058_tree_fence, which protects the sign-offs and the
-// selections these make. A test of main's order migrates every other embedded migration first, and
-// the upgrade then applies these, as the daemon that merges them does.
+// selections these make, and 20261222161309_feature_task_tree_fences, which fences the retros. A
+// test of main's order migrates every other embedded migration first, and the upgrade then applies
+// these, as the daemon that merges them does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
-	signOffTimeVersion, noRoundCountVersion, fixedTaskBranchesVersion, ownerPlanSelectionVersion,
-	taskRetrosVersion, treeFenceVersion, taskMergerDebtsVersion}
+	signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, taskRetrosVersion,
+	treeFenceVersion, taskMergerDebtsVersion, featureTreeFencesVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
@@ -316,8 +320,8 @@ func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 		from plan_tasks t join issues i on i.key = t.issue where t.issue = 'LEGION-209'`); !reflect.DeepEqual(got, []string{"held step 3 '' held testing"}) {
 		t.Fatalf("LEGION-209 after the migration = %q, want its task held at its tester's step and the issue held from testing", got)
 	}
-	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch from plan_branches order by issue`); !reflect.DeepEqual(got,
-		[]string{"LEGION-205 1 legion/LEGION-205", "LEGION-206 1 legion/LEGION-206"}) {
+	if got := rowsAsText(t, store, `select issue || ' ' || generation || ' ' || branch || ' ' || one_task from plan_branches order by issue`); !reflect.DeepEqual(got,
+		[]string{"LEGION-205 1 legion/LEGION-205 true", "LEGION-206 1 legion/LEGION-206 true"}) {
 		t.Fatalf("the branches given after the migration = %q, want the issue's branch of each plan of one task it wrote", got)
 	}
 	if got := rowsAsText(t, store, `select (count(*) filter (where issue = 'LEGION-207'))::text || ' ' || count(*) from issue_plans`); !reflect.DeepEqual(got, []string{"0 10"}) {

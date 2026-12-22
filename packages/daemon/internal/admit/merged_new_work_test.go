@@ -1153,7 +1153,7 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets",
 				Number: mnwMerged.Number, Branch: claim.IssueBranch(mnwChild), Base: mnwMerged.Base, HeadSHA: mnwMerged.Head,
-				MergeSHA: mnwMerged.SHA, State: record.PullRequestMerged, Failing: []string{}}); err != nil {
+				MergeSHA: mnwMerged.SHA, State: record.PullRequestMerged, MergedAsOwn: true, Failing: []string{}}); err != nil {
 				t.Fatalf("record the merged pull request of %s: %v", mnwChild, err)
 			}
 		})
@@ -1267,10 +1267,27 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 		{name: "matching names with no rename configured", recorded: "acme/widgets", resolved: "acme/widgets", class: record.MergeHistoryNone},
 		{name: "a retained pull request that never merged", recorded: "acme/widgets", resolved: "acme/widgets", class: record.MergeHistoryPartial,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
+				seedDefaultPlan(t, pool, mnwChild, 1)
 				inTx(t, pool, func(tx pgx.Tx) {
-					if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
-						Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}); err != nil {
+					ctx, records := t.Context(), record.NewStore()
+					pr := record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
+						Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 						t.Fatal(err)
+					}
+					id := storedTaskID(t, tx, records, mnwChild, 1, "default")
+					at := fixedNow.Add(-time.Minute)
+					run, err := records.StartRun(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
+						Claim: "legion-LEGION-701-implementer", StartedAt: at, PullRequestRead: true, PullRequest: &pr,
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(mnwChild, 1, ref.Place(), ref.Starts()),
+								Task: "default", Step: 2, Kind: record.PlaceStep, Generation: 1, StartedAt: &at}
+						}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil || !ended {
+						t.Fatalf("end the run that names #%d: ended=%t, error=%v", pr.Number, ended, err)
 					}
 				})
 			}},

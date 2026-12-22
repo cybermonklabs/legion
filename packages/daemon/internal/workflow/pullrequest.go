@@ -123,7 +123,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				// else the plan's one task that merges, as every read of a pull request's task reads it
 				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
 				if stored != nil {
-					task, held := stored.PullRequestTask(*issue, pr.Repo, pr.Branch)
+					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 					if merging := stored.MergingTasks(); !held && len(merging) == 1 {
 						task = merging[0]
 					}
@@ -355,7 +355,7 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // issue's tasks derive: the implementer's completion it moves on is the task's.
 //
 // It is recorded only on the issue's own branch (claim.IssueBranch) or on a branch that a task of
-// the issue's plan at its generation holds (record.StoredPlan.PullRequestTask). A branch of a task's
+// the issue's plan at its generation holds (record.StoredPlan.TaskOfBranch). A branch of a task's
 // shape that no task holds is still the issue's (issueForBranch), but a pull request on it is no
 // task's: recorded, every later event of it would find the row by its number and act on the issue
 // with it, a merge closing an issue of one task while its own pull request is open. So it is
@@ -401,21 +401,22 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if recorded != nil && classify.LateLifecycle(fact.UpdatedAt, recorded.HeadUpdatedAt) {
 		return intake.Result{}, nil
 	}
-	var otherRepo string
-	if partner, paired := e.cfg.RepositoryRenames.Partner(fact.Repo); paired {
-		otherRepo = partner.String()
-	}
-	cleared, preparing, err := e.store.PullRequestOpening(ctx, tx, fact.Repo, otherRepo, fact.Number, issue.Key, fact.Branch)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if cleared.RetiredTask || recorded == nil && !fact.UpdatedAt.IsZero() && !cleared.Clock.IsZero() && !fact.UpdatedAt.After(cleared.Clock) {
-		e.logOnCommit(ctx, "workflow: an opened event of a cleared pull request records nothing",
-			"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared.Clock)
-		return intake.Result{}, nil
-	}
-	if !linked && preparing {
-		return intake.Result{Unspent: true}, nil
+	// A new generation deletes a pull request that is not open and keeps its clock
+	// (record.Store.ClearedPullRequestClock), so an opened or reopened of it no newer than that
+	// clock - late, or replayed from a message the intake gave up on, however late - finds no row
+	// for the fence above and would bring it back open at the head it had then. It records nothing.
+	if recorded == nil {
+		cleared, err := ghrepo.Under(e.cfg.RepositoryRenames, fact.Repo, func(name string) (time.Time, error) {
+			return e.store.ClearedPullRequestClock(ctx, tx, name, fact.Number)
+		})
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !fact.UpdatedAt.IsZero() && !cleared.IsZero() && !fact.UpdatedAt.After(cleared) {
+			e.logOnCommit(ctx, "workflow: a late opened of a pull request a new generation cleared records nothing",
+				"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared)
+			return intake.Result{}, nil
+		}
 	}
 	reopened := false
 	if recorded != nil {
@@ -446,7 +447,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
-		pr.Task, _ = s.plan.PullRequestTask(*issue, pr.Repo, pr.Branch)
+		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
 	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)
@@ -1563,19 +1564,11 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			return err
 		}
 	}
-	var task string
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return err
-	}
-	if stored != nil {
-		task, _ = stored.AssignedTaskOfBranch(issue.Key, wait.Branch)
-	}
-	return e.openTaskCheck(ctx, tx, issue, task, e.carriedMerge(issue, *path.carrier), wake)
+	return e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake)
 }
 
-// carryIfAlreadyMerged asks the stacked carry read again where a task of base's issue merged
-// into that issue's default branch before the wait stood on base, or its read
+// carryIfAlreadyMerged asks the stacked carry read again where the merge of the merging task of
+// base's issue into that issue's default branch came before the wait stood on base, or its read
 // ended while issue was not done: neither is replayed when the wait becomes eligible. A read whose
 // answer left the wait standing is asked again as well, since the record keeps no answered read; the
 // same answer opens nothing and tells the architect again. A merge of base itself asks no read;
@@ -1595,27 +1588,21 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || stored == nil {
 		return err
 	}
-	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) == base }) {
+	merging := stored.MergingTasks()
+	if len(merging) != 1 {
 		return nil
 	}
-	for _, task := range stored.MergingTasks() {
-		merged, err := e.store.MergeRunPullRequestRow(ctx, tx, key, task)
-		if err != nil {
-			return err
-		}
-		if merged == nil || merged.State != record.PullRequestMerged || merged.MergedIntoIssueBase ||
-			merged.Base != owner.DefaultBranch || merged.Branch == base || !merged.MergedAt.After(wait.After) ||
-			!e.sameRepository(issue.GitHubRepo, merged.Repo) {
-			continue
-		}
-		if holding, ok := stored.AssignedTaskOfBranch(key, merged.Branch); !ok || holding != task {
-			continue
-		}
-		if err := e.readStackedCarry(ctx, tx, issue, wait, merged); err != nil {
-			return err
-		}
+	merged, err := e.store.MergeRunPullRequestRow(ctx, tx, key, merging[0])
+	if err != nil || merged == nil || merged.State != record.PullRequestMerged || merged.MergedIntoIssueBase ||
+		merged.Base != owner.DefaultBranch || merged.Branch == base || !merged.MergedAt.After(wait.After) ||
+		!e.sameRepository(issue.GitHubRepo, merged.Repo) {
+		return err
 	}
-	return nil
+	bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
+	if err != nil || !slices.Contains(bases, base) {
+		return err
+	}
+	return e.readStackedCarry(ctx, tx, issue, wait, merged)
 }
 
 // carryStandingWaits carries the stacked waits issue still holds at a keep that returns it to done
@@ -1654,23 +1641,27 @@ func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record
 	return nil
 }
 
-// stackedBasesCarriedBy returns the merged branch and, for a task's own merge to the
-// default branch, the other task branches where a waiting change might already be part
-// of that merge. GitHub must show that it is (readStackedCarry).
+// stackedBasesCarriedBy returns the merged branch and, for the sole merging task's own merge,
+// the other task branches where a waiting change might already be part of that merge. GitHub
+// must show that it is (readStackedCarry).
 func (e *Engine) stackedBasesCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) ([]string, error) {
 	bases := []string{merged.Branch}
 	if merged.MergedIntoIssueBase || merged.Issue == "" {
 		return bases, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, merged.Issue)
-	if err != nil || issue == nil || merged.Base != issue.DefaultBranch || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
+	if err != nil || issue == nil || merged.Base != issue.DefaultBranch {
 		return bases, err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return bases, err
 	}
-	if task, holds := stored.AssignedTaskOfBranch(issue.Key, merged.Branch); !holds || !stored.MergesTask(task) {
+	merging := stored.MergingTasks()
+	if len(merging) != 1 {
+		return bases, nil
+	}
+	if task, holds := stored.TaskOfBranch(*issue, merged.Repo, merged.Branch); !holds || task != merging[0] {
 		return bases, nil
 	}
 	seen := map[string]bool{merged.Branch: true}

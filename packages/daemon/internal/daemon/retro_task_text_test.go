@@ -114,7 +114,9 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
-	r.openImplementerPullRequest(implementer.token)
+	if !r.github.opened(r.number) {
+		r.github.open("legion/"+r.key, r.number)
+	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
 	r.releaseIdlePod(implementer)

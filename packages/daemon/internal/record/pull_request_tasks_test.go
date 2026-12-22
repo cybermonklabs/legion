@@ -208,18 +208,18 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 
 // A pull request's task is the task that holds the branch it is on, read whenever the row is read,
 // so the record holds no task a branch contradicts. #41 is recorded on legion/LEGION-208 while
-// LEGION-208 has no plan rows, so it reads the task "", and the merge reads #41. Then a plan of two
-// tasks is given, default and b, b needing default and merging, both waiting with no assigned branch:
-// a task that waits with none holds none, so #41 is no task's and b's merge has no pull request.
-// AssignTaskBranch writes legion/LEGION-208 on default's row, and #41 is default's from then on,
-// read by task, by number and among the issue's; b's merge still has none, since b holds no branch.
-// #42, recorded on legion/LEGION-208.b while b waits with no assigned branch, is no task's. Once
-// AssignTaskBranch writes that branch on b's row, #42 is b's and the merge's. A second pull
-// request, #44, opened on legion/LEGION-208 stands beside #41 and replaces none, and #41 stays
-// default's own.
+// LEGION-208 has no plan rows, so it reads the task "", which is its merge's. Then a plan of two
+// tasks is given, a and b, b needing a and merging, both waiting with no branch: a task that waits
+// with none holds none, so #41 is no task's and b's merge has no pull request. Task a's first
+// start gives it legion/LEGION-208 (AssignTaskBranch), and #41 is a's from then on, read by task,
+// by number and among the issue's; b's merge still has none, since b holds no branch. #42,
+// recorded on legion/LEGION-208.b while b waits with no branch, is no task's, and b's once b's
+// start gives it that branch, and it is then the merge's. A second pull request, #44, opened on
+// legion/LEGION-208 stands beside #41 and replaces none (dispatch://INFRA-5910 D1), and #41 stays
+// a's own.
 //
 // The fault it catches is a task the row stored when it was written (its control: the reads on
-// the task the write named, so #41 reads "" after default holds its branch).
+// the task the write named, so #41 reads "" after a takes its branch).
 func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -269,31 +269,31 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{
-			{Issue: planIssue, Generation: issue.Generation, Task: "default", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
-			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"default"},
+			{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: TaskWaiting},
+			{Issue: planIssue, Generation: issue.Generation, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"},
 				Merges: true, State: TaskWaiting},
 		}, nil)
 	})
-	read("both tasks wait with no assigned branch", "default", nil)
+	read("both tasks wait with no branch", "a", nil)
 	merge("both tasks wait with no branch", nil)
-	every("both tasks wait with no assigned branch", []string{"#LEGION-208"})
+	every("both tasks wait with no branch", []string{"#LEGION-208"})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		if branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "default").ID); err != nil || branch != "legion/LEGION-208" {
-			t.Fatalf("default's start took %q, %v, want the issue's branch", branch, err)
+		if branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || branch != "legion/LEGION-208" {
+			t.Fatalf("task a's start took %q, %v, want the issue's branch", branch, err)
 		}
 	})
-	read("default holds legion/LEGION-208", "default", &first)
-	merge("default holds legion/LEGION-208 and b has no pull request", nil)
+	read("a holds legion/LEGION-208", "a", &first)
+	merge("a holds legion/LEGION-208 and b none", nil)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, ofB))
 	})
-	every("b waits with no assigned branch", []string{"#LEGION-208.b", "default#LEGION-208"})
+	every("b waits with no branch", []string{"#LEGION-208.b", "a#LEGION-208"})
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.PullRequestByNumber(ctx, tx, first.Repo, first.Number)
 		must(t, err)
-		if got == nil || got.Task != "default" {
-			t.Fatalf("#%d read by number = %+v, want it to belong to default", first.Number, got)
+		if got == nil || got.Task != "a" {
+			t.Fatalf("#%d read by number = %+v, want it a's", first.Number, got)
 		}
 	})
 
@@ -308,8 +308,8 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutPullRequest(ctx, tx, again))
 	})
-	read("a second pull request opened on default's branch", "default", &first)
-	every("a second pull request opened on default's branch", []string{"b#LEGION-208.b", "default#LEGION-208", "default#LEGION-208"})
+	read("a second pull request opened on a's branch", "a", &first)
+	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
 // The idle view of an issue in merging reads the pull request of the task that merges
@@ -562,16 +562,8 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 	})
 }
 
-// A later pull request opened on a task's branch stands beside the row there and replaces none
-// (dispatch://INFRA-5910 D1), so the merge that row holds stays in it and the write saves no
-// snapshot, and the merge history reads the issue once, by the row on the issue's own branch.
-// LEGION-208's plan holds task a, on legion/LEGION-208, whose pull request #7 is open, and task b,
-// on legion/LEGION-208.b (AssignTaskBranch), whose pull request #8 merged. A later pull request #10
-// opened on b's branch leaves #8 merged as it was, b's own pull request and so the issue's merge
-// (MergePullRequest), with #10 beside it, and a's row as it was; the issue's snapshot stays empty.
-// The issue's merge history is one row, whose pull request is a's #7, the row on the issue's
-// branch (mergeHistory), for the issue alone and among its project's, and it is the history the
-// issue had before #10 opened.
+// A pull request opened later on the same branch does not replace the earlier row. Task b's run
+// names #8, which merged; opening #10 beside it must leave #8 and the merge history unchanged.
 //
 // The fault it catches is a write keyed by the issue and the branch, under which #10 takes #8's
 // row and the merge leaves the record of b's branch.
@@ -584,6 +576,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 	a := taskPullRequest(planIssue, "a", "legion/LEGION-208", 7)
 	b := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 8)
 	b.Base, b.MergeSHA, b.State, b.MergedAt = "main", strings.Repeat("b", 40), PullRequestMerged, mergedAt
+	b.MergedAsOwn = true
 	later := taskPullRequest(planIssue, "b", "legion/LEGION-208.b", 10)
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
@@ -601,6 +594,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, a))
 		must(t, records.PutPullRequest(ctx, tx, b))
+		runNaming(t, tx, planIssue, issue.Generation, "b", b.Repo, b.Number)
 	})
 	history := func() MergeHistoryRow {
 		t.Helper()
@@ -639,11 +633,11 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 		must(t, err)
 		if len(histories) != 1 || histories[0].Key != planIssue || histories[0].Evidence.PullRequest == nil ||
 			histories[0].Evidence.PullRequest.Number != b.Number {
-			t.Fatalf("the merge histories of %s = %+v, want %s once, with b's #%d", issue.Project, histories, planIssue, b.Number)
+			t.Fatalf("the merge histories of %s = %+v, want %s once, with b's recorded #%d", issue.Project, histories, planIssue, b.Number)
 		}
 	})
 	if after := history(); after.Evidence.PullRequest == nil || after.Evidence.PullRequest.Number != b.Number || !reflect.DeepEqual(after, before) {
-		t.Fatalf("the merge history of %s = %+v, want merging task b's #%d as before #%d opened: %+v",
+		t.Fatalf("the merge history of %s = %+v, want b's recorded #%d, as before #%d opened: %+v",
 			planIssue, after, b.Number, later.Number, before)
 	}
 }

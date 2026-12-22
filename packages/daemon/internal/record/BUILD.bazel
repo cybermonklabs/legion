@@ -202,7 +202,6 @@ go_test(
         "clear_generation_test.go",
         "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
-        "clear_retired_pull_request_test.go",
         "close_comments_test.go",
         "close_rules_test.go",
         "close_unmerged_test.go",

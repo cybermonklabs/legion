@@ -428,7 +428,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-	h.handoffs.givePlan(planDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
+	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)

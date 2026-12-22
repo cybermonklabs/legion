@@ -2454,15 +2454,6 @@ type PlanGiven struct {
 	GivenBy    claim.Token
 	Held       HeldPlan
 	Adopting   string
-	Readded    map[string]PlanRefRead
-}
-
-type PlanRefRead struct {
-	record.ReaddedRef
-	Unkept       []string
-	OpenPulls    []int
-	RetiredPulls []int
-	Repository   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2552,7 +2543,6 @@ type TaskJoined struct {
 	Conflicts  []string
 	Unmerged   bool
 	Attempt    int
-	Allocation int64
 	// Head and Inputs are the immutable snapshot the outbox merged, not moving branch names.
 	Head                string
 	Inputs              map[string]string

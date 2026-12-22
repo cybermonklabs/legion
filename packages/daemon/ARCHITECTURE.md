@@ -122,18 +122,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
   A failed attestation sends back only the inputs it names. The attester joins their corrected work again at the first step that attests it, without running its completed implementation again.
 
-- At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
-  When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits. Per issue generation, it names a pull request as earlier work at most once and confirms that it is still open at most once. A notice about earlier work does not suppress a later open notice. An agent can archive a cancellation or record a transfer to another task.
-  If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
-  Once a re-added task has its branch, `register_plan` only lists its join ref as unverified if preparing the branch still needs that ref.
-  Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.
-  If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
-  The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
+- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
+  GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
+  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
 
-- A plan version cannot remove a task with implementation work. The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+- A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
+  The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
   The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
-  Implementation work is a task's assigned branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
-  Removing that work requires a recorded disposition from the owner, which Legion does not accept through plan registration.
+  Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
+  Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.

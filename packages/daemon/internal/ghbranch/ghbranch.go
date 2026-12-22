@@ -60,8 +60,7 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 	if head == "" {
 		return fmt.Errorf("read refs/heads/%s of %s: %w", base, repo, errNoCommit)
 	}
-	_, err = createRef(ctx, github, repo, ref, head)
-	return err
+	return createRef(ctx, github, repo, ref, head)
 }
 
 // CreateAt is Create at commit, a full commit id, in place of the current commit of a base: it
@@ -78,8 +77,7 @@ func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Reposit
 	if commit == "" {
 		return fmt.Errorf("create %s on %s: %w", ref, repo, errNoCommit)
 	}
-	_, err = createRef(ctx, github, repo, ref, commit)
-	return err
+	return createRef(ctx, github, repo, ref, commit)
 }
 
 // refOf is branch's ref, refs/heads/<branch>, once rules pass it (Create).
@@ -93,16 +91,18 @@ func refOf(ctx context.Context, repo ghrepo.Repository, branch string, rules *le
 	return ref, nil
 }
 
-func createRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, ref, commit string) (bool, error) {
+// createRef creates ref on repo at commit, and reports success where GitHub has the ref already
+// (Create).
+func createRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, ref, commit string) error {
 	err := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
 	if err == nil {
-		return true, nil
+		return nil
 	}
 	var answer *githubrest.Answer
 	if errors.As(err, &answer) && answer.Status == http.StatusUnprocessableEntity && alreadyExists(answer.Body) {
-		return false, nil
+		return nil
 	}
-	return false, fmt.Errorf("create %s on %s at %s: %w", ref, repo, commit, err)
+	return fmt.Errorf("create %s on %s at %s: %w", ref, repo, commit, err)
 }
 
 // DefaultBranch is repo's default branch as GitHub names it (Read's DefaultBranch).

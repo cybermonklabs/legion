@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"slices"
+	"math"
 	"testing"
 	"time"
 
@@ -26,11 +26,11 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0.
-// The test seeds it through this release's record, which also needs the columns added by
-// planColumnMigrations, including branch_allocation and attests. Migrate applies the embedded
-// migrations the database lacks. A release without the conversion does not write the waits'
-// start obligations.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The test
+// seeds it through this release's record, which reads and writes plan columns, including attests,
+// that later migrations add without touching any wait. The fixture also applies planColumnMigrations.
+// Its Migrate is the deploy of this release: it applies what the binary embeds that the database
+// lacks, and a release that ships no conversion of legacy waits embeds none of it.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -43,9 +43,27 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version]
-	}))
+	widened := false
+	for _, migration := range all {
+		if migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version] {
+			continue
+		}
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return err
+			}
+			if migration.Version > math.MaxInt32 && !widened {
+				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+					return err
+				}
+				widened = true
+			}
+			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
 	if err := st.BuildClaimIndexes(ctx); err != nil {
 		t.Fatalf("build the claims' indexes: %v", err)
 	}
@@ -55,12 +73,12 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 // planColumnMigrations are the migrations after legacyAgentWaitsMigration that add a column this
 // release's reads of a plan name (record's planTaskColumns, planVersionColumns and
 // planTaskAttestations) or of an issue (record's issueColumns): 20261221042130_ended_unmerged,
-// 20261221042131_verifying_over, 20261221082259_fixed_task_branches, 20261221101726_plan_task_attests,
-// 20261221181800_carried_task_attestations, 20261222023602_start_fresh, 20261222043544_task_merger_debts,
-// 20261222060122_plan_needs_recorded, 20261222064132_task_started_base,
-// 20261222134103_released_for_declared_wait and 20261222171059_task_was_on_main.
-var planColumnMigrations = map[int]bool{20261221042130: true, 20261221042131: true, fixedTaskBranchesMigration: true,
-	20261221101726: true, 20261221181800: true, 20261222023602: true, 20261222043544: true, 20261222060122: true, 20261222064132: true,
+// 20261221042131_verifying_over, 20261221101726_plan_task_attests, 20261221181800_carried_task_attestations,
+// 20261222023602_start_fresh, 20261222043544_task_merger_debts, 20261222060122_plan_needs_recorded,
+// 20261222064132_task_started_base, 20261222134103_released_for_declared_wait and
+// 20261222171059_task_was_on_main.
+var planColumnMigrations = map[int]bool{20261221042130: true, 20261221042131: true, 20261221101726: true,
+	20261221181800: true, 20261222023602: true, 20261222043544: true, 20261222060122: true, 20261222064132: true,
 	20261222134103: true, 20261222171059: true}
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over

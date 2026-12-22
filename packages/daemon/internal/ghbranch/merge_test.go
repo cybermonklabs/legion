@@ -53,21 +53,20 @@ func TestMergeReadsTheThreeAnswers(t *testing.T) {
 	g.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c")
 	g.Commit(t, "x", map[string]string{"x.txt": "from x\n"}, "x")
 
-	got, sha, err := Merge(ctx, widgets(api), repo, "a", "c", "ACME-1: join the work of task c", nil)
+	if got, err := Merge(ctx, widgets(api), repo, "a", "c", "ACME-1: join the work of task c", nil); err != nil || got != MergeJoined {
+		t.Fatalf("Merge(c into a) = %v, %v; want MergeJoined", got, err)
+	}
 	joined := g.Head(t, "a")
-	if err != nil || got != MergeJoined || sha != joined {
-		t.Fatalf("Merge(c into a) = %v, %q, %v; want MergeJoined at %s", got, sha, err, joined)
+	if got, err := Merge(ctx, widgets(api), repo, "a", "c", "ACME-1: join the work of task c", nil); err != nil || got != MergeNothing {
+		t.Fatalf("Merge(c into a) again = %v, %v; want MergeNothing", got, err)
 	}
-	if got, sha, err := Merge(ctx, widgets(api), repo, "a", "c", "ACME-1: join the work of task c", nil); err != nil || got != MergeNothing || sha != "" {
-		t.Fatalf("Merge(c into a) again = %v, %q, %v; want MergeNothing with no commit", got, sha, err)
-	}
-	if got, sha, err := Merge(ctx, widgets(api), repo, "a", "x", "ACME-1: join the work of task x", nil); err != nil || got != MergeConflict || sha != "" {
-		t.Fatalf("Merge(x into a) = %v, %q, %v; want MergeConflict with no commit or error", got, sha, err)
+	if got, err := Merge(ctx, widgets(api), repo, "a", "x", "ACME-1: join the work of task x", nil); err != nil || got != MergeConflict {
+		t.Fatalf("Merge(x into a) = %v, %v; want MergeConflict and no error", got, err)
 	}
 	if head := g.Head(t, "a"); head != joined {
 		t.Fatalf("a stands at %s after a merge of nothing and a conflict, want %s", head, joined)
 	}
-	if _, _, err := Merge(ctx, widgets(api), repo, "a", "legion/ACME-1.gone", "ACME-1: join the work of task gone", nil); err == nil || !strings.Contains(err.Error(), "legion/ACME-1.gone") {
+	if _, err := Merge(ctx, widgets(api), repo, "a", "legion/ACME-1.gone", "ACME-1: join the work of task gone", nil); err == nil || !strings.Contains(err.Error(), "legion/ACME-1.gone") {
 		t.Fatalf("Merge of a head GitHub lacks = %v, want an error naming it", err)
 	}
 }
@@ -102,7 +101,7 @@ func TestMergeRefusesAMessageTheRulesMatch(t *testing.T) {
 	g.Commit(t, "c", map[string]string{"c.txt": "c\n"}, "c")
 	message := "join the work on " + leakguardtest.RulesHost
 
-	_, _, err = Merge(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "main", "c", message, rules)
+	_, err = Merge(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "main", "c", message, rules)
 
 	var refused *leakguard.Refusal
 	if !errors.As(err, &refused) {

@@ -174,15 +174,13 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make,
 // 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts,
 // 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs,
-// 20261217084908_no_round_count, which drops the round columns the step runs copy,
-// 20261221082259_fixed_task_branches, which drops plan_branches.one_task, the owner-plan
+// 20261217084908_no_round_count, which drops the round columns the step runs copy, the owner-plan
 // selections, task retros and merger debts, which read columns the step runs add, and the tree
-// fence, which protects step_sign_offs and the selections.
+// fences, which protect step_sign_offs, the selections and the retros.
 // The step runs change step_starts in place (they rename agent to claim, add each run's columns
 // and key a row by its run), so each run keeps its start and end commits, and the record reads
 // them (record.Run.StartCommit and EndCommit). A rollback to main runs the ways back newest first,
-// so the fence goes before the tables it protects. The fixed-branch way back restores
-// plan_branches.one_task for the step-run replay. The step-run way back folds step_starts to the
+// so the fences go before the tables they protect. The step-run way back folds step_starts to the
 // latest run at each place, leaving both commits. Running the ways back twice leaves the same rows,
 // and rolling forward restores the run schema and keeps the commits. A rollback past step commits
 // runs the same ways back, then drops the commit columns, as
@@ -268,14 +266,13 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
-	// Run the later ways back in reverse stamp order. The fixed-branch way back restores
-	// plan_branches.one_task, which the step-run replay writes.
+	// These migrations read the runs the step runs key, so their ways back run first, newest first.
 	laterWaysBack := []string{
+		wayBackOf(t, featureTreeFencesVersion, "the task retro fence"),
 		wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
 		wayBackOf(t, treeFenceVersion, "the tree write fence"),
 		wayBackOf(t, taskRetrosVersion, "the release before the task retros"),
 		wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
-		wayBackOf(t, fixedTaskBranchesVersion, fixedTaskBranchesRelease),
 	}
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, laterWaysBack...)
@@ -310,14 +307,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		}
 	}
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
+		t.Fatalf("the roll forward of the four applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
-	readsCommits("after rolling forward past the step commits", testing3, "", "")
-	readsCommits("after rolling forward past the step commits", reviewing4, "", "")
+	readsCommits("after the roll forward of the four", testing3, "", "")
+	readsCommits("after the roll forward of the four", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
-		t.Fatalf("after rolling forward past the step commits the tester's run reads as %s, want %s", got, want)
+		t.Fatalf("after the roll forward of the four the tester's run reads as %s, want %s", got, want)
 	}
 	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
-		t.Fatalf("after rolling forward past the step commits the reviewer's run reads as %s, want %s", got, want)
+		t.Fatalf("after the roll forward of the four the reviewer's run reads as %s, want %s", got, want)
 	}
 }
