@@ -135,9 +135,9 @@ func goBuildLegion(dir, binary, ldflags string) error {
 // through a stand-in gh fails on its connection or is stopped by its bound, they would run the
 // system's /usr/bin/curl with a token of the test's bundle, and then ask github.com with
 // ls-remote (TestNoGuardOfTheseTestsReachesTheNetwork). It links the
-// same path as its record's curl and legiontest.TLSTimeoutStamps as its stamps directory, so no
-// record of a TLS handshake timeout it makes probes a host or keeps a stamp of the machine's, as
-// TestMain gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
+// same curl path as its record's curl and legiontest.TLSTimeoutStamps as its record's stamps
+// directory, so no TLS timeout record probes a host or keeps a stamp of the machine's, as TestMain
+// gives this binary's own (testTLSStampsEnv). It links noRoleState as its role state
 // volume (ghRoleStateBase), so neither its guards' kept answers nor its copies of gh's help reach
 // the pod's real /var/run/legion/state, as TestMain gives a run of this binary that names none
 // (testRoleStateEnv). It links noPrepushList as its trusted list (prepushRepositoriesFile) and
@@ -242,6 +242,7 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
+	{"working-copy"},
 }
 
 // legionHidden lists commands for programs rather than people. The test checks that their

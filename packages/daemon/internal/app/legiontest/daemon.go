@@ -186,6 +186,7 @@ func NewControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *Control
 // ControllerDaemonOptions configures the design-gate steps, the repositories the project
 // serves, its live repositories in the state route, and the token fake and renames for
 // controller GitHub credential tests.
+// Installed owners come from the token source, independently of the served repositories.
 type ControllerDaemonOptions struct {
 	Steps        []record.DesignStep
 	Tokens       appauth.Source

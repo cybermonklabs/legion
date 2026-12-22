@@ -116,7 +116,7 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 			return held
 		}
 	}
-	r.t.Fatalf("the daemon holds no claim %s; it holds %d", token, len(list.Claims))
+	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
 	return api.OperatorClaim{}
 }
 
@@ -273,12 +273,14 @@ func buildProofLegion(t *testing.T, root, work string) string {
 		}
 		return binary
 	}
-	for _, name := range []string{"legion", "legiond"} {
-		build := exec.Command("go", "build", "-o", filepath.Join(work, name), "./cmd/"+name)
+	for _, build := range []*exec.Cmd{
+		exec.Command("go", "build", "-o", binary, "./cmd/legion"),
+		exec.Command("go", "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond"),
+	} {
 		build.Dir = filepath.Join(root, "packages", "daemon")
 		build.Env = append(os.Environ(), "GOFLAGS=")
 		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build %s from %s: %v\n%s", name, build.Dir, err, out)
+			t.Fatalf("%v from %s: %v\n%s", build.Args, build.Dir, err, out)
 		}
 	}
 	return binary
@@ -293,10 +295,15 @@ func buildProofLegion(t *testing.T, root, work string) string {
 // downloads a native module.
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
+	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	packProofPlugins(t, root, work, home, profile, omp)
+}
+
+func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		packed := filepath.Join(work, "pack-"+pkg)

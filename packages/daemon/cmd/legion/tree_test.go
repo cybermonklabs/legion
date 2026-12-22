@@ -53,8 +53,9 @@ func treeOf(root *cobra.Command) string {
 // `legion`'s tree is the golden one: `config check`, `config reference` and `issue status` where
 // they are, `start` without --check-config, and the commands a program runs hidden. Each case
 // after the walk is a full invocation against a test double, with its exit code and effect.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestLegionTreeGolden(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
 	if *updateTree {
 		if err := os.WriteFile(treeGolden, []byte(got), 0o644); err != nil {

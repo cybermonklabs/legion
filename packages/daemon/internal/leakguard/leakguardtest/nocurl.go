@@ -46,12 +46,11 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 // cmd/legion's TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks this module's tests for builds of `legion` that lack it.
 const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
 
-// LegionLinkFlags is the -X flags that cmd/legion's tests and the push step's harness in
-// internal/leakguard (buildKit) link into each `legion` they build: NoNetworkLinked, NoCurl as
-// the TLS handshake timeout recorder's curl (clicmd.TLSTimeoutCurl), stamps as its directory
-// (clicmd.TLSTimeoutStampDir), so no record probes a host or keeps a stamp of the machine's,
-// and roleState as its role state volume (ghRoleStateBase), so it reaches no state of
-// the pod's; list as its trusted list (prepushRepositoriesFile) and check as its push step
+// LegionLinkFlags is the -X flags that cmd/legion's tests link into each `legion` they build:
+// NoNetworkLinked; NoCurl as the TLS handshake timeout recorder's curl (clicmd.TLSTimeoutCurl);
+// stamps as its directory (clicmd.TLSTimeoutStampDir), so no record reaches a host or uses its
+// stamps; roleState as its role state volume (ghRoleStateBase), so it reaches no pod state;
+// list as its trusted list (prepushRepositoriesFile) and check as its push step
 // (prepushCheckPath), so it reads no list and runs no push step of the pod's; and deadline, the
 // building test binary's deadline in RFC 3339 (programbound's linkedDeadline), so each bound the
 // built binary sets on a program it starts takes what is left of it, none where deadline is
