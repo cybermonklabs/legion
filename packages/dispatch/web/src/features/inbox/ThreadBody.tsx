@@ -169,6 +169,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
+          preservePaintedNodes
           source={textSourceOf(turn.kind, turn.id, turn.issue)}
           surface="inbox-thread-turn"
           tree={turn.tree}

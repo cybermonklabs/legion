@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { holdFrames } from "../../__tests__/frames";
+import { holdFrames, nextFrame } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -18,6 +18,7 @@ import type {
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
+  ReferenceQuestions,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
@@ -439,6 +440,56 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
+});
+
+test("resolving an earlier reply's reference does not remeasure its unchanged table cells", async () => {
+  const map = Promise.withResolvers<ReferenceQuestions>();
+  const questions = spyOn(api, "getReferenceQuestions").mockReturnValue(map.promise);
+  restores.push(questions);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  spy("getAsk", askRead(answeredAsk({ id: "ask-2" })));
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("older-reply", "Read #rollout.\n\n| Item | Count |\n| --- | --- |\n| Retry | 3 |", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const rect = spyOn(HTMLTableCellElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 80, 20)
+  );
+  restores.push(rect);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await user.click(await within(body).findByRole("button", { name: "Show 1 earlier reply" }));
+  expect(await within(body).findByRole("table")).toBeTruthy();
+  await waitFor(() => expect(rect.mock.calls.length).toBeGreaterThan(0));
+  expect(questions).toHaveBeenCalledWith("comment", "older-reply");
+  rect.mockClear();
+
+  await act(async () => {
+    map.resolve({
+      document: "spec-1",
+      questions: [{ ask: "ask-2", block_id: "rollout", reference: "dispatch://CORE-1/ask/ask-2" }],
+    });
+  });
+  await waitFor(() =>
+    expect(body.querySelector('[data-dispatch-ref="dispatch://CORE-1/ask/ask-2"]')).not.toBeNull()
+  );
+  await act(async () => {
+    await nextFrame();
+    await nextFrame();
+  });
+  expect(rect.mock.calls).toHaveLength(0);
 });
 
 /** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
