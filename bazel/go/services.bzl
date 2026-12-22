@@ -125,8 +125,8 @@ def without(tags, dropped):
 
 # The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
 # (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
-# together. External non-Go tests with no service of their own can still inherit these values.
-# Go tests must not (go_program_inherit). No CI configuration passes them to every test.
+# together. External tests that start no services can inherit these values. No CI configuration
+# passes them to every test.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -142,7 +142,7 @@ def with_job_urls(env_inherit, urls):
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
 
 def go_program_inherit(target, env_inherit):
-    """Go tests take service URLs only from servers their target starts."""
+    """Refuse explicit job service inputs for Go steps that do not inherit them."""
     for key in env_inherit:
         if key in JOB_URLS:
             fail("%s: env_inherit names %s; use services for a Go test that needs a server" % (target, key))

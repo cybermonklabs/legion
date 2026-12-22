@@ -5,7 +5,7 @@ consume; each public test also executes the declared pipeline. No fixture replac
 """
 
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
-load("//bazel/go:services.bzl", "JOB_URLS", "SANDBOX_EXITS")
+load("//bazel/go:services.bzl", "SANDBOX_EXITS")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "docker_refusal")
 
@@ -146,14 +146,18 @@ def wrapper_contract_tests():
             tags = ["requires-network"],
         )
         public = native.existing_rule(name)
-        _require(not [key for key in public.get("env_inherit", []) if key in JOB_URLS], name + " inherited a job service input")
+        _require("LEGION_TEST_NATS_URL" not in public["env_inherit"], name + " inherited a fixed NATS URL")
+        _require("LEGION_TEST_NATS_MONITOR_URL" not in public["env_inherit"], name + " inherited a fixed NATS monitor URL")
+        _require("LEGION_TEST_PG_DSN" in public["env_inherit"], name + " lost unrelated job service inputs")
     go_test_part(
         name = "fixed_part_test",
         of = "fixed_wrapped_test",
         args = ["-test.run", "^TestFixedServiceVariables$$"],
     )
     fixed_part = native.existing_rule("fixed_part_test")
-    _require(not [key for key in fixed_part.get("env_inherit", []) if key in JOB_URLS], "part inherited a job service input")
+    _require("LEGION_TEST_NATS_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS URL")
+    _require("LEGION_TEST_NATS_MONITOR_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS monitor URL")
+    _require("LEGION_TEST_PG_DSN" in fixed_part["env_inherit"], "part lost unrelated job service inputs")
     go_test(
         name = "service_pipeline_test",
         srcs = ["pipeline_test.go"],

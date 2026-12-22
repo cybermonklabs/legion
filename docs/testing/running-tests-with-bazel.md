@@ -228,8 +228,9 @@ Service connection addresses remain ordinary connection settings, never proof th
 The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
 The full-lane browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
-Go tests and Dispatch two-build tests do not inherit any job service variables (`bazel/go/services.bzl`); neither does a `step_test` with `go_program = True`.
-An external non-Go harness, step or Bun test that starts no services can still inherit the job's server URLs and its PostgreSQL connection-budget directory. The Bazel configuration itself does not pass these values to tests.
+A target that starts its own service, a Go target tagged `no-test-services`, a Dispatch two-build test, and a `step_test` with `go_program = True` do not inherit job service variables.
+Other external targets that start no services can still inherit the job's server URLs and its PostgreSQL connection-budget directory.
+The Bazel configuration itself does not pass these values to tests.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
 
