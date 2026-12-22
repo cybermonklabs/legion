@@ -584,7 +584,7 @@ export function IssuesTable({
   };
   const nameNewEpic = (keys: readonly string[], name: string, control: HTMLElement) => {
     armAtBar(control);
-    void newEpic?.(keys, { origin: "bar", title: name });
+    void newEpic?.(keys, { title: name });
   };
 
   // How many parents the walk could not read: every one of them when the walk itself failed,
@@ -767,11 +767,7 @@ export function IssuesTable({
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    void newEpic(duplicateEpic.keys, {
-                      force: true,
-                      intoWork: duplicateEpic.intoWork,
-                      title: duplicateEpic.title,
-                    })
+                    void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
                   }
                 >
                   Create anyway

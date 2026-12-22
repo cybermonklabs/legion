@@ -1632,9 +1632,9 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // makes this the cold case; the warm one, which production actually runs, is the unbounded one,
 // and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
 // probe over a health connection already open, to a database that then stops answering.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 5 s timeout around a 2 s unanswered probe).
 func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 5 s timeout
-	// around a 2 s unanswered probe).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -1698,9 +1698,9 @@ func (unansweringBucket) Healthy(ctx context.Context) error {
 // file store's bucket both stop answering. Each probe is bounded at two seconds on its own, so
 // run one after the other they took four, and the compose healthcheck and the deploy script
 // read that silence as a dead process; run side by side they take two.
+//
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (the client's 3 s timeout around a 2 s probe and a 2 s bucket).
 func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 3 s timeout
-	// around a 2 s probe and a 2 s bucket).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
@@ -2943,8 +2943,16 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if len(gone) == 0 || len(gone) > 10 {
 			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
 		}
-		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
-			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		// The update that sets the markdown null keeps the row's vector (artifact_versions_search
+		// keeps it, as for a row turned into a delta), so a statement of its own nulls the vector
+		// after it.
+		for _, statement := range []string{
+			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+			`update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement, artifact, number); err != nil {
+				t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+			}
 		}
 		code, out := runKeywordVersionsRestore(t, database)
 		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
@@ -3537,9 +3545,9 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 // bounds and with the client's deadline on a fake clock; this one holds how soon, at a
 // deployment's. Each reading is the machine's load as much as the read's work, so CI never runs
 // this row.
+//
+//nolint:paralleltest // it holds each read's time on the machine's clock to the client's deadline, which the load of the package's parallel tests could push past.
 func TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock(t *testing.T) {
-	// Not parallel: it holds each read's time on the machine's clock to the client's deadline, which
-	// the load of the package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), keywordFillTableReadsAtADeploymentsBounds)
 }
 
