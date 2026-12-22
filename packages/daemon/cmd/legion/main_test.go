@@ -16,11 +16,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -56,8 +54,8 @@ const testMainEnv = "LEGION_CMD_TEST_MAIN"
 // the leak guard's curl reads run (leakguardCurl), and the curl probe of the record of a TLS
 // handshake timeout (tlsTimeoutCurl). A run that names none has leakguardtest.NoCurl, a path with
 // no file, for both, and so has every guard and record of this binary's own process unless its
-// test sets leakguardCurl: no guard here runs the system's /usr/bin/curl. The `legion`
-// these tests build links the same path (legionBuild).
+// test sets leakguardCurl: no guard here runs the system's /usr/bin/curl. Bazel
+// links the same path into the standalone CLI fixture.
 const testCurlEnv = "LEGION_CMD_TEST_CURL"
 
 // testTLSStampsEnv and testTLSBoundEnv name, to this package's test binary run as `legion`
@@ -79,13 +77,13 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 
 // noRoleState is the role state volume base directory (ghRoleStateBase) of every run of `legion`
 // these tests make that names none: a path with no directory, which no keep writes under, so no
-// run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
+// run reaches the pod's real /var/run/legion/state.
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
 // script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
-// (TestMain) that names no list and step of its test's own (testPrepushListEnv,
-// testPrepushCheckEnv), and of every `legion` these tests build (legionLinkFlags): paths with no
+// (TestMain) that names no list and step of its own (testPrepushListEnv,
+// testPrepushCheckEnv), and of the standalone CLI fixture: paths with no
 // directory, so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
 // runs the image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
@@ -96,7 +94,7 @@ const (
 // testPrepushListEnv and testPrepushCheckEnv name, to this package's test binary run as `legion`
 // (TestMain), a test's own trusted list and push step: the one way a test here gives a run of
 // `legion` a list or a step of its own, since no build of `legion` these tests make links any but
-// noPrepushList and noPrepushCheck (legionLinkFlags). Each is read on its own, so a test that
+// noPrepushList and noPrepushCheck (its Bazel x_defs). Each is read on its own, so a test that
 // names one of the two gets that one, and the other stays noPrepushList or noPrepushCheck. Only
 // this test binary reads the variables; the legion binary moves neither path but at link time.
 const (
@@ -326,8 +324,8 @@ func legionCopyRefusal() error {
 }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
-// state directory, and removes each afterwards. The removal is deferred, so it also runs when the
+// their own, a directory for the standalone CLI fixture, and a role state
+// directory, and removes each afterwards. The removal is deferred, so it also runs when the
 // setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
@@ -346,16 +344,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		return 1
 	}
-	buildDir, err := os.MkdirTemp("", "legion-test-build")
+	fixtureDir, err := os.MkdirTemp("", "legion-test-fixture")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		return 1
 	}
-	defer os.RemoveAll(buildDir)
-	legionBuildDir = buildDir
-	// A run of the whole package builds `legion` beside its serial tests, and waits for that build
-	// before the deferred removal above takes its directory (startLegionBuild).
-	defer startLegionBuild()()
+	defer os.RemoveAll(fixtureDir)
+	legionFixtureDir = fixtureDir
 	roleStateDir, err := os.MkdirTemp("", "legion-test-role-state")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -822,43 +817,11 @@ func TestVersionNamesTheLinkedRevision(t *testing.T) {
 	}
 }
 
-// releaseCommit and releaseVersion are the commit and the version releaseBuild links.
+// releaseCommit and releaseVersion are linked into the standalone release fixture.
 const (
 	releaseCommit  = "0123456789abcdef0123456789abcdef01234567"
 	releaseVersion = "v9.9.9"
 )
-
-// releaseStamp is the contract-order stamp of this build's own entries: `v1:` and their ids,
-// comma-separated, as scripts/daemon-contract-order.sh --stamp prints a commit's (`v1:` alone for a
-// build of no entries).
-func releaseStamp() string {
-	entries := api.NumberedEntries()
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		ids = append(ids, strconv.Itoa(entry.ID))
-	}
-	return "v1:" + strings.Join(ids, ",")
-}
-
-// releaseBuild is a `legion` linked as the release links its own (release-build-legion.sh's
-// release_ldflags): its commit (releaseCommit), its version (releaseVersion) and the contract-order
-// stamp of its own entries (releaseStamp), but no plugin pair, of which `legion version` would
-// print a line. TestVersionPrintsTheReleaseTheLinkerSets reads its version and
-// TestVersionContractsPrintsTheBuildsEntriesAndItsOrder its contract, so one link of the package
-// serves both, each of which ran a link of its own: each is about 17 s of CPU (legionBuildProcs).
-var releaseBuild = sync.OnceValues(func() (string, error) {
-	binary := filepath.Join(legionBuildDir, "legion-release")
-	dir, err := testcheckout.Find()
-	if err != nil {
-		return "", err
-	}
-	ldflags := "-X main.revision=" + releaseCommit + " -X main.release=" + releaseVersion +
-		" -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=" + releaseStamp()
-	if err := goBuildLegion(dir, binary, ldflags); err != nil {
-		return "", err
-	}
-	return binary, nil
-})
 
 // The legion release links its version and commit as release.yaml does
 // (`-ldflags "-X main.revision=<commit> -X main.release=v<version>"`), and the built binary's
@@ -866,10 +829,7 @@ var releaseBuild = sync.OnceValues(func() (string, error) {
 // release binary printing the module version instead.
 func TestVersionPrintsTheReleaseTheLinkerSets(t *testing.T) {
 	t.Parallel()
-	binary, err := releaseBuild()
-	if err != nil {
-		t.Fatal(err)
-	}
+	binary := fixtureExecutable(t, "LEGION_TEST_FIXTURE_RELEASE")
 	out, err := exec.Command(binary, "version").Output()
 	if err != nil {
 		t.Fatalf("%s version: %v", binary, err)
@@ -919,16 +879,14 @@ func TestVersionNamesTheLinkedPluginsOnlyWhenBothAreLinked(t *testing.T) {
 // order. This test binary carries no stamp, so it prints `order id`. A build linked with the
 // stamp of its own entries, as the release and the worker image link theirs (`-ldflags "-X
 // github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:<ids>"`), prints `order stamped`
-// and the same lines — the stamp `v1:` of a build of no entries among them; that build is the
-// release's (releaseBuild). A build linked with a stamp that names an entry it does not register
+// and the same lines, including `v1:` for a build of no entries. A build
+// linked with a stamp that names an entry it does not register
 // runs no command, `legion version` included: it exits non-zero and names the id.
 func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 	t.Parallel()
 	entries := api.NumberedEntries()
-	ids := make([]string, 0, len(entries))
 	lines := []string{fmt.Sprintf("contract %d", api.DaemonAPIVersion()), ""}
 	for _, entry := range entries {
-		ids = append(ids, strconv.Itoa(entry.ID))
 		lines = append(lines, fmt.Sprintf("%d %d %s", entry.ID, entry.Number, entry.Slug))
 	}
 	want := func(order string) string {
@@ -944,33 +902,25 @@ func TestVersionContractsPrintsTheBuildsEntriesAndItsOrder(t *testing.T) {
 		t.Errorf("legion version --contracts of a build with no stamp = %q, want %q", got, want("id"))
 	}
 
-	stamp := releaseStamp()
 	const stray = "20990101000000"
-	strayStamp := "v1:" + strings.Join(append(slices.Clone(ids), stray), ",")
-	refused := filepath.Join(t.TempDir(), "legion")
-	if err := goBuildLegion(testcheckout.Dir(t), refused, "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder="+strayStamp); err != nil {
-		t.Fatalf("go build stamped %q: %v", strayStamp, err)
-	}
-	stamped, err := releaseBuild()
-	if err != nil {
-		t.Fatalf("go build stamped %q: %v", stamp, err)
-	}
+	refused := fixtureExecutable(t, "LEGION_TEST_FIXTURE_INVALID_CONTRACT")
+	stamped := fixtureExecutable(t, "LEGION_TEST_FIXTURE_RELEASE")
 	printed, err := exec.Command(stamped, "version", "--contracts").Output()
 	if err != nil {
-		t.Fatalf("legion version --contracts of a build stamped %q: %v", stamp, err)
+		t.Fatalf("%s version --contracts: %v", stamped, err)
 	}
 	if got := string(printed); got != want("stamped") {
-		t.Errorf("legion version --contracts of a build stamped %q = %q, want %q", stamp, got, want("stamped"))
+		t.Errorf("legion version --contracts of the stamped fixture = %q, want %q", got, want("stamped"))
 	}
 
 	var refusal bytes.Buffer
 	version := exec.Command(refused, "version")
 	version.Stderr = &refusal
 	if err := version.Run(); err == nil {
-		t.Fatalf("legion version of a build stamped %q exited 0, want it refused before it runs", strayStamp)
+		t.Fatalf("legion version of the fixture stamped with %s exited 0, want it refused before it runs", stray)
 	}
 	if !strings.Contains(refusal.String(), stray) {
-		t.Errorf("the refusal of a build stamped %q = %q, want it to name %s", strayStamp, refusal.String(), stray)
+		t.Errorf("the refusal of the invalid stamp = %q, want it to name %s", refusal.String(), stray)
 	}
 }
 

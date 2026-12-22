@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -637,4 +637,42 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":api_test"],
+)
+
+# Standalone CLI fixtures need the registered entries in ID order. Derive the
+# same set from the entry filenames here, rather than reading Git history or
+# maintaining another list. The CLI test compares the stamp with the registry.
+_CLI_CONTRACT_IDS = [
+    src.split("_")[1]
+    for src in glob(
+        ["contract_*_*.go"],
+        exclude = ["*_test.go"],
+    )
+    if len(src.split("_")[1]) == 14 and src.split("_")[1].isdigit()
+]
+
+_CLI_CONTRACT_STAMP = "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS))
+
+# keep
+go_binary(
+    name = "legion_release_fixture",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": _CLI_CONTRACT_STAMP,
+        "main.release": "v9.9.9",
+        "main.revision": "0123456789abcdef0123456789abcdef01234567",
+    },
+)
+
+# keep
+go_binary(
+    name = "legion_invalid_contract_fixture",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
+    },
 )
