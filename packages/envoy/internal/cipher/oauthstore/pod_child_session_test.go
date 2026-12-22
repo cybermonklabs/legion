@@ -88,10 +88,19 @@ func TestARegistrationWaitsForAChildsTradeInFlightThenFreesItsClaim(t *testing.T
 		_, err := s.RegisterPodSession(ctx, registrarA, registeredAccount, q, childID, "", 0)
 		registered <- err
 	}()
-	select {
-	case err := <-registered:
-		t.Fatalf("the registration of %s for %s committed (%v) while %s's child trade of it was in flight; want it to wait for the trade", q, childID, err, p)
-	case <-time.After(2 * time.Second):
+	// The registration must reach a lock wait, read from pg_stat_activity in the test's own
+	// database, where it is the one session that can wait on a lock, and not commit first: a
+	// reading rather than a pause, so a slow host cannot pass a registration that never waits.
+	for waiting := false; !waiting; {
+		select {
+		case err := <-registered:
+			t.Fatalf("the registration of %s for %s committed (%v) while %s's child trade of it was in flight; want it to wait for the trade", q, childID, err, p)
+		case <-time.After(50 * time.Millisecond):
+		}
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
 	}
 	claimAgain()
 	select {
