@@ -1,0 +1,16 @@
+# nats-today-host-interests-write-dropped: at each step CLIENTS imports no key write of the interest bucket, which a host's listener writes today.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-host
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -273,6 +273,9 @@
+ 	}
+ 	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
+ 	for _, bucket := range clientsKeyWrites() {
++		if bucket == bus.InterestBucket {
++			continue
++		}
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})
