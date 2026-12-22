@@ -266,6 +266,14 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 			return reviewWait
 		}
 	}
+	// A claim whose session ended (queued, its session kept) is #11652's released claim: a kept
+	// copy published to it would start it through Envoy's wake, so its publish waits on what holds
+	// its start (heldStartHold), the design gate among it.
+	if held.State == supervise.StateQueued && held.Session != "" {
+		if err := startHold(ctx); err != nil {
+			return err
+		}
+	}
 	if held.State == supervise.StateFailed {
 		if err := startHold(ctx); err != nil {
 			return err

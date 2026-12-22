@@ -850,8 +850,9 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			if len(starts) != 1 || starts[0].WakeKind != want.WakeKind || starts[0].WakeDetail != want.WakeDetail || starts[0].Task != want.Task || starts[0].Phase != "" {
 				t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
 			}
-			if err := runner.startSessionEnded(context.Background(), token, "the notice's next attempt"); err != nil {
-				t.Fatalf("the notice's next attempt: %v", err)
+			// The start already queued stands: the attempt queues none and waits for it.
+			if err := runner.startSessionEnded(context.Background(), token, "the notice's next attempt"); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the notice's next attempt = %v, want a wait for the start already queued", err)
 			}
 			if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 1 {
 				t.Fatalf("starts of the root architect after another attempt while the start is queued = %+v, want the first alone", again)
