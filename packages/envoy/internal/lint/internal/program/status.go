@@ -2074,7 +2074,7 @@ func wrapOperands(info *types.Info, c *ast.CallExpr) (wraps []int, ok bool) {
 		at = end - 1
 		switch {
 		case argument < 0 && verb != '%':
-			return nil, false
+			return wraps, true
 		case verb == 'w':
 			wraps = append(wraps, argument)
 		}
