@@ -489,7 +489,7 @@ theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (wa
   ok_unfold [Workflow.waitVerifying]
   repeat' rf_step
 
-theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
+theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Rf X G st) : Rf X G (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
