@@ -556,7 +556,7 @@ test(
 );
 
 test(
-  "a line of the route that ends in the server's code field, after its timings, is read as the same line without it: refusals that carry one are counted among the route's lines and left out of both forms",
+  "a line of the route that ends in the server's code field, after its timings, is read as the same line without it: refusals that carry one are counted among the route's lines and left out of the full read and of people's summaries",
   async () => {
     const run = await look("trailing-code", {
       announcement: [announcementEntry(nowSeconds - 4 * 3600, fleetSha)],
@@ -566,18 +566,26 @@ test(
         `${accessLine(9000, 120, { status: 404 })} code=NOT_FOUND`,
         `${accessLine(9000, 80, { status: 503 })} code=DATABASE_UNAVAILABLE`,
       ],
+      probeLog: probeLogLines(distinct),
     });
+    const probe = probeOf(run);
     expect({ code: run.code, lines: run.lines, logReads: run.gcloud }, said(run)).toEqual({
       code: 0,
       lines: [
         carriesLine,
-        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 402 lines of route /api/v1/priorities, 400 of them GET answered 200",
-        "the full read: p90 180 ms over 200 reads, at most 200 ms",
-        "the full read: smallest 25550 bytes, largest 25550 bytes",
+        "the log from 2026-11-25T08:00:00Z to 2026-11-25T11:00:00Z holds 402 lines of route /api/v1/priorities, 400 of them GET answered 200, 0 of those sent by a probe",
+        "the three hours hold 200 summaries that people sent, below 2048 bytes: no verdict reads them",
+        ...fullFast,
+        "the summary by curl's clock: p90 40 ms over 200 reads",
+        `PROBE_ID=${probe.id} PROBE_AT=${probeAt} PROBE_STOPPED=none`,
+        `the log holds lines of probe ${probe.id}: 200 of the summary`,
         "the summary: p90 180 ms over 200 reads, at most 200 ms",
-        "the summary: smallest 151 bytes, largest 151 bytes",
       ],
-      logReads: [announcementRead, logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z")],
+      logReads: [
+        announcementRead,
+        logRead("2026-11-25T08:00:00Z", "2026-11-25T11:00:00Z"),
+        probeLogRead("priorities-production", probe.id, probeAt),
+      ],
     });
   },
   rowLimit("short")
