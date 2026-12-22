@@ -30,7 +30,8 @@ EXPLAIN_RUNS=${EXPLAIN_RUNS:-3}
 # stops that process before seeding, runs the old-view control, then boots the candidate
 # on the same database and measures real repair passes against a recording GitHub.
 D7_BENCH=0
-USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only] [--d7-bench]"
+D7_REFRESH_DIAGNOSIS=0
+USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION] [--explain-only] [--d7-bench | --d7-refresh-diagnosis]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --phases)
@@ -45,10 +46,17 @@ while [ "$#" -gt 0 ]; do
       ;;
     --explain-only) EXPLAIN_ONLY=1 ;;
     --d7-bench) EXPLAIN_ONLY=1 D7_BENCH=1 ;;
+    --d7-refresh-diagnosis) EXPLAIN_ONLY=1 D7_BENCH=1 D7_REFRESH_DIAGNOSIS=1 ;;
     *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
 done
+seed_limit=()
+control_limit=()
+if [ "$D7_REFRESH_DIAGNOSIS" = 1 ]; then
+  seed_limit=(timeout --kill-after=20s 12m)
+  control_limit=(timeout --kill-after=20s 15m)
+fi
 OUT=${OUT:-/work/out/ci-repair}
 DATA=${DATA:-/work/data/ci-repair}
 NATS_URL=nats://127.0.0.1:14222
@@ -325,7 +333,7 @@ fi
 
 # The seed: 30 days of the CI record, the askable heads and the year's given-up rows, then the
 # view's query time over them.
-"$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
+"${seed_limit[@]}" "$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
   unknown "the seed failed; see $OUT/seed.log"
 ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), read at \(.read_at)"' "$OUT/seed.json")
 if [ "$D7_BENCH" = 1 ]; then
@@ -334,10 +342,27 @@ if [ "$D7_BENCH" = 1 ]; then
   D7_DIR="$OUT/d7bench"
   mkdir -p "$D7_DIR"
   d7_control_rc=0
-  "$DATA/bin/sim" d7bench -mode frontier-control -database "$DATABASE" -out "$D7_DIR" \
+  "${control_limit[@]}" "$DATA/bin/sim" d7bench -mode frontier-control -database "$DATABASE" -out "$D7_DIR" \
     -repair-source "$BASE_ENVOY/internal/dispatch/cievents/repair.go" > "$OUT/d7bench-control.log" 2>&1 || d7_control_rc=$?
   cat "$OUT/d7bench-control.log"
   D7_AT=$(jq -er '.at | select(test("^[0-9T:.Z+-]+$"))' "$D7_DIR/frontier-control.json")
+  if [ "$D7_REFRESH_DIAGNOSIS" = 1 ]; then
+    [ "$d7_control_rc" -eq 0 ] || failed "seed plants and old-view control did not complete"
+    migration=internal/dispatch/store/migrations/20261222203719_ci_repair_frontier.up.sql
+    git -C "$ROOT" diff --exit-code cbcbb17cc9783d9cb9f995408343f50519c95e61 -- \
+      "packages/envoy/$migration" packages/envoy/internal/dispatch/cievents/repair_frontier.go ||
+      failed "diagnostic must profile the exact cbcbb17c refresh and call"
+    [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$DISPATCH_URL/healthz")" = 000 ] ||
+      failed "Dispatch still answers on its port before profiling"
+    mark refresh-diagnosis-bootstrap
+    timeout --kill-after=20s 8m psql "$DATABASE" -X -v ON_ERROR_STOP=1 --single-transaction \
+      -f "$ENVOY/$migration" > "$OUT/d7bench/frontier-migration.log" 2>&1 ||
+      unknown "candidate schema bootstrap did not complete; see $OUT/d7bench/frontier-migration.log"
+    mark refresh-diagnosis-profile
+    python3 "$ENVOY/loadtest/cievents/d7_refresh_diagnosis.py" \
+      --database "$DATABASE" --migration "$ENVOY/$migration" --at "$D7_AT" --out "$D7_DIR/refresh"
+    exit
+  fi
   explain_only "$BASE_ENVOY" "'$D7_AT'::timestamptz"
   mark old-view-explained
   [ "$d7_control_rc" -eq 0 ] || failed "old-view control did not establish a changed nonempty selection; see $OUT/d7bench-control.log"
