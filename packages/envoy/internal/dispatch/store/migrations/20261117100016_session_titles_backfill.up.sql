@@ -22,8 +22,9 @@
 -- events_session_actor_created_at_idx keys them, and '' before its first batch, which sorts
 -- below every id a session carries. The row is the work, not a mark beside it: the pass deletes
 -- it when a batch finds no session above the cursor, so a boot after the pass has finished reads
--- an empty table and stops, and a database emptied of its rows (the e2e suite's reset, which
--- empties session_titles and events with it) owes no fill. The singleton primary key keeps it
+-- an empty table and stops. The e2e suite's reset empties session_titles and events but keeps
+-- this table (packages/dispatch/e2e/reset.ts, keptFillOwed), so a fill still owed runs, at the
+-- next boot, over the emptied events and deletes the row. The singleton primary key keeps it
 -- one row, as 20261101182501's does.
 --
 -- Boot runs `store.FillSessionTitles` after `store.FillDocumentSearch`.

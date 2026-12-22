@@ -48,7 +48,8 @@
 -- every migration leaves to the file as it stands now, field by field. That check still covers the
 -- `plan_task/steps` node as this file writes it, since no later migration changes that node and
 -- the file still declares `steps` so. It does not cover the type nodes this file moves to version
--- 5: each later type migration writes them again, and no test holds them to the version-5 file.
+-- 5: each later type migration that moves the version writes them again, and no test holds them
+-- to the version-5 file.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The

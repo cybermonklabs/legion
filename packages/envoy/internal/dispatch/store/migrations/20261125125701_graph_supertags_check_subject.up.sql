@@ -27,9 +27,10 @@
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
 -- (the file applied by hand) fails at its first statement, the insert into graph_nodes, on that
 -- table's primary key (kind, id), before the file has written anything. A client that stops at
--- the first error, as `psql -v ON_ERROR_STOP=1` does, leaves the store as it was; one that does
--- not runs each later statement, so its updates and its graph_tuples inserts, which no unique key
--- refuses at `source_event` 0, still write.
+-- the first error, as `psql -v ON_ERROR_STOP=1` does, or that runs the file in one transaction,
+-- as `psql --single-transaction` does, leaves the store as it was; one that does neither runs
+-- each later statement on its own, so its updates and its graph_tuples inserts, which no unique
+-- key refuses at `source_event` 0, still write.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),

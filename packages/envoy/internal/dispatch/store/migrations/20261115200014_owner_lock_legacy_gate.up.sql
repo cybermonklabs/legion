@@ -86,9 +86,10 @@
 -- are run only by its inserts and by this build
 -- (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). Rolled
 -- back to that release before 20261221082654_owner_lock_gate_retired, the column, the mark and the
--- triggers stayed: its publishes and registrations took the gate and stamped the mark, which
--- nothing of that release reads, and no transaction of that release held the gate, so they never
--- waited. Since that migration the triggers refuse that release's publishes and registrations
+-- triggers stayed: its publishes and registrations took the gate exclusively and stamped the mark,
+-- which nothing of that release reads. Nothing else of that release takes the gate, so once no
+-- build that calls owner_lock served, an arrival waited only for another arrival's transaction.
+-- Since that migration the triggers refuse that release's publishes and registrations
 -- with check_violation, so it stops at its publish or its registration; processes.md names the
 -- rollback floor.
 --

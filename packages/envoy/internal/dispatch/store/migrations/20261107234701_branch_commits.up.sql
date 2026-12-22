@@ -7,7 +7,7 @@
 -- and one for a default-branch check only at a commit on the repository's default branch; the
 -- answer is read when the results are read, never written by a push, so this is the cache that
 -- keeps those reads off GitHub.
---   repo         the repository, lowercased ("acme/widgets"). It is the one key this table has,
+--   repo         the repository, lowercased ("acme/widgets"). The table keeps this one spelling,
 --                because two spellings of a repository meet here: a merge's seed carries
 --                GitHub's own spelling, and the results read asks under the lowercased name an
 --                issue's own repository and a project's default repository are stored under

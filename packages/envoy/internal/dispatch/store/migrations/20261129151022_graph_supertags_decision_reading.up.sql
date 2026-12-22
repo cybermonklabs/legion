@@ -76,11 +76,12 @@
 -- it carries, and an update sets a node's whole `attributes`, the value the node held before this
 -- migration with this migration's values in it. Every row carries now(), the start of the runner's
 -- transaction, as the moment it was made or stated, as the rows of 20261123080000, 20261125125701,
--- 20261127114415, 20261128205540 and 20261129030553 do. A reader at a moment (graphstore.AsOfOut,
--- in graphstore/read.go) orders a node's tuples by `at` first (`order by kind, to_kind, to_id, at
--- desc, seq desc`), and 20261129030553 stamps its `version` tuples with now() at its own apply, so
--- a literal stamp from before that apply would order this file's version-12 tuples before that
--- file's version-11 ones. With now(), a later apply always stamps later.
+-- 20261127114415, 20261128205540 and 20261129030553 do. 20261129030553 stamps its `version`
+-- tuples with now() at its own apply, so this file's, stamped with now() at a later apply, carry a
+-- later `at`. A reader at a moment (graphstore.AsOfOut, in graphstore/read.go) keeps the newest
+-- tuple at or before that moment for each far end (`order by kind, to_kind, to_id, at desc, seq
+-- desc`), so `at` orders only tuples that share a far end: the `version` tuples 11 and 12 have
+-- different far ends, and a read after this apply answers both.
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
