@@ -10384,9 +10384,6 @@ def Takes : Prop := (handoffOf (reported s r)).1 ≠ "" ∧ (handoffOf (reported
 /-- Rule 15 refuses r (doc.go:514-515). -/
 def BodyMismatch : Prop := Takes s r ∧ r.body = "" ∨ ¬ Takes s r ∧ r.body ≠ ""
 
-/-- Rule 16 (doc.go:570-571) calls a current report at retro the report that ends the retro. -/
-def EndsRetro : Prop := Current s r ∧ stands s r = Retro
-
 /-- Rules 10 to 15 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
@@ -10401,7 +10398,6 @@ def Invalid : Prop :=
 def Taken : Prop := Judged s r ∧ ¬ RefusedLater s r
 
 instance : Decidable (Takes s r) := by unfold Takes; infer_instance
-instance : Decidable (EndsRetro s r) := by unfold EndsRetro; infer_instance
 
 end Cases
 
@@ -10463,8 +10459,6 @@ theorem takes_iff : Takes s r ↔ Workflow.Takes s r := by
   simp only [Takes, Workflow.Takes, reported_eq]
 theorem bodyMismatch_iff : BodyMismatch s r ↔ Workflow.BodyMismatch s r := by
   simp only [BodyMismatch, Workflow.BodyMismatch, takes_iff]
-theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
-  simp only [EndsRetro, Workflow.EndsRetro, current_iff, stands_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
     attestationRefused_iff, bodyMismatch_iff]
@@ -10898,8 +10892,6 @@ end Workflow
 #guard_msgs in #print axioms Workflow.ReportRule.takes_iff
 /-- info: 'Workflow.ReportRule.bodyMismatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.bodyMismatch_iff
-/-- info: 'Workflow.ReportRule.endsRetro_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.endsRetro_iff
 /-- info: 'Workflow.ReportRule.refusedLater_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.refusedLater_iff
 /-- info: 'Workflow.ReportRule.invalid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
