@@ -395,6 +395,7 @@ func (state *startupState) serve() {
 	} else {
 		go func() {
 			defer close(deferredIndexesDone)
+			slog.Info(deferredIndexBuildLine)
 			if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
 				slog.Error("dispatch: apply deferred index migrations", "error", err)
 			}
@@ -476,6 +477,10 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 
 // announcerStartLine is the line a process logs as it starts its announcer (startAnnouncer).
 const announcerStartLine = "dispatch: starting the build announcer"
+
+// deferredIndexBuildLine is the line a step-off process logs as it starts the deferred index build
+// (store.MigrateDeferredIndexes) once it serves.
+const deferredIndexBuildLine = "dispatch: applying the deferred index migrations"
 
 // startAnnouncer starts the announcer (startup.Announcer.Run) on the process's context: a step-off
 // boot once it has registered, a step-on process in serve once its readiness gate has opened. Once
