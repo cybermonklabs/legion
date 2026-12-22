@@ -55,6 +55,7 @@ go_test(
         "replies_test.go",
         "resolved_test.go",
         "review_kind_test.go",
+        "status_kept_test.go",
         "unreachable_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -73,10 +74,12 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",

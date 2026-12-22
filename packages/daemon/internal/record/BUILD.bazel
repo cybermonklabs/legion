@@ -149,6 +149,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
@@ -163,6 +164,12 @@ go_library(
 # record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
 # change to the daemon outside this package's data reaches that part alone.
 COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
+
+# These fence checks read the daemon's source as well as the migrated database.
+FENCE_READ_TESTS = [
+    "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
+    "TestOnlyTheCacheRefreshAllowsAProjectRead",
+]
 
 go_test(
     name = "record_test",
@@ -180,7 +187,6 @@ go_test(
         "awaiting_test.go",
         "branch_from_test.go",
         "branch_refusals_test.go",
-        "branch_started_test.go",
         "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
@@ -192,6 +198,8 @@ go_test(
         "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
         "close_comments_test.go",
+        "close_rules_test.go",
+        "close_unmerged_test.go",
         "close_wait_document_test.go",
         "close_wait_parse_test.go",
         "close_wait_pull_requests_test.go",
@@ -213,6 +221,8 @@ go_test(
         "export_test.go",
         "external_test.go",
         "fact_writes_test.go",
+        "fence_reads_test.go",
+        "fence_test.go",
         "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
@@ -301,6 +311,7 @@ go_test(
         "ready_descendant_test.go",
         "recent_claim_cost_test.go",
         "record_test.go",
+        "release_stopped_start_test.go",
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
@@ -355,7 +366,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + COPY_WRITERS),
+        anchored(CHECK_STATES_TESTS + COPY_WRITERS + FENCE_READ_TESTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -389,9 +400,11 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
@@ -435,4 +448,16 @@ go_test_part(
         "no-test-services",
         "x86_64",
     ],
+)
+
+# keep
+go_test_part(
+    name = "record_fence_reads_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(FENCE_READ_TESTS),
+    ],
+    data = ["//packages/daemon:tree"],
+    services = ["postgres"],
 )

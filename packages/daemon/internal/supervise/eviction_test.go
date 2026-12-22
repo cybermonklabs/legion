@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAnEvictedMachineDecidesNothing(t *testing.T) {
@@ -14,7 +15,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		h := newHarness(t)
 		h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 		h.wantState(StateRetired)
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		quiescent := make(chan struct{}, 2)
 		h.m.OnQuiescent(func(*Machine) { quiescent <- struct{}{} })
 		entered, release := make(chan struct{}), make(chan struct{})
@@ -41,7 +42,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 			t.Error("eviction waited for the in-flight decision")
 		}
 		close(release)
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the stop decision's answer", done); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
@@ -92,7 +93,7 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 	h := newHarness(t)
 	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	retry := make(chan struct{}, 1)
 	h.m.OnQuiescent(func(m *Machine) {
 		if m.Evict() {

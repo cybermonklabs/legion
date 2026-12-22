@@ -78,8 +78,8 @@ func paddedBody(size int) []byte {
 	return []byte(prefix + strings.Repeat("x", size-len(prefix)-2) + `"}`)
 }
 
+//nolint:paralleltest // each row reads back a 25 MiB body beside its buffered request.
 func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
-	// Not parallel: each row reads back a 25 MiB body beside its buffered request.
 	for _, size := range []int{2 << 20, 25 << 20} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			body := paddedBody(size)
@@ -300,8 +300,9 @@ func TestAPublishLostToAReconnectKeepsTheObjectOfTheStoredDelivery(t *testing.T)
 
 // A body of unknown length past its route's cap is answered 413 on both routes, Slack's read to its
 // cap within Slack's share. provocations[TooLarge] covers a body that declares its length.
+//
+//nolint:paralleltest // GitHub's row holds a 25 MiB body.
 func TestABodyOfUnknownLengthPastItsRouteCapGets413(t *testing.T) {
-	// Not parallel: GitHub's row holds a 25 MiB body.
 	for _, route := range receiver.Routes() {
 		t.Run(string(route.Route), func(t *testing.T) {
 			served := newRouteRig(t, nil)
@@ -730,9 +731,9 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "same", []byte(`{}`), nil)).Code)
 	require.Equal(t, uint64(len(ids)+1), rig.Stored(t))
 	for i, msg := range intaketest.Take(t, rig.JS, delivery.Slack, len(ids)) {
-		identity := intaketest.Identity(t, delivery.Slack, ids[i], msg.Header.Get("Envoy-Intake-Digest"))
-		require.Equal(t, delivery.MessageID(identity), msg.Header.Get(nats.MsgIdHdr))
-		require.True(t, strings.HasPrefix(msg.Subject, delivery.Filter(delivery.Slack)[:len(delivery.Filter(delivery.Slack))-1]+identity.Token()+"."))
+		token := bus.SenderToken(ids[i])
+		require.Equal(t, "slack."+token, msg.Header.Get(nats.MsgIdHdr))
+		require.True(t, strings.HasPrefix(msg.Subject, "envoy.intake.deliveries.slack."+token+"."))
 		d, err := delivery.Read(testnats.Context(t), msg, nil)
 		require.NoError(t, err)
 		require.Equal(t, ids[i], d.SenderID)
