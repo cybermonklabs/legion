@@ -321,15 +321,17 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 }
 
 // Migrate applies embedded migrations in version order. Unmarked files commit with their
-// version record in one transaction; marked concurrent index builds and drops run outside a
-// transaction under the same advisory key until their version is recorded. Every wait for that key
-// polls, for the reason lockMigrations gives. It refuses a set pgmigrate.LoadBuilt refuses before
+// version record in one transaction; concurrent builds and drops run outside a transaction
+// and keep their advisory key until their version is recorded. The optional covering indexes
+// use deferredIndexKey; the other migrations use migrationLockKey. Every wait for a key polls,
+// for the reason lockMigrations gives. It refuses a set pgmigrate.LoadBuilt refuses before
 // touching the database, refuses a connection whose migrations would be created in a schema other
 // than public before creating or changing schema_migrations (refuseAnotherSchema), refuses a
 // database whose schema_migrations records a version under another file's identity before applying
 // anything (prepareVersionTable). The store's lock discipline (locking) bounds each transactional
-// migration's lock waits by pgmigrate.LockTimeout, and each concurrent build or drop and the drop
-// of a build's leftover by pgmigrate.IndexBuildLockTimeout, in every deployment. A marked migration
+// migration's lock waits by pgmigrate.LockTimeout, and concurrent builds, drops and leftover
+// drops by pgmigrate.IndexBuildLockTimeout, except the optional CREATE statements, which wait
+// without a lock timeout. A marked migration
 // whose statement is not one idempotent concurrent index build or drop is refused at its turn,
 // after the pending migrations before it have been applied (pgmigrate.LoadBuilt says why the
 // start reads the set that way).
@@ -342,6 +344,34 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
 }
+
+// MigrateForServing checks every recorded version but leaves optional covering
+// indexes to MigrateDeferredIndexes once the HTTP server is ready.
+func (s *Store) MigrateForServing(ctx context.Context) error {
+	migrations, err := s.loadSet(embeddedMigrations)
+	if err != nil {
+		return err
+	}
+	return s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) })
+}
+
+// MigrateDeferredIndexes applies the covering-index migrations that serving does
+// not need. PostgreSQL can use the narrower indexes until these builds finish.
+func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
+	migrations, err := s.loadSet(embeddedMigrations)
+	if err != nil {
+		return err
+	}
+	return s.applyPending(ctx, migrations, deferredIndexVersion)
+}
+
+func deferredIndexVersion(version int) bool {
+	return version == 20261221100612 || version == 20261221120305
+}
+
+// "INBOXIDX" serializes the two optional builds without blocking another
+// server's schema preparation. The explicit migrate command takes it too.
+const deferredIndexKey int64 = 0x494e424f58494458
 
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves
 // the schema a release whose newest migration is version leaves, and a later Migrate applies the
@@ -945,10 +975,8 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 // pgmigrate.LockTimeoutRetryPause up to pgmigrate.LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then
 // 10 s), on the store's clock (locking). A concurrent build's retry
 // first drops an INVALID index of the migration's own name the previous attempt left on the
-// migration's own table, then builds the index again; each wait of the build and of that drop is
-// bounded by the store's IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout in every deployment,
-// not by its Timeout (pgmigrate.IndexBuildLockTimeout says why). A migration that times out on its
-// last attempt fails the runner and boot with it.
+// migration's own table, then builds the index again. The optional CREATE statements do not
+// time out waiting for locks; the other builds and every drop have IndexBuildTimeout.
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
 }
@@ -958,9 +986,8 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 // ExecNonTransactional cancels, from the attempt's cut on (once the attempt would take the run
 // past its retry budget), only a wait that holds readers (a wait for ACCESS EXCLUSIVE on a
 // relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on a committed relation);
-// every other wait keeps its own lock_timeout. Where a pause between its attempts wakes past the
-// end of the run's budget, it makes no further attempt and returns its last lock timeout, which
-// fails the boot before any later migration begins, so the next boot applies it.
+// a concurrent build's lock policy is separate. Where a pause wakes past the run's budget,
+// it makes no further attempt and returns its last lock timeout before any later migration begins.
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)
@@ -1028,9 +1055,8 @@ func (e executeError) Unwrap() error { return e.err }
 
 // applyNonTransactionalMigration owns its connection, which it closes and drops from the pool
 // rather than give back (freeKeyThenClose, closeAndDrop), so a cancellation or failed cleanup
-// cannot return a session-level advisory lock to the pool. Session and transaction advisory locks
-// on the same key conflict, so this excludes older runners and schema-version readers too. The key
-// is held until the statement and its separate version record finish, or the step fails, and then
+// cannot return a session-level advisory lock to the pool. The key serializes builds of the
+// same index through the statement and its separate version record. It is then
 // freed before the connection is closed and the step returns (freeKeyThenClose). An unlock that
 // does not free it is an error of the step: joined to the step's own error, which errors.As and
 // errors.Is still find, so a lock timeout is still tried again and a cancelled boot still reads as
@@ -1044,22 +1070,28 @@ func (e executeError) Unwrap() error { return e.err }
 // reset its session first, as inMigrationLockTx does through unlockSessionKey
 // (pgmigrate.ResetSession), or that leftover would reach the pool's next caller.
 //
-// The key is taken by polling here too (lockMigrations), and this is the site whose build the
-// polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
+// Required migrations hold the migration key; optional indexes use a separate
+// key so other servers can prepare the version table and start while they build.
 func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	conn := pooled.Conn()
-	if err := s.lockMigrations(ctx, conn); err != nil {
+	key, lockName, keyName := migrationLockKey, migrationLockName, migrationKeyName
+	exec := locking.ExecNonTransactional
+	if deferredIndexVersion(migration.Version) {
+		key, lockName, keyName = deferredIndexKey, "the deferred index advisory lock", "the deferred index key"
+		exec = locking.ExecNonTransactionalWaiting
+	}
+	if err := s.pollSessionKey(ctx, conn, key, lockName); err != nil {
 		// As inMigrationLockTx's failed lock: the key may have been granted, and no unlock can
 		// tell, so the close alone ends it.
 		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
+		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
@@ -1084,7 +1116,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if applied {
 		return nil
 	}
-	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
 	if s.afterNonTransactionalStatement != nil {

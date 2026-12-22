@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch serves while its unread and dismissed thread covering indexes build. A concurrent build
+  keeps waiting for its old snapshots instead of rebuilding the index from scratch, and logs the
+  blocking session, its redacted query and its transaction age. The worker that refreshes kept ask
+  backlink counts now limits each transaction to one minute.
+time: 2026-12-22T15:05:15Z

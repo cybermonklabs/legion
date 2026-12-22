@@ -16,6 +16,65 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop index user_threads_unread_covering, user_threads_dismissed_covering;
+		delete from schema_migrations where version in (20261221100612, 20261221120305)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `select pg_current_snapshot()`); err != nil {
+		t.Fatal(err)
+	}
+	pid := holder.PgConn().PID()
+	url := database.Pool.Config().ConnString()
+	options := dispatchOptions{SigningKey: multiprocessSigningKey}
+	first := startDispatchProcessWith(t, url, options)
+	first.waitHealthy(t)
+	testwait.Until(t, "covering index waiting for the older snapshot", func() (bool, bool) {
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (
+			select from pg_stat_progress_create_index where datname = current_database()
+			and relid = 'user_threads'::regclass and phase = 'waiting for old snapshots' and current_locker_pid = $1
+		)`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	// A second start must not queue behind the building process's advisory key.
+	second := startDispatchProcessWith(t, url, options)
+	second.waitHealthy(t)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "both covering indexes built and recorded", func() (int, bool) {
+		var built int
+		if err := database.Pool.QueryRow(ctx, `select count(*)
+			from (values (20261221100612, 'user_threads_unread_covering'),
+			             (20261221120305, 'user_threads_dismissed_covering')) as wanted(version, name)
+			join schema_migrations using (version)
+			join pg_index i on i.indexrelid = to_regclass(wanted.name)
+			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
+			t.Fatal(err)
+		}
+		return built, built == 2
+	})
+}
+
 // textTreePartitionOf reports whether text_trees has an attached partition named for version.
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
 	t.Helper()

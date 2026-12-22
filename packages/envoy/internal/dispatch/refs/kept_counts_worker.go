@@ -177,7 +177,9 @@ func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'`); err != nil {
+	// A statement timeout does not bound a batch: every ask can run a count for
+	// several credentials without giving up its snapshot or the locks on prior asks.
+	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'; set local transaction_timeout = '60s'`); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}

@@ -1146,11 +1146,14 @@ The actual-server proofs and their controls are documented in the [scenario proo
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything.
+Dispatch applies required database migrations before it serves.
 Servers starting together take turns, so a migration runs once.
-Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
-When something holds the table longer, the start fails and names the migration and
-what it waited on; end the holder, or let it finish, and start again.
+If a required migration gives up waiting for a lock, startup fails and logs the migration and its blocker.
+The [operating limits reference](/legion/dispatch/reference/limits/) lists the lock timeouts.
+
+The optional covering indexes for unread and dismissed threads build after the server starts serving.
+While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
+The narrower indexes remain available until the covering indexes are valid.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256

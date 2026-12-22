@@ -193,6 +193,126 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 	}
 }
 
+//nolint:paralleltest // captureLogs replaces the process's default logger.
+func TestCoveringIndexMigrationKeepsItsBuildWhileItReportsAnOldSnapshot(t *testing.T) {
+	ctx := testwait.Context(t)
+	store, _ := migratedToOne(t)
+	fake := underLocking(store, 0)
+	logs := captureLogs(t)
+	// Refuse a build whose own lock_timeout could discard the index and change its
+	// snapshot cutoff. This probes the migration connection, not the observer.
+	if _, err := store.Pool.Exec(ctx, `
+		create function require_one_build() returns event_trigger language plpgsql as $$
+		begin
+			if current_setting('lock_timeout') <> '0' then
+				raise exception 'startup build can time out and lose its snapshot cutoff';
+			end if;
+		end $$;
+		create event trigger require_one_build on ddl_command_start when tag in ('CREATE INDEX')
+			execute function require_one_build();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	holder := connectForTest(t, ctx, store)
+	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `select pg_current_snapshot(), 'private text of the snapshot holder'`); err != nil {
+		t.Fatal(err)
+	}
+	holderPID := holder.PgConn().PID()
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
+		"migrations/20261221100612_user_threads_unread_covering.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+	}
+	buildCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var result error
+	go func() {
+		defer close(done)
+		result = store.migrate(buildCtx, set)
+	}()
+	defer func() { cancel(); <-done }()
+	oid := testwait.Until(t, "build waiting for this old snapshot", func() (uint32, bool) {
+		select {
+		case <-done:
+			t.Fatalf("migration returned before the holder released its snapshot: %v", result)
+		default:
+		}
+		var id uint32
+		err := store.Pool.QueryRow(ctx, `select index_relid from pg_stat_progress_create_index
+			where datname = current_database() and phase = 'waiting for old snapshots' and current_locker_pid = $1`, holderPID).Scan(&id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return id, id != 0
+	})
+	armed := fake.AwaitArmed(t, "the build's watch tick", 1)
+	fake.Set(armed[0])
+	observed := testwait.Until(t, "the live holder diagnosis", func() (string, bool) {
+		out := logs.String()
+		return out, strings.Contains(out, fmt.Sprintf("pid %d", holderPID)) &&
+			strings.Contains(out, "transaction open") && strings.Contains(out, "pg_current_snapshot")
+	})
+	if strings.Contains(observed, "private text of the snapshot holder") {
+		t.Fatal("the live holder diagnosis exposed the statement's literal")
+	}
+	if version := schemaVersion(t, store); version != 1 {
+		t.Fatalf("migration recorded version %d while the build was still blocked", version)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if result != nil {
+		t.Fatal(result)
+	}
+	if built, valid, found := indexValidity(t, store, "things_kind"); !found || !valid || oid != built {
+		t.Fatalf("build did not keep index oid %d: got %d, valid %t, found %t", oid, built, valid, found)
+	}
+	if version := schemaVersion(t, store); version != 20261221100612 {
+		t.Fatalf("completed build recorded version %d, want 20261221100612", version)
+	}
+}
+
+func TestCoveringIndexMigrationDoesNotRetryAStatementError(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, _ := migratedToOne(t)
+	if _, err := store.Pool.Exec(ctx, `
+		create sequence build_attempts;
+		create function count_build_attempt() returns event_trigger language plpgsql as $$
+		begin
+			perform nextval('build_attempts');
+		end $$;
+		create event trigger count_build_attempt on ddl_command_start when tag in ('CREATE INDEX')
+			execute function count_build_attempt();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
+		"migrations/20261221100612_user_threads_unread_covering.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (missing);")},
+	}
+	if err := store.migrate(ctx, set); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("migration returned %v, want the missing column error", err)
+	}
+	var attempts int
+	if err := store.Pool.QueryRow(ctx, `select last_value from build_attempts where is_called`).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("the failing CREATE ran %d times, want one attempt", attempts)
+	}
+	if version := schemaVersion(t, store); version != 1 {
+		t.Fatalf("failed build recorded version %d, want only version 1", version)
+	}
+}
+
 // A unique concurrent build over a table that holds two rows of one key fails, and the runner
 // reports it: migrate returns Postgres's unique violation, which names the index, with the key the
 // rows share, records no version for the build, and leaves no valid index of that name, so nothing

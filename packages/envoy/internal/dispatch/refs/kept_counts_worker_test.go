@@ -8,6 +8,24 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
+func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	tx, err := w.workers[0].begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(w.ctx)
+
+	var milliseconds int
+	if err := tx.QueryRow(w.ctx, `select setting::integer from pg_settings where name = 'transaction_timeout'`).Scan(&milliseconds); err != nil {
+		t.Fatal(err)
+	}
+	if milliseconds <= 0 || milliseconds > 60_000 {
+		t.Fatalf("worker transaction_timeout = %dms, want a positive bound of at most one minute", milliseconds)
+	}
+}
+
 // A worker that stores nothing, because the triggers are not the ones it trusts, while a mark
 // stands and its next read of what is left to fill is already due, waits keptCountRetry after each
 // such unit, and runs the next unit only when that wait ends: the units never reach the read of
