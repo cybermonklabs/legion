@@ -98,7 +98,8 @@ const testSlowCommandTimeout = 7 * time.Minute
 // a database included, which configure requires, here the postgres one with its URL key — both
 // pods' reservations at the daemon's defaults (reservations), the deployment's shared leak check
 // (testLeakCheck), and the named two-second test boot timeout. newRig replaces that timeout with
-// the test deadline unless a timeout-verdict row asks for withTestBootTimeout.
+// testwait.Remaining (withWaitsToTheirSpan) unless a timeout-verdict row asks for
+// withTestBootTimeout.
 func testOptions() Options {
 	return Options{
 		Namespace:       testNamespace,
@@ -750,15 +751,15 @@ func (a action) String() string {
 // Sandbox v1.0.3 controller. It creates a pod in Running mode, deletes its own pod in Suspended
 // mode, and reports Suspended=True for the generation it reconciled without a pod.
 type rig struct {
-	t             *testing.T
-	ctx           context.Context
-	stop          context.CancelFunc
-	deadlineWaits bool
-	r             *Runtime
-	dyn           *dynamicfake.FakeDynamicClient
-	kube          *kubefake.Clientset
-	conns         *fake.Conns
-	now           atomic.Pointer[time.Time]
+	t         *testing.T
+	ctx       context.Context
+	stop      context.CancelFunc
+	spanWaits bool
+	r         *Runtime
+	dyn       *dynamicfake.FakeDynamicClient
+	kube      *kubefake.Clientset
+	conns     *fake.Conns
+	now       atomic.Pointer[time.Time]
 	// store is the runtime's in-memory durable state, unless an option handed it another.
 	store *fakeStore
 
@@ -860,10 +861,10 @@ type rigOption func(*rig, *Options)
 func withOptions(edit func(*Options)) rigOption { return func(_ *rig, o *Options) { edit(o) } }
 
 // withTestBootTimeout keeps the named two-second rig bound for a test whose assertion is that a
-// launch gives up at its boot timeout. Other newRig calls take withWaitsToTheDeadline by default.
+// launch gives up at its boot timeout. Other newRig calls take withWaitsToTheirSpan by default.
 func withTestBootTimeout() rigOption {
 	return func(g *rig, o *Options) {
-		g.deadlineWaits = false
+		g.spanWaits = false
 		o.BootTimeout = testRigBootTimeout
 	}
 }
@@ -872,25 +873,23 @@ func withTestBootTimeout() rigOption {
 // the binary has less than testwait's normal clean-failure margin left.
 func withMeasuredBootTimeout(bound time.Duration) rigOption {
 	return func(g *rig, o *Options) {
-		g.deadlineWaits = false
+		g.spanWaits = false
 		o.BootTimeout = bound
 	}
 }
 
-// withWaitsToTheDeadline sets the runtime's boot timeout to what is left of the test binary's
-// deadline when the rig is made (testwait.Remaining), in place of testOptions' 2 s. That timeout
-// bounds each wait of a launch on the wall clock — for its old pod to end, for its new pod, for its
-// role launcher's hello — and the wait for the answer to a stop, so no such wait gives up before the
-// binary's own deadline is near. It is for a test whose launches must not give up: each of those
-// waits ends there on an event the rig brings (its controller deleting or making a pod, a fake
-// launcher's hello or answer), and a loaded machine can put that event off past any fixed span. The
-// 2 s failed TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaunch in CI run
-// 45752994928: its launch gave up while the controller had not yet deleted the earlier pod. A test
-// that means a launch to give up at its boot timeout sets that timeout itself. The timeout is at
-// most a day: under go test's -timeout 0, Remaining is about 36 years, and the launch's own bound
-// (launchBound), about ten boot timeouts, would wrap a time.Duration.
-func withWaitsToTheDeadline() rigOption {
-	return func(g *rig, o *Options) { o.BootTimeout = min(testwait.Remaining(g.t), 24*time.Hour) }
+// withWaitsToTheirSpan sets the runtime's boot timeout to testwait.Remaining as the rig is made, in
+// place of testOptions' 2 s. That timeout bounds each wait of a launch on the wall clock — for its
+// old pod to end, for its new pod, for its role launcher's hello — and the wait for the answer to a
+// stop, so no such wait gives up sooner than a testwait wait begun as the rig was made. It is for a
+// test whose launches must not give up: each of those waits ends there on an event the rig brings
+// (its controller deleting or making a pod, a fake launcher's hello or answer), and a loaded
+// machine can put that event off past a short fixed span. Under 2 s, the launch of
+// TestAnIssuePodOfTheEarlierLayoutIsStaleForEveryRoleAndReplacedByTheNextLaunch can give up on a
+// loaded machine while the controller has not yet deleted the earlier pod. A test that means a
+// launch to give up at its boot timeout sets that timeout itself.
+func withWaitsToTheirSpan() rigOption {
+	return func(g *rig, o *Options) { o.BootTimeout = testwait.Remaining(g.t) }
 }
 
 // withoutController runs no controller stand-in: the objects stay as the test wrote them.
@@ -1201,11 +1200,13 @@ func (h *heldEvents) Stop() {
 }
 
 // newRig builds a runtime over its fakes. It clears testOptions' boot timeout, applies the caller's
-// options, and only where none set a finite BootTimeout gives the runtime's waits the test binary's
-// deadline (withWaitsToTheDeadline). Its context parent is testwait.Context (30 s before that
-// deadline) unless withTestBootTimeout or withMeasuredBootTimeout cleared deadlineWaits, in which
-// case it is context.Background with no earlier deadline, so a finite-timeout row can assert its own
-// bound even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// options, and only where none set a finite BootTimeout gives the runtime's waits
+// testwait.Remaining (withWaitsToTheirSpan). Its context parent is testwait.Context, which ends
+// testwait.DefaultSpan after the rig is made, or testwait's margin before the test binary's
+// deadline where that is sooner: one context for the rig's whole life, which the package's tests
+// stay well inside. Where withTestBootTimeout or withMeasuredBootTimeout cleared spanWaits it is
+// context.Background with no earlier deadline, so a finite-timeout row can assert its own bound
+// even under a short -timeout. A finite BootTimeout set through withOptions keeps
 // testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
@@ -1219,7 +1220,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		}
 	}
 	g := &rig{
-		t: t, deadlineWaits: true, conns: fake.NewConns(),
+		t: t, spanWaits: true, conns: fake.NewConns(),
 		dyn: newDynamic(t, dynamicObjects...), kube: kubefake.NewClientset(kubeObjects...),
 	}
 	g.autoStart.Store(true)
@@ -1240,12 +1241,12 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		option(g, &opts)
 	}
 	if opts.BootTimeout == 0 {
-		// A rig's event waits end at the test binary's deadline. Timeout-verdict tests set their
-		// finite BootTimeout through withTestBootTimeout or an option of their own.
-		withWaitsToTheDeadline()(g, &opts)
+		// A rig's event waits take testwait.Remaining as their bound. Timeout-verdict tests set
+		// their finite BootTimeout through withTestBootTimeout or an option of their own.
+		withWaitsToTheirSpan()(g, &opts)
 	}
 	parent := context.Background()
-	if g.deadlineWaits {
+	if g.spanWaits {
 		parent = testwait.Context(t)
 	}
 	ctx, stop := context.WithCancel(parent)
@@ -1467,8 +1468,8 @@ func (g *rig) step(fc *clocktest.Fake, ended func() bool) {
 }
 
 // awaitArmedAt waits until fc has a deadline pending at at (Armed), or until ended, when not nil,
-// reports true; what names what the deadline stands for in the failure at the test binary's
-// deadline.
+// reports true; what names what the deadline stands for in the failure when testwait.Eventually
+// gives up.
 func awaitArmedAt(t testing.TB, fc *clocktest.Fake, what string, at time.Time, ended func() bool) {
 	t.Helper()
 	testwait.Eventually(t, what+", a deadline armed for "+at.Format(time.RFC3339Nano), func() bool {
@@ -1905,9 +1906,9 @@ func (g *rig) secret(name string) *corev1.Secret {
 	return object.(*corev1.Secret)
 }
 
-// eventually fails the test unless ok holds before the test binary's deadline (testwait.Eventually):
-// the rig's controller, informers and launchers run on goroutines of their own, and beside the
-// package's other parallel tests a loaded machine may take them longer than any fixed span.
+// eventually fails the test unless ok holds before testwait.Eventually gives up: the rig's
+// controller, informers and launchers run on goroutines of their own, and beside the package's
+// other parallel tests a loaded machine may take them longer than a short fixed span.
 func (g *rig) eventually(what string, ok func() bool) {
 	g.t.Helper()
 	testwait.Eventually(g.t, what, ok)

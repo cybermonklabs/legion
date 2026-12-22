@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/stockgit"
+	"github.com/cybermonklabs/legion/packages/daemon/stockgit"
 )
 
 // The variables a virtual-mode issue pod's workspace-init reads the git cache from (INFRA-4651):

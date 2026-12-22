@@ -33,10 +33,9 @@ const containerListItems = 1980
 // (uploadDocumentVersion). The test drains the block-index reconciliation after each version as
 // well, so the edit's blocks are read once indexed, whether the write indexed them or left them to
 // the reconciliation (deferBlockIndexBlocks).
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv). A claim whose serves points at any block, so a pointer may name the list.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
-	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
-	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-	// A claim whose serves points at any block, so a pointer may name the list.
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{{
 		Name: "serves", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeBlockList},
 	}}))
@@ -192,10 +191,10 @@ func uploadDocumentVersionErr(service *Service, artifactID, markdown string) err
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
 			returning number
-		`, artifactID, written).Scan(&number); err != nil {
+		`, artifactID, written.Markdown).Scan(&number); err != nil {
 			return err
 		}
-		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written)
+		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written.Markdown)
 		if err != nil {
 			return err
 		}

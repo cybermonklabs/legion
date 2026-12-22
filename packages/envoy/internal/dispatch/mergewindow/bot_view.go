@@ -42,7 +42,8 @@ type BotFacts struct {
 	// failure, a conflict or a stale stack (mergebotstore.ExcludedHeads).
 	Excluded []HeadRef
 	// Revisions is, by number, each open pull request's revision of the facts of R1 at its head
-	// that only Dispatch holds: its issue's results and its design gate.
+	// that only Dispatch holds: its issue's results, its design gate, and the open heads the gate
+	// places for its issue by explicit claims.
 	Revisions map[int]string
 	// Unread names why the facts could not be read, "" where they were.
 	Unread string

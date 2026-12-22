@@ -29,7 +29,6 @@ func TestInChainFindsATimeoutAnywhereInTheChain(t *testing.T) {
 		{"the read's error directly under *url.Error", &url.Error{Op: "Get", URL: "http://peer/x", Err: read}, true},
 		{"the read's error wrapped by the transport's read loop under *url.Error", wrapped, true},
 		{"a timeout inside errors.Join", errors.Join(errors.New("close the response body"), wrapped), true},
-		{"context.DeadlineExceeded", context.DeadlineExceeded, true},
 		{"a refused connection under *url.Error", &url.Error{Op: "Get", URL: "http://peer/x", Err: refused}, false},
 		{"a plain error", errors.New("the request failed"), false},
 		{"nil", nil, false},

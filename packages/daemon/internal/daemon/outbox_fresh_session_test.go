@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -301,7 +302,7 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 			if err := r.runner.execute(r.ctx, r.start(81, earlierAgent, 1)); err != nil {
 				t.Fatalf("the first start = %v, want its task given to the running claim", err)
 			}
-			r.machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
 			if got := r.machine.Claim(); got.SessionAgent != earlierAgent || got.Session != "ses-earlier" {
 				t.Fatalf("after the first start the claim records session %q of agent %q, want ses-earlier, %s's", got.Session, got.SessionAgent, earlierAgent)
 			}
@@ -315,7 +316,7 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 			if err := r.runner.execute(r.ctx, second); err != nil {
 				t.Fatalf("the second start = %v, want it to start the claim", err)
 			}
-			r.machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
 			nowSpawns, nowResumes := r.launches()
 			got := r.machine.Claim()
 			if tc.fresh {
@@ -370,7 +371,7 @@ func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
 				t.Fatalf("the start = %v, want it finished or its task given to the running claim", err)
 			}
 			claims.afterPut(nil)
-			r.machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
 			got := r.machine.Claim()
 			if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes || got.Session != "ses-earlier" {
 				t.Fatalf("the start made %d spawns and %d resumes, the claim in session %q; want the running process kept in ses-earlier",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run named Go tests in a build Job with its own PostgreSQL and NATS.
-# Needs git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Run named Go tests in a build Job with CI's PostgreSQL servers beside them, and NATS.
+# Needs git, jq, python3 with PyYAML, gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
 # The memory and disk defaults come from the runs of this script that took them, 2026-12-14 to 2026-12-20.
@@ -48,8 +48,8 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TESTPG_DIR|LEGION_TEST_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE)
-      refuse 'runner-owned names: LEGION_TESTPG_DIR LEGION_TEST_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE' ;;
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER)
+      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER' ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
@@ -61,24 +61,107 @@ root=$(cd "$here/../.." && pwd)
 # and checkout with this function.
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
+    -C "${2:-$root}" .github/ci-tools.yaml
+}
+# daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
+# run on //bazel/postgres:server_pg_stat, one a line: a target that sets
+# DISPATCH_TEST_DATABASE_URL_FROM to DISPATCH_PG_STAT_DATABASE_URL, as api_pg_stat_test does, and
+# names its tests in its -test.run list. It exits 1, naming the target, where such a target names
+# no list it can read, since its tests would then run on the other server with nothing to say so.
+daemon_go_pg_stat_tests() {
+  python3 -c 'import ast, re, sys
+tree = ast.parse(sys.stdin.read())
+markers = {"DISPATCH_PG_STAT_DATABASE_URL", "postgres_pg_stat"}
+unread = {id(node) for node in ast.walk(tree)
+          if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in markers}
+for part in tree.body:
+    call = part.value if isinstance(part, ast.Expr) else None
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "go_test_part"):
+        continue
+    found = unread.intersection(id(node) for node in ast.walk(call))
+    if not found:
+        continue
+    unread.difference_update(found)
+    kwargs = {kw.arg: kw.value for kw in call.keywords}
+    args = kwargs.get("args")
+    items = args.elts if isinstance(args, ast.List) else []
+    tests = []
+    for flag, value in zip(items, items[1:]):
+        if not (isinstance(flag, ast.Constant) and flag.value == "-test.run"):
+            continue
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "anchored" and len(value.args) == 1:
+            try:
+                tests = ast.literal_eval(value.args[0])
+            except (SyntaxError, ValueError):
+                pass
+        break
+    if not isinstance(tests, list) or not tests or not all(isinstance(test, str) and re.fullmatch(r"Test\w*", test) for test in tests):
+        name = kwargs.get("name")
+        sys.exit("cannot read the tests of %s, which runs on the pg_stat server" % (name.value if isinstance(name, ast.Constant) else "a go_test_part"))
+    print("\n".join(tests))
+if unread:
+    sys.exit("pg_stat routing outside a supported go_test_part")'
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
+mkdir -p "${TMPDIR:-$HOME/.cache}"
+work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
+if [ -n "$patch" ]; then
+  [ -f "$patch" ] || refuse 'patch is not a file'
+  patch=$(realpath "$patch")
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
+fi
 step_json='[]'
 for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
-  git -C "$root" cat-file -e "$ref:$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in $ref"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
   for name in "${package_list[@]}"; do [[ $name =~ ^[A-Za-z0-9_./-]+$ && $name != -* ]] || refuse "invalid package: $name"; done
-  IFS=, read -r -a test_list <<< "$tests"
-  for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
+  if [ "$tests" = '*' ]; then
+    [[ ${#package_list[@]} = 1 && ( $pkgs = . || ( $pkgs = ./* && /$pkgs/ != *'/../'* ) ) ]] ||
+      refuse "whole-package step must name one local package: $step"
+  else
+    IFS=, read -r -a test_list <<< "$tests"
+    for name in "${test_list[@]}"; do [[ $name =~ ^Test[A-Za-z0-9_]*$ ]] || refuse "invalid test: $name"; done
+  fi
+  # CI runs a test on //bazel/postgres:server, a server of CI's service settings, unless a target
+  # of its package's BUILD.bazel runs it on server_pg_stat, which also preloads pg_stat_statements
+  # (daemon_go_pg_stat_tests). The Job runs both (daemon-go-job.yaml), and each step on the server
+  # CI runs its tests on: a step that names tests of both is split in two, the pg_stat tests
+  # second, since one test binary reads one server. A package is read by its directory, with or
+  # without a trailing slash, `.` being the module's own; a pattern names no one BUILD.bazel to read.
+  for name in "${package_list[@]}"; do
+    [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern, so no BUILD.bazel says which server CI runs its tests on; name the packages"
+  done
+  pg_stat_tests=$(for name in "${package_list[@]}"; do
+    build=$dir/${name#./}
+    build=${build%/}
+    [ "$name" != . ] || build=$dir
+    if GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files --error-unmatch -- "$build/BUILD.bazel" >/dev/null 2>&1; then
+      GIT_INDEX_FILE="$work/tree.index" git -C "$root" show ":$build/BUILD.bazel" || exit 1
+    fi
+  done | daemon_go_pg_stat_tests) || refuse "cannot tell which server CI runs $step on"
+  pg_stat_tests=$(jq -Rsc '[splits("\n") | select(length > 0)]' <<<"$pg_stat_tests")
   # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
   # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
-  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '$list[0] + [{dir:$dir, packages:($pkgs|split(",")), tests:split(",")}]')
+  step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson pg_stat "$pg_stat_tests" --slurpfile list <(printf '%s' "$step_json") '
+    {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
+    $list[0] + (if $tests == ["*"] then
+      [$step + {whole_package:true, tests:[], pg_stat_tests:$pg_stat}]
+    else
+      ($tests | map(select(. as $t | $pg_stat | index($t) == null))) as $service |
+      ($tests | map(select(. as $t | $pg_stat | index($t) != null))) as $stat |
+      [if ($service | length) > 0 then $step + {tests:$service} else empty end,
+        if ($stat | length) > 0 then $step + {tests:$stat, database:"pg_stat"} else empty end]
+    end)')
 done
+# The Job's steps, which a split step (above) makes more than the --step flags.
+job_steps=$(jq length <<<"$step_json")
 settings=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
 jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0) and (.owner | type == "string" and length > 0) and (.project | type == "string" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig, nodeSelector, owner and project'
@@ -88,13 +171,12 @@ if [ -e "$out" ] || [ -L "$out" ]; then
   existing=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || refuse "cannot read --out: $out"
   [ -z "$existing" ] || refuse "--out is not empty: $out"
 fi
-if [ -z "$title" ] && command -v envoy >/dev/null; then
-  title=$(timeout 5s envoy ps --json 2>/dev/null | jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty') || true
+if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy ps --json 2>/dev/null); then
+  title=$(jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty' <<<"$sessions" 2>/dev/null) || title=''
 fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
-mkdir -p "${TMPDIR:-$HOME/.cache}" "$out"
-work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
+mkdir -p "$out"
 job='' downloaded=false finished=false create_started=false
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
@@ -114,7 +196,7 @@ cleanup() {
     fi
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
-    for ((n=1; n<=${#steps[@]}; n++)); do
+    for ((n=1; n<=job_steps; n++)); do
       gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
     kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
@@ -128,12 +210,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-if [ -n "$patch" ]; then
-  [ -f "$patch" ] || refuse 'patch is not a file'
-  patch=$(realpath "$patch")
-  GIT_INDEX_FILE="$work/check.index" git -C "$root" read-tree "$ref"
-  GIT_INDEX_FILE="$work/check.index" git -C "$root" apply --cached --check "$patch" || refuse 'patch does not apply to the ref'
-fi
 bucket=$(jq -r .bucket "$settings")
 project=$(jq -r .project "$settings")
 label_domain=$(jq -r .labelDomain "$settings")
@@ -152,7 +228,7 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
 # those inputs alone, so every project's client reads the same one, outside the project's prefix.
-prepush_strace=null nats_server=null
+prepush_strace=null nats_server=null jj=null
 # daemon_go_shared <object> <file> <build> [arg…]: prints "<generation> <sha256>" of <object>, a copy
 # every run of the same inputs reads, so the Job fetches it from the bucket and not through the
 # cluster's NAT. Where the bucket holds none, it runs <build> [arg…] <file> and uploads <file> with
@@ -212,13 +288,11 @@ if [ "$dry" = false ]; then
   # boundary, so a shallow checkout would send a history whose walk fails in the Job.
   [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
-  # ci-tools.sh reads the nats-server row of .github/ci-tools.yaml with PyYAML.
-  [ "$nats" = false ] || python3 -c 'import yaml' 2>/dev/null ||
-    refuse 'reading the nats-server row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it, or pass --no-nats'
+  # ci-tools.sh reads the jj and nats-server rows of .github/ci-tools.yaml with PyYAML.
+  python3 -c 'import yaml' 2>/dev/null ||
+    refuse 'reading the jj and nats-server rows of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
-  [ -z "$patch" ] || GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
     refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
   strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
@@ -246,17 +320,35 @@ if [ "$dry" = false ]; then
   strace_gen=$(gcloud storage objects describe "$input/prepush-strace" --format='value(generation)')
   prepush_strace=$(jq -cn --arg object "$input/prepush-strace" --arg generation "$strace_gen" --arg sha256 "$strace_sha" --arg inputs "$strace_inputs" \
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
+  # The Job's jj is the one the tested tree's .github/ci-tools.yaml pins (its jj row), as
+  # .github/actions/install-jj installs it on CI: fixturegit.PinnedJJ tests the jj whose bytes have
+  # that row's digest, and the worker image's own jj can be another release. The row's digest is the
+  # binary's, which ci_tools_fetch holds the fetch to; the bucket keeps one copy per digest. The
+  # build nodes are x86_64, so the row is jj on any client.
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$work/tested/" -- .github/ci-tools.yaml ||
+    refuse 'the tree the Job tests holds no .github/ci-tools.yaml'
+  jj_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest jj' "$root/.github/scripts/ci-tools.sh") ||
+    refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
+  # shellcheck disable=SC2016,SC2329 # the child shell expands these words; daemon_go_shared calls it
+  daemon_go_jj() { CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$1"; }
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" daemon_go_jj) ||
+    refuse "no copy of jj at $jj_object"
+  read -r jj_gen jj_sha <<<"$jj_copy"
+  [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
+  jj=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_sha" '{object:$object,generation:$generation,sha256:$sha256}')
   # The Job's nats-server is the binary of the release tarball .github/ci-tools.yaml pins, which
   # fetch-ci-tool.sh holds to the row's digest; the bucket keeps one copy per digest.
   if [ "$nats" = true ]; then
     [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would fetch another nats-server"
     # ci-tools.sh reads the row as every reader of the manifest does, in a shell of its own so its
     # functions stay out of this one.
-    nats_digest=$(CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
+    nats_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest nats-server' "$root/.github/scripts/ci-tools.sh") ||
       refuse '.github/ci-tools.yaml names no nats-server digest'
     [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
@@ -265,7 +357,25 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,prepush_strace:$prepush_strace,nats_server:$nats_server}' <<<"$step_json" > "$work/config.json"
+# The Job's database is CI's Postgres service, beside the tests (daemon-go-job.yaml's postgres
+# container): it runs the command line every CI service runs, which
+# .github/scripts/postgres-service-settings.sh prints, and the runner reads each setting back.
+pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
+pg_settings=$(jq -Rce 'split(" ") as $w
+  | if ($w[0] == "postgres") and (($w | length) % 2 == 1) and ([range(1; $w | length; 2) | $w[.]] | all(. == "-c"))
+    then [range(2; $w | length; 2) | $w[.]] else error("not postgres -c <setting>...") end' <<<"$pg_command") ||
+  refuse "postgres-service-settings.sh --command printed $pg_command, not postgres -c <setting>..."
+# The pg_stat server is //bazel/postgres:server_pg_stat: those settings, then the arguments its
+# target adds, a later setting of a name replacing the earlier, as on postgres' command line.
+pg_stat_settings=$(python3 -c 'import json, re, sys
+target = re.search(r"postgres_server\(\s*name\s*=\s*\"server_pg_stat\",\s*args\s*=\s*\[(.*?)\]", open(sys.argv[1]).read(), re.S)
+words = re.findall(r"\"([^\"]*)\"", target.group(1)) if target else []
+if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
+    sys.exit("server_pg_stat in %s names no -c <setting> arguments" % sys.argv[1])
+settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
+print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
+  refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
@@ -309,7 +419,7 @@ if [ "$dry" = false ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
   fi
-  daemon_go_tools_tar "$work/tools.tar"
+  daemon_go_tools_tar "$work/tools.tar" "$work/tested"
   tools_sha=$(sha256sum "$work/tools.tar" | cut -d ' ' -f1)
   gcloud storage cp --if-generation-match=0 "$work/tools.tar" "$input/tools.tar"
   tools_gen=$(gcloud storage objects describe "$input/tools.tar" --format='value(generation)')
@@ -318,8 +428,10 @@ if [ "$dry" = false ]; then
 fi
 # JSON strings are valid YAML scalars and keep input values out of the pod's shell program.
 CALLER_ENV_JSON="$env_json"
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES="$modules" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" CALLER_ENV_JSON
-python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
+PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
+PG_STAT_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .] + ["-c", "port=5433"]' <<<"$pg_stat_settings")
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES="$modules" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS CALLER_ENV_JSON
+python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR","PG_ARGS","PG_STAT_ARGS"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
 cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
 [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
@@ -342,7 +454,7 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     continue
   fi
   read_failures=0
-  if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; fi
+  if gcloud storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then downloaded=true; fi
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
     echo "Job admission: $current_admission"
@@ -354,20 +466,32 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
     exit 3
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
-    if gcloud storage cp "$output/verdict.tsv" "$out/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
+    if gcloud storage cp "$output/verdict.tsv" "$work/verdict.tsv" 2>/dev/null; then downloaded=true; complete=true; break; fi
     if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
     echo 'Job ended before verdict' >&2
     exit 3
   fi
   sleep 15
 done
-[[ $complete = true && $downloaded = true && -s "$out/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
-jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
-awk -F '\t' 'NF != 4 { exit 1 }' "$out/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
-cut -f 1,2 "$out/verdict.tsv" > "$work/actual"
-diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
+[[ $complete = true && $downloaded = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
 gcloud storage cp "$output/run.json" "$out/run.json" || exit 3
-for ((n=1; n<=${#steps[@]}; n++)); do
+if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
+  # Only a whole-package step gets its names from Go on the Job. All other request fields stay fixed.
+  step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
+    .steps as $steps |
+    if ([$steps[] | if .whole_package then .tests = [] else . end] != $requested[0])
+      then error("Job changed a requested step")
+    elif any($steps[] | select(.whole_package); .tests |
+        (type != "array" or length == 0 or length != (unique | length) or
+          any(.[]; type != "string" or (test("^(Test|Fuzz|Example)[\\p{L}\\p{Nd}_]*$") | not))))
+      then error("whole-package step has no valid Go test inventory")
+    else $steps end' "$out/run.json") || exit 3
+fi
+jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
+awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
+cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
+diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
+for ((n=1; n<=job_steps; n++)); do
   gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
   gcloud storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
 done
@@ -381,22 +505,27 @@ tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
 state=$(kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
 failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
 echo "Job failed pods: $failed_pods"
-jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
+jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0 skipped=()
+declare -A subtest_skips=()
+while IFS=$'\t' read -r number name count; do
+  subtest_skips["$number:$name"]=$count
+done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
-  printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
+  subtest_key=$number:$name
+  printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
     SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
     *) result=1 ;;
   esac
-done < "$out/verdict.tsv"
+done < "$work/verdict.tsv"
 # A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
 # verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
@@ -411,6 +540,7 @@ cache_report=$(jq -er '
   cache_report='Go module cache misses: not reported'
 }
 printf '%s\n' "$cache_report"
+mv "$work/verdict.tsv" "$out/verdict.tsv"
 case "$result" in
   0) echo 'VERDICT pass' ;;
   4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;

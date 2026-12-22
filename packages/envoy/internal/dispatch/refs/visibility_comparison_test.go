@@ -163,9 +163,9 @@ func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 // Every form the registry renders is read for each node and each reader - the loader's own read
 // (Node, which binds VisibleRow), VisibleKind, VisibleKindRow, VisibleEnd and VisibleNode - and
 // each answers the same.
+//
+//nolint:paralleltest // it adds two kinds to the process's node registry (registerForTest), which every read of this package reads.
 func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
-	// Not parallel: it adds two kinds to the process's node registry (registerForTest), which
-	// every read of this package reads.
 	registerForTest(t, map[string]nodeKind{
 		authorComparedTestKind:     authoredKind(loadStoreNodes),
 		credentialComparedTestKind: credentialAuthoredKind(loadStoreNodes),

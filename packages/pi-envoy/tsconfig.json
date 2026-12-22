@@ -29,7 +29,6 @@
     "../pi-shared/src/omp-host.d.ts",
     "scripts/*.ts",
     "scripts/role-takeover/*.ts",
-    "scripts/role-takeover/fixtures/mcp-peer.ts",
     "test/*.ts",
     "src/**/*.ts"
   ]
