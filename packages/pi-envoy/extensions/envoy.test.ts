@@ -127,7 +127,7 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
-import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import { newestReplayState, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
@@ -7311,6 +7311,177 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a short subscription is followed and removed by its canonical name", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, {})
+    );
+    // A fresh module sees this test's mocked environment, not a prior test's extension state.
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?short-topic");
+    const fixture = createPi();
+    const context = sessionContext("ses_short_topic");
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
+    if (subscribe === undefined || unsubscribe === undefined)
+      throw new Error("missing topic tools");
+
+    const subscribed = await subscribe.execute("", { topics: ["github.acme.widgets.pr.7.>"] });
+    expect(subscribed.details.added).toEqual([
+      "notifications.github.acme.widgets.pr.7",
+      "notifications.github.acme.widgets.pr.7.>",
+    ]);
+    expect(natsState.controls.has("notifications.github.acme.widgets.pr.7.>")).toBe(true);
+    const removed = await unsubscribe.execute("", {
+      topics: ["notifications.github.acme.widgets.pr.7.>"],
+    });
+    expect(removed.details.removed).toEqual([
+      "notifications.github.acme.widgets.pr.7",
+      "notifications.github.acme.widgets.pr.7.>",
+    ]);
+  });
+
+  test.each([
+    ["saved follow", "succeeds"],
+    ["saved follow", "fails"],
+    ["registry only", "succeeds"],
+    ["registry only", "canonical succeeds"],
+    ["registry only", "fails"],
+    ["registry only", "canonical alongside raw"],
+    ["registry only", "canonical after prune"],
+  ] as const)(
+    "a resumed Pi session removes actual short registry keys (%s, %s)",
+    async (source, firstRemoval) => {
+      const pruned = firstRemoval === "canonical after prune";
+      const competing = firstRemoval === "canonical alongside raw" || pruned;
+      const sessionID = "ses_short_registry";
+      const inbox = `notifications.agent.${sessionID}`;
+      const short = "github.acme.widgets.pr.7";
+      const full = "notifications.github.acme.widgets.pr.7";
+      const saved = source === "saved follow";
+      const keptRow = [inbox, `agent.${sessionID}`, "role.release-captain", "team.deploys"];
+      const raw = [...keptRow, short, `${short}.>`];
+      const held = new Set(raw);
+      const releases: string[][] = [];
+      let refusing = firstRemoval === "fails" || competing;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const path = new URL(input.toString()).pathname;
+        if (path === `/v1/interests/${sessionID}`) {
+          return response({
+            session_id: sessionID,
+            machine_id: "test",
+            dir: "/tmp",
+            topics: [...held],
+          });
+        }
+        if (path === "/v1/interests/subscribe") {
+          return Response.json({ error: "registration failed before writing" }, { status: 400 });
+        }
+        if (path === "/v1/interests/unsubscribe") {
+          const body = JSON.parse(init?.body?.toString() ?? "") as { topics: string[] };
+          releases.push(body.topics);
+          if (refusing) {
+            return Response.json({ error: "removal failed before writing" }, { status: 400 });
+          }
+          for (const topic of body.topics) held.delete(topic);
+          return response({ removed: body.topics });
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const entries: unknown[] = saved
+        ? [{ type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } }]
+        : [];
+      const context = sessionContext(sessionID);
+      const resumed = {
+        ...context,
+        sessionManager: {
+          ...context.sessionManager,
+          getBranch: () => [{}],
+          getEntries: () => entries,
+        },
+      };
+      const start = async (process: string) => {
+        // Each process needs a fresh module so it cannot reuse the previous process's state.
+        const { default: envoyExtension }: EnvoyModule = await import(
+          `./envoy.ts?short-registry-${saved}-${firstRemoval}-${process}`
+        );
+        const fixture = createPi();
+        await envoyExtension({
+          ...fixture.pi,
+          appendEntry: (customType, data) => {
+            entries.push({ type: "custom", customType, data });
+          },
+        });
+        await fixture.handlers.get("session_start")?.({}, resumed);
+        return fixture;
+      };
+      const first = await start("first");
+      try {
+        expect([...held]).toEqual(raw);
+        expect(await followedTopics(first.tools, resumed)).toEqual(
+          saved ? [inbox, full, `${full}.>`] : [inbox]
+        );
+        const unsubscribe = first.tools.find((tool) => tool.name === "envoy_unsubscribe");
+        if (unsubscribe === undefined) throw new Error("missing unsubscribe tool");
+        if (!saved) {
+          expect((await unsubscribe.execute("", {})).details.removed).toEqual([]);
+        }
+        expect(
+          (
+            await unsubscribe.execute("", {
+              topics: [`agent.${sessionID}`, "role.release-captain", "github.acme.widgets.pr.8.>"],
+            })
+          ).details.removed
+        ).toEqual([]);
+        expect(releases).toEqual([]);
+        const topics = [`${firstRemoval === "succeeds" ? short : full}.>`];
+        const removed = await unsubscribe.execute("", { topics });
+        expect(releases).toEqual([
+          saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`],
+        ]);
+        expect(removed.details.removed).toEqual(!saved && refusing ? [] : [full, `${full}.>`]);
+        expect(await followedTopics(first.tools, resumed)).toEqual([inbox]);
+        expect([...held]).toEqual(refusing ? raw : keptRow);
+        if (refusing) {
+          expect(removed.details.registrationError).toContain("removal failed");
+          if (!saved) {
+            expect(newestReplayState(entries)?.unfollowed).toBeUndefined();
+            expect(newestReplayState(entries)).toHaveProperty("unreleasedShortKeys", [
+              short,
+              `${short}.>`,
+            ]);
+          }
+        } else {
+          expect((await unsubscribe.execute("", { topics })).details.removed).toEqual([]);
+          expect(releases).toHaveLength(1);
+        }
+      } finally {
+        await first.handlers.get("session_shutdown")?.({}, resumed);
+      }
+
+      refusing = false;
+      const competingTopics = competing ? [full, `${full}.>`] : [];
+      if (pruned) {
+        held.delete(short);
+        held.delete(`${short}.>`);
+      }
+      for (const topic of competingTopics) held.add(topic);
+      const second = await start("resumed");
+      try {
+        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
+        expect([...held]).toEqual([...keptRow, ...competingTopics]);
+        expect(releases.slice(1)).toEqual(
+          pruned || firstRemoval.endsWith("succeeds")
+            ? []
+            : [saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`]]
+        );
+        expect(newestReplayState(entries)).not.toHaveProperty("unreleasedShortKeys");
+      } finally {
+        await second.handlers.get("session_shutdown")?.({}, resumed);
+      }
+    }
+  );
+
   test("rejects malformed wildcard bases before opening subscriptions", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
@@ -7493,6 +7664,36 @@ describe("envoy OMP extension", () => {
     expect(followed).not.toContain(storedIssueTopic);
     expect(followed).toContain(storedSlackTopic);
     expect(resumed.registered.at(-1)).toEqual(expect.arrayContaining([storedSlackTopic]));
+  });
+
+  test("Pi resume ignores a short GitHub registry key and saved short lanes", async () => {
+    const raw = "github.acme.widgets.pr.7.>";
+    const full = "notifications.github.acme.widgets.pr.7.>";
+    const resumed = await resumeController(
+      "short-keys-and-lanes",
+      { watched: true, slack: false },
+      [raw],
+      ["agent.ses_omp", "role.release-captain", "team.deploys"]
+    );
+    expect(resumed.registered.at(-1)).not.toContain(full);
+    const followed = await resumed.followed();
+    expect(followed).toContain("notifications.agent.ses_omp");
+    expect(followed).toContain("notifications.team.deploys");
+    expect(followed).not.toContain(full);
+    expect(followed).not.toContain("notifications.role.release-captain");
+  });
+
+  test("a resumed controller keeps a canonical GitHub interest saved in short form", async () => {
+    const raw = "github.acme.widgets.pr.7.>";
+    const full = "notifications.github.acme.widgets.pr.7.>";
+    const resumed = await resumeController(
+      "saved-short-canonical-row",
+      { watched: true, slack: false },
+      [full],
+      [raw]
+    );
+    expect(resumed.unregistered.flat()).not.toContain(full);
+    expect(await resumed.followed()).toContain(full);
   });
 
   test("a resumed daemon controller keeps and follows the GitHub and Slack topics it subscribed to itself, and retires a stale one of each", async () => {
@@ -16668,8 +16869,8 @@ describe("envoy OMP extension", () => {
         // opens on it, with no dial of its own.
         const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-        await subscribeTool.execute("", { topics: ["team.dialled"] });
-        expect(natsState.controls.get("team.dialled")?.active()).toBe(true);
+        await subscribeTool.execute("", { topics: ["notifications.team.dialled"] });
+        expect(natsState.controls.get("notifications.team.dialled")?.active()).toBe(true);
         expect(natsState.connectedNames).toEqual(["omp-ses_dial_a", "omp-ses_dial_b"]);
         expect(natsState.closedNames).toEqual(["omp-ses_dial_a"]);
       } finally {
@@ -24974,6 +25175,21 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
+      // The host keeps one roster entry for the top-level session across a switch, whose live
+      // id moves with it, and lists the subagent with the id of the main session it spawned under.
+      let parentID = "ses_parent";
+      const liveParent = { sessionManager: { getSessionId: () => parentID } };
+      testAgentRoster().push(
+        { id: "Main", kind: "main", session: liveParent, sessionFile: null },
+        {
+          id: "Scout",
+          kind: "sub",
+          parentId: "Main",
+          history: { rootSessionId: "ses_parent" },
+          session: liveSession("ses_child"),
+          sessionFile: null,
+        }
+      );
       const host = await subagentProcess("switched-parent", "ses_parent", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -24981,6 +25197,7 @@ describe("envoy OMP extension", () => {
       );
       // A /fork or /handoff mints a new id for the same conversation; the parent's instance
       // republishes it, and the subagent's reply address must move with it.
+      parentID = "ses_parent_next";
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25117,7 +25334,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a session that switches transcripts leaves no record for a subagent of the old one", async () => {
+  test("a subagent of a session that switches transcripts follows it, never to the id it retired", async () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
@@ -25127,8 +25344,9 @@ describe("envoy OMP extension", () => {
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_a/Scout.jsonl")
       );
       // ses_a forks into a new id under a new transcript, and a second top-level session runs
-      // beside it, so nothing is unambiguous any more: the entry under ses_a's old transcript
-      // must be gone, or this subagent would be handed an id its session has retired.
+      // beside it. The record keeps the transcripts ses_a's instance has held, so this subagent
+      // resolves to that instance under the id it holds now: never ses_a, which it retired, and
+      // never ses_b.
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25141,17 +25359,17 @@ describe("envoy OMP extension", () => {
 
       const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
       const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
-      expect(result?.details).toMatchObject({ sessionID: "" });
+      expect(result?.details).toMatchObject({ sessionID: "ses_a_next" });
       await child.tools
         .find((tool) => tool.name === "envoy_send")
         ?.execute(
           "call-send",
-          { session_id: "ses_target", message: "orphaned by the fork" },
+          { session_id: "ses_target", message: "after the fork" },
           undefined,
           undefined,
           child.context
         );
-      expect(posted[0]?.body).not.toHaveProperty("source_session");
+      expect(posted.map((request) => request.body.source_session)).toEqual(["ses_a_next"]);
     } finally {
       fixture.remove();
     }
@@ -26094,18 +26312,20 @@ describe("envoy OMP extension", () => {
       throw new Error("subscription tools were not registered");
 
     const context = sessionContext("ses_unsub");
-    await subscribeTool.execute("", { topics: ["team.standup"] });
-    expect(await followedTopics(fixture.tools, context)).toContain("team.standup");
+    await subscribeTool.execute("", { topics: ["notifications.team.standup"] });
+    expect(await followedTopics(fixture.tools, context)).toContain("notifications.team.standup");
 
-    const result = await unsubscribeTool.execute("", { topics: ["team.standup"] });
-    expect(result.details.removed).toEqual(["team.standup"]);
+    const result = await unsubscribeTool.execute("", { topics: ["notifications.team.standup"] });
+    expect(result.details.removed).toEqual(["notifications.team.standup"]);
     jest.advanceTimersByTime(60);
     await settle();
 
     // Nothing follows it again, and the session's consumer carries it no more: the registration
     // the tool made names it nowhere.
-    expect(await followedTopics(fixture.tools, context)).not.toContain("team.standup");
-    expect(natsState.controls.has("team.standup")).toBe(false);
+    expect(await followedTopics(fixture.tools, context)).not.toContain(
+      "notifications.team.standup"
+    );
+    expect(natsState.controls.has("notifications.team.standup")).toBe(false);
   });
 
   test("a subscription.removed notice drops the local follow so dead-connection recovery does not resurrect it", async () => {

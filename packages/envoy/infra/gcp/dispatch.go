@@ -125,7 +125,7 @@ const (
 // counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 128
+const dispatchConnectionsPerPod = 127
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -270,6 +270,13 @@ type DispatchArgs struct {
 	// mergeWindowRepos, compared without case and named once. Empty by default, it renders no
 	// variable. Refused with clusterOnly.
 	MergeBotStacks []string `pulumi:"mergeBotStacks,optional"`
+	// MergeBotRunnerGoogleServiceAccount is the email of a project-owned Google IAM service account
+	// that the merge bot runner's Kubernetes ServiceAccount, merge-bot-runner in the component's
+	// namespace, acts as through Workload Identity Federation for GKE. Set, that ServiceAccount
+	// carries iam.gke.io/gcp-service-account naming it; empty by default, it carries no annotation.
+	// The component renders the ServiceAccount either way, and the deployment grants its Google
+	// account to it outside this component. Refused with clusterOnly.
+	MergeBotRunnerGoogleServiceAccount string `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -337,23 +344,27 @@ type DispatchArgs struct {
 	// person's, so a Workspace account there could hold a passkey, which Workspace offboarding does
 	// not end. Unset renders nothing.
 	SignInPasskey bool `pulumi:"signInPasskey,optional"`
-	// ParentStatusRule renders DISPATCH_PARENT_STATUS_RULE=on, which turns on Dispatch's
-	// parent-status rule: Dispatch refuses a write that leaves a parent's status out of line with
-	// its children's, and at boot it runs the one-time fix of the pairs that break the rule. Set it
-	// only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
-	// the releases with the daemon's side of the rule, which send the parent-status options.
-	// Second, each project's instructions retry a failed root architect with a status write of
-	// todo alone, not backlog and then todo, and that project's daemon and controller have read
-	// them. The rule refuses that backlog while an issue under the root is in work. No process of
-	// the earlier setting may serve beside one with the new setting: at one replica the app's
-	// Recreate strategy stops the old pod before the new one starts, and at more replicas the app
-	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
-	// what it always rendered.
-	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
+	// ParentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS, the keys joined by
+	// commas: the projects that Dispatch's parent-status rule holds in. In such a project a closed
+	// issue has no open issue below it: Dispatch refuses a close while an issue below is open, and
+	// a create or a move of an open issue under a closed issue of such a project; a reopen moves
+	// the closed issues above it to in_progress; and at each start Dispatch reopens each closed
+	// issue of such a project with an open issue below it. List a project only once each Legion
+	// daemon that writes to it runs the engine that reads the rule. Each entry must be a project key
+	// as written (contracts.ProjectKeyPattern), checked at preview, since Dispatch refuses to start
+	// on one that is not, and at one replica the app's Recreate strategy has removed the old pod by
+	// then; Dispatch also refuses to start with a key that no project has, which no preview can see.
+	// Unset or empty renders nothing, so a deployment that leaves it unset renders what it always
+	// rendered.
+	ParentStatusRuleProjects []string `pulumi:"parentStatusRuleProjects,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
+	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
+	// refuses to start without the setting can reach a stack that already renders it.
+	NativeRemovalStep bool `pulumi:"nativeRemovalStep,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
@@ -964,7 +975,8 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 }
 
 // dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
-// the server creates keys by.
+// the server creates keys by and the rule Dispatch's boot holds each
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS key to.
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
@@ -984,6 +996,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1059,6 +1072,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, domain := range args.SignInWorkspaceDomains {
 		if bus.HoldsSeed(domain) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
+		}
+	}
+	for i, key := range args.ParentStatusRuleProjects {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
 		}
 	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
@@ -1273,8 +1291,9 @@ type dispatchSettings struct {
 	signIn                                      struct{ clientID, domain string }
 	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
-	parentStatusRule                            bool
+	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
@@ -1546,8 +1565,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"parentStatusRule", args.ParentStatusRule},
+		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1565,6 +1585,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -1922,6 +1943,22 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 	return nil
 }
 
+// refuseDispatchParentStatusRuleProjects judges parentStatusRuleProjects, which every mode that
+// runs the app takes, so no pod is rendered with a list its boot refuses (parentStatusRuleProjects
+// in packages/envoy/cmd/dispatch/boot_config_features.go): each entry must be a project key as
+// written. The boot trims each key and splits the setting at commas, so an entry with whitespace
+// around its key or holding a comma is refused too, and the list renders the keys as given. Each
+// refusal is a core.InputError naming the input, whose message names the entry by its index;
+// dispatchSeededInput has refused a seed in any entry already, so a refusal may quote one.
+func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
+	for i, key := range args.ParentStatusRuleProjects {
+		if !dispatchProjectKey.MatchString(key) {
+			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+		}
+	}
+	return nil
+}
+
 // refuseDispatchIAP judges what the IAP door, which iapAudience turns on, needs beside it. It needs
 // publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch there, and
 // no request through the tailnet front door or into the sandbox carries IAP's signed header. It
@@ -2140,18 +2177,23 @@ func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	return nil
 }
 
-// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, and one
+// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, one
 // weborigin.ReservedLabel refuses, since the front door puts <hostname>.<tailnetDnsName> on its
-// certificate (dispatch_frontdoor.go, its certificate field). Both resolvers run it, in every mode:
-// a stack in the cluster-only mode or the sandbox, which builds no front door, keeps a hostname a
-// front door can later serve, and its hostname, which names every cloud resource, is held to the
-// rule the full resolver holds it to, with the same refusals.
+// certificate (dispatch_frontdoor.go, its certificate field), and the merge bot runner's
+// ServiceAccount name: the app runs as ServiceAccount <hostname>, so that hostname would make the
+// app's account and the runner's one object, whose pods hold the runner's Google account. Both
+// resolvers run it, in every mode: a stack in the cluster-only mode or the sandbox, which builds no
+// front door, keeps a hostname a front door can later serve, and its hostname, which names every
+// cloud resource, is held to the rule the full resolver holds it to, with the same refusals.
 func refuseDispatchHostname(hostname string) error {
 	if !hostnameRule.MatchString(hostname) {
 		return core.InputErrorf("hostname", "hostname %q must match %s", hostname, hostnameRule)
 	}
 	if err := weborigin.ReservedLabel(hostname); err != nil {
 		return core.InputErrorf("hostname", "hostname: %w", err)
+	}
+	if hostname == dispatchMergeBotRunnerAccount {
+		return core.InputErrorf("hostname", "hostname %q is the merge bot runner's ServiceAccount, which the component renders in Dispatch's namespace beside the app's own ServiceAccount <hostname>: choose another hostname", hostname)
 	}
 	return nil
 }
@@ -2403,12 +2445,9 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
-// dispatchDeletionProtection resolves deletionProtection, true when the consumer sets nothing. It
-// guards what the component makes: its own cluster, its own Cloud SQL instance and the database
-// dispatch on it, and the Tailscale Service. A cluster existingCluster names, an instance
-// existingDatabaseInstance names and a network existingNetwork names are not the component's, and
-// it guards none of them. clusterOnly makes
-// its own cluster too, so both resolvers default it the same way.
+// dispatchDeletionProtection defaults to true for the cluster, Cloud SQL instance and database,
+// Tailscale Service, and Web Push key that the component creates. Both resolvers use it because
+// clusterOnly also makes its own cluster. Existing infrastructure keeps its own protection.
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true
@@ -2610,6 +2649,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	// The app's two images, which the app's pod runs in either mode: they belong to no group, so
 	// every consumer sets both and neither refusal trails a clause. The front door's two are the
 	// tailnet group's, held to this same digest rule by that group's own function.
@@ -2623,6 +2665,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
 		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
+	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
+		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
@@ -2815,8 +2860,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// (dispatchDomainName, workspaceDomainRule).
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.signInOutside = args.SignInOutside
-	s.parentStatusRule = args.ParentStatusRule
+	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
