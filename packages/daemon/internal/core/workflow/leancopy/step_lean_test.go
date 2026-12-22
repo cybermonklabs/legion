@@ -7269,8 +7269,14 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	standing.LastEffect, standing.CloseHeld = 1, true
 	standing.Tasks = append(standing.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester}}})
-	atRetro := atMerge(5)
-	retro := caseReport("s5-retro", workflow.Implementer, 1, "", "review finished", "")
+	retroStart := func() workflow.State {
+		s := atMerge(5)
+		s.PullRequest = open
+		s.Runs[4] = caseRun("a", 5, workflow.Implementer, 2)
+		return s
+	}
+	atRetro := retroStart()
+	retro := caseReport("s5-retro", workflow.Implementer, 2, "", "review finished", "")
 	retro.Rating, retro.Reason = 4, "fit"
 	held := atMerge(2)
 	held.Implementer = genClaim(workflow.Implementer)
@@ -7286,7 +7292,7 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	failure := caseReport("after-early-merge", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
 	done := atMerge(6)
 	done.Tasks[0].State, done.Tasks[0].MergeNoticePhase, done.OutOfWorkflow = workflow.TaskDone, workflow.Done, true
-	previous := atMerge(5)
+	previous := retroStart()
 	previous.Tasks[0].TakenMerge = key
 	previous.Tasks[0].DepartingPull = workflow.MergeEntryPull{
 		Known: true, Key: workflow.PullRequestKey{Repo: open.Repo, Number: open.Number}, State: open.State,
