@@ -41,7 +41,8 @@ type mixPlanCounts struct {
 	DocSockets      int            `json:"doc_sockets"`
 	Messages        int            `json:"messages"`
 	Entries         []mixPlanEntry `json:"entries"`
-	// Offered counts every planned request but the answers polls, Polls those.
+	// Offered counts every planned request but the answers polls, GET /ws/live's opens among
+	// them, Polls those.
 	Offered int `json:"offered"`
 	Polls   int `json:"polls"`
 	// PollsPerSession are the fewest and the most polls one session took.
@@ -83,6 +84,8 @@ func (s *mixSetup) sessionIDs() []string {
 	return ids
 }
 
+// totalPerSecond is the requests a second of the request stream, which the live socket's opens
+// are not (mixSetup.liveOpens).
 func (s *mixSetup) totalPerSecond() float64 {
 	var t float64
 	for _, e := range s.entries {
@@ -91,8 +94,8 @@ func (s *mixSetup) totalPerSecond() float64 {
 	return t
 }
 
-// planMix walks the replay's schedule dry over duration from stream: what loadgen run would send,
-// counted.
+// planMix walks the replay's schedule dry over duration from stream, and the live socket's opens
+// from theirs: what loadgen run would send, counted.
 func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
@@ -140,7 +143,15 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		}
 		return true
 	})
-	for _, e := range s.entries {
+	if e := s.liveOpens; e != nil {
+		openLoopPlan(s.opt.rngSeed, mixLiveOpenStream, []rateSegment{{from: start, rate: e.total}}, start, start.Add(duration), func(*rand.Rand, time.Time, bool) bool {
+			offered[e.Name]++
+			out.Offered++
+			out.Presented[mixPersonKind]++
+			return true
+		})
+	}
+	for _, e := range s.recorded() {
 		out.Entries = append(out.Entries, mixPlanEntry{Name: e.Name, PerSecond: e.total, Offered: offered[e.Name]})
 		for i, h := range s.holes[e.Name] {
 			ph := mixPlanHole{Entry: e.Name, Hole: h.hole}

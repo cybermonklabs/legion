@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -24,8 +26,9 @@ import (
 )
 
 // The run of a saved mix's replay (mix_replay.go): its requests, open loop at the entries' rates,
-// each GET of a person with that person's last validator; its document sockets; the messages
-// addressed to one in twenty of its sessions; and its record in summary.json's mix.
+// each GET of a person with that person's last validator; its live socket opens and its document
+// sockets; the messages addressed to one in twenty of its sessions; and its record in
+// summary.json's mix.
 
 // mixTags are the validators of the replay's people: per simulated person and per path with its
 // query, the ETag of their last 2xx answer, which their next request of that path sends in
@@ -62,17 +65,19 @@ func (t *mixTags) observe(reader, path string, status int, etag string) {
 	t.tags[key] = etag
 }
 
-// mixSuccess says an answer of the replay succeeded: a 2xx, or a 304 to a conditional read. Any
-// other 3xx is not.
-func mixSuccess(status int) bool { return status/100 == 2 || status == http.StatusNotModified }
+// mixSuccess says an answer of the replay succeeded: a 2xx, a 304 to a conditional read, or the
+// 101 that opens a live socket. Any other 3xx is not.
+func mixSuccess(status int) bool {
+	return status/100 == 2 || status == http.StatusNotModified || status == http.StatusSwitchingProtocols
+}
 
 // mixEntryCounts are one entry's arrivals in the window and those the in-flight cap dropped.
 type mixEntryCounts struct {
 	offered, dropped atomic.Int64
 }
 
-// mixWrite is one write the replay sent: its marker, entry, status, project, primary event type and
-// whether it was in the window.
+// mixWrite is one write the replay sent: its marker, entry, status, project, primary event type,
+// when it was sent and its answer read, and whether it was in the window.
 type mixWrite struct {
 	marker   int64
 	entry    string
@@ -84,6 +89,9 @@ type mixWrite struct {
 	// the commit rows of which are the write's own copies; "" for a route with no known primary
 	// event, left out of lost and doubled.
 	eventType string
+	// sent is when the run began the write (callResult.start) and acked when it read the write's
+	// answer (callResult.end), Unix ns.
+	sent, acked int64
 }
 
 // mixRun is a run's replay state.
@@ -112,13 +120,20 @@ type mixRun struct {
 	// sign-in, no credential, or an agent credential by kind. Every key a draw gives is made by
 	// newMixRun, so the map is only read while the run sends.
 	credentials map[string]*atomic.Int64
-	lg          *log.Logger
+	// live are the dashboard's live sockets (startLiveOpens), nil where the run started none, and
+	// liveOpened and liveClosed the sockets the window's opens of them started and closed.
+	live                   *liveSockets
+	liveOpened, liveClosed atomic.Int64
+	// deadline is -receipt-deadline: a live socket a newer one closed within it of a write's
+	// answer is not owed the write's frames, which may still have been on their way.
+	deadline time.Duration
+	lg       *log.Logger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
 		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
-	for _, e := range s.entries {
+	for _, e := range s.recorded() {
 		mr.counts[e.Name] = &mixEntryCounts{}
 		for _, presented := range slices.Concat(e.kinds, e.credentials, []string{accesslog.KindSharedToken, mixUnnamedCredential}) {
 			if mr.credentials[presented] == nil {
@@ -166,14 +181,19 @@ func (st *step) prepareMix(ctx context.Context) error {
 	}
 	planned.credentials = s.credentials
 	st.mix = newMixRun(planned, st.lg)
+	st.mix.deadline = st.cfg.receiptDeadline
 	of, _, _ := planned.uploadWindow()
 	handoffsOf := "the mix's"
 	if planned.seeded() {
 		handoffsOf = "the seed's"
 	}
-	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes), handoffs of %d of %s issues",
+	var liveOpens float64
+	if planned.liveOpens != nil {
+		liveOpens = planned.liveOpens.total
+	}
+	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live sockets opened at %.2f/s and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes), handoffs of %d of %s issues",
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
-		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
+		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
 		len(pools.handoffIssues), handoffsOf)
 	return nil
 }
@@ -248,7 +268,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		mr.tags.observe(req.reader, req.path, res.status, res.etag)
 	}
 	if req.marker > 0 {
-		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, project: req.target, eventType: mixWriteEventType[req.entry.Method+" "+req.entry.Route]})
+		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, project: req.target, eventType: mixWriteEventType[req.entry.Method+" "+req.entry.Route], sent: res.start, acked: res.end})
 		if in && res.status/100 == 2 && req.entry.Method == http.MethodPost && req.entry.Route == "/api/v1/issues" {
 			if project, number, ok := createdIssue(res.body); ok {
 				mr.numbers.add(effectsNumber{Project: project, Number: number})
@@ -402,7 +422,7 @@ func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) ef
 		if !w.inWindow || w.status/100 != 2 || w.eventType == "" {
 			continue
 		}
-		writes = append(writes, effectsWrite{Kind: w.entry, Ref: markerTag(nonce, w.marker), Project: w.project, DBCount: count[markerType{w.marker, w.eventType}]})
+		writes = append(writes, effectsWrite{Kind: w.entry, Ref: markerTag(nonce, w.marker), Project: w.project, AckedAt: time.Unix(0, w.acked).UTC(), DBCount: count[markerType{w.marker, w.eventType}]})
 	}
 	return effectsInput{Writes: writes, Numbers: mr.numbers.snapshot(), Subscribers: framesSubscribers(frames)}
 }
@@ -416,7 +436,7 @@ func framesSubscribers(f mixFrames) []effectsSubscriber {
 	if f.Expected == 0 {
 		return nil
 	}
-	s := effectsSubscriber{Name: "live", Owed: map[string][]int64{}, Got: map[string][]int64{}}
+	s := effectsSubscriber{Name: "live", Owed: map[string][]int64{}, Got: map[string][]int64{}, LastFrameAt: f.LastAt}
 	owed := make([]int64, f.Missed+1)
 	for i := range owed {
 		owed[i] = int64(i + 1)
@@ -427,6 +447,55 @@ func framesSubscribers(f mixFrames) []effectsSubscriber {
 		s.Got[fmt.Sprintf("out-of-order-%d", i)] = []int64{2, 1}
 	}
 	return []effectsSubscriber{s}
+}
+
+// mixLiveOpenStream is the stream the live socket's opens are drawn on (startLiveOpens).
+const mixLiveOpenStream = 0x6c6976
+
+// startLiveOpens opens live sockets of the dashboard d at the rate of the live socket's entry
+// (mixSetup.liveOpens), open loop on stream mixLiveOpenStream from the warm-up on. Each open is a
+// viewer reopening the dashboard, whose new socket closes the viewer's older one once its
+// subscription has started (liveSockets.replace), so the sockets open stay the standing count.
+// An open in the window is the entry's offered request, its dial a request record of the entry
+// in recs, and its socket and those it closed the window's opened and closed. done closes once
+// the schedule has ended. An SSE dashboard has no socket to open.
+func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
+	mr := st.mix
+	mr.live = d.sockets
+	done := make(chan struct{})
+	e := mr.setup.liveOpens
+	if e == nil || st.cfg.dashboard == dashboardSSE {
+		close(done)
+		return done
+	}
+	c := mr.counts[e.Name]
+	person := mr.presented(mixRequest{caller: mixPersonKind})
+	go func() {
+		defer close(done)
+		openLoop(ctx, st.cfg.rngSeed, mixLiveOpenStream, st.ratePlan(e.total), st.winStart, st.winEnd, func(_ *rand.Rand, _ time.Time, in bool) {
+			if in {
+				c.offered.Add(1)
+				person.Add(1)
+			}
+			d.sockets.replace(ctx, &d.done, func(start, end int64, status int, err error) {
+				if !in {
+					return
+				}
+				rec := reqRec{route: e.Name, status: status, at: start, latency: time.Duration(end - start),
+					transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
+				if rec.transport {
+					rec.connFailure = connFailureOf(err, nil, false)
+				}
+				recs.add(rec)
+			}, func(closed int) {
+				if in {
+					mr.liveOpened.Add(1)
+					mr.liveClosed.Add(int64(closed))
+				}
+			})
+		})
+	}()
+	return done
 }
 
 // startDocSockets opens the replay's document sockets on /ws/doc/{room}, each on a room the
@@ -561,7 +630,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 			}
 			mr.msgSent.Add(1)
 			res := a.callMix(ctx, http.MethodPost, "/api/v1/agents/"+id+"/messages", who{person: "person-0"}, body, sendOptions{})
-			mr.writes.add(mixWrite{marker: marker, entry: "message to a session", status: res.status, inWindow: true})
+			mr.writes.add(mixWrite{marker: marker, entry: "message to a session", status: res.status, inWindow: true, sent: res.start, acked: res.end})
 			if res.ok() {
 				mr.msgOK.Add(1)
 			} else if res.err == nil {
@@ -573,11 +642,15 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 }
 
 // mixSocketCounts are one socket route's sockets: those the run opens, those open at the window's
-// end, and the reopenings after a socket ended.
+// end, and the reopenings after a socket ended. Of the live sockets, WindowOpened are those the
+// window's GET /ws/live opens started (startLiveOpens) and WindowClosed the started sockets those
+// opens closed; the document sockets have neither.
 type mixSocketCounts struct {
-	Registered  int   `json:"registered"`
-	Open        int64 `json:"open"`
-	Reconnected int64 `json:"reconnected"`
+	Registered   int   `json:"registered"`
+	Open         int64 `json:"open"`
+	Reconnected  int64 `json:"reconnected"`
+	WindowOpened int64 `json:"window_opened,omitempty"`
+	WindowClosed int64 `json:"window_closed,omitempty"`
 }
 
 // mixMessageCounts are the messages addressed to sessions: the sessions, the messages sent and
@@ -591,9 +664,9 @@ type mixMessageCounts struct {
 // mixRecord is summary.json's mix: the base mix, the copy, the multiples and the changes, and per
 // entry what was offered, sent, answered and dropped, with the replay's 304 share beside the
 // mix's. The judge marks the run unmeasured when an entry sent less than
-// mixUnmeasuredBelow of what it was offered (Unmeasured). The planned entries and Sockets, the
-// socket routes the run held sockets of, are what judge-input judges the families and the routes
-// over routeDailyJudged a day by.
+// mixUnmeasuredBelow of what it was offered (Unmeasured). The planned entries, GET /ws/live's
+// opens among them, and Sockets, the other socket routes the run held sockets of, are what
+// judge-input judges the families and the routes over routeDailyJudged a day by.
 type mixRecord struct {
 	MixSHA256       string           `json:"mix_sha256"`
 	CopySHA256      string           `json:"copy_sha256"`
@@ -619,9 +692,10 @@ type mixRecord struct {
 	Uploads        mixUploadCounts `json:"uploads"`
 	Sessions       int             `json:"sessions"`
 	PollsPerSecond float64         `json:"polls_per_second"`
-	// LiveSockets are the browser sockets the run opened on /ws/live, the dashboard's own
-	// (startDashboard): registered, open at the window's end and reopened after an earlier socket
-	// ended; DocSockets the document sockets counted the same way.
+	// LiveSockets are the browser sockets the run held on /ws/live, the dashboard's own
+	// (startDashboard): registered, open at the window's end, reopened after an earlier connection
+	// ended, and those the window's opens started and closed; DocSockets the document sockets
+	// counted the same way.
 	LiveSockets mixSocketCounts  `json:"live_sockets"`
 	DocSockets  mixSocketCounts  `json:"doc_sockets"`
 	Messages    mixMessageCounts `json:"messages"`
@@ -635,9 +709,9 @@ type mixRecord struct {
 }
 
 // mixFrames are the live sockets' frames of the run's own committed marked writes: each socket
-// should get each such event once (Expected, the events times the sockets), Got those that came
-// in the window, Missed the difference, and OutOfOrder those whose id was not above the previous
-// frame's of the same owner on the same connection. The run re-expresses Missed and OutOfOrder as
+// should get each such event it was owed once (Expected, liveOwed), Got those that came in the
+// window, Missed the difference, and OutOfOrder those whose id was not above the previous frame's
+// of the same owner on the same connection. The run re-expresses Missed and OutOfOrder as
 // effects.json's subscribers (framesSubscribers), from which effects.missed_frames and
 // effects.out_of_order are judged.
 type mixFrames struct {
@@ -646,6 +720,9 @@ type mixFrames struct {
 	Got        int `json:"got"`
 	Missed     int `json:"missed"`
 	OutOfOrder int `json:"out_of_order"`
+	// LastAt is when the last frame Got counts arrived, zero for none: effects-faults.json's, not
+	// summary.json's.
+	LastAt time.Time `json:"-"`
 }
 
 // mixEntryRecord is one entry of the run.
@@ -677,6 +754,7 @@ type mixEntryRecord struct {
 // record is the run's mixRecord from its in-window request records and the commit rows read.
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
+	live.WindowOpened, live.WindowClosed = mr.liveOpened.Load(), mr.liveClosed.Load()
 	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Sockets:  s.sockets,
@@ -685,7 +763,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
-		LeftOut:     s.leftOut, Presented: map[string]int64{}}
+		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
 			out.Presented[presented] = n.Load()
@@ -713,7 +791,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 		t.ms = append(t.ms, float64(r.latency)/1e6)
 	}
-	for _, e := range s.entries {
+	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
 			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), MixNotModifiedShare: e.source.NotModifiedShare}
@@ -733,26 +811,12 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		out.Entries = append(out.Entries, rec)
 	}
 	committed := map[int64]bool{}
-	events := map[int64]bool{}
 	for _, c := range commits {
 		committed[c.Marker] = true
-		events[c.EventID] = true
 		if c.CommitNs != 0 {
 			out.CommitTimes++
 		}
 	}
-	out.Frames.Events = len(events)
-	out.Frames.Expected = len(events) * live.Registered
-	for _, f := range frames {
-		if f.replay || !events[f.id] {
-			continue
-		}
-		out.Frames.Got++
-		if f.ownerOutOfOrder {
-			out.Frames.OutOfOrder++
-		}
-	}
-	out.Frames.Missed = max(0, out.Frames.Expected-out.Frames.Got)
 	for _, w := range mr.writes.snapshot() {
 		if !w.inWindow {
 			continue
@@ -763,6 +827,99 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		}
 	}
 	return out
+}
+
+// liveWrite is when the run sent a write and read its answer, Unix ns.
+type liveWrite struct{ sent, acked int64 }
+
+// framesOf tallies the live sockets' frames of the events of commits (mixFrames): standing is the
+// sockets the dashboard held (-live), and the lives of mr.live say when each socket, those the
+// window's opens started among them, subscribed and was closed.
+func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int) mixFrames {
+	byMarker := map[int64]liveWrite{}
+	for _, w := range mr.writes.snapshot() {
+		byMarker[w.marker] = liveWrite{w.sent, w.acked}
+	}
+	written := map[int64]liveWrite{}
+	for _, c := range commits {
+		written[c.EventID] = byMarker[c.Marker]
+	}
+	var lives []liveLife
+	if mr.live != nil {
+		lives = mr.live.lives()
+	}
+	owed := liveOwed{standing: standing, lives: lives, deadline: int64(mr.deadline)}
+	bySent := slices.SortedFunc(maps.Values(written), func(a, b liveWrite) int { return cmp.Compare(a.sent, b.sent) })
+	out := mixFrames{Events: len(written)}
+	for socket := range max(standing, len(lives)) {
+		out.Expected += owed.count(socket, bySent)
+	}
+	var last int64
+	for _, f := range frames {
+		w, ok := written[f.id]
+		if f.replay || !ok || !owed.owes(f.socket, w) {
+			continue
+		}
+		out.Got++
+		last = max(last, f.at)
+		if f.ownerOutOfOrder {
+			out.OutOfOrder++
+		}
+	}
+	out.Missed = max(0, out.Expected-out.Got)
+	if last != 0 {
+		out.LastAt = time.Unix(0, last).UTC()
+	}
+	return out
+}
+
+// liveOwed says which events each live socket was owed. A standing socket is owed every one, as
+// one that never started is, and a socket an open started those whose write it had subscribed
+// before the write was sent; neither is owed one a newer socket of its viewer closed it before,
+// or within the receipt deadline after, the write was answered. An event written across either
+// edge is owed to no socket of that edge, whose frame may come or not with nothing wrong, as
+// sessionWindow.classify places a session's edges.
+type liveOwed struct {
+	standing int
+	lives    []liveLife
+	deadline int64
+}
+
+func (o liveOwed) life(socket int) liveLife {
+	if socket < len(o.lives) {
+		return o.lives[socket]
+	}
+	return liveLife{}
+}
+
+func (o liveOwed) owes(socket int, w liveWrite) bool {
+	life := o.life(socket)
+	if life.closed != 0 && w.acked+o.deadline >= life.closed {
+		return false
+	}
+	return socket < o.standing || life.subscribed != 0 && w.sent >= life.subscribed
+}
+
+// count is how many of bySent, the writes in the order they were sent, socket was owed.
+func (o liveOwed) count(socket int, bySent []liveWrite) int {
+	life := o.life(socket)
+	from := 0
+	if socket >= o.standing {
+		if life.subscribed == 0 {
+			return 0
+		}
+		from, _ = slices.BinarySearchFunc(bySent, life.subscribed, func(w liveWrite, at int64) int { return cmp.Compare(w.sent, at) })
+	}
+	n := 0
+	for _, w := range bySent[from:] {
+		if life.closed != 0 && w.sent >= life.closed {
+			break
+		}
+		if o.owes(socket, w) {
+			n++
+		}
+	}
+	return n
 }
 
 // mixUploadCounts are a run's uploads: the in-window uploads it sent and their files' bytes, and the

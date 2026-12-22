@@ -14,7 +14,10 @@ import (
 // where its sample is of a day other than the mix's, the UTC date where the mix's day runs 04:00Z to
 // 04:00Z among them. A stand-in that served nothing is unmeasured, even in a low-rate window:
 // no answered call measured its replacement service. An unmeasured stand-in's line is named by
-// the judge's exit, and a step with no stand-ins.json has no such line.
+// the judge's exit, and a step with no stand-ins.json has no such line. Where the file store is
+// the stand-in, each time line of a route that calls the store, and of its family and kind, says
+// its time includes the stand-in's answer, with the answer's source and time; a route that calls
+// no store, a line of no time and a run with no file-store stand-in say nothing of it.
 func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 	day := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	mixDay := &reportWindow{From: day, To: day.Add(24 * time.Hour)}
@@ -66,6 +69,45 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 	for _, m := range runJudgeMeasures(judgeInput{}) {
 		if strings.HasPrefix(m.ID, "standin.") {
 			t.Errorf("a step with no %s has the line %s", standInsFileName, m.ID)
+		}
+	}
+
+	delta := map[string]float64{}
+	httpObs(delta, "POST", "/api/v1/issues/{key}/artifacts", "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	storeWindow := func(standIns stepStandIns) judgeInput {
+		return judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{{familyDocuments, kindWrite}, {familyIssueRead, kindRead}},
+			RouteDaily: map[string]int64{"POST /api/v1/issues/{key}/artifacts": 5000, "GET /api/v1/issues/{key}": 5000}, StandIns: &standIns}
+	}
+	const upload, read, storeNote = "route.POST /api/v1/issues/{key}/artifacts", "route.GET /api/v1/issues/{key}", "file-store stand-in"
+	for _, c := range []struct {
+		name  string
+		in    *standIn
+		facts []string
+	}{
+		{"a fallback", &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "no sample of the named day", Served: alive(10)},
+			[]string{storeNote, "fallback", "1s", "no sample of the named day"}},
+		{"a sample", sampleOf(1440, alive(10)), []string{storeNote, "1440", "2026-11-30", "the access log", "p95 1s"}},
+		{"an unread record", nil, []string{storeNote, standInsFileName}},
+	} {
+		ms := runJudgeMeasures(storeWindow(stepStandIns{stubFileStoreKey: c.in}))
+		for _, id := range []string{upload + ".p50", upload + ".p95", upload + ".p99", "family.documents.write.p50", "family.documents.write.p95", "family.documents.write.p99"} {
+			m := measureByID(t, ms, id)
+			for _, fact := range c.facts {
+				if !strings.Contains(m.Reason, fact) {
+					t.Errorf("%s: %s says %q, which does not name %q", c.name, id, m.Reason, fact)
+				}
+			}
+		}
+		for _, id := range []string{read + ".p95", read + ".p99", "family.issue-read.read.p95", upload + ".count", upload + ".5xx_rate", "family.documents.write.5xx_rate"} {
+			if m := measureByID(t, ms, id); strings.Contains(m.Reason, storeNote) {
+				t.Errorf("%s: %s says %q, want nothing of the file store", c.name, id, m.Reason)
+			}
+		}
+	}
+	for _, m := range runJudgeMeasures(storeWindow(stepStandIns{"chat": sampleOf(1440, alive(10))})) {
+		if strings.Contains(m.Reason, storeNote) {
+			t.Errorf("a run with no file-store stand-in has %s saying %q", m.ID, m.Reason)
 		}
 	}
 }

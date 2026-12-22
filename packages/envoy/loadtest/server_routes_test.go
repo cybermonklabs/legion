@@ -729,7 +729,8 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 		doc.Sockets = []mixSocket{{Route: route.Pattern, EndedPerDay: mixRefuseAbove, MeanConcurrent: 10}}
 		s := planServerMix(t, doc)
 		name := mixEntryName(route.Method, route.Pattern, "")
-		held := slices.ContainsFunc(s.sockets, func(p mixSocketPlan) bool { return p.Route == route.Pattern && p.Sockets > 0 })
+		held := slices.ContainsFunc(s.sockets, func(p mixSocketPlan) bool { return p.Route == route.Pattern && p.Sockets > 0 }) ||
+			s.liveOpens != nil && s.liveOpens.Route == route.Pattern && s.liveSockets > 0
 		if !held && leftOutWhy(s, name) == "" {
 			t.Errorf("the replay neither holds sockets of %s nor leaves it out by name", name)
 		}

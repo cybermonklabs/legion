@@ -12,18 +12,23 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The saved mix and copy record the replay's tests read. LOADTEST_MIX names the real mix of the
@@ -676,6 +681,127 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 	}
 }
 
+// TestTheReplayOpensLiveSocketsInTheWindow: the replay opens GET /ws/live in the window at its
+// entry's rate, each open a viewer reopening the dashboard whose new socket closes the viewer's
+// older one once its subscription has started. A window that schedules N opens performs N opens
+// and N closes, ends with the standing sockets open, and records the opens as the entry's offered
+// and answered requests. Each socket is owed the frames of its own life: a socket opened in the
+// window none of an event written before its subscription, whose frame counts for nothing, and a
+// socket closed none of an event answered after, or within the receipt deadline before, its close.
+func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
+	var served atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		served.Add(1)
+		defer served.Add(-1)
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"events_start","sub":"events","since":"","replay_complete":true}`)); err != nil {
+			return
+		}
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	url, err := liveSocketURL(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's 40 mean concurrent live sockets times s 0.1 stand 4, and its 2,500 opens a day
+	// times r 360 open 10.4 a second.
+	s := mixTestSetup(t, mixReplayOptions{rate: 360, sessions: 0.1})
+	const standing = 4
+	if s.liveSockets != standing || s.liveOpens == nil || !within(s.liveOpens.total, 2500.0/86400*360, 1e-9) {
+		t.Fatalf("the plan holds %d live sockets and opens %+v, want %d and GET /ws/live at 2,500 a day times 360", s.liveSockets, s.liveOpens, standing)
+	}
+	st := &step{cfg: runConfig{rngSeed: 1, live: standing, warmup: 300 * time.Millisecond, duration: time.Second},
+		lg: newLogger("test", io.Discard), ids: s.sessionIDs()}
+	st.mix = newMixRun(s, st.lg)
+	st.openWindow(time.Now())
+	scheduled := 0
+	openLoopPlan(st.cfg.rngSeed, mixLiveOpenStream, st.ratePlan(s.liveOpens.total), st.winStart, st.winEnd, func(_ *rand.Rand, _ time.Time, in bool) bool {
+		if in {
+			scheduled++
+		}
+		return true
+	})
+	if scheduled < 5 {
+		t.Fatalf("the window schedules %d opens; the test needs some", scheduled)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	d := st.startDashboard(ctx, url, nil)
+	defer func() {
+		cancel()
+		d.wait()
+	}()
+	recs := newCollector[reqRec](64)
+	testwait.Receive(t, "the opens' schedule to end with the window", st.startLiveOpens(ctx, d, recs))
+	testwait.Until(t, "every socket started or closed, the standing count open at both ends", func() (string, bool) {
+		lives := d.sockets.lives()
+		settled := !slices.ContainsFunc(lives, func(l liveLife) bool { return l.subscribed == 0 && l.closed == 0 })
+		open, held := d.sockets.open.Load(), served.Load()
+		return fmt.Sprintf("%d sockets, settled %t, %d open, %d served", len(lives), settled, open, held), settled && open == standing && held == standing
+	})
+	rec := st.mix.record(recs.snapshot(), nil, nil, mixSocketCounts{Registered: standing, Open: d.sockets.open.Load()})
+	cancel()
+
+	if l := rec.LiveSockets; l.WindowOpened != int64(scheduled) || l.WindowClosed != int64(scheduled) || l.Open != standing {
+		t.Errorf("live_sockets %+v, want the %d scheduled opens opened and closed and the %d standing open at the end", l, scheduled, standing)
+	}
+	i := slices.IndexFunc(rec.Entries, func(e mixEntryRecord) bool { return e.Route == accesslog.LiveSocketRoute })
+	if i < 0 {
+		t.Fatalf("the record has no entry of GET /ws/live: %+v", rec.Entries)
+	}
+	if e := rec.Entries[i]; e.Offered != int64(scheduled) || e.Sent != e.Offered || e.Answered != e.Offered || e.OK != e.Offered || e.PerSecond != s.liveOpens.total {
+		t.Errorf("GET /ws/live's entry %+v, want its %d scheduled opens offered, sent, answered and 101 at %g/s", e, scheduled, s.liveOpens.total)
+	}
+	if slices.ContainsFunc(rec.Sockets, func(p mixSocketPlan) bool { return p.Route == accesslog.LiveSocketRoute }) {
+		t.Errorf("the record's sockets %+v hold GET /ws/live, a scheduled entry", rec.Sockets)
+	}
+
+	// Sockets 0 and 1 stand from before the window; socket 2 opens at 10 s, closing socket 0, and
+	// socket 3 at 20 s, closing socket 1. Each frame arrives 50 ms after its write's answer.
+	at := func(seconds float64) int64 {
+		return st.winStart.Add(time.Duration(seconds * float64(time.Second))).UnixNano()
+	}
+	mr := newMixRun(s, st.lg)
+	mr.deadline = time.Second
+	mr.live = &liveSockets{standing: 2, socks: []*liveSocket{
+		{life: liveLife{subscribed: at(-5), closed: at(10)}}, {life: liveLife{subscribed: at(-5), closed: at(20)}},
+		{life: liveLife{subscribed: at(10)}}, {life: liveLife{subscribed: at(20)}}}}
+	// Event 101 is written at 5 s, owed to sockets 0 and 1; 102 at 15 s, to 1 and 2; 103 at 25 s,
+	// to 2 and 3; 104 at 19.5 s to 2 alone, since socket 1 closed within the deadline of its answer
+	// and socket 3 subscribed after it was sent.
+	sent := map[int64]float64{1: 5, 2: 15, 3: 25, 4: 19.5}
+	var commits []commitRow
+	for m := int64(1); m <= 4; m++ {
+		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, sent: at(sent[m]), acked: at(sent[m] + 0.1)})
+		commits = append(commits, commitRow{EventID: 100 + m, Type: "comment.created", Marker: m})
+	}
+	frame := func(socket int, event int64) liveFrame {
+		return liveFrame{socket: socket, id: event, at: at(sent[event-100] + 0.15)}
+	}
+	// Each socket gets the frame of every event written while it was subscribed; socket 1 also
+	// gets 104's, inside its close's deadline, and socket 2 101's, from before its subscription.
+	frames := []liveFrame{frame(0, 101), frame(1, 101), frame(1, 102), frame(1, 104), frame(2, 101), frame(2, 102), frame(2, 103), frame(2, 104), frame(3, 103)}
+	last := time.Unix(0, frame(3, 103).at).UTC()
+	if got, want := mr.record(nil, commits, frames, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 7, LastAt: last}); got != want {
+		t.Errorf("frames %+v, want %+v", got, want)
+	}
+	missing := slices.DeleteFunc(slices.Clone(frames), func(f liveFrame) bool { return f.socket == 2 && f.id == 102 })
+	if got, want := mr.record(nil, commits, missing, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 6, Missed: 1, LastAt: last}); got != want {
+		t.Errorf("with socket 2's frame of 102 missing, frames %+v, want %+v: a frame from before its subscription stands for none it missed", got, want)
+	}
+}
+
 // TestTheReplayKeepsAnUnevenCreateSplit: issues created through the server's API on the named day,
 // 90% in one project and 10% in another, give write_targets of exactly those counts, and the
 // replay's POST /api/v1/issues bodies name the two projects in that split within its sampling error.
@@ -1035,8 +1161,12 @@ func wantEffect(t *testing.T, by map[string]measure, id string, state measureSta
 // writes, reads back how many commit rows the database holds of each marker, and writes effects.json
 // (effects), which the judge reads (readStepEffects) into Part D's gated measures. A write the
 // database lost is effects.lost; one it committed twice is effects.doubled; a write committed once
-// is neither. Seen failing first: before this change the run wrote no effects.json, effects() and
-// readStepEffects did not exist, and the run's effects reached no report.
+// is neither. Beside effects.json the run writes effects-faults.json, which names the lost and the
+// doubled write with when the run read each answer and that time's offset from the window's end,
+// and a live subscriber's missed seq with when its last frame arrived; past effectsFaultsListed
+// faults of a kind it lists the first acknowledged and counts them all. Seen failing first: before
+// this change the run wrote no effects.json, effects() and readStepEffects did not exist, and the
+// run's effects reached no report.
 func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -1046,10 +1176,13 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	const nonce = 7159
 	url := isolatedTestDatabaseURL(t, ctx, database)
 	// Three acknowledged in-window writes: marker 1 committed once (held), marker 2 never
-	// committed (lost), marker 3 committed twice (doubled).
+	// committed (lost), marker 3 committed twice (doubled), whose answer came after the window.
+	winEnd := winStart.Add(30 * time.Minute)
+	acked := map[int64]time.Time{1: winEnd.Add(-100 * time.Second), 2: winEnd.Add(-90250 * time.Millisecond), 3: winEnd.Add(500 * time.Millisecond)}
 	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
 	for _, m := range []int64{1, 2, 3} {
-		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, project: "ACME", eventType: evCommentCreated})
+		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, project: "ACME", eventType: evCommentCreated,
+			acked: acked[m].UnixNano()})
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_event_commits (event_id, type, marker) values
 		(201, 'comment.created', $1), (203, 'comment.created', $2), (204, 'comment.created', $2)`,
@@ -1071,6 +1204,47 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	}
 	wantEffectState(t, by, measureEffectsOrder, measureUnmeasured)
 	wantEffectState(t, by, measureEffectsMissed, measureUnmeasured)
+
+	dir := t.TempDir()
+	frames := mixFrames{Events: 2, Expected: 4, Got: 3, Missed: 1, LastAt: winEnd.Add(-2*time.Second - 125*time.Microsecond)}
+	writeEffectsFiles(dir, mr.effects(nonce, commits, frames), winEnd, newLogger("test", io.Discard))
+	if _, err := os.Stat(filepath.Join(dir, effectsInputFile)); err != nil {
+		t.Errorf("the run wrote no %s beside %s: %v", effectsInputFile, effectsFaultsFile, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, effectsFaultsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var faults effectsFaults
+	if err := json.Unmarshal(b, &faults); err != nil {
+		t.Fatal(err)
+	}
+	const kind = "POST /api/v1/issues/{key}/comments"
+	want := effectsFaults{WindowEnd: "2026-12-01T12:30:00.000000000Z",
+		Lost: effectsWriteFaults{Count: 1, Writes: []effectsWriteFault{
+			{Kind: kind, Ref: markerTag(nonce, 2), Project: "ACME", AckedAt: "2026-12-01T12:28:29.750000000Z", OffsetSeconds: -90.25}}},
+		Doubled: effectsWriteFaults{Count: 1, Writes: []effectsWriteFault{
+			{Kind: kind, Ref: markerTag(nonce, 3), Project: "ACME", DBCount: 2, AckedAt: "2026-12-01T12:30:00.500000000Z", OffsetSeconds: 0.5}}},
+		MissedFrames: []effectsFrameFault{{Subscriber: "live", Owner: "frames", MissedCount: 1, Missed: []int64{1}, LastFrameAt: "2026-12-01T12:29:57.999875000Z"}}}
+	if !reflect.DeepEqual(faults, want) {
+		t.Errorf("%s holds\n%s\nwant\n%+v", effectsFaultsFile, b, want)
+	}
+
+	many := effectsInput{Subscribers: []effectsSubscriber{{Name: "live", Owed: map[string][]int64{"frames": make([]int64, effectsFaultsListed+50)}, Got: map[string][]int64{}}}}
+	for i := range many.Subscribers[0].Owed["frames"] {
+		many.Subscribers[0].Owed["frames"][i] = int64(i + 1)
+	}
+	for i := range effectsFaultsListed + 1 {
+		many.Writes = append(many.Writes, effectsWrite{Ref: strconv.Itoa(i), AckedAt: winEnd.Add(-time.Duration(i) * time.Second)})
+	}
+	capped := effectsFaultsOf(many, winEnd)
+	if l := capped.Lost; l.Count != effectsFaultsListed+1 || len(l.Writes) != effectsFaultsListed || l.Writes[0].Ref != strconv.Itoa(effectsFaultsListed) {
+		t.Errorf("%d lost writes list %d, counted %d, the first %+v; want %d listed, the earliest acknowledged first, and all counted",
+			effectsFaultsListed+1, len(l.Writes), l.Count, l.Writes[0], effectsFaultsListed)
+	}
+	if m := capped.MissedFrames; len(m) != 1 || m[0].MissedCount != effectsFaultsListed+50 || len(m[0].Missed) != effectsFaultsListed || m[0].Missed[0] != 1 {
+		t.Errorf("%d missed seqs give %+v, want %d listed from seq 1 and all counted", effectsFaultsListed+50, m, effectsFaultsListed)
+	}
 }
 
 // TestAMixRunsFramesReachTheEffectsMeasures: a run re-expresses its live-frame tally (mixFrames) as

@@ -8164,11 +8164,12 @@ replay_collect() {
 # assembles the step's files into judge-input.json in the runner, then loadgen job-files writes
 # judge-input.json, meta.json and summary.json (and copy.json, the census, the rankings, the
 # database's CPU, db-cpu.json, layout.json, rollout.json, stand-ins.json, hub-store.json, the two
-# background counts, and the pre-window phase's files and the window's webhook sender's record
-# where the run has them) to this exec's standard output, which is the run's Job log, so loadgen
-# judge in the issue pod reads them from Cloud Logging. The pods' logs (final-metrics-*.log) and
-# cgroup.jsonl are not shipped: judge-input already read them and wrote what the judge reads into
-# judge-input.json, and the issue pod reads nothing else from them.
+# background counts, the pre-window phase's files, the window's webhook sender's record and the
+# replay's effects faults, effects-faults.json, where the run has them) to this exec's standard
+# output, which is the run's Job log, so loadgen judge in the issue pod reads them from Cloud
+# Logging. The pods' logs (final-metrics-*.log) and cgroup.jsonl are not shipped: judge-input
+# already read them and wrote what the judge reads into judge-input.json, and the issue pod reads
+# nothing else from them.
 replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
@@ -8176,7 +8177,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 

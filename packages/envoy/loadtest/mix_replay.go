@@ -276,11 +276,16 @@ type mixSetup struct {
 	hour    int
 	tenfold mixTenfold
 	entries []*mixEntry
-	changes []mixChange
-	leftOut []mixLeftOut
+	// liveOpens is the live socket's entry: the GET /ws/live the dashboard opens at its rate, each
+	// open replacing one of its liveSockets (startLiveOpens). It is apart from entries, which the
+	// request stream draws, and nil where the replay holds no live socket.
+	liveOpens *mixEntry
+	changes   []mixChange
+	leftOut   []mixLeftOut
 	// sessions are the live sessions registered on the listener, pollsPerSecond the answers
-	// polls a second over them, liveSockets and docSockets the browser sockets on /ws/live and
-	// /ws/doc/{room}, and sockets the socket routes of the mix the replay holds sockets of.
+	// polls a second over them, liveSockets and docSockets the browser sockets standing on
+	// /ws/live and /ws/doc/{room}, and sockets the socket routes of the mix the replay holds
+	// sockets of whose opens are no entry.
 	sessions       int
 	pollsPerSecond float64
 	liveSockets    int
@@ -410,7 +415,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	s.tenfold = tenfoldRateMultipleOf(s.offeredEntries())
 	if hour == -2 {
 		s.hour = s.tenfold.Hour
-		s.entries, s.leftOut, s.sockets = nil, nil, nil
+		s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
 		s.planPopulations()
 		s.planEntries()
 	}
@@ -446,6 +451,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		return nil, fmt.Errorf("the mix holds routes the replay cannot send:\n  %s", strings.Join(refused, "\n  "))
 	}
 	s.entries = kept
+	if s.liveOpens != nil {
+		s.liveOpens.finish()
+	}
 	if o.only != "" {
 		var only *mixEntry
 		for _, e := range s.entries {
@@ -467,9 +475,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		if only.poll {
 			s.pollsPerSecond = only.total
 		}
-		// planEntries keeps no websocket route as an entry, so only is never a socket route and
-		// the run opens none under -mix-only.
-		s.liveSockets, s.docSockets, s.sockets = 0, 0, nil
+		// only is an entry of the request stream, never a socket route, so the run opens no
+		// socket under -mix-only.
+		s.liveSockets, s.docSockets, s.liveOpens, s.sockets = 0, 0, nil, nil
 	}
 	for _, key := range sortedKeys(s.pools.sources) {
 		if len(s.pools.sources[key]) > 0 {
@@ -503,8 +511,9 @@ type mixTenfold struct {
 
 // tenfoldRateMultipleOf is R2's rate multiple over offered, the entries the replay sends before
 // any change: each one's requests of each UTC hour of the named day, summed by the hour. The lines
-// of a route of no workload, of a socket route the replay holds sockets of and of a route the
-// replay leaves out are no entry, so they count in no hour.
+// of a route of no workload, of a socket route the replay holds sockets of whose opens are no
+// entry (mixSetup.sockets) and of a route the replay leaves out are no entry, so they count in no
+// hour.
 func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
 	var hours mixHours
 	for _, e := range offered {
@@ -521,7 +530,8 @@ func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
 	return out
 }
 
-// offeredEntries are the setup's entries the replay sends, those gap leaves in.
+// offeredEntries are the setup's entries the replay sends, those gap leaves in, and the live
+// socket's opens.
 func (s *mixSetup) offeredEntries() []*mixEntry {
 	var out []*mixEntry
 	for _, e := range s.entries {
@@ -529,7 +539,18 @@ func (s *mixSetup) offeredEntries() []*mixEntry {
 			out = append(out, e)
 		}
 	}
+	if s.liveOpens != nil {
+		out = append(out, s.liveOpens)
+	}
 	return out
+}
+
+// recorded are the entries a run records: the request stream's and the live socket's opens.
+func (s *mixSetup) recorded() []*mixEntry {
+	if s.liveOpens == nil {
+		return s.entries
+	}
+	return append(slices.Clip(s.entries), s.liveOpens)
 }
 
 // perSecond is a count of the day and of each hour as the chosen hour's rate.
@@ -558,8 +579,9 @@ func (s *mixSetup) socketsOf(route string) int {
 	return 0
 }
 
-// mixDocSocketRoute is the document socket's route. The replay holds sockets of it and of the live
-// socket (accesslog.LiveSocketRoute), each a population of the plan, not an entry.
+// mixDocSocketRoute is the document socket's route. The replay holds sockets of it, a population
+// of the plan and no entry, and of the live socket (accesslog.LiveSocketRoute), whose opens are an
+// entry beside its sockets (mixSetup.liveOpens).
 const mixDocSocketRoute = "/ws/doc/{room}"
 
 // heldSockets is how many sockets of route the replay holds, and whether it holds sockets of that
@@ -602,10 +624,12 @@ func (s *mixSetup) planPopulations() {
 
 // planEntries lays out the mix's entries: each route at its rate of the chosen hour times r, a
 // route of forms as one entry per form, the answers polls at the hour's aggregate rate times s
-// shared by the poll routes by their requests, no entry for a route of no workload, and for a
-// socket route the replay holds sockets of a socket plan rather than an entry, or where its
-// sockets times s round to none, a route left out by name: s is the run's to choose, so it
-// refuses no plan. Any other socket route becomes an entry, which gap leaves out by name.
+// shared by the poll routes by their requests, and no entry for a route of no workload. A socket
+// route the replay holds sockets of has a socket plan rather than an entry, but for the live
+// socket, whose opens are an entry at their rate times r (liveOpens), each replacing one of its
+// sockets, so the window holds opens of it as the named day did. Where a held route's sockets
+// times s round to none, it is left out by name: s is the run's to choose, so it refuses no plan.
+// Any other socket route becomes an entry, which gap leaves out by name.
 func (s *mixSetup) planEntries() {
 	var pollRoutes []*mixRoute
 	var pollRequests float64
@@ -618,10 +642,16 @@ func (s *mixSetup) planEntries() {
 			continue
 		case familyWebsockets:
 			if n, held := s.heldSockets(r.Route); held {
-				if n > 0 {
+				switch {
+				case n > 0 && r.Route == accesslog.LiveSocketRoute:
+					// Every open is a viewer's, a person's (liveSockets.replace).
+					s.liveOpens = &mixEntry{Name: name, Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
+						rates:  map[string]float64{mixPersonKind: s.perSecond(r.RequestsPerDay, r.RequestsPerHour) * s.opt.rate},
+						perDay: r.RequestsPerDay, perHour: r.RequestsPerHour, source: r}
+				case n > 0:
 					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
 						Sockets: n, RequestsPerDay: r.RequestsPerDay})
-				} else {
+				default:
 					s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay,
 						Why: "the replay holds none of its sockets: the mix's mean concurrent sockets times -session-multiple round to none"})
 				}

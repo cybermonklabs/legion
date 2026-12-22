@@ -118,3 +118,55 @@ func standInSampleWindow(s standIn) (time.Time, time.Time, error) {
 	}
 	return from, to, nil
 }
+
+// fileStoreStandInNote is what a time line over a route that calls the file store says where the
+// run's file store is the stand-in: that the time holds the stand-in's answer, with that answer's
+// source and time; "" for a run whose stand-ins.json names no file store.
+func fileStoreStandInNote(standIns *stepStandIns) string {
+	if standIns == nil {
+		return ""
+	}
+	s, ok := (*standIns)[stubFileStoreKey]
+	switch {
+	case !ok:
+		return ""
+	case s == nil || s.refusal() != "":
+		return "its time includes the file-store stand-in's answer, whose answer time stand-ins.json does not state readably"
+	case s.AnswerTime == standInSample:
+		return fmt.Sprintf("its time includes the file-store stand-in's answer, drawn from a sample of %d answers of production's on %s (%s), p95 %gs",
+			s.Answers, s.Day, s.Source, s.P95Seconds)
+	}
+	return fmt.Sprintf("its time includes the file-store stand-in's answer, the stated fallback of %s (%s)", s.Latency, s.Why)
+}
+
+// withFileStoreStandIn is measures with each time line of a route that calls the file store
+// (stubFileStoreDispatchRoutes), and of a family and kind that holds one, saying its time includes
+// the stand-in's answer (fileStoreStandInNote), after any reason the line gave. A count or a 5xx
+// line holds no time, and a run whose file store is no stand-in has no note.
+func withFileStoreStandIn(measures []measure, standIns *stepStandIns) []measure {
+	note := fileStoreStandInNote(standIns)
+	if note == "" {
+		return measures
+	}
+	for i, m := range measures {
+		if m.Unit != unitSeconds || !strings.HasPrefix(m.ID, "route.") && !strings.HasPrefix(m.ID, "family.") {
+			continue
+		}
+		if keep := lineSeriesOf(m.ID); keep != nil && callsFileStore(keep) {
+			measures[i].Reason = joinReasons(m.Reason, note)
+		}
+	}
+	return measures
+}
+
+// callsFileStore is whether keep, the filter of a line's series, accepts a route that calls the
+// file store.
+func callsFileStore(keep func(map[string]string) bool) bool {
+	for route := range stubFileStoreDispatchRoutes {
+		method, pattern, _ := strings.Cut(route, " ")
+		if keep(map[string]string{"method": method, "route": pattern}) {
+			return true
+		}
+	}
+	return false
+}

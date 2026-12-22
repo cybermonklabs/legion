@@ -12,7 +12,13 @@ body: |-
   server's own hold before it judges that a loop drains nothing. The window's pod listings read
   the API's PodList, whose resourceVersion the deleted-pod watch starts from, and the run's log
   holds Service dispatch's EndpointSlices, each endpoint's pod, read apart from the Deployments and
-  pods.
+  pods. The replay opens `GET /ws/live` inside the window at the mix's rate times the rate
+  multiple, each open closing one standing socket of its viewer, and `summary.json`'s
+  `mix.live_sockets` counts the window's opens and closes; each socket is owed only the frames of
+  events written while it was subscribed. Beside `effects.json` the run writes
+  `effects-faults.json`, which the Job's log carries: each lost and doubled write and each missed
+  frame, with when its answer or the last frame arrived. Each time line of a route that calls the
+  file store says that its time holds the file-store stand-in's answer, and that answer's source.
 time: 2026-12-22T03:40:00Z
 custom:
     Issue: pr6800

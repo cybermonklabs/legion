@@ -1219,6 +1219,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	var mixSockets, mixMessages *sync.WaitGroup
 	if st.mix != nil {
+		generators = append(generators, st.startLiveOpens(ctx, live, st.pops[0].reqs.recs))
 		mixSockets, mixMessages = st.startDocSockets(ctx), st.startMessages(ctx, a)
 	}
 	ed := st.startEditors(ctx)
@@ -1380,10 +1381,10 @@ const (
 // reads on stream 2, whichever seed it is, so one -rng-seed gives the schedule it always has; the
 // unit sessions' starts are stream 3 (planUnitStarts); and a step that drives both populations
 // draws the loop's writes and reads on streams 4 and 5, the baseline keeping 1 and 2. -source mix
-// also draws its rest keys, its document rooms and its messages' times on streams 0x6d6978,
-// 0x646f63 and 0x6d7367 (restKeys, docRooms, startMessages), and -source replay each uploaded
-// file's bytes on the 64-bit hash of the file's logged id (fileBytes), which meets another stream
-// only by a collision of that hash.
+// also draws its rest keys, its document rooms, its messages' times and its live sockets' opens on
+// streams 0x6d6978, 0x646f63, 0x6d7367 and 0x6c6976 (restKeys, docRooms, startMessages,
+// startLiveOpens), and -source replay each uploaded file's bytes on the 64-bit hash of the file's
+// logged id (fileBytes), which meets another stream only by a collision of that hash.
 //
 // A generator with one instance per editor or per live socket has a range of streams of its own
 // and draws instance i on instanceStream(streams, i), streams<<32 | i: the range in the high half
@@ -1577,12 +1578,13 @@ type dashboard struct {
 }
 
 // startDashboard opens the dashboard's streams on url, as many as -live: the live sockets of a
-// build that serves /ws/live (liveSockets.run), else the SSE streams of one that serves GET
+// build that serves /ws/live (liveSockets.stand), else the SSE streams of one that serves GET
 // /api/v1/events (probeDashboard, followSSE). Each stream subscribes to the event feed as a
 // dashboard tab does, until ctx ends. Every event frame is timed on arrival (readLive, readSSE),
 // and those that arrive in the window are kept. With -live-resume each live socket reopens as the
 // dashboard does, and each reconnect whose subscription did not replay in full refetches the
-// dashboard's routes through a.
+// dashboard's routes through a. A saved mix's run opens more live sockets in place of these
+// (startLiveOpens).
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
 	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
 	onFrame := func(f liveFrame) {
@@ -1595,7 +1597,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		// A browser offers permessage-deflate, and Dispatch accepts it.
 		dialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true},
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
-		resume: st.cfg.liveResume, stale: st.cfg.liveStale,
+		resume: st.cfg.liveResume, stale: st.cfg.liveStale, standing: st.cfg.live,
 		head:         d.head.read,
 		restartBegun: func() bool { return st.restart != nil && st.restart.begun.Load() },
 		frame:        onFrame,
@@ -1630,7 +1632,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 			})
 			continue
 		}
-		d.done.Go(func() { d.sockets.run(ctx, i) })
+		d.sockets.stand(ctx, &d.done)
 	}
 	return d
 }
@@ -2058,8 +2060,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
 		// effects.json: the run's own record of what it wrote and the counts it read back, so the
-		// Job's judge-input and loadgen effects judge Part D's six effects measures.
-		writeJSONFile(filepath.Join(cfg.out, effectsInputFile), st.mix.effects(st.nonce, commits, sum.Mix.Frames), 0o644, st.lg)
+		// Job's judge-input and loadgen effects judge Part D's six effects measures; beside it
+		// effects-faults.json, its faults with their times, which job-files ships.
+		writeEffectsFiles(cfg.out, st.mix.effects(st.nonce, commits, sum.Mix.Frames), st.winEnd, st.lg)
 	}
 	return sum
 }

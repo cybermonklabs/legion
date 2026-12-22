@@ -35,6 +35,8 @@ type liveFrame struct {
 	// same owner (its issue, else its document, else its project) on the same connection: the
 	// order a reader of one owner's events is owed.
 	ownerOutOfOrder bool
+	// socket is the dashboard socket the frame arrived on (liveSockets.run), 0 on an SSE stream.
+	socket int
 }
 
 // liveFrames builds the frames of one connection in order: each frame's marker and created_at come

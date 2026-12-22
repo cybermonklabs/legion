@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"time"
 )
 
 // loadgen effects -step <dir> reads what a run did and judges the six effects the replay must have
@@ -36,15 +39,16 @@ type effectsInput struct {
 }
 
 // effectsWrite is one acknowledged write the run logged: its kind and Ref, the run's marker the
-// commit trigger copied into public.loadtest_event_commits, with its project, and DBCount, how
-// many of that table's rows hold the marker and the write's own primary event type
-// (mixWriteEventType). A write the table holds no such row of is lost; one it holds more than one
-// such row of is doubled.
+// commit trigger copied into public.loadtest_event_commits, with its project, AckedAt, when the run
+// read its 2xx answer, and DBCount, how many of that table's rows hold the marker and the write's
+// own primary event type (mixWriteEventType). A write the table holds no such row of is lost; one
+// it holds more than one such row of is doubled.
 type effectsWrite struct {
-	Kind    string `json:"kind"`
-	Ref     string `json:"ref"`
-	Project string `json:"project"`
-	DBCount int    `json:"db_count"`
+	Kind    string    `json:"kind"`
+	Ref     string    `json:"ref"`
+	Project string    `json:"project"`
+	AckedAt time.Time `json:"acked_at,omitzero"`
+	DBCount int       `json:"db_count"`
 }
 
 // effectsNumber is one issue number the run created, by its project. The numbers of a project must
@@ -66,12 +70,14 @@ type effectsLink struct {
 
 // effectsSubscriber is one live subscriber's frames: Owed is, per owner, the event seqs it should
 // have received, in the owner's order (increasing); Got is, per owner, the seqs it received, in the
-// order it received them. A seq owed and not got is a missed frame; a got owner whose seqs are not
+// order it received them; LastFrameAt is when the last frame it got arrived, of any owner, zero
+// where it got none. A seq owed and not got is a missed frame; a got owner whose seqs are not
 // increasing is out of order.
 type effectsSubscriber struct {
-	Name string             `json:"name"`
-	Owed map[string][]int64 `json:"owed"`
-	Got  map[string][]int64 `json:"got"`
+	Name        string             `json:"name"`
+	Owed        map[string][]int64 `json:"owed"`
+	Got         map[string][]int64 `json:"got"`
+	LastFrameAt time.Time          `json:"last_frame_at,omitzero"`
 }
 
 // evaluateEffects is the six effects measures of input. A gated measure the run has no evidence to
@@ -261,18 +267,125 @@ func missedFrames(subs []effectsSubscriber) int {
 	missed := 0
 	for _, s := range subs {
 		for owner, owed := range s.Owed {
-			got := map[int64]bool{}
-			for _, g := range s.Got[owner] {
-				got[g] = true
-			}
-			for _, seq := range owed {
-				if !got[seq] {
-					missed++
-				}
-			}
+			missed += len(missedSeqs(owed, s.Got[owner]))
 		}
 	}
 	return missed
+}
+
+// missedSeqs are the seqs of owed that got does not hold, in owed's order.
+func missedSeqs(owed, got []int64) []int64 {
+	held := make(map[int64]bool, len(got))
+	for _, g := range got {
+		held[g] = true
+	}
+	var out []int64
+	for _, seq := range owed {
+		if !held[seq] {
+			out = append(out, seq)
+		}
+	}
+	return out
+}
+
+// effectsFaultsFile is the file loadgen run writes beside effectsInputFile with only the faults of
+// its effects record, each with its time, so loadgen job-files ships it to the Job's log, where
+// effects.json, which holds every write, does not go: a failed effects.lost, effects.doubled or
+// effects.missed_frames is then named after the run.
+const effectsFaultsFile = "effects-faults.json"
+
+// effectsFaultsListed is the most lost writes, doubled writes and missed seqs of one subscriber's
+// owner effects-faults.json lists, so the file stays small whatever the run's rate; each list's
+// count holds every fault of its kind.
+const effectsFaultsListed = 100
+
+// effectsFaultsTimeLayout is effects-faults.json's form of a time: RFC 3339 in UTC with every
+// digit of its nanoseconds, so each time carries its fraction.
+const effectsFaultsTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+// effectsFaults is effects-faults.json: the window's end, the lost and the doubled writes, and each
+// subscriber's owner that missed frames.
+type effectsFaults struct {
+	WindowEnd    string              `json:"window_end"`
+	Lost         effectsWriteFaults  `json:"lost"`
+	Doubled      effectsWriteFaults  `json:"doubled"`
+	MissedFrames []effectsFrameFault `json:"missed_frames"`
+}
+
+// effectsWriteFaults are the writes of one fault: Count of them all, and the effectsFaultsListed
+// acknowledged first.
+type effectsWriteFaults struct {
+	Count  int                 `json:"count"`
+	Writes []effectsWriteFault `json:"writes"`
+}
+
+// effectsWriteFault is one lost or doubled write: its kind, marker and project, the rows the
+// database holds of it, when the run read its answer, and that time's offset in seconds from the
+// window's end, negative inside the window.
+type effectsWriteFault struct {
+	Kind          string  `json:"kind"`
+	Ref           string  `json:"ref"`
+	Project       string  `json:"project"`
+	DBCount       int     `json:"db_count"`
+	AckedAt       string  `json:"acked_at"`
+	OffsetSeconds float64 `json:"offset_seconds"`
+}
+
+// effectsFrameFault is one subscriber's owner that missed frames: the count of its missed seqs, the
+// effectsFaultsListed first of them, and when the subscriber's last frame of any owner arrived,
+// absent where it got none.
+type effectsFrameFault struct {
+	Subscriber  string  `json:"subscriber"`
+	Owner       string  `json:"owner"`
+	MissedCount int     `json:"missed_count"`
+	Missed      []int64 `json:"missed"`
+	LastFrameAt string  `json:"last_frame_at,omitempty"`
+}
+
+// effectsFaultsOf is the faults of input for a window that ended at windowEnd.
+func effectsFaultsOf(input effectsInput, windowEnd time.Time) effectsFaults {
+	out := effectsFaults{WindowEnd: windowEnd.UTC().Format(effectsFaultsTimeLayout), Lost: effectsWriteFaults{Writes: []effectsWriteFault{}},
+		Doubled: effectsWriteFaults{Writes: []effectsWriteFault{}}, MissedFrames: []effectsFrameFault{}}
+	writes := slices.Clone(input.Writes)
+	slices.SortStableFunc(writes, func(a, b effectsWrite) int { return a.AckedAt.Compare(b.AckedAt) })
+	for _, w := range writes {
+		var faults *effectsWriteFaults
+		switch {
+		case w.DBCount == 0:
+			faults = &out.Lost
+		case w.DBCount > 1:
+			faults = &out.Doubled
+		default:
+			continue
+		}
+		faults.Count++
+		if len(faults.Writes) < effectsFaultsListed {
+			faults.Writes = append(faults.Writes, effectsWriteFault{Kind: w.Kind, Ref: w.Ref, Project: w.Project, DBCount: w.DBCount,
+				AckedAt: w.AckedAt.UTC().Format(effectsFaultsTimeLayout), OffsetSeconds: w.AckedAt.Sub(windowEnd).Seconds()})
+		}
+	}
+	for _, s := range input.Subscribers {
+		last := ""
+		if !s.LastFrameAt.IsZero() {
+			last = s.LastFrameAt.UTC().Format(effectsFaultsTimeLayout)
+		}
+		for _, owner := range slices.Sorted(maps.Keys(s.Owed)) {
+			missed := missedSeqs(s.Owed[owner], s.Got[owner])
+			if len(missed) == 0 {
+				continue
+			}
+			out.MissedFrames = append(out.MissedFrames, effectsFrameFault{Subscriber: s.Name, Owner: owner, MissedCount: len(missed),
+				Missed: missed[:min(len(missed), effectsFaultsListed)], LastFrameAt: last})
+		}
+	}
+	return out
+}
+
+// writeEffectsFiles writes the run's effects record into the step directory dir: effects.json, and
+// its faults beside it (effectsFaultsFile) for a window that ended at windowEnd.
+func writeEffectsFiles(dir string, input effectsInput, windowEnd time.Time, lg *log.Logger) {
+	writeJSONFile(filepath.Join(dir, effectsInputFile), input, 0o644, lg)
+	writeJSONFile(filepath.Join(dir, effectsFaultsFile), effectsFaultsOf(input, windowEnd), 0o644, lg)
 }
 
 func runEffects(args []string) error {
