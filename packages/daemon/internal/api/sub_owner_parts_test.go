@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -28,7 +29,7 @@ func TestALocalPartSinkComparesHeadsInTheIssuesRepository(t *testing.T) {
 	const source = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const joined = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	h := newHarness(t)
-	seedIssueAt(t, h, issueKey, phase.Step)
+	seedIssueAt(t, h, issueKey, phase.Admitted)
 	pool, records := h.store.Pool(), record.NewStore()
 	var position completionPosition
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -53,8 +54,12 @@ func TestALocalPartSinkComparesHeadsInTheIssuesRepository(t *testing.T) {
 		if err := records.SetPassedHead(ctx, tx, issueKey, issue.Generation, "part", source); err != nil {
 			return err
 		}
+		seeded, err := recordtest.SeedAt(ctx, tx, records, *issue, phase.Step)
+		if err != nil {
+			return err
+		}
 		stored, err := records.Plan(ctx, tx, issueKey, issue.Generation)
-		position = completionPosition{issue: issue, plan: stored, task: "group"}
+		position = completionPosition{issue: &seeded, plan: stored, task: "group"}
 		return err
 	}); err != nil {
 		t.Fatal(err)

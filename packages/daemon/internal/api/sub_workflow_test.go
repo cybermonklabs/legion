@@ -74,20 +74,23 @@ func TestAnUnboundIssueCannotReportASubWorkflow(t *testing.T) {
 func TestRegisterPlanRefusesTheIssueOwnerWritingAnInlinePart(t *testing.T) {
 	t.Parallel()
 	w := newPlanWorld(t, true)
+	w.givesWithSlug()
 	group := taskBlock("group", "")
+	group.BlockID = "LEGION-209/plan-md#group@1"
 	group.Attributes["owner"] = string(claim.RoleArchitect)
 	part := taskBlock("part", "tester")
-	part.Attributes["parent"] = "dispatch://LEGION-209/spec#b-group"
+	part.BlockID = "LEGION-209/plan-md#part@1"
+	part.Attributes["parent"] = childRef(group.ID)
 	w.h.handoffs.givePlan(childDoc, 1, group, part)
 	got := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 	var refusal PlanRefusal
 	decodeInto(t, got, &refusal)
 	if got.Code != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "part" {
-		t.Errorf("issue owner adding part: %d %s; want PLAN_REFUSED naming part", got.Code, got.Body)
+		t.Errorf("issue owner adding part: %d %s; want PLAN_REFUSED naming part:\n%s", got.Code, got.Body, w.h.serverLog.String())
 	}
 	w.h.handoffs.givePlan(childDoc, 2, group)
 	if control := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2); control.Code != http.StatusOK {
-		t.Errorf("issue owner declaring the group: %d %s; want 200", control.Code, control.Body)
+		t.Errorf("issue owner declaring the group: %d %s; want 200:\n%s", control.Code, control.Body, w.h.serverLog.String())
 	}
 }
 
@@ -98,12 +101,13 @@ func TestASubOwnerRegistersItsOwnPartsAndSteps(t *testing.T) {
 	w := newPlanWorld(t, true)
 	const issue = "LEGION-208"
 	w.h.handoffs.documents[planDoc] = issue
-	w.h.handoffs.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 3}
+	w.h.handoffs.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
 	group := taskBlock("group", "")
+	group.BlockID = issue + "/plan-md#group@1"
 	group.Attributes["owner"] = string(claim.RoleArchitect)
 	w.h.handoffs.givePlan(planDoc, 1, group)
 	if answer := registerPlan(w.h, w.root.grant(t), issue, planDoc, 1); answer.Code != http.StatusOK {
-		t.Fatalf("register the group: %d %s", answer.Code, answer.Body)
+		t.Fatalf("register the group: %d %s; want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
 	}
 	token, err := claim.AgentToken(testProject, issue, claim.Agent(claim.RoleSubOwner))
 	if err != nil {
@@ -115,12 +119,14 @@ func TestASubOwnerRegistersItsOwnPartsAndSteps(t *testing.T) {
 	owner := liveClaim{h: w.h, token: token, session: session, secret: registered.Secret, tree: issue, issue: issue}
 	working(t, w.h, token, issue)
 	part := taskBlock("part", "tester")
-	part.Attributes["parent"] = "dispatch://LEGION-208/spec#b-group"
+	part.BlockID = issue + "/plan-md#part@2"
+	part.Attributes["parent"] = "dispatch://" + issue + "/artifact/plan-md#b-group"
 	groupWithSteps := taskBlock("group", "acceptance:owner")
+	groupWithSteps.BlockID = group.BlockID
 	groupWithSteps.Attributes["owner"] = string(claim.RoleArchitect)
 	w.h.handoffs.givePlan(planDoc, 2, groupWithSteps, part)
 	if answer := registerPlan(w.h, owner.grant(t), issue, planDoc, 2); answer.Code != http.StatusOK {
-		t.Errorf("sub-owner registering its parts and steps: %d %s; want 200", answer.Code, answer.Body)
+		t.Errorf("sub-owner registering its parts and steps: %d %s; want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
 	}
 	groupWithSteps.Text = "The group has different requirements."
 	w.h.handoffs.givePlan(planDoc, 3, groupWithSteps, part)
@@ -128,6 +134,6 @@ func TestASubOwnerRegistersItsOwnPartsAndSteps(t *testing.T) {
 	var refusal PlanRefusal
 	decodeInto(t, answer, &refusal)
 	if answer.Code != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "group" {
-		t.Errorf("sub-owner changing the parent task text: %d %s; want PLAN_REFUSED naming group", answer.Code, answer.Body)
+		t.Errorf("sub-owner changing the parent task text: %d %s; want PLAN_REFUSED naming group:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
 	}
 }
