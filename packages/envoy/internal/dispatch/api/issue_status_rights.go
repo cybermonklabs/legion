@@ -15,10 +15,10 @@ import (
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
-	"needs a person, the child's proven project controller, or (while it is still unstarted and unpaused) " +
-	"a proven architect above it in its Legion tree setting it to todo. The daemon keeps lifecycle writes " +
-	"for children already in Todo or in flight, not moves to backlog, icebox or triage. A move of a Legion " +
-	"root to backlog also needs a person or its proven controller. " +
+	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
+	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
+	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
 	"In other projects, proven agent sessions cannot move Legion work to done, triage, backlog or icebox. " +
 	"The proven project daemon, the proven controller and a person keep their authority there. " +
 	"In every project, the restriction on proven agents also covers open children in another project's Legion tree. " +
@@ -27,8 +27,9 @@ const childStatusRightsText = "In projects the parent-status rule lists, a statu
 
 var legionStatusRefusal = apicode.Refusal{Condition: apicode.LegionStatusForbidden, Code: apicode.StatusWriteNotPermitted}
 
-const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person or the issue's proven " +
-	"project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. "
+const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
+	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
+	"refused with 403 LEGION_LABEL_NOT_PERMITTED. "
 
 func personOrStatusRepair(writer issueWriter) bool {
 	return writer.credential.IsPerson() || writer.actor == parentStatusRuleActor
