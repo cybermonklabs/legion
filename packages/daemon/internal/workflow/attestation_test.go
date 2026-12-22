@@ -570,6 +570,46 @@ func assertWentOn(t *testing.T, f *attestationFixture, before record.PlanTask) {
 	}
 }
 
+// An issue in Dispatch backlog stays in the workflow, and its settle moves no task (R36): task a
+// passed and waits for c, a tester of a, to attest it. A person moves the issue to backlog; c's
+// pass of a, which the route records, finishes nothing, and a stays passed. The person's todo, once
+// the backlog stop has ended the issue's processes, returns the issue (ReturnFromBacklog), and
+// that todo's settle finishes a: it is done. The fault it catches is the attestation settle without
+// its backlog guard (the workflow core's settlePass, agents-b-red-tip-backlog-settle-pass.patch),
+// which finishes a while the issue is in backlog.
+func TestADispatchBacklogHoldsTheAttestationSettleUntilATodo(t *testing.T) {
+	t.Parallel()
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	apply := applyFacts(t, f.pool, f.engine)
+	mustTake(t, "the person's backlog", apply("backlog", intake.DispatchIssue{Key: f.issue.Key, Seq: 2, Type: "issue.updated", Status: "backlog",
+		Title: "root", Rank: "U"}))
+
+	mustTake(t, "c's pass of a while the issue is in backlog", f.complete("c", claim.RoleTester, "test-c", "pass", "tested-a"))
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskPassed {
+		t.Fatalf("task a after c's pass while %s is in backlog = %s at %+v, want passed: the settle of an issue in backlog moves no task",
+			f.issue.Key, a.State, a.Place)
+	}
+
+	// The daemon's backlog stop has ended the issue's processes (internal/daemon's stopForBacklog),
+	// and the person moves the issue back to todo.
+	if _, err := f.pool.Exec(t.Context(), `update issues set backlog_stopped = true where key = $1`, f.issue.Key); err != nil {
+		t.Fatalf("record the end of the backlog stop: %v", err)
+	}
+	mustTake(t, "the person's todo", apply("todo", intake.DispatchIssue{Key: f.issue.Key, Seq: 3, Type: "issue.updated", Status: "todo",
+		Title: "root", Rank: "U"}))
+	if returning := issueOf(t, f.pool, f.engine, f.issue.Key); returning.ReturnsFromBacklog() {
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return f.engine.ReturnFromBacklog(ctx, tx, returning)
+		})
+	}
+	if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.State != record.TaskDone {
+		t.Fatalf("task a after the person's todo on %s = %s at %+v, want done: the todo's settle finishes the attestation held in backlog",
+			f.issue.Key, a.State, a.Place)
+	}
+}
+
 func TestReviewRejectionAndCompletionKeepTheReportInEitherOrder(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"rejection", "completion"} {

@@ -744,7 +744,9 @@
 //     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
 //     in place of the move's phase-finished.
 //
-// To settle the attestations, where Attests and the tree does not linger: each task whose
+// To settle the attestations, where Attests, the tree does not linger and the issue takes agents
+// (not OutOfWorkflow: no Dispatch backlog of it or above it, R36; the settle of the todo that ends
+// the backlog does what was held): each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
 // reviewer's own approval. One that implements nothing goes back to its first attesting place,

@@ -44,7 +44,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
-// does not linger, t's own pull request did not merge to main (it would stand as on main,
+// does not linger, the issue takes agents (not OutOfWorkflow: no Dispatch backlog of it or above it,
+// R36), t's own pull request did not merge to main (it would stand as on main,
 // standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
@@ -52,18 +53,18 @@ func settle(s State, at core.Time) (State, []Effect) {
 // the current generation (unreadable). While a task verifies the pass holds such a task instead
 // (returnLacking).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !s.OutOfWorkflow && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable). While a task verifies rejoinAttester
-// holds such a task instead.
+// its own step runs again): the plan attests, the tree does not linger, the issue takes agents (not
+// OutOfWorkflow), t's work is not on main (it stands as on main and holds no task), t passed, or
+// merges and waits for attestation at the merge's gate, implements nothing, and cannot be read
+// (unreadable). While a task verifies rejoinAttester holds such a task instead.
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !s.Lingers && !s.OutOfWorkflow && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		!implements(t) && unreadable(s, t)
 }
@@ -96,9 +97,11 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
 // supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing; a wait
-// for a verifying opens, closes and withdraws none.
+// for a verifying opens, closes and withdraws none. An issue that takes no agents (OutOfWorkflow,
+// R36) returns and rejoins nothing: its tasks stand until a person's todo, whose fact's settle runs
+// this pass again.
 func (st *stepping) returnLacking() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests || st.s.Lingers || st.s.OutOfWorkflow {
 		return
 	}
 	s0 := st.s

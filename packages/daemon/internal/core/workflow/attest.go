@@ -1061,8 +1061,12 @@ func (st *stepping) settleAttestations() {
 // (moveOn) opens what the entry of its next place opens (the step obligation of the task it owes
 // there, or the start obligation of a busy agent's held start) and withdraws what that entry
 // supersedes. Making a task done opens, closes and withdraws none.
+//
+// An issue that takes no agents (OutOfWorkflow: Dispatch backlog of it or of an issue above it,
+// R36) stays in the workflow and moves no task here: a person's authorized todo restores the same
+// run at the same entry, and the settle of that todo's fact does the moves held meanwhile.
 func (st *stepping) settlePass() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests || st.s.Lingers || st.s.OutOfWorkflow {
 		return
 	}
 	st.finishAttested()
