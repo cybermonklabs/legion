@@ -511,7 +511,6 @@ round, carrying the reports `start` carries. A hand-off names no report: where `
 no group's reports, every member reads the work the group reads where the record holds its completion
 (`completedWork`), as a member started in the group's entry does. -/
 def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
-  let from_ := st.effects.length
   let start := if start.report == default && start.groupReports.isEmpty then
       { start with report := completedWork st.s (st.s.tasks.getD ti default) }
     else start
