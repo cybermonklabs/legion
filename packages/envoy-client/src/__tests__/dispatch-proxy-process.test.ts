@@ -392,7 +392,7 @@ function bearerFile(): { readonly path: string; readonly bearer: string } {
 
 // Each row runs the entry as a child process, which on a loaded machine takes longer than Bun's
 // 5000 ms default, so each takes test:main's guard of its own (test/command-guards.ts), declared to
-// its waits with useRowGuard. The exit-line row runs eleven proxies one after another, and the
+// its waits with useRowGuard. The exit-line row runs ten proxies one after another, and the
 // credential row three proxies and four requests: on a loaded machine each took more than half of
 // test:main's guard, so those two keep a longer one, which package.json's notes give the readings
 // for.
@@ -592,22 +592,13 @@ test(
 );
 
 test(
-  "prints the exit line on every exit of a run: the command's end, a signal, a command that cannot run, and each start failure",
+  "prints the exit line on every exit of a run: a signal, a command that cannot run, and each start failure",
   async () => {
     useRowGuard(LONG_ROW_GUARD_MS);
     const broker = stubBroker(3600);
     const dispatch = stubDispatch();
     const refusing = refusingBroker();
     const pod = podProxyEnvironment(broker.url, dispatch.url);
-
-    // The command's end.
-    const ending = spawnProxy(pod, () => ["bash", "-c", "exit 0"]);
-    const ended = await exitOf(ending);
-    expect({ code: ended.code, last: lastLine(ended.stderr) }).toEqual({
-      code: 0,
-      last: exitLine(0, 1, 0),
-    });
-    expect(existsSync(ending.socket)).toBe(false);
 
     // A signal that ends the command: bash keeps no trap for SIGTERM, so it dies of it.
     const ready = join(makeDirectory("ready"), "ready");

@@ -31,7 +31,7 @@ func TestAPullRequestEventMovesATaskOnlyOnItsOwnStepsRow(t *testing.T) {
 	pullRequest := func(state, head string) PullRequest { return PullRequest{State: state, Head: head, Task: "z"} }
 	openAtH2 := pullRequest(PullRequestOpen, "h2")
 	event := func(pr PullRequest) Event {
-		return NewPullRequest(250, PullRequestEvent{Task: "z", PullRequest: pr, Own: true})
+		return NewPullRequest(250, PullRequestEvent{Task: "z", PullRequest: pr})
 	}
 	z := func(line []LineStep, at int64, passedHeadOnMain bool) Task {
 		return Task{ID: "z", Line: line, At: at, State: TaskRunning, PassedHead: "h1", JoinedHead: "h1",
