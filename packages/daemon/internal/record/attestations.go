@@ -81,30 +81,21 @@ func (p *StoredPlan) implementationInputs(needs []string) []string {
 	return result
 }
 
-// AttestationTargets is the work the task's attesting steps read.
+// AttestationTargets is the work the task's attesting steps read (attesttarget.Direct).
 func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
 	return p.attestationTargets(task, p.Implements(task.Task))
 }
 
 func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
-	if targets := attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, func(yield func(string) bool) {
-		for i := range p.Tasks {
-			if !yield(p.Tasks[i].Task) {
-				return
-			}
-		}
-	}); targets != nil {
-		return targets
-	}
-	return p.implementationInputs(task.Needs)
+	return attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, p.Implements)
 }
 
 // AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector.
+// of the type implementation (StepOfPlace of the retro) is behind it, or the needed tasks a task
+// with no implementation lists in attests. A testing or review step before that step, such as a
+// deployment's critic before the implementer, reads no implementation of its task yet, whose passed
+// head the last implementation step records, so it attests nothing. The immutable run flag is the
+// only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil

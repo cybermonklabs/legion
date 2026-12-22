@@ -336,17 +336,8 @@ func TestAttestationExampleGivesCAnIndependentReviewer(t *testing.T) {
 		needs: map[string][]string{"t": {"a", "b"}, "r": {"a", "b"}, "c": {"t", "r"}, "d": {"a"}},
 		steps: map[string]string{"a": "implementer:k", "b": "implementer", "t": "tester", "r": "reviewer",
 			"c": "implementer reviewer:k acceptance:owner", "d": "implementer reviewer acceptance:owner"}}
-	natsURL := workflowNATS(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{
-		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
-	r := startTasksRig(t, newLiveProofOn(t, natsURL), board, false)
-	text := r.planText(p)
-	for _, name := range []string{"t", "r"} {
-		prefix := ":::plan_task{#" + name + " "
-		inputs := fmt.Sprintf(`attests="dispatch://%s/artifact/plan-md#b-a dispatch://%s/artifact/plan-md#b-b" `, r.key, r.key)
-		text = strings.Replace(text, prefix, prefix+inputs, 1)
-	}
-	artifact := r.document("plan.md", text)
+	r := newTasksRig(t, false)
+	artifact := r.document("plan.md", r.planText(p))
 	probe := stepplan.Plan{Tasks: make([]stepplan.Task, 0, len(p.order))}
 	for _, id := range p.order {
 		probe.Tasks = append(probe.Tasks, stepplan.Task{ID: id, Needs: p.needs[id]})
