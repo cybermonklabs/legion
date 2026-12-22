@@ -77,6 +77,21 @@ func functionName(expr ast.Expr) string {
 	return ""
 }
 
+// A declaration can introduce several variables. Name and declaration together identify one.
+type barrierLocal struct {
+	decl ast.Node
+	name string
+}
+
+func barrierLocalOf(id *ast.Ident) barrierLocal {
+	if id.Obj != nil && id.Obj.Kind == ast.Var {
+		if decl, ok := id.Obj.Decl.(ast.Node); ok {
+			return barrierLocal{decl: decl, name: id.Name}
+		}
+	}
+	return barrierLocal{}
+}
+
 type barrierBinding struct {
 	names   []string
 	index   int
@@ -87,18 +102,18 @@ type barrierBinding struct {
 // closures. Use the parser's binding identity so that a shadowed name does not share its values.
 // A variable that can be assigned an unknown function, including through its address, cannot
 // certify a barrier take.
-func barrierBindings(body *ast.BlockStmt) map[*ast.Object]barrierBinding {
-	bindings := make(map[*ast.Object]barrierBinding)
+func barrierBindings(body *ast.BlockStmt) map[barrierLocal]barrierBinding {
+	bindings := make(map[barrierLocal]barrierBinding)
 	record := func(target, value ast.Expr) {
 		id, ok := ast.Unparen(target).(*ast.Ident)
-		if !ok || id.Obj == nil || id.Obj.Kind != ast.Var {
+		if !ok {
 			return
 		}
-		decl, ok := id.Obj.Decl.(ast.Node)
-		if !ok || decl.Pos() < body.Pos() || decl.End() > body.End() {
+		local := barrierLocalOf(id)
+		if local.decl == nil || local.decl.Pos() < body.Pos() || local.decl.End() > body.End() {
 			return
 		}
-		binding := bindings[id.Obj]
+		binding := bindings[local]
 		name := functionName(value)
 		index, takes := barrierCalls[name]
 		if !takes || (len(binding.names) > 0 && index != binding.index) {
@@ -107,7 +122,7 @@ func barrierBindings(body *ast.BlockStmt) map[*ast.Object]barrierBinding {
 			binding.names = append(binding.names, name)
 			binding.index = index
 		}
-		bindings[id.Obj] = binding
+		bindings[local] = binding
 	}
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -222,7 +237,7 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				}
 				index, takes := barrierCalls[callee]
 				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && id.Obj != nil && id.Obj.Kind == ast.Var {
-					binding := bindings[id.Obj]
+					binding := bindings[barrierLocalOf(id)]
 					takes = len(binding.names) > 0 && !binding.unknown
 					if len(binding.names) > 0 && !takes {
 						wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: %s may call a non-barrier function",
