@@ -787,6 +787,11 @@ const (
 // leftoverGateSeedAge or more after it was queued. It logs one ERROR line, naming the bound and the
 // last error, where the operator reads failed outbox rows. A wait is no failure, and a failed read
 // of the record answers false, so such a row retries.
+//
+// The line says the row ended, so only a finish that removed the row under this run's lease
+// writes it (FinishLeasedOutbox). A run whose lease lapsed, and which another lane claimed since,
+// answers true with no line and no retry: the row is that lane's, which decides it, and a line
+// here would report an end that did not happen, beside the one that lane may log.
 func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause error) bool {
 	var bound string
 	switch {
@@ -805,13 +810,29 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 		return false
 	}
 	kept := storetext.FarSideError(cause.Error())
-	if err := r.finish(ctx, row); err != nil {
+	switch err := r.finishLeased(ctx, row); {
+	case errors.Is(err, record.ErrOutboxLeaseLost):
+		return true
+	case err != nil:
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err, "cause", kept)
 		return true
 	}
 	r.log.Error("outbox row ends: its issue is out of the workflow and its read kept failing past its bound",
 		"row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts+1, "queued_at", row.CreatedAt, "bound", bound, "error", kept)
 	return true
+}
+
+// finishLeased deletes row where this run's lease still holds it, and answers ErrOutboxLeaseLost
+// where it no longer does (FinishLeasedOutbox), after the test seam failFinish, as finish runs it.
+func (r *outbox) finishLeased(ctx context.Context, row record.OutboxRow) error {
+	if r.failFinish != nil {
+		if err := r.failFinish(row); err != nil {
+			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+		}
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+	})
 }
 
 // deferral is the GitHub rate limit a row of kind would meet at now, if one stands (standingLimit),
