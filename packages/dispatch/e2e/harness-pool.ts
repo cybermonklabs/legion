@@ -452,7 +452,8 @@ function clearRunDir(keepLogs: boolean): void {
   runDir = "";
   const keep =
     keepLogs &&
-    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" || stacks.some((stack) => stack.logDir !== undefined));
+    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
+      stacks.some((stack) => stack.logDir !== undefined));
   // Every data directory under the run's own, named from that directory rather than from the
   // stacks that started: a stack that failed to start left a copy of the template there and no
   // entry among them, and those copies are the bulk this branch is here to lose.
