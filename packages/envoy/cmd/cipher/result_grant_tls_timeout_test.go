@@ -20,8 +20,9 @@ import (
 // agent-secrets, the broker's host and port alone and the handshake timeout as its event, with
 // neither the run's token the trade carried, nor the bearer of the runner's token request, nor the
 // path of the call.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, environment variables of the whole process (t.Setenv), and http.DefaultTransport.
 func TestTheResultGrantsTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, environment variables of the whole process (t.Setenv), and http.DefaultTransport.
 	record := swapTLSTimeouts(t)
 	original, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
