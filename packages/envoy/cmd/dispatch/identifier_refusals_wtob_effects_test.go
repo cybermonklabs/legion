@@ -34,6 +34,12 @@ var identifierWToBListedMembers = []identifierWToBListedMember{
 	// subscriptionRemovedPayload carries the removal's actor as by (api/subscribers.go:452-458 at
 	// B), so the session B records in the actor's act is in the payload's copy too.
 	{Entry: "WB-12d", Table: "events", Member: "payload.by.act.session"},
+	// B records a person token's removal of its own session's subscription as that session, where W
+	// records the person, and a session actor's event does not notify (events/broker.go:634-644 at
+	// B); the payload's by copies the actor.
+	{Entry: "WB-12e", Table: "events", Member: "actor"},
+	{Entry: "WB-12e", Table: "events", Member: "notify"},
+	{Entry: "WB-12e", Table: "events", Member: "payload.by"},
 	{Entry: "WB-16", Table: "events", Member: "payload.needs"},
 	{Entry: "WB-17", Table: "events", Member: "payload.rank_revision"},
 	{Entry: "WB-19", Table: "artifact_versions", Member: "renderer_version"},

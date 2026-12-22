@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -409,6 +410,293 @@ func wtobFxShownJSON(v any) string {
 	return string(text)
 }
 
+// ---- WB-12e: B records a person token's removal of its own session's subscription as that session ----
+
+// wtobWB12eTypes are the events a subscriber removal appends, each once (unsubscribeSession,
+// api/subscribers.go:665,574 at B, :426,335 at W).
+var wtobWB12eTypes = []string{"subscription.remove_requested", "subscription.removed"}
+
+// wtobWB12eAnswer permits a subscriber removal both builds perform for a personal token that holds
+// the person scope and proves no session, whose body's actor is the path's session: W records the
+// person (actingPerson, api/subscribers.go:188-189,197-198 and api/server.go:2373-2417 at W), B the
+// session itself, which its own-session arm answers first (subscriptionRemover,
+// api/subscribers.go:403-416, and bearerSessionActor, api/server.go:2111-2127 at B; 9bc7b53328,
+// #6519). Each pair of subscription events holds WB-12e's actors (wtobWB12eActors), in its events
+// row and in its envelope's payload copy. B's session actor does not notify (Broker.Notify,
+// events/broker.go:634-644 at B, :566-577 at W), so B's outbox builds no author route, and only W's
+// subscription.removed names and reaches the removed session's agent subject (addAuthorRoutes,
+// outbox/publisher.go:1355,1884-1889 at B, :1303,1826-1831 at W): the rule takes that one subject out
+// of W's published_destinations, before WB-10a's rule judges B's, and W's one copy on it out of W's
+// publishes. B's envelope carries source_session for a session actor (envelope,
+// outbox/publisher.go:1992-1993 at B, :1915-1916 at W), which must be the path's session. On an
+// issue the events_issue_sessions trigger adds the row of the (issue, session) pair a session
+// actor's event names, at the pair's first event's created_at
+// (store/migrations/20261204124951_events_issue_sessions.up.sql:75-84,126-131 at B), which the rule
+// takes out of B's side.
+func wtobWB12eAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	session, ok := wtobWB12eSession(c)
+	w, b, observed := wtobFxObserved(c)
+	if !ok || !observed {
+		return nil
+	}
+	pairs, err := wtobWB12ePairs(w, b)
+	if err != nil || len(pairs) == 0 {
+		return err
+	}
+	removed, ok := pairs["subscription.removed"]
+	if !ok {
+		return errors.New("WB-12e: neither window holds the removal's subscription.removed")
+	}
+	agent := "notifications.agent." + session
+	copied, err := wtobWB12eAgentCopy(w, b, agent, wtobFxEventID(removed[0]))
+	if err != nil {
+		return err
+	}
+	takeOuts := []identifierWToBTakeOut{wtobFxTakeCalls("WB-12e", "W's copy on the removed session's agent subject", 0, "nats", []int{copied}, w, "nats_stream_head")}
+	issued, err := wtobWB12eIssueSession(c, w, b, session, pairs)
+	if err != nil {
+		return err
+	}
+	if issued != "" {
+		takeOuts = append(takeOuts, identifierWToBTakeOut{Entry: "WB-12e", Source: "B's issue_sessions row of the removing session", Side: 1, Table: "issue_sessions", Rows: []string{issued}})
+	}
+	out.TakeOuts = append(out.TakeOuts, takeOuts...)
+	out.Paths = append(out.Paths,
+		wtobFxPath("WB-12e", "table:events[*].after", func(left, right any) (any, any, bool, error) {
+			l, _ := left.(map[string]any)
+			r, _ := right.(map[string]any)
+			if !wtobWB12eSubscription(l) || !wtobWB12eSubscription(r) {
+				return left, right, false, nil
+			}
+			if err := wtobWB12eActors(l, r, session); err != nil {
+				return nil, nil, false, err
+			}
+			lOut, rOut := maps.Clone(l), maps.Clone(r)
+			rPayload, _ := r["payload"].(map[string]any)
+			lPayload, _ := l["payload"].(map[string]any)
+			rPayload = maps.Clone(rPayload)
+			rPayload["by"] = lPayload["by"]
+			rOut["actor"], rOut["notify"], rOut["payload"] = l["actor"], l["notify"], rPayload
+			if l["type"] != "subscription.removed" {
+				return lOut, rOut, false, nil
+			}
+			lDests, _ := wtobFxStrings(l["published_destinations"])
+			rDests, _ := wtobFxStrings(r["published_destinations"])
+			if slices.Contains(rDests, agent) || len(slices.DeleteFunc(slices.Clone(lDests), func(s string) bool { return s != agent })) != 1 {
+				return nil, nil, false, errors.New("WB-12e requires W's subscription.removed to name the removed session's agent subject once and B's not to name it")
+			}
+			kept := make([]any, 0, len(lDests)-1)
+			for _, dest := range lDests {
+				if dest != agent {
+					kept = append(kept, dest)
+				}
+			}
+			lOut["published_destinations"] = kept
+			return lOut, rOut, false, nil
+		}),
+		wtobFxPath("WB-12e", "effect:nats-calls[*].data", func(left, right any) (any, any, bool, error) {
+			lData, lok := wtobFxOpenData(left)
+			rData, rok := wtobFxOpenData(right)
+			if !lok || !rok {
+				return left, right, false, nil
+			}
+			lEvent, lText, lok := lData.event()
+			rEvent, rText, rok := rData.event()
+			if !lok || !rok || !wtobWB12eSubscription(lEvent) || !wtobWB12eSubscription(rEvent) {
+				return left, right, false, nil
+			}
+			if _, has := lData.env["source_session"]; has || rData.env["source_session"] != session {
+				return nil, nil, false, errors.New("WB-12e requires B's envelope's source_session to be the path's session and W's to carry none")
+			}
+			if err := wtobWB12eActors(lEvent, rEvent, session); err != nil {
+				return nil, nil, false, err
+			}
+			text, err := wtobWB12eAsW(lText, rText)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			if err := rData.set("payload", string(text)); err != nil {
+				return nil, nil, false, err
+			}
+			if err := rData.cut("source_session"); err != nil {
+				return nil, nil, false, err
+			}
+			return left, rData.value(), false, nil
+		}))
+	return nil
+}
+
+func wtobWB12eObservation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// wtobWB12eSession is the path's session of a removal WB-12e holds: a subscriber DELETE both builds
+// answered 2xx, sent with a personal token whose body's actor is a session whose id, as sent, is the
+// path's decoded session, as subscriptionRemover compares them (api/subscribers.go:415 at B). A
+// browser's cookie takes actingPerson on B too, and a token without the person scope is WB-12b's.
+func wtobWB12eSession(c *identifierWToBCase) (string, bool) {
+	if !wtobOnRoutes(c, identifierWB12bRoutes) || c.Request.Credential != credPersonalPerson || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
+		return "", false
+	}
+	session, ok := wtobFxParam(c.Request, "session_id")
+	kind, id, named := wtobBodyActor(c)
+	return session, ok && named && kind == "session" && session != "" && id == session
+}
+
+func wtobWB12eSubscription(event map[string]any) bool {
+	return slices.Contains(wtobWB12eTypes, wtobFxText(event["type"]))
+}
+
+// wtobWB12ePairs is, by type, the one subscription event's after image W's window added and the
+// one B's added, W's first. A type both windows lack pairs nothing; a type one window holds
+// twice, or only one window holds, is an error naming WB-12e.
+func wtobWB12ePairs(w, b *identifierRequestEffectDelta) (map[string][2]map[string]any, error) {
+	of := func(d *identifierRequestEffectDelta, kind string) []map[string]any {
+		var found []map[string]any
+		for _, row := range wtobFxAdded(d, "events") {
+			if after := wtobFxImage(row, "after"); wtobFxText(after["type"]) == kind {
+				found = append(found, after)
+			}
+		}
+		return found
+	}
+	out := map[string][2]map[string]any{}
+	for _, kind := range wtobWB12eTypes {
+		wRows, bRows := of(w, kind), of(b, kind)
+		switch {
+		case len(wRows) == 0 && len(bRows) == 0:
+		case len(wRows) != 1 || len(bRows) != 1:
+			return nil, fmt.Errorf("WB-12e: W's window added %d %s rows and B's %d, where the removal appends one", len(wRows), kind, len(bRows))
+		default:
+			out[kind] = [2]map[string]any{wRows[0], bRows[0]}
+		}
+	}
+	return out, nil
+}
+
+// wtobWB12eActors holds the two images of one subscription event, W's l and B's r, an events row's
+// or an envelope's payload, to WB-12e's actors: W's the person as actingPerson records a personal
+// token's, kind user, proven, its act naming the token, with notify true; B's exactly the path's
+// session owned by W's login, with no act and no proven mark, with notify false; and on each side
+// the payload's by that side's actor, as a removal that requested itself records it
+// (subscriptionRemovedPayload, api/subscribers.go:667 at B, :428 at W).
+func wtobWB12eActors(l, r map[string]any, session string) error {
+	lActor, _ := l["actor"].(map[string]any)
+	rActor, _ := r["actor"].(map[string]any)
+	login, _ := lActor["id"].(string)
+	act, _ := lActor["act"].(map[string]any)
+	token, _ := act["token_id"].(string)
+	if lActor["kind"] != "user" || lActor["proven"] != true || token == "" || login == "" || l["notify"] != true {
+		return errors.New("WB-12e requires W's subscription event to record the person as actingPerson records a personal token's, with notify true")
+	}
+	if len(rActor) != 3 || rActor["kind"] != "session" || rActor["id"] != session || rActor["owner"] != login || r["notify"] != false {
+		return errors.New("WB-12e requires B's subscription event's actor to be exactly the path's session owned by W's person, with notify false")
+	}
+	for side, image := range []map[string]any{l, r} {
+		payload, _ := image["payload"].(map[string]any)
+		if !jsonEqualExact(payload["by"], image["actor"]) {
+			return fmt.Errorf("WB-12e requires %s's payload.by to be its own actor", []string{"W", "B"}[side])
+		}
+	}
+	return nil
+}
+
+// wtobWB12eAsW is rText, B's envelope payload text of a subscription event, with W's bytes of its
+// actor, its notify and its payload's by from lText, every other byte as B wrote it.
+func wtobWB12eAsW(lText, rText []byte) ([]byte, error) {
+	text := rText
+	for _, member := range []string{"actor", "notify"} {
+		value, err := wtobFxMemberBytes(lText, member)
+		if err == nil {
+			text, err = wtobFxSetMemberBytes(text, member, value)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	lPayload, err := wtobFxMemberBytes(lText, "payload")
+	if err != nil {
+		return nil, err
+	}
+	by, err := wtobFxMemberBytes(lPayload, "by")
+	if err != nil {
+		return nil, err
+	}
+	rPayload, err := wtobFxMemberBytes(text, "payload")
+	if err != nil {
+		return nil, err
+	}
+	if rPayload, err = wtobFxSetMemberBytes(rPayload, "by", by); err != nil {
+		return nil, err
+	}
+	return wtobFxSetMemberBytes(text, "payload", rPayload)
+}
+
+// wtobWB12eAgentCopy is the index of W's one publish on agent, the removed session's agent
+// subject: W's own copy of its subscription.removed, event, on another subject but for that
+// subject, its envelope's topic, which is its own subject, and its Nats-Msg-Id, which names the
+// event on it. B's publishes hold none on agent.
+func wtobWB12eAgentCopy(w, b *identifierRequestEffectDelta, agent, event string) (int, error) {
+	on := func(d *identifierRequestEffectDelta) []int {
+		var found []int
+		for i, call := range d.Calls["nats"] {
+			if call["subject"] == agent {
+				found = append(found, i)
+			}
+		}
+		return found
+	}
+	copies := on(w)
+	if n := len(on(b)); n > 0 {
+		return 0, fmt.Errorf("WB-12e: B published %d copies on the removed session's agent subject, where it publishes none", n)
+	}
+	if len(copies) != 1 {
+		return 0, fmt.Errorf("WB-12e: W published %d copies on the removed session's agent subject, where the entry takes one", len(copies))
+	}
+	copied := w.Calls["nats"][copies[0]]
+	owner := slices.IndexFunc(w.Calls["nats"], func(call map[string]any) bool { return call["subject"] != agent && wtobFxCallEvent(call) == event })
+	if wtobFxCallEvent(copied) != event || owner < 0 {
+		return 0, fmt.Errorf("WB-12e: W's copy on the removed session's agent subject is not its subscription.removed %s beside that event's owner publish", event)
+	}
+	if id, _ := wtobFxHeader(copied, "Nats-Msg-Id"); !slices.Equal(id, []string{bus.ForwardMsgID("dispatch-"+event, agent)}) {
+		return 0, errors.New("WB-12e: W's copy's Nats-Msg-Id is not its event's on the agent subject")
+	}
+	raw := func(call map[string]any) []byte {
+		data, _ := call["data"].(map[string]any)
+		envelope, _ := identifierEffectBytes(data["raw"])
+		return envelope
+	}
+	want, err := wtobFxWithTopic(raw(w.Calls["nats"][owner]), agent)
+	if err != nil || !bytes.Equal(raw(copied), want) {
+		return 0, errors.New("WB-12e: W's copy's envelope is not its owner publish's with the agent subject as topic")
+	}
+	return copies[0], nil
+}
+
+// wtobWB12eIssueSession is the key of the issue_sessions row B's window added for the removal on
+// an issue route, the route's issue and the path's session at B's subscription.remove_requested's
+// created_at, and "" where B's window changed no issue_sessions row, as where the pair's row held
+// an earlier first_at; W's window changes none. Any other row is an error naming WB-12e.
+func wtobWB12eIssueSession(c *identifierWToBCase, w, b *identifierRequestEffectDelta, session string, pairs map[string][2]map[string]any) (string, error) {
+	if n := len(w.Tables["issue_sessions"]); n > 0 {
+		return "", fmt.Errorf("WB-12e: W's window changed %d issue_sessions rows, where W's person actor names no session", n)
+	}
+	rows := b.Tables["issue_sessions"]
+	if len(rows) == 0 {
+		return "", nil
+	}
+	issue, onIssue := wtobFxParam(c.Request, "key")
+	requested, ok := pairs["subscription.remove_requested"]
+	if !onIssue || !ok || len(rows) != 1 || wtobFxOperation(rows[0]) != "added" {
+		return "", fmt.Errorf("WB-12e: B's window changed %d issue_sessions rows, where the removal on an issue adds its one", len(rows))
+	}
+	after := wtobFxImage(rows[0], "after")
+	firstAt, firstOK := wtobFxTime(after["first_at"])
+	createdAt, createdOK := wtobFxTime(requested[1]["created_at"])
+	if len(after) != 3 || after["issue_key"] != issue || after["session_id"] != session || !firstOK || !createdOK || !firstAt.Equal(createdAt) {
+		return "", errors.New("WB-12e requires B's issue_sessions row to be exactly the route's issue and the path's session at its subscription.remove_requested's created_at")
+	}
+	return rows[0].Key, nil
+}
+
 // ---- WB-24: B's GitHub App requests carry go-github's headers and name-ordered page queries ----
 
 // WB-24's header values on each side: the approved entry's values, never read from B's module
@@ -423,8 +711,10 @@ const (
 // User-Agent where W's carry net/http's (githubapp/rest.go:178-180 at B, githubapp/client.go:1686
 // at W), the two headers B's client adds, and B's page queries written as W's members in name
 // order (url.Values.Encode, githubapp/pages.go:29-50 at B; client.go:828,964 and
-// delivery/github_runs.go:265,400 at W).
+// delivery/github_runs.go:265,400 at W); and the same queries in the request URIs B's errors print,
+// at each place of the answer WB-36 names (wtobFxURIsInNameOrder).
 func wtobWB24Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	wtobWB36TextPaths("WB-24", c, out, wtobWB24URINames, wtobFxURIsInNameOrder)
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
 		return nil
@@ -456,6 +746,7 @@ func wtobWB24Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 // the request URI the stand-in received. The rows pair by keys that write each query's members in
 // name order (r4NativeWireKeyTarget), so the target holds the order compared.
 func wtobWB24Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	wtobWB36ObservationTextPaths("WB-24", c, out, wtobWB24URINames, wtobFxURIsInNameOrder)
 	agent := func(want string) func(r4TableRow) bool {
 		return func(row r4TableRow) bool {
 			headers, _ := row.Columns["headers"].(map[string]any)
@@ -491,6 +782,61 @@ func wtobFxTargetInNameOrder(left, right any) (any, any, bool, error) {
 	lb, _ := identifierEffectBytes(lOut)
 	rb, _ := identifierEffectBytes(rOut)
 	return string(lb), string(rb), unwrapped, nil
+}
+
+// wtobWB24URI is a request URI as an error text prints it, from its scheme to the first space or
+// quote after it; a colon that ends it is the text's own (wtobWB24URIs).
+var wtobWB24URI = regexp.MustCompile(`https?://[^\s"]+`)
+
+// wtobWB24URIs is where each request URI text prints stands, start and end.
+func wtobWB24URIs(text string) [][2]int {
+	var out [][2]int
+	for _, at := range wtobWB24URI.FindAllStringIndex(text, -1) {
+		end := at[1]
+		if text[end-1] == ':' {
+			end--
+		}
+		out = append(out, [2]int{at[0], end})
+	}
+	return out
+}
+
+// wtobWB24URINames reports whether text prints a request URI that holds a query, on either side.
+func wtobWB24URINames(text string, _ int) bool {
+	return slices.ContainsFunc(wtobWB24URIs(text), func(at [2]int) bool { return strings.Contains(text[at[0]:at[1]], "?") })
+}
+
+// wtobFxURIsInNameOrder permits the request URIs an error text prints in B's words with B's query
+// members in name order: B's REST errors print the method and the request URI
+// (githubapp/rest.go:431-447 at B, githubapp/client.go:1701,1713 at W), and B builds a page's URI
+// with url.Values.Encode (pageTarget and walkPages, githubapp/pages.go:59-80 at B) where W writes
+// created, per_page and page in that order (delivery/github_runs.go:265-266 at W). Where B's text
+// prints as many URIs as W's, each URI of B's whose path is W's at the same place takes W's order
+// with B's values (wtobFxTargetInNameOrder), so the window bindings and WB-36's words judge the rest
+// of the text as before; a query twice, a member W does not send or another order fails, named.
+func wtobFxURIsInNameOrder(left, right any) (any, any, bool, error) {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	lURIs, rURIs := wtobWB24URIs(l), wtobWB24URIs(r)
+	if len(lURIs) != len(rURIs) {
+		return left, right, false, nil
+	}
+	var text strings.Builder
+	last := 0
+	for i, at := range rURIs {
+		_, uri, _, err := wtobFxTargetInNameOrder(l[lURIs[i][0]:lURIs[i][1]], r[at[0]:at[1]])
+		if err != nil {
+			return nil, nil, false, err
+		}
+		text.WriteString(r[last:at[0]])
+		text.WriteString(uri.(string))
+		last = at[1]
+	}
+	text.WriteString(r[last:])
+	return l, text.String(), false, nil
 }
 
 // wtobFxGitHubHeaders permits a call's headers that differ only as WB-24 states: User-Agent W
@@ -1300,13 +1646,6 @@ func wtobFxPageError(left, right any) (any, any, bool, error) {
 	return l, r, false, nil
 }
 
-// wtobWB36Holds reports whether W's value names a failed page in W's words and B's in B's.
-func wtobWB36Holds(w, b any) bool {
-	ws, wok := w.(string)
-	bs, bok := b.(string)
-	return wok && bok && wtobWB36Names(ws, 0) && wtobWB36Names(bs, 1)
-}
-
 // wtobFxMemberAt is the value at path, "$" and dotted member names, of a decoded JSON value.
 func wtobFxMemberAt(v any, path string) any {
 	for _, name := range strings.Split(strings.TrimPrefix(path, "$"), ".")[1:] {
@@ -1316,20 +1655,88 @@ func wtobFxMemberAt(v any, path string) any {
 	return v
 }
 
-// wtobWB36Answer permits B's words for a failed runs-listing page where W's text at the same place
-// has W's: in a delivery read's last_error and freshness members, in the healthz read's delivery
-// reconcile cause, and in the delivery_settings last_error, github_read_attempts cause and
-// delivery_runs jobs_unfetchable_reason a window wrote or found. In an R4 observation whose own
-// tables record B's GitHub answers, it permits B's words for a pull request GitHub answered gone
-// (wtobWB36PRGone) in the timeline read's prs and in the delivery_pull_requests unfetchable_reason
-// a window wrote or found.
-func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+// wtobWB36BodyPlaces are the members of a delivery read's answer and of the healthz read's that
+// hold a failed pass's text.
+var wtobWB36BodyPlaces = []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause"}
+
+// wtobWB36WindowPlaces are the table and column of each row a pass window wrote or found that holds
+// a failed pass's or a run's jobs listing's text.
+var wtobWB36WindowPlaces = [][2]string{{"delivery_settings", "last_error"}, {"github_read_attempts", "cause"}, {"delivery_runs", "jobs_unfetchable_reason"}}
+
+// wtobWB36TextPaths adds a path rule of entry, unwrap, at each place of c's answer that WB-36 names
+// where W's text holds holds(text, 0) and B's holds(text, 1): the read bodies' members
+// (wtobWB36BodyPlaces) and each image of the rows a window wrote or found (wtobWB36WindowPlaces).
+func wtobWB36TextPaths(entry string, c *identifierWToBCase, out *identifierWToBRules, holds func(text string, side int) bool, unwrap func(left, right any) (any, any, bool, error)) {
 	w, b := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
-	for _, at := range []string{"$.last_error", "$.freshness.last_error", "$.measures.freshness.last_error", "$.github.delivery_reconcile.cause"} {
-		if wtobWB36Holds(wtobFxMemberAt(w, at), wtobFxMemberAt(b, at)) {
-			out.Paths = append(out.Paths, wtobFxPath("WB-36", at, wtobFxPageError))
+	for _, at := range wtobWB36BodyPlaces {
+		wText, wok := wtobFxMemberAt(w, at).(string)
+		bText, bok := wtobFxMemberAt(b, at).(string)
+		if wok && bok && holds(wText, 0) && holds(bText, 1) {
+			out.Paths = append(out.Paths, wtobFxPath(entry, at, unwrap))
 		}
 	}
+	wd, bd, ok := wtobFxObserved(c)
+	if !ok {
+		return
+	}
+	for _, place := range wtobWB36WindowPlaces {
+		for _, image := range []string{"before", "after"} {
+			has := func(d *identifierRequestEffectDelta, side int) bool {
+				return slices.ContainsFunc(d.Tables[place[0]], func(row r4TableRow) bool {
+					text, _ := wtobFxImage(row, image)[place[1]].(string)
+					return holds(text, side)
+				})
+			}
+			if has(wd, 0) && has(bd, 1) {
+				out.Paths = append(out.Paths, wtobFxPath(entry, "table:"+place[0]+"[*]."+image+"."+place[1], unwrap))
+			}
+		}
+	}
+}
+
+// wtobWB36ObservationTextPaths adds a path rule of entry, unwrap, at each place of an R4
+// observation's own rows and lines that WB-36 names where W's text holds holds(text, 0) and B's
+// holds(text, 1): the column of wtobWB36Columns of each table, and the error attribute of the lines
+// of each stream of wtobWB36Streams.
+func wtobWB36ObservationTextPaths(entry string, c *identifierWToBObservationCase, out *identifierWToBRules, holds func(text string, side int) bool, unwrap func(left, right any) (any, any, bool, error)) {
+	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
+		column := wtobWB36Columns[name[strings.LastIndex(name, "|")+1:]]
+		has := func(rows []r4TableRow, side int) bool {
+			return slices.ContainsFunc(rows, func(row r4TableRow) bool {
+				text, _ := wtobFxMemberAt(map[string]any(row.Columns), "$."+column).(string)
+				return holds(text, side)
+			})
+		}
+		if column != "" && has(c.W.Tables[name], 0) && has(c.B.Tables[name], 1) {
+			out.Paths = append(out.Paths, wtobFxPath(entry, "table:"+name+"[*]."+column, unwrap))
+		}
+	}
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		has := func(lines []r4LogEntry, side int) bool {
+			return slices.ContainsFunc(lines, func(line r4LogEntry) bool {
+				text, _ := line.Attrs["error"].(string)
+				return holds(text, side)
+			})
+		}
+		named := slices.ContainsFunc(strings.Split(stream, "|"), func(part string) bool { return slices.Contains(wtobWB36Streams, part) })
+		if named && has(c.W.Logs[stream], 0) && has(c.B.Logs[stream], 1) {
+			out.Paths = append(out.Paths, wtobFxPath(entry, "log:"+stream+"[*].error", unwrap))
+		}
+	}
+}
+
+// wtobWB36Answer permits B's words for a failed runs-listing page where W's text at the same place
+// has W's, and B's words for an answer past its byte limit where W's text has W's
+// (wtobFxSizeCapError): in a delivery read's last_error and freshness members, in the healthz
+// read's delivery reconcile cause, and in the delivery_settings last_error, github_read_attempts
+// cause and delivery_runs jobs_unfetchable_reason a window wrote or found. In an R4 observation
+// whose own tables record B's GitHub answers, it permits B's words for a pull request GitHub
+// answered gone (wtobWB36PRGone) in the timeline read's prs and in the delivery_pull_requests
+// unfetchable_reason a window wrote or found.
+func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	wtobWB36TextPaths("WB-36", c, out, wtobWB36Names, wtobFxPageError)
+	wtobWB36TextPaths("WB-36", c, out, wtobWB36SizeCapNames, wtobFxSizeCapError)
+	w, b := identifierDecodedBody(c.W), identifierDecodedBody(c.B)
 	answers := wtobWB36PRAnswers(c.BTables)
 	prsHold := func(body any, side int) bool {
 		prs, _ := wtobFxMemberAt(body, "$.prs").([]any)
@@ -1344,19 +1751,6 @@ func wtobWB36Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	wd, bd, ok := wtobFxObserved(c)
 	if !ok {
 		return nil
-	}
-	for _, place := range [][2]string{{"delivery_settings", "last_error"}, {"github_read_attempts", "cause"}, {"delivery_runs", "jobs_unfetchable_reason"}} {
-		for _, image := range []string{"before", "after"} {
-			holds := func(d *identifierRequestEffectDelta, side int) bool {
-				return slices.ContainsFunc(d.Tables[place[0]], func(row r4TableRow) bool {
-					text, _ := wtobFxImage(row, image)[place[1]].(string)
-					return wtobWB36Names(text, side)
-				})
-			}
-			if holds(wd, 0) && holds(bd, 1) {
-				out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+place[0]+"[*]."+image+"."+place[1], wtobFxPageError))
-			}
-		}
 	}
 	for _, image := range []string{"before", "after"} {
 		holds := func(d *identifierRequestEffectDelta, side int) bool {
@@ -1389,31 +1783,8 @@ var wtobWB36Streams = []string{"error-log", "pass-log", "backfill-log"}
 // words for a pull request GitHub answered gone (wtobWB36PRGone) in the db_reason of its own
 // delivery_pull_requests rows.
 func wtobWB36Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	base := func(name string) string { return name[strings.LastIndex(name, "|")+1:] }
-	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
-		column := wtobWB36Columns[base(name)]
-		holds := func(rows []r4TableRow, side int) bool {
-			return slices.ContainsFunc(rows, func(row r4TableRow) bool {
-				text, _ := wtobFxMemberAt(map[string]any(row.Columns), "$."+column).(string)
-				return wtobWB36Names(text, side)
-			})
-		}
-		if column != "" && holds(c.W.Tables[name], 0) && holds(c.B.Tables[name], 1) {
-			out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+name+"[*]."+column, wtobFxPageError))
-		}
-	}
-	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
-		holds := func(lines []r4LogEntry, side int) bool {
-			return slices.ContainsFunc(lines, func(line r4LogEntry) bool {
-				text, _ := line.Attrs["error"].(string)
-				return wtobWB36Names(text, side)
-			})
-		}
-		named := slices.ContainsFunc(strings.Split(stream, "|"), func(part string) bool { return slices.Contains(wtobWB36Streams, part) })
-		if named && holds(c.W.Logs[stream], 0) && holds(c.B.Logs[stream], 1) {
-			out.Paths = append(out.Paths, wtobFxPath("WB-36", "log:"+stream+"[*].error", wtobFxPageError))
-		}
-	}
+	wtobWB36ObservationTextPaths("WB-36", c, out, wtobWB36Names, wtobFxPageError)
+	wtobWB36ObservationTextPaths("WB-36", c, out, wtobWB36SizeCapNames, wtobFxSizeCapError)
 	answers := wtobWB36PRAnswers(c.B.Tables)
 	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
 		holds := func(rows []r4TableRow, side int) bool {
@@ -1422,11 +1793,100 @@ func wtobWB36Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 				return wtobWB36PRNames(text, side)
 			})
 		}
-		if base(name) == "delivery_pull_requests" && len(answers) > 0 && holds(c.W.Tables[name], 0) && holds(c.B.Tables[name], 1) {
+		if name[strings.LastIndex(name, "|")+1:] == "delivery_pull_requests" && len(answers) > 0 && holds(c.W.Tables[name], 0) && holds(c.B.Tables[name], 1) {
 			out.Paths = append(out.Paths, wtobFxPath("WB-36", "table:"+name+"[*].db_reason", wtobWB36PRGone(answers)))
 		}
 	}
 	return nil
+}
+
+// wtobWB36SizeCapW is an answer past its byte limit as W's REST error prints it, after the method
+// and the request URI: W's ResponseTooLargeError names no endpoint (githubapp/client.go:146-147 at
+// W, raised at :1713). wtobWB36SizeCapB is the same error in B's words, which name the endpoint
+// B's REST reader read (ResponseTooLargeError, githubapp/client.go:150-154 at B, set by restBody,
+// githubapp/rest.go:262,271 at B; 6261507ab4, #9595).
+var (
+	wtobWB36SizeCapW = regexp.MustCompile(`(?P<method>[A-Z]+) (?P<uri>https?://[^\s"]+?): GitHub response body exceeds the (?P<limit>\d+)-byte limit`)
+	wtobWB36SizeCapB = regexp.MustCompile(`GitHub response body of (?P<endpoint>[A-Z]+ \S+) exceeds the (?P<limit>\d+)-byte limit`)
+)
+
+// wtobWB36SizeCapEndpoints are the endpoints whose answer past its limit the censuses recorded: a
+// request path, as W's error prints it, that path matches is the endpoint B names as template,
+// with W's method before it (restEndpoint, githubapp/rest.go:302-320 at B: the query left out, the
+// owner, the repository and each id as placeholders). A runs listing's page is the one recorded.
+var wtobWB36SizeCapEndpoints = []struct {
+	path     *regexp.Regexp
+	template string
+}{
+	{regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/[^/]+/runs$`), "/repos/{owner}/{repo}/actions/workflows/{id}/runs"},
+}
+
+// wtobWB36SizeCapNames reports whether text names an answer past its limit in W's words, side 0,
+// or in either build's, side 1, so the rule judges a B text in W's words by name.
+func wtobWB36SizeCapNames(text string, side int) bool {
+	if side == 0 {
+		return wtobWB36SizeCapW.MatchString(text)
+	}
+	return wtobWB36SizeCapB.MatchString(text) || wtobWB36SizeCapW.MatchString(text)
+}
+
+// wtobWB36SizeCapEndpoint is the endpoint B names for a request W's error prints as method and uri,
+// false where no endpoint of wtobWB36SizeCapEndpoints holds its path.
+func wtobWB36SizeCapEndpoint(method, uri string) (string, bool) {
+	_, rest, ok := strings.Cut(uri, "://")
+	slash := strings.IndexByte(rest, '/')
+	if !ok || slash < 0 {
+		return "", false
+	}
+	path, _, _ := strings.Cut(rest[slash:], "?")
+	for _, endpoint := range wtobWB36SizeCapEndpoints {
+		if endpoint.path.MatchString(path) {
+			return method + " " + endpoint.template, true
+		}
+	}
+	return "", false
+}
+
+// wtobFxSizeCapError puts W's words for each answer past its limit in B's text where B's names, in
+// order, the endpoint of the request W's text prints before each (wtobWB36SizeCapEndpoint) and W's
+// limit, so the bindings that follow judge the rest of the text as before. A B text in W's words
+// fails, as B's REST reader names the endpoint of every such answer.
+func wtobFxSizeCapError(left, right any) (any, any, bool, error) {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	wAnswers := wtobWB36SizeCapW.FindAllStringSubmatch(l, -1)
+	bAnswers := wtobWB36SizeCapB.FindAllStringSubmatchIndex(r, -1)
+	if len(wAnswers) == 0 {
+		return left, right, false, nil
+	}
+	if len(bAnswers) != len(wAnswers) {
+		return nil, nil, false, fmt.Errorf("B's text names %d answers past their limit with an endpoint, where W's names %d", len(bAnswers), len(wAnswers))
+	}
+	group := func(match []int, name string) string {
+		i := wtobWB36SizeCapB.SubexpIndex(name)
+		return r[match[2*i]:match[2*i+1]]
+	}
+	var text strings.Builder
+	last := 0
+	for i, match := range bAnswers {
+		method, uri := wAnswers[i][wtobWB36SizeCapW.SubexpIndex("method")], wAnswers[i][wtobWB36SizeCapW.SubexpIndex("uri")]
+		limit := wAnswers[i][wtobWB36SizeCapW.SubexpIndex("limit")]
+		endpoint, ok := wtobWB36SizeCapEndpoint(method, uri)
+		if !ok {
+			return nil, nil, false, fmt.Errorf("W's request past its limit, %s %s, names no endpoint the entry states", method, uri)
+		}
+		if got, gotLimit := group(match, "endpoint"), group(match, "limit"); got != endpoint || gotLimit != limit {
+			return nil, nil, false, fmt.Errorf("B's answer past its limit names %q and %s bytes, where W's request gives %q and %s", got, gotLimit, endpoint, limit)
+		}
+		text.WriteString(r[last:match[0]])
+		text.WriteString("GitHub response body exceeds the " + limit + "-byte limit")
+		last = match[1]
+	}
+	text.WriteString(r[last:])
+	return l, text.String(), false, nil
 }
 
 // wtobWB36PRGoneW is W's text of a pull request GitHub answered gone, naming its repository, its
