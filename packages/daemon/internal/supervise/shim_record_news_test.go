@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The news a turn's confirmation credits is the news every prompt of the task's id written to its
@@ -199,7 +200,7 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	}
 	answer.task, answer.news = tc.start.Task, tc.start.News
 	close(c.release)
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if got := h.conn.Prompts(); len(got) != 2 {
 		t.Fatalf("Oh My Pi took %d prompts, want 2: the shim answers the third send from the second's record", len(got))
 	}
