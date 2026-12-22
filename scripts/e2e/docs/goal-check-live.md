@@ -31,6 +31,7 @@ bash scripts/e2e/goal-check-live.sh --part role --control role
 `--stage-only` checks both sets of fixtures without launching a pane or calling a model.
 The live check waits for the production timer's ten-minute interval on each root.
 In the faulty and clean scenarios, the fixture refuses ordinary notices to the root architect at the listener boundary.
+The staged architect's design record already includes the first approval, so a startup design-news turn cannot take the goal check's place.
 The goal notice still uses the real listener, and the driver reads the root's phase and slot immediately before forwarding it.
 It reads the receipt at the listener, the architect's turn, the council transcripts and the new `goal-check.md` version.
 The first root starts with a faulty plan.

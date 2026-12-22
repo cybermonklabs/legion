@@ -334,6 +334,11 @@ func (r *goalLive) stage(clean bool) {
 			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 			return err
 		}
+		// The architect completed the design and already knows v1. Without that receipt,
+		// reconciliation sends a news-only turn before the timer, outside the notice proxy.
+		if err := records.BaselineTold(ctx, tx, r.key, r.key, now); err != nil {
+			return err
+		}
 		engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 		ctx = engine.OpenFact(ctx)
 		if err := engine.PutTaskStanding(ctx, tx, issue, "stamp"); err != nil {
@@ -485,6 +490,16 @@ func (r *goalLive) checkStage(tasks []goalLiveTask, clean bool, pull int) {
 		}
 		if current != "verifying" || hasSlot {
 			return fmt.Errorf("%s is %q, has slot = %t; want verifying without one", r.key, current, hasSlot)
+		}
+		told, err := r.records.TreeTold(ctx, tx, r.key)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(told, func(row record.DesignTold) bool {
+			return row.Issue == r.key && row.Audience == record.AudienceArchitect &&
+				row.Versions[record.DesignStepSpec] == 1 && !row.OpeningOwed
+		}) {
+			return fmt.Errorf("the staged architect of %s has no baseline of spec v1 without an owed opening", r.key)
 		}
 		for _, p := range []struct {
 			key, id        string
@@ -1156,6 +1171,7 @@ func (r *goalLive) selectedVersions() (root, child int) {
 
 func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact) string {
 	r.t.Helper()
+	writeProofFile(r.t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", artifact.LatestVersion)), body)
 	header, _, _ := strings.Cut(body, "\n## ")
 	if !strings.HasPrefix(header, "# Goal check of "+r.key) || !strings.Contains(header, "Spec version: 1") || !strings.Contains(header, "Checked at:") {
 		r.t.Fatalf("goal-check.md v%d has no root, version read by the council, or check time: %s", artifact.LatestVersion, header)
@@ -1178,7 +1194,6 @@ func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact) string 
 	if n := utf8.RuneCountInString(outcome); n > 800 {
 		r.t.Fatalf("goal-check outcome is %d characters, want 1–800", n)
 	}
-	writeProofFile(r.t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", artifact.LatestVersion)), body)
 	held, ok := r.heldClaim(r.architect)
 	if !ok {
 		r.t.Fatal("no architect claim at the goal-check write")
