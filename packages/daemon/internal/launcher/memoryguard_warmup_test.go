@@ -137,9 +137,9 @@ func requireKills(t *testing.T, rig *guardRig, what string, want ...int) {
 // Two band readings make the warm-up old to the stay. A command starts before the band's last
 // reading and two more start after it. At the mark, below the urgent share, the warm-up and its
 // git must receive the first two signals in that reading.
+//
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	exe := launcherExe(t)
 	architect := warmUpRole{role: "architect", ns: testerNamespace, init: 1000, shim: 1001, agent: 1002}
 	const warmUp, warmUpGit = 1003, 1004
@@ -176,9 +176,9 @@ func TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands(t *testing.T
 // No role's manager queues a report of the end of a process of a CodeGraph warm-up set, whatever
 // rule ended it, so the daemon tells no role of an end it did not cause; the guard still signals
 // each one, and a command's end beside it is reported as before.
+//
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestIssuePodMemoryGuardSuppressesWarmUpReports(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	exe := launcherExe(t)
 
 	// The guard must signal the warm-up and its git in the same reading.

@@ -89,7 +89,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				},
 				Notify: true, CreatedAt: fixtureTime,
 			}
-			item, err := envelope(event, "")
+			item, err := envelope(event, "", nil)
 			if err != nil {
 				t.Fatalf("envelope: %v", err)
 			}
