@@ -1,5 +1,5 @@
 {
-  "Before": {
+  "before": {
     "Issue": "LEG-7",
     "Tree": "LEG-1",
     "Generation": 3,
@@ -151,7 +151,11 @@
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 7,
-        "Forward": { "From": "", "To": "", "Carries": false }
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       }
     ],
     "Runs": [
@@ -425,7 +429,7 @@
     "AwaitingPerson": false,
     "OwnState": ""
   },
-  "Event": {
+  "event": {
     "Kind": "report",
     "At": 1724009533076,
     "Report": {
@@ -565,7 +569,7 @@
     },
     "SignOffTask": ""
   },
-  "After": {
+  "after": {
     "Issue": "LEG-7",
     "Tree": "LEG-1",
     "Generation": 3,
@@ -719,11 +723,16 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 7,
-        "AttestationTargets": null
+        "Forward": {
+          "From": "",
+          "To": "",
+          "Carries": false
+        }
       }
     ],
     "Runs": [
@@ -997,7 +1006,7 @@
     },
     "LostWorkers": null
   },
-  "Effects": [
+  "effects": [
     {
       "ID": 9,
       "Kind": "close",
@@ -1017,7 +1026,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1115,7 +1125,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1146,6 +1157,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -1167,7 +1183,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1265,7 +1282,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1296,6 +1314,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     },
     {
@@ -1317,7 +1340,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1415,7 +1439,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1446,6 +1471,11 @@
         "To": "",
         "Role": "",
         "Body": ""
+      },
+      "Forward": {
+        "Task": "",
+        "From": "",
+        "To": ""
       }
     }
   ]
