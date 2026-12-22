@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -149,11 +150,12 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		initial, want streamState
 		found, stale  bool
 		err           error
+		logged        error
 		level         slog.Level
 		message       string
 	}{
 		{name: "unknown to present", initial: streamUnknown, want: streamPresent, found: true},
-		{name: "present to missing", initial: streamPresent, want: streamMissing, level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing", initial: streamPresent, want: streamMissing, logged: bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound), level: slog.LevelError, message: "the NATS stream is missing"},
 		{name: "still missing", initial: streamMissing, want: streamMissing},
 		{name: "missing to present", initial: streamMissing, want: streamPresent, found: true, level: slog.LevelInfo, message: "the NATS stream is back"},
 		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},
@@ -176,7 +178,11 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 			if got := presence.state(); got != tc.want {
 				t.Fatalf("followed stream state = %v, want %v", got, tc.want)
 			}
-			wantStreamLog(t, log, tc.level, tc.message, tc.err)
+			logged := tc.logged
+			if logged == nil {
+				logged = tc.err
+			}
+			wantStreamLog(t, log, tc.level, tc.message, logged)
 		})
 	}
 	t.Run("connection events, each period and cancellation", func(t *testing.T) {
@@ -249,7 +255,7 @@ func wantStreamLog(t *testing.T, log *logtest.Recorder, level slog.Level, messag
 	if (level != slog.LevelInfo || message == "the NATS stream is back") && stream != bus.Stream {
 		t.Errorf("log stream = %q, want %q", stream, bus.Stream)
 	}
-	if err != cause {
+	if fmt.Sprint(err) != fmt.Sprint(cause) {
 		t.Errorf("log error = %v, want %v", err, cause)
 	}
 }
