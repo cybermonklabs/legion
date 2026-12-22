@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) earlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*record.PullRequest, error) {
+func earlyMerge(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) (*record.PullRequest, error) {
 	if issue.Phase == phase.Verifying || !InWorkflow(issue) {
 		return nil, nil
 	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return nil, err
 	}
@@ -30,7 +30,7 @@ func (e *Engine) earlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if !found {
 		return nil, nil
 	}
-	rows, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	rows, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -46,14 +46,14 @@ func (e *Engine) earlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 func (e *Engine) hasEarlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (bool, error) {
-	pr, err := e.earlyMerge(ctx, tx, issue, task)
+	pr, err := earlyMerge(ctx, e.store, tx, issue, task)
 	return pr != nil, err
 }
 
 // An early read can record a failure and tell the owner, but cannot close the issue or replace
 // the running plan. The final merge judges the close from a fresh read at its own basis.
 func (e *Engine) rememberEarlyCheckWait(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	pr, err := e.earlyMerge(ctx, tx, issue, "")
+	pr, err := earlyMerge(ctx, e.store, tx, issue, "")
 	if err != nil || pr == nil {
 		return err
 	}

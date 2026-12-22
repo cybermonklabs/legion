@@ -437,21 +437,20 @@ func checksJudged(issue record.Issue) bool {
 	return issue.Phase == phase.Verifying || worksOpenChange(issue)
 }
 
-// ChecksReadUsed says whether anything will read issue's next read of its checks: a judge of its
-// close or of the next change it works (checksJudged), or the next look of an open production
-// check of the issue, which reads the newest stored read and asks for a fresh one where that read
-// is unusable (lookChecks), whether or not the issue is still in the workflow. Where it answers
-// false, a read of the checks would cost Dispatch its calls for nothing: the leave drops such a
-// read that waits to run (dropUnreadRows), and the outbox finishes one it runs without reading.
+// ChecksReadUsed says whether the next read is used to judge the close or an open next
+// change, to record a failed check of an early task merge, or to inform the next look of
+// an open production check. Where none needs it, the leave drops a waiting read and the
+// outbox finishes a claimed read without calling Dispatch.
 func ChecksReadUsed(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if checksJudged(issue) {
 		return true, nil
 	}
 	checks, err := store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
+	if err != nil || len(checks) > 0 {
+		return len(checks) > 0, err
 	}
-	return len(checks) > 0, nil
+	merge, err := earlyMerge(ctx, store, tx, issue, "")
+	return merge != nil, err
 }
 
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one

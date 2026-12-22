@@ -55,9 +55,8 @@ import (
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
 //
-// A read nothing will use is not made (workflow.ChecksReadUsed): one of an issue that neither a
-// judge nor an open production check's next look reads. The row finishes before any call, of
-// GitHub or of Dispatch, and after a failed read whose fact committed the same question is asked
+// A read nothing will use is not made (workflow.ChecksReadUsed). The row finishes before any
+// call to GitHub or Dispatch. After a failed read whose fact committed, the same question is asked
 // again, so the row a runner held when its issue left the workflow ends with the attempt that was
 // in flight rather than retrying.
 //
