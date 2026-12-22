@@ -28,6 +28,7 @@ const legacyWaitConversionStamp = 20261218200127
 
 // The fixture's plan writer names the plan_tasks.attests column.
 const planTaskAttestsMigration = 20261221101726
+const independentAttesterMigration = 20261222040917
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -74,8 +75,8 @@ func waitingTasks(s coreworkflow.State) []string {
 }
 
 // poolBeforeTheLegacyWaitConversion applies the migrations stamped below legacyWaitConversionStamp,
-// leaving legacy waits with agent_wait_effect = 0. It also applies planTaskAttestsMigration.
-// The pool seeds legacy-mode runs, and the store's Migrate applies the conversion at deploy.
+// leaving legacy waits with agent_wait_effect = 0. It also applies the newer plan columns
+// used by the fixture's writer. Migrate applies the old-wait conversion at deploy.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -91,7 +92,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != planTaskAttestsMigration {
+		if migration.Version >= legacyWaitConversionStamp && migration.Version != planTaskAttestsMigration &&
+			migration.Version != independentAttesterMigration {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

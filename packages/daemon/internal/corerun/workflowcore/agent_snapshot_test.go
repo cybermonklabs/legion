@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The core must see both the plan's logical agent and the actual claim agent.
-// A name reserved for another role cannot make two steps appear unrelated.
-func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
+// The line and the running snapshot keep the same named slot when its role changes.
+func TestLoadKeepsTheNamedSlotAcrossRoles(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -21,14 +20,14 @@ func TestLoadReadsBothRunningAgentIdentities(t *testing.T) {
 	})
 	s := r.load(workflow.Event{})
 	step := s.Tasks[0].Line[1]
-	if step.Agent != "reviewer" || step.ClaimAgent != "implementer" {
-		t.Errorf("the implementation step names agents %q and %q, want reviewer and implementer", step.Agent, step.ClaimAgent)
+	if step.Role != workflow.Implementer || step.Agent != "reviewer" || step.ClaimAgent != "reviewer" {
+		t.Errorf("the implementation step = %+v, want the implementer role on the reviewer slot", step)
 	}
 	if !s.RunningAgentsKnown {
 		t.Fatal("the record's running-agent snapshot is not marked authoritative")
 	}
 	if len(s.RunningAgents) != 1 || s.RunningAgents[0].Task != "default" || s.RunningAgents[0].Agent != "reviewer" ||
-		s.RunningAgents[0].ClaimAgent != "implementer" || s.RunningAgents[0].ChildrenHeld {
-		t.Fatalf("running agents = %+v, want the unheld default task with reviewer/implementer identities", s.RunningAgents)
+		s.RunningAgents[0].ClaimAgent != "reviewer" || s.RunningAgents[0].ChildrenHeld {
+		t.Fatalf("running agents = %+v, want the unheld default task on the reviewer slot", s.RunningAgents)
 	}
 }
