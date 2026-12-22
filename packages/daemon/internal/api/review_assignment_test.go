@@ -281,9 +281,8 @@ func TestAnAssignmentIsRefusedWhileAnyMergingTasksPullRequestIsOpen(t *testing.T
 
 	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": key,
 		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
-	refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
-	if !strings.Contains(recorder.Body.String(), "acme/widgets#52") {
-		t.Fatalf("refusal = %q, want task b's open pull request acme/widgets#52", recorder.Body.String())
+	if refusal := refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN"); !strings.Contains(refusal, "acme/widgets#52") {
+		t.Fatalf("refusal = %q, want task more's open pull request acme/widgets#52", refusal)
 	}
 }
 
