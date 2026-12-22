@@ -74,6 +74,7 @@ const (
 	// the activation. It touches every name, and only a complete backfill read made after the
 	// activation (ci_lane_covers) clears it.
 	GapHeadBeforeActivation = "head_before_activation"
+	GapCICopyNotApplied     = "ci_copy_not_applied"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -348,6 +349,9 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	}
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
+	}
+	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
+		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
 	}
 	// The lane's holds follow the record's own gaps, so a name's own gap is the one Touched answers,
 	// and the lane's own gap comes last.
