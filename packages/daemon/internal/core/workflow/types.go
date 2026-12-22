@@ -223,8 +223,9 @@ type Task struct {
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
-	PullRepo   string
-	PullNumber int64
+	PullRepo           string
+	PullNumber         int64
+	AttestationTargets []string
 	// WaitingForNeeds says the record holds the task waiting at no act for its needs
 	// (record.TaskWaiting), which the core reads as running at place 0: the one standing the ready
 	// selection starts (readyTasks). RecordLeft says the record holds the task left
@@ -264,8 +265,15 @@ type Run struct {
 	Reviewed  string
 	Phase     Phase
 
-	ReviewType bool
-	BeforeWait bool
+	ReviewType    bool
+	BeforeWait    bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
+}
+
+// AuxiliaryRead is the tested head and the exact input heads of an extra attesting run.
+type AuxiliaryRead struct {
+	Head   string
+	Inputs []Input
 }
 
 type Row struct {
@@ -297,12 +305,13 @@ type Applied struct {
 // Owed is a task owed to a claim and not yet delivered: the run it is for, and the effect that owed
 // it, whose id is also the episode of its obligation.
 type Owed struct {
-	Effect core.EffectID
-	Claim  string
-	Task   string
-	Place  int64
-	Role   string
-	Entry  int64
+	Effect    core.EffectID
+	Claim     string
+	Task      string
+	Place     int64
+	Role      string
+	Entry     int64
+	Auxiliary bool `json:",omitempty"`
 }
 
 // AgentOccupant identifies a step that reserves an agent.
@@ -664,6 +673,7 @@ type StepRecord struct {
 	Rating     int64
 	Reason     string
 	Generation int64
+	Auxiliary  bool `json:",omitempty"`
 }
 
 type Owe struct {
@@ -694,20 +704,28 @@ type Owe struct {
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
 	// when it starts the agent.
-	Fresh bool
+	Fresh         bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
 // session, the head, the verdict, the summary and the body.
 type Handoff struct {
-	Word    string
-	Version int64
-	Role    string
-	Session string
-	Head    string
-	Verdict string
-	Summary string
-	Body    string
+	Word      string
+	Version   int64
+	Role      string
+	Session   string
+	Head      string
+	Verdict   string
+	Summary   string
+	Body      string
+	Auxiliary *AuxiliaryHandoff `json:",omitempty"`
+}
+
+// AuxiliaryHandoff keeps the report link and phase needed to replay a return without an ordinary phase row.
+type AuxiliaryHandoff struct {
+	Phase  Phase
+	Record string
 }
 
 // Notice kinds.

@@ -10088,6 +10088,7 @@ private def ratingCompletions (runStep : State → Event → State × List Effec
   let unrated := runStep (at_ 5) (NewReport 300 retro)
   let rated := runStep (at_ 5) (NewReport 300 { retro with rating := 4, reason := "fit" })
   let tested := runStep (at_ 3) (NewReport 200 { tester VerdictPass with rating := 4, reason := "fit" })
+  let plain := runStep (at_ 3) (NewReport 200 (tester VerdictPass))
   let ratings := fun out : State × List Effect =>
     (out.2.filter (·.kind == EffectRateRetro)).map
       (fun f => (f.step.task, f.step.place, f.step.role, f.step.claim, f.step.entry, f.step.rating, f.step.reason))
@@ -10099,7 +10100,7 @@ private def ratingCompletions (runStep : State → Event → State × List Effec
     tested.1.tasks.map (·.«at») == [4] &&
     (tested.1.rows.find? (fun row => row.place == 3 && row.role == Tester)).map
       (fun row => (row.completed, row.rating, row.reason)) == some (200, 0, "") &&
-    (ratings tested).isEmpty
+    (ratings tested).isEmpty && decide (tested.2 = plain.2)
 
 set_option maxRecDepth 4096 in
 set_option maxHeartbeats 1000000 in

@@ -656,19 +656,25 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 // (standingPart reads it): base, the base of the task's pull request where the plan gives one
 // other than the issue's default branch (record.StoredPlan.BaseOf), and "" where it gives that
 // branch; join, the task's join branch (record.PlanTask.JoinBranchOf), the branch the join of its
-// needs is made on, and "" for a task with fewer than two needs; conflicts, each need whose join
-// GitHub refused as a conflict (record.PlanTask.JoinConflicts), with its branch, in the order the
-// row holds them; and unmerged, whether GitHub refused as a conflict the merge of the task's join
-// branch into its branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
+// needs is made on (record.Join.OnJoinBranch), and "" for a task whose join is made on its own
+// branch; from, the default branch where the join starts there because a need merged by itself
+// (record.Join.Merged), and "" otherwise; merged, those needs; needs, each need the join merges,
+// with its branch, in the order of the task's needs; conflicts, each need whose join GitHub refused
+// as a conflict (record.PlanTask.JoinConflicts), with its branch, in the order the row holds them;
+// and unmerged, whether GitHub refused as a conflict the merge of the task's join branch into its
+// branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
 type planTold struct {
 	base      string
 	join      string
-	conflicts []joinConflict
+	from      string
+	merged    []string
+	needs     []needBranch
+	conflicts []needBranch
 	unmerged  bool
 }
 
-// joinConflict is a need of a task whose join GitHub refused as a conflict, and the need's branch.
-type joinConflict struct {
+// needBranch is a need of a task and the need's branch.
+type needBranch struct {
 	task, branch string
 }
 
@@ -683,17 +689,30 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		return planTold{}, err
 	}
 	of, _ := stored.TaskOf(task)
+	join, err := stored.JoinOf(issue, of)
+	if err != nil {
+		return planTold{}, err
+	}
 	var told planTold
 	if base != issue.DefaultBranch {
 		told.base = base
 	}
-	if len(of.Needs) > 1 {
+	if join.OnJoinBranch {
 		told.join = of.JoinBranchOf(issue.Key)
 		told.unmerged = of.JoinUnmerged
 	}
+	if len(join.Merged) > 0 {
+		told.from = issue.DefaultBranch
+	}
+	for _, need := range join.Merged {
+		told.merged = append(told.merged, need.Task)
+	}
+	for _, need := range join.Needs {
+		told.needs = append(told.needs, needBranch{task: need.Task, branch: need.BranchOf(issue.Key)})
+	}
 	for _, need := range of.JoinConflicts {
 		row, _ := stored.TaskOf(need)
-		told.conflicts = append(told.conflicts, joinConflict{task: need, branch: row.BranchOf(issue.Key)})
+		told.conflicts = append(told.conflicts, needBranch{task: need, branch: row.BranchOf(issue.Key)})
 	}
 	return told, nil
 }
@@ -793,7 +812,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 	if place.Position == 1 {
-		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
+		lines += startsFrom(told) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
 	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
 		lines += pullRequestBase(told.base)
@@ -998,19 +1017,43 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
-// startsFrom tells the first step which needed tasks supply its working copy's starting work
-// (Walk.Needs), without claiming those tasks are already attested. Several needs are named in the
-// order the task's block gives them, as joined work; one need supplies its work alone. A task
-// that needs none gets no sentence. It stands before what the step is told of a join GitHub could
-// not make (joinToRepair).
-func startsFrom(needs []string) string {
-	switch len(needs) {
+// startsFrom tells the first step what its working copy's starting work is (planTold), without
+// claiming the tasks it names are already attested: the default branch where a need merged by
+// itself, naming each such need, since that branch holds its merge and its own branch is no longer
+// read; and each need its join merges, by its branch, in the order the task's block gives them,
+// as joined work where they are several. A task whose join merges nothing of a need gets no
+// sentence. It stands before what the step is told of a join GitHub could not make (joinToRepair).
+func startsFrom(told planTold) string {
+	var from string
+	switch len(told.merged) {
 	case 0:
-		return ""
 	case 1:
-		return fmt.Sprintf(" This task starts from the work of task %s.", needs[0])
+		from = fmt.Sprintf("%s, which holds the merge of task %s", told.from, told.merged[0])
+	default:
+		from = fmt.Sprintf("%s, which holds the merges of tasks %s", told.from, strings.Join(told.merged, ", "))
 	}
-	return fmt.Sprintf(" This task starts from the joined work of tasks %s.", strings.Join(needs, ", "))
+	tasks := make([]string, len(told.needs))
+	branches := make([]string, len(told.needs))
+	for i, need := range told.needs {
+		tasks[i], branches[i] = need.task, need.branch
+	}
+	var work string
+	switch len(told.needs) {
+	case 0:
+	case 1:
+		work = fmt.Sprintf("the work of task %s on its branch %s", tasks[0], branches[0])
+	default:
+		work = fmt.Sprintf("the joined work of tasks %s on their branches %s", strings.Join(tasks, ", "), strings.Join(branches, ", "))
+	}
+	switch {
+	case from == "" && work == "":
+		return ""
+	case from == "":
+		return " This task starts from " + work + "."
+	case work == "":
+		return " This task starts from " + from + "."
+	}
+	return " This task starts from " + from + ", joined with " + work + "."
 }
 
 // reportsBefore is one report line for each step of w's task before the step at place. A step of

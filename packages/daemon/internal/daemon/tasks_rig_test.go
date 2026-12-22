@@ -113,7 +113,8 @@ type tasksRig struct {
 	// githubMu guards what serveGitHub writes: merged and unserved.
 	githubMu sync.Mutex
 	// merged is the merge commit of each pull request the walk merged, by number.
-	merged map[int]string
+	merged        map[int]string
+	refuseMergeOf string
 	// unserved is each request the fake GitHub answered 404 for no route of its own.
 	unserved []string
 	// attestationCompareControl is the one false ancestry answer of the old-test-pass control.
@@ -196,9 +197,10 @@ type takenPrompt struct {
 // task's id in the order the document lists them, the ids of the tasks each needs, and its steps
 // attribute.
 type tasksPlan struct {
-	order []string
-	needs map[string][]string
-	steps map[string]string
+	order  []string
+	needs  map[string][]string
+	steps  map[string]string
+	merges []string
 }
 
 // examplePlan is the spec's example plan: a and b run `implementer
@@ -320,7 +322,11 @@ func (r *tasksRig) planText(p tasksPlan) string {
 			}
 			needs = ` needs="` + strings.Join(named, " ") + `"`
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
+		merges := ""
+		if slices.Contains(p.merges, task) {
+			merges = ` merges="true"`
+		}
+		fmt.Fprintf(&text, ":::plan_task{#%s%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, merges, p.steps[task], task, task)
 	}
 	return text.String()
 }
@@ -623,6 +629,8 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
 		r.openPull(w, req)
+	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.refuseAgentMerge(req):
+		http.Error(w, `{"message":"Merge conflict"}`, http.StatusConflict)
 	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
 		w.WriteHeader(http.StatusNoContent)
 	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
@@ -740,6 +748,16 @@ func (r *tasksRig) announceOpened(opened []byte) error {
 	_, err = r.tryPublish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), pull.Number), "github",
 		fmt.Sprintf("pr-%d-opened", pull.Number), string(payload))
 	return err
+}
+
+func (r *tasksRig) refuseAgentMerge(req *http.Request) bool {
+	r.githubMu.Lock()
+	defer r.githubMu.Unlock()
+	if r.refuseMergeOf == "" || req.Header.Get("Authorization") != "Bearer agent-of-"+r.refuseMergeOf {
+		return false
+	}
+	r.refuseMergeOf = ""
+	return true
 }
 
 // joinOmission is a need a join leaves out while the fake GitHub answers as though it were in: a
@@ -1520,39 +1538,50 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// mergeOf is the merge of the pull request of step's task, the task that merges: GitHub merges it
-// into main, closes it, and Envoy relays its merge; the issue then reaches done.
+// mergeOf is the last merge in a walk whose issue can close without another report.
 func (r *tasksRig) mergeOf(step taskStep) {
-	r.publishTaskMerge(step)
+	r.t.Helper()
+	r.mergeTaskPull(step)
 	r.waitPhase(phase.Done)
 	r.done = true
 }
 
+// mergeTaskPull has the scripted merger merge one task's pull request and relay GitHub's event.
+func (r *tasksRig) mergeTaskPull(step taskStep) int {
+	_, _, _, _, number := r.landPull(step)
+	return number
+}
+
 func (r *tasksRig) publishTaskMerge(step taskStep) (int, string) {
+	_, sha, _, _, number := r.landPull(step)
+	return number, sha
+}
+
+func (r *tasksRig) landPull(step taskStep) (head, sha, event string, landed time.Time, number int) {
 	t := r.t
 	t.Helper()
-	number := r.openPullOf(step.branch)
+	number = r.openPullOf(step.branch)
 	if number == 0 {
 		t.Fatalf("the merger of task %s is given its merge with no pull request open on %s", step.task, step.branch)
 	}
-	head := r.repo.Head(t, step.branch)
+	head = r.repo.Head(t, step.branch)
 	var merge struct {
 		SHA string `json:"sha"`
 	}
 	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": "main", "head": step.branch,
 		"commit_message": fmt.Sprintf("Merge pull request #%d from %s", number, step.branch)}, http.StatusCreated, &merge)
+	landed = time.Now()
 	r.hub(step.task, http.MethodPatch, fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, number), map[string]string{"state": "closed"}, http.StatusOK, nil)
 	r.githubMu.Lock()
 	r.merged[number] = merge.SHA
 	r.githubMu.Unlock()
-	at := time.Now().UTC()
-	event := fmt.Sprintf("pr-%d-merged", number)
-	publishRigPull(&r.liveProof, rigGitHubPull{
+	landed = landed.UTC()
+	event = publishRigPull(&r.liveProof, rigGitHubPull{
 		number: number, repository: liveRepo, branch: step.branch, head: head, base: "main",
-		merged: true, merge: merge.SHA, mergedAt: at, updatedAt: at,
-	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", event)
+		merged: true, merge: merge.SHA, mergedAt: landed, updatedAt: landed,
+	}, r.key+": "+step.task, "Dispatch: "+r.key, "closed", fmt.Sprintf("pr-%d-merged", number))
 	r.waitProcessed(event)
-	return number, merge.SHA
+	return head, merge.SHA, event, landed, number
 }
 
 // diagnose is what the rig saw, for a failure: the tasks as the store holds them, the order the

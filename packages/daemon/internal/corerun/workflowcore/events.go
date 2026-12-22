@@ -220,6 +220,18 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 	return nil, accepted, nil
 }
 
+func (e Events) MergeGateJudgement(ctx context.Context, tx pgx.Tx, issue, task string) (ready, read bool, err error) {
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now()))))
+	if err != nil {
+		return false, false, fmt.Errorf("judge the merge gate of %s task %s: %w", issue, task, err)
+	}
+	if len(state.Issues) != 1 {
+		return false, false, fmt.Errorf("judge the merge gate of %s task %s: load holds %d issues, want 1", issue, task, len(state.Issues))
+	}
+	ready, read = workflow.MergeGateJudgement(state.Issues[0], task)
+	return ready, read, nil
+}
+
 // refusalOf is the core's refusal r as the fact answers it.
 func refusalOf(r workflow.Refusal) *intake.Refusal {
 	return &intake.Refusal{Status: int(r.Status), Code: r.Code, Message: r.Words}

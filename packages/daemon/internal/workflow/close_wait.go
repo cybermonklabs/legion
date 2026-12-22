@@ -99,6 +99,12 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 				return closeView{}, err
 			}
 			view.facts.Merges = scoped.Merges
+			if slices.ContainsFunc(answer.Results.Checks, record.UnscopedBeforeMerge) {
+				view.facts.EarlierTaskMerges, err = record.EarlierTaskMergesOfRun(ctx, e.store, tx, issue, e.cfg.RepositoryRenames)
+				if err != nil {
+					return closeView{}, err
+				}
+			}
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}

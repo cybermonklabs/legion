@@ -176,8 +176,7 @@ func publishProductionTestMerge(r *tasksRig, step taskStep) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	event := fmt.Sprintf("pr-%d-merged", number)
-	r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", event, string(payload))
+	event := r.publish(fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(r.issueRepo()), number), "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
 	r.waitProcessed(event)
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, step.task+" to finish at its own merge", func() bool {
 		return r.taskStates()[step.task] == record.TaskDone
