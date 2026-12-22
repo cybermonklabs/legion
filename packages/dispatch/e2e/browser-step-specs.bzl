@@ -9,7 +9,6 @@ E2E_CLOCK_SPECS = [
     "e2e/deep-documents.e2e.ts",
     "e2e/heavy-bodies.e2e.ts",
     "e2e/nested-directive.e2e.ts",
-    "e2e/priority-page-lab.e2e.ts",
     "e2e/textarea-list-newline-timing.e2e.ts",
 ]
 

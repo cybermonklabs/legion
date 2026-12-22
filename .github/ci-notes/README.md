@@ -15,7 +15,7 @@ Writes to `$GITHUB_ENV` and `$GITHUB_PATH` go through the sourced POSIX shell li
 For programs that print `NAME=value` lines, `ci_file_env_lines NAME...` validates the entire expected set before writing: unknown, repeated or missing names fail without writing.
 `ci_file_command_read NAME...` performs the same validation without writing, so a caller can select one validated variable without exporting the others.
 These line-based interfaces admit no multiline value; a program with such a value must pass it directly to `ci_file_env`.
-The two files of `go-install-archive.sh` are not runner file commands: its model-build and browser-timing callers read them as shell text and a plain path, including from older checkouts.
+The two files of `go-install-archive.sh` are not runner file commands: its model-build caller reads them as shell text and a plain path, including from older checkouts.
 `.github/scripts/ci-file-command.test.sh` runs the helper under bash and dash and reads its records with the runner's file-command rules, runs the real step text of each write its rows name with planted values and helper-removed controls, and fails each write in a listed file that no row names.
 A derivation or a history goes in `.github/ci-notes/<the workflow file's name without its suffix>.md`, and the step it belongs to keeps one comment line, `# why: .github/ci-notes/<file>.md#<the section's anchor>`, that names it; a value's own arithmetic stays on its line in the workflow file.
 `ci.yaml` has no omnibus notes file: a fact its code does not show stays beside the step or in narrowly scoped notes for that job.

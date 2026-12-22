@@ -187,8 +187,8 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
  *  cost in time, measured by `agent-workspace-timing.e2e.ts` and `agent-workspace-budget.e2e.ts`,
  *  how long a large Conversation, a newline in a long list and the deep corpus documents take,
  *  measured by `conversation-large.e2e.ts`, `textarea-list-newline-timing.e2e.ts` and
- *  `deep-documents.e2e.ts`, and the priority page's lab run (`priority-page-lab.e2e.ts`). They run
- *  one row at a time so that a reading measures the page's own work. They are named here for
+ *  `deep-documents.e2e.ts`. They run one row at a time so that a reading measures the page's own
+ *  work. They are named here for
  *  the reason `stubProjectNames` above gives: the config selects its projects with this list, a
  *  bun test holds each of them to the fields that keep them out of the default selection and at
  *  one row at a time, and the three modules that account for the whole suite list these projects
@@ -211,7 +211,6 @@ const clockSpecNames: readonly string[] = [
   "deep-documents",
   "heavy-bodies",
   "nested-directive",
-  "priority-page-lab",
   "textarea-list-newline-timing",
 ];
 
