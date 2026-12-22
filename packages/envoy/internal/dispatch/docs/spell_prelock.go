@@ -2,9 +2,7 @@ package docs
 
 import (
 	"context"
-	"errors"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -216,11 +214,8 @@ func (s *Service) SpellRebuildBeforeLock(ctx context.Context, artifactID string,
 		_, _, _, _ = s.seedInForm(ctx, artifactID, pathRebuild, tree)
 		return
 	}
-	var latest string
-	if err := s.store.Pool.QueryRow(ctx, `
-		select v.markdown from artifact_versions v where v.artifact_id = $1
-		order by v.number desc limit 1
-	`, artifactID).Scan(&latest); err != nil {
+	number, latest, err := s.latestStoredVersion(ctx, artifactID)
+	if err != nil || number < 0 {
 		return
 	}
 	tree, err := uploadedInput(s.searchesOf(ctx).memo().ParseRendering(latest))
@@ -279,12 +274,8 @@ func (s *Service) renderBeforeLock(ctx context.Context, tree *pmdoc.Node, kept b
 // seedsBeforeLock is the seeds of artifactID's latest stored version, read on a pooled connection
 // returned before the read answers: none where the document has no version or the read fails.
 func (s *Service) seedsBeforeLock(ctx context.Context, artifactID string) *storedSeeds {
-	var markdown string
-	err := s.store.Pool.QueryRow(ctx, `
-		select v.markdown from artifact_versions v where v.artifact_id = $1
-		order by v.number desc limit 1
-	`, artifactID).Scan(&markdown)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	_, markdown, err := s.latestStoredVersion(ctx, artifactID)
+	if err != nil {
 		return nil
 	}
 	seeds := seedsOf(markdown)

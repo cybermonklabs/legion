@@ -198,32 +198,34 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 // cursor names: the classes, in commit order, with the version each was appended at, the class it
 // was stored with (changed) and the credit its append took (credits; storedClasses). repairs are
 // the versions of the repairs a settlement wrote into the instance and stored between its flushes
-// (storeRepair). state is the record whose queue the classes were last taken from, which a joined
-// transaction's commit holds locked while it commits and marks them (commitConsuming). through is
-// the highest cutoff flushRun has read the room's queue through for this flush, set before any of
-// that run is written. cut is, for a room's own batch that committed (appendRoomTx), the classes
-// of its run the closed issue's gate cut (gateAppend), left queued and unstored. caller is, for a
-// room's own batch, the class of the update whose call runs it (StoreUpdateStored): the update
-// that call drops when the gate refuses the run or cuts caller from it, in which case appendRoomTx
-// marks the room's instance (roomCursor.dropRefused) while the batch still holds the document's
-// lock. A joined transaction's flush has none. service is the service the flushed room belongs
-// to, which the store calls back into to run the flush (AppendRoomFlush).
+// (storeRepair), and repairSeqs their commit positions, by the same index. state is the record
+// whose queue the classes were last taken from, which a joined transaction's commit holds locked
+// while it commits and marks them (commitConsuming). through is the highest cutoff flushRun has
+// read the room's queue through for this flush, set before any of that run is written. cut is, for
+// a room's own batch that committed (appendRoomTx), the classes of its run the closed issue's gate
+// cut (gateAppend), left queued and unstored. caller is, for a room's own batch, the class of the
+// update whose call runs it (StoreUpdateStored): the update that call drops when the gate refuses
+// the run or cuts caller from it, in which case appendRoomTx marks the room's instance
+// (roomCursor.dropRefused) while the batch still holds the document's lock. A joined
+// transaction's flush has none. service is the service the flushed room belongs to, which the
+// store calls back into to run the flush (AppendRoomFlush).
 //
 // It crosses VersionedStore, which a test store outside this package wraps, so it is exported
 // with its fields unexported: such a store can only pass it on, as it can an UpdateCredit.
 type RoomFlush struct {
-	service  *Service
-	room     string
-	cursor   *roomCursor
-	state    *roomState
-	through  uint64
-	classes  []*queuedClass
-	versions []persistence.Version
-	changed  []bool
-	credits  []*UpdateCredit
-	repairs  []persistence.Version
-	cut      []*queuedClass
-	caller   *queuedClass
+	service    *Service
+	room       string
+	cursor     *roomCursor
+	state      *roomState
+	through    uint64
+	classes    []*queuedClass
+	versions   []persistence.Version
+	changed    []bool
+	credits    []*UpdateCredit
+	repairs    []persistence.Version
+	repairSeqs []uint64
+	cut        []*queuedClass
+	caller     *queuedClass
 }
 
 // appended is the run of versions one transaction appended for the instance, ascending: the room
@@ -394,7 +396,7 @@ func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, 
 // credit landed (landed), whether its append took that credit or the room's shadow measured its
 // update as no change. A credit whose state locked reports its caller holds lands through
 // landedLocked; the others are returned, for the caller to land once it holds no state lock. A nil
-// locked holds none.
+// locked holds none. Each read watched on the instance notes what f stored (noteReads).
 func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*UpdateCredit) {
 	for index, class := range f.classes {
 		class.stored.Store(true)
@@ -409,7 +411,116 @@ func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*Update
 			unlanded = append(unlanded, credit)
 		}
 	}
+	f.noteReads()
 	return unlanded
+}
+
+// noteReads notes in each read watched on f's instance (readWatch) every commit f stored: each
+// class at the version it was stored at, and each repair at its own. It runs where f's
+// transaction has committed and before the writer that stored f lets other writers read the
+// room's queue: the room's own batch holds the document's lock until it returns (appendRoomTx),
+// and a joined transaction holds the room's state lock from before its commit
+// (commitConsuming).
+func (f *RoomFlush) noteReads() {
+	cursor := f.cursor
+	if cursor == nil {
+		return
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	for _, watch := range cursor.reads {
+		for index, class := range f.classes {
+			watch.noteLocked(storedCommit{seq: class.seq, version: int64(f.versions[index])})
+		}
+		for index, seq := range f.repairSeqs {
+			watch.noteLocked(storedCommit{seq: seq, version: int64(f.repairs[index])})
+		}
+	}
+}
+
+// readWatch follows a settlement's read of a room instance through the instance's stores, so that
+// under its lock the settlement knows the head at which the stored history is that read
+// (readLocked). Registered before the read (watchRead) and placed at the read's commit position
+// after it (place), it keeps head, the highest version that stored a commit at or before that
+// position, from the head the instance held when it was registered, and passed, whether a store
+// committed a commit past it. Each commit that a flush of the instance's updates or a repair
+// stored is noted once its transaction commits (RoomFlush.noteReads); a note made before the
+// watch is placed waits in early. Its fields are guarded by its cursor's mu.
+type readWatch struct {
+	cursor *roomCursor
+	at     uint64
+	placed bool
+	early  []storedCommit
+	head   int64
+	passed bool
+}
+
+// storedCommit is a commit of a room instance, at commit position seq, stored at version.
+type storedCommit struct {
+	seq     uint64
+	version int64
+}
+
+// watchRead registers a read's watch of cursor's instance, before the read, with the head the
+// instance holds now. Whoever registers it ends it (end) however its try ends. A nil cursor, of a
+// document no room load listed, watches nothing.
+func (cursor *roomCursor) watchRead() *readWatch {
+	if cursor == nil {
+		return nil
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	watch := &readWatch{cursor: cursor, head: cursor.through}
+	cursor.reads = append(cursor.reads, watch)
+	return watch
+}
+
+// place sets the watch's position, seq, the commit position of the read made since it was
+// registered, and notes there what the instance's stores noted meanwhile.
+func (watch *readWatch) place(seq uint64) {
+	if watch == nil {
+		return
+	}
+	watch.cursor.mu.Lock()
+	defer watch.cursor.mu.Unlock()
+	watch.at, watch.placed = seq, true
+	for _, commit := range watch.early {
+		watch.noteLocked(commit)
+	}
+	watch.early = nil
+}
+
+// noteLocked notes commit, which a store committed. Its caller holds the cursor's mu.
+func (watch *readWatch) noteLocked(commit storedCommit) {
+	switch {
+	case !watch.placed:
+		watch.early = append(watch.early, commit)
+	case commit.seq <= watch.at:
+		watch.head = max(watch.head, commit.version)
+	default:
+		watch.passed = true
+	}
+}
+
+// stored is the head the read's last stored update was stored at, and whether a commit past the
+// read was stored: both as the stores that committed so far noted them. A nil watch noted none.
+func (watch *readWatch) stored() (head int64, passed bool) {
+	if watch == nil {
+		return -1, false
+	}
+	watch.cursor.mu.Lock()
+	defer watch.cursor.mu.Unlock()
+	return watch.head, watch.passed
+}
+
+// end unregisters the watch, in which no store notes anything from then on.
+func (watch *readWatch) end() {
+	if watch == nil {
+		return
+	}
+	watch.cursor.mu.Lock()
+	defer watch.cursor.mu.Unlock()
+	watch.cursor.reads = slices.DeleteFunc(watch.cursor.reads, func(read *readWatch) bool { return read == watch })
 }
 
 // flushThrough is Service.flushThrough for a transaction joined to l (or settlement's own), which
@@ -481,6 +592,7 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	}
 	flush := l.flushFor(room)
 	flush.repairs = append(flush.repairs, version)
+	flush.repairSeqs = append(flush.repairSeqs, seq)
 	return nil
 }
 

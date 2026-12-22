@@ -311,76 +311,155 @@ func TestASettlementOutdatedThreeTimesDefersAndSettlesAtItsNextRun(t *testing.T)
 }
 
 // An edit that lands in the room while a settlement spells is no part of that settlement's
-// version: the version is the tree read, and records no position past an update that tree lacks,
-// though the room's persistence stored the edit before the settlement took its lock. The document
-// still owes a settlement, which versions the edit, whether the same process runs it or a process
-// started after this one ended without settling.
+// version, and starts no try of it again: the settlement makes one try, and versions the tree it
+// read at the position of the read's last stored update, whether or not the room's persistence
+// stored the edit before the settlement took its lock. That holds whether the read's updates were
+// stored before the read or while the settlement spelled, and whether or not a write held a
+// suppression slot of the room at the read. The edit is the one update stored past that
+// position, the stored history replays to the version there, the room keeps no watch of the read,
+// and the document still owes a settlement, which versions the edit, whether the same process
+// runs it or a process started after this one ended without settling.
 func TestAnEditLandingWhileASettlementSpellsIsVersionedByALaterSettlement(t *testing.T) {
 	t.Parallel()
-	for _, restart := range []bool{false, true} {
-		t.Run(fmt.Sprintf("restarted=%v", restart), func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			service, artifactID, _ := roundTripService(t)
-			seedRoom(t, service, artifactID, craftedDocument, nil)
-			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-				t.Fatalf("load the document's room: %v", err)
-			}
-			editAsPeer(t, service, artifactID, appendParagraph("Before."))
-			waitForLandedAppends(t, service, artifactID)
-			var landed atomic.Bool
-			var headAfterEdit int64
-			service.afterSettleReadBeforeLock = func(room string) {
-				if landed.Swap(true) {
-					return
-				}
-				editAsPeer(t, service, room, appendParagraph("During."))
-				waitForLandedAppends(t, service, room)
-				if err := service.store.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, room).Scan(&headAfterEdit); err != nil {
-					t.Errorf("read the head after the edit: %v", err)
-				}
-			}
+	const (
+		storedBefore = "the read stored before it"
+		storedDuring = "the read stored while it spells"
+		slotAtRead   = "a write's slot queued at the read"
+	)
+	for _, read := range []string{storedBefore, storedDuring, slotAtRead} {
+		for _, editStored := range []bool{true, false} {
+			for _, restart := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/edit stored before the lock=%v/restarted=%v", read, editStored, restart), func(t *testing.T) {
+					t.Parallel()
+					ctx := context.Background()
+					service, artifactID, _ := roundTripService(t)
+					if !editStored {
+						service.hooks = newTestHooks()
+						testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+					}
+					registry := metrics.New()
+					service.RegisterSpellingEvents(registry)
+					seedRoom(t, service, artifactID, craftedDocument, nil)
+					if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+						t.Fatalf("load the document's room: %v", err)
+					}
+					head := func(what string) int64 {
+						var version int64
+						if err := service.store.Pool.QueryRow(ctx, `select max(version) from doc_updates where artifact_id = $1`, artifactID).Scan(&version); err != nil {
+							t.Errorf("read the head %s: %v", what, err)
+						}
+						return version
+					}
+					// beforeEdit lets go of whatever holds the read's updates or the room's
+					// persistence at the read, once the settlement has read and spelled the room.
+					beforeEdit := func() {}
+					switch read {
+					case storedDuring:
+						// The room's persistence takes Before. and waits at its flush, so the read
+						// holds it unstored.
+						taken, release := make(chan struct{}), make(chan struct{})
+						var holding atomic.Bool
+						service.beforeFlushMeasure = func(room string) {
+							if room == artifactID && holding.CompareAndSwap(false, true) {
+								close(taken)
+								<-release
+							}
+						}
+						editAsPeer(t, service, artifactID, appendParagraph("Before."))
+						testwait.Receive(t, "the room's persistence to take Before.", taken)
+						beforeEdit = func() { close(release) }
+					case slotAtRead:
+						// A catch-up that applies nothing holds such a slot and cancels it
+						// (applyRemoteBatch).
+						editAsPeer(t, service, artifactID, appendParagraph("Before."))
+						waitForLandedAppends(t, service, artifactID)
+						slot := service.prepareSuppressedPersistence(artifactID)
+						beforeEdit = func() { service.cancelSuppressedPersistence(artifactID, slot) }
+					default:
+						editAsPeer(t, service, artifactID, appendParagraph("Before."))
+						waitForLandedAppends(t, service, artifactID)
+					}
+					var tries atomic.Int32
+					var headBeforeEdit int64
+					service.afterSettleReadBeforeLock = func(room string) {
+						if tries.Add(1) > 1 {
+							return
+						}
+						beforeEdit()
+						waitForLandedAppends(t, service, room)
+						headBeforeEdit = head("before the edit")
+						if !editStored {
+							// The edit's append waits until the settlement has committed.
+							if err := service.HoldRoomPersistenceUntilFlush(room, time.Hour); err != nil {
+								t.Errorf("hold the room's persistence: %v", err)
+							}
+						}
+						editAsPeer(t, service, room, appendParagraph("During."))
+						if editStored {
+							waitForLandedAppends(t, service, room)
+						}
+					}
 
-			settleCurrentGeneration(t, service, artifactID)
-			stored := latestVersionMarkdown(t, service, artifactID)
-			if !strings.Contains(stored, "Before.") || strings.Contains(stored, "During.") {
-				t.Fatalf("the settlement versioned %q, want the read, with Before. and without During.", stored)
-			}
-			var position int64
-			if err := service.store.Pool.QueryRow(ctx, `
-				select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
-			`, artifactID).Scan(&position); err != nil {
-				t.Fatalf("read the version's position: %v", err)
-			}
-			if position >= headAfterEdit {
-				t.Fatalf("the version records position %d, at or past the edit it lacks, stored through %d", position, headAfterEdit)
-			}
-			if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
-				t.Fatalf("the document owes a settlement: %v (%v), want it owing the edit", owed, err)
-			}
+					settleNow(service, artifactID)
+					service.hooks.releaseFlushHold(artifactID)
+					waitForLandedAppends(t, service, artifactID)
+					if counts := spellingEventCounts(t, registry); tries.Load() != 1 || counts[spellingEventRetry] != 0 || counts[spellingEventDeferral] != 0 {
+						t.Fatalf("the settlement made %d tries and the series counts %v, want one try, no retry and no deferral", tries.Load(), counts)
+					}
+					cursor := service.cursorOf(service.srv.GetDoc(artifactID))
+					cursor.mu.Lock()
+					watched := len(cursor.reads)
+					cursor.mu.Unlock()
+					if watched != 0 {
+						t.Fatalf("the room keeps %d watches of reads after the settlement ended, want none", watched)
+					}
+					stored := latestVersionMarkdown(t, service, artifactID)
+					if !strings.Contains(stored, "Before.") || strings.Contains(stored, "During.") {
+						t.Fatalf("the settlement versioned %q, want the read, with Before. and without During.", stored)
+					}
+					var position int64
+					if err := service.store.Pool.QueryRow(ctx, `
+						select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+					`, artifactID).Scan(&position); err != nil {
+						t.Fatalf("read the version's position: %v", err)
+					}
+					if headAfterEdit := head("after the edit"); position != headBeforeEdit || headAfterEdit <= position {
+						t.Fatalf("the version records position %d, want %d, where the read's updates were stored, with the edit alone past it through %d", position, headBeforeEdit, headAfterEdit)
+					}
+					if report, err := CheckStoredOrder(ctx, service.store.Pool, artifactID, time.Time{}); err != nil || !report.Clean() {
+						t.Fatalf("the stored history replays as %+v (%v), want every version the fold through its position", report, err)
+					}
+					if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
+						t.Fatalf("the document owes a settlement: %v (%v), want it owing the edit", owed, err)
+					}
 
-			settler := service
-			if restart {
-				settler = New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
-				testcleanup.Add(t, func() {
-					if err := settler.Shutdown(context.Background()); err != nil {
-						t.Errorf("shut the restarted service down: %v", err)
+					settler := service
+					if restart {
+						settler = New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 20 * time.Millisecond})
+						testcleanup.Add(t, func() {
+							if err := settler.Shutdown(context.Background()); err != nil {
+								t.Errorf("shut the restarted service down: %v", err)
+							}
+						})
+						if err := settler.resumeOwedSettlements(ctx, 0); err != nil {
+							t.Fatalf("resume the document's settlement: %v", err)
+						}
+						waitFor(t, 30*time.Second, "the resumed settlement to commit", func() bool {
+							owed, err := settlementPending(ctx, service.store.Pool, artifactID)
+							return err == nil && !owed
+						})
+					} else {
+						settleCurrentGeneration(t, service, artifactID)
+					}
+					if stored := latestVersionMarkdown(t, settler, artifactID); !strings.Contains(stored, "During.") {
+						t.Fatalf("the later settlement versioned %q, want the edit that landed while the first spelled", stored)
+					}
+					if report, err := CheckStoredOrder(ctx, service.store.Pool, artifactID, time.Time{}); err != nil || !report.Clean() {
+						t.Fatalf("the stored history replays as %+v (%v) after the later settlement", report, err)
 					}
 				})
-				if err := settler.resumeOwedSettlements(ctx, 0); err != nil {
-					t.Fatalf("resume the document's settlement: %v", err)
-				}
-				waitFor(t, 30*time.Second, "the resumed settlement to commit", func() bool {
-					owed, err := settlementPending(ctx, service.store.Pool, artifactID)
-					return err == nil && !owed
-				})
-			} else {
-				settleCurrentGeneration(t, service, artifactID)
 			}
-			if stored := latestVersionMarkdown(t, settler, artifactID); !strings.Contains(stored, "During.") {
-				t.Fatalf("the later settlement versioned %q, want the edit that landed while the first spelled", stored)
-			}
-		})
+		}
 	}
 }
 

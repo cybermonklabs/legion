@@ -38,13 +38,15 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 
 // readStageBeforeLock runs what settleRoomWithin runs between take and the transaction: the
 // settlement's run, and its read and spelling of the room before its lock (readBeforeLock). It
-// answers the context the stages after it run under, which carries the run.
+// answers the context the stages after it run under, which carries the run. The read's watch ends
+// with the test, as it ends with the try (try).
 func readStageBeforeLock(t *testing.T, settle *settlement, parent context.Context) context.Context {
 	t.Helper()
 	settle.run = &spellRun{service: settle.service, settlement: true}
 	testcleanup.Add(t, settle.run.end)
 	ctx := withSpellRun(parent, settle.run)
 	step, outcome := settle.readBeforeLock(ctx)
+	testcleanup.Add(t, settle.endWatch)
 	requireStageGoesOn(t, "readBeforeLock", step, outcome)
 	return ctx
 }

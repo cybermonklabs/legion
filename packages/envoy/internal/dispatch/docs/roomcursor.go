@@ -309,6 +309,9 @@ type roomCursor struct {
 	mu      sync.Mutex
 	through int64
 	above   []int64
+	// reads are the settlement reads of the instance that its stores note what they store in
+	// (readWatch), each from before its read to the end of its try; guarded by mu.
+	reads []*readWatch
 	// replaced is set once the gate admitted a browser's append from the instance on a stored
 	// history replaced under it (storedHistoryHolds, markReplaced): no stored row at or below
 	// through remains, so no catch-up fills the gap above it and the instance never stands at the

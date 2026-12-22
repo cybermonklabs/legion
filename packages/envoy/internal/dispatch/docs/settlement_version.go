@@ -60,13 +60,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		markdown, offsets, err = st.rendering(ctx, st.versioned)
 	}
 	if errors.Is(err, errSpellBeforeLock) {
-		// A tree not spelled before the lock: a try that wrote nothing into the room reads and
-		// spells it again, and one that wrote commits what it wrote, versions nothing, and then
-		// starts again.
-		if len(st.slots) == 0 {
-			return st.startAgain()
+		// A tree not spelled before the lock (unspelled): a try that wrote into the room goes on
+		// to commit what it wrote with no version, its tree rendered with no search for offsets.
+		if step, outcome := st.unspelled(); step != settleOn {
+			return step, outcome
 		}
-		st.deferred, st.againAfterCommit = true, true
 		markdown, offsets, err = pmdoc.RenderUnsearched(st.versioned)
 	}
 	if err != nil {

@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // roomSeq is the commit position live, a resident room, stands at now, read as a read point reads
@@ -67,6 +70,173 @@ func (st *settlement) documentRemoved(ctx context.Context) bool {
 	return removed
 }
 
+// try is one try of the settlement: its read and spelling before the lock (readBeforeLock), then
+// its transaction, from the owner lock to the commit, through its stages. The read's watch ends
+// with it, however it ends (endWatch).
+func (st *settlement) try(parent context.Context) settleOutcome {
+	s, room := st.service, st.room
+	st.run.resetTry()
+	defer st.run.endTry()
+	defer st.endWatch()
+	if step, outcome := st.readBeforeLock(parent); step != settleOn {
+		return outcome
+	}
+	ledger := &Ledger{service: s, ownTx: true}
+	defer ledger.Discard()
+	st.cursor = s.cursorOf(st.doc)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), st.cursor)
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
+	}
+	// Registered ahead of the rollback, so it runs once the transaction has ended: committed below
+	// or rolled back by the deferred call that follows.
+	if s.afterSettleTransaction != nil {
+		defer s.afterSettleTransaction(room)
+	}
+	defer tx.Rollback(ctx)
+	// Where the test hooks are on, the transaction names itself in pg_stat_activity for as long as
+	// it runs (set_config's is_local: the pooled connection's own name, none, comes back when it
+	// ends), so a test reading the database's sessions can tell a settlement from the other
+	// document writes that wait on the same owner lock with the same statement: the block-index
+	// pass, an edit, a rebuild. Production sends no such statement.
+	if s.hooks != nil {
+		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName); err != nil {
+			return st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
+		}
+	}
+	// Settlement decides everything before it writes anything: every write of the stages below
+	// goes through write and queues on this ledger, and the queue runs back to back right before
+	// the commit, so the transaction holds a transaction id only for those statements, not while
+	// it renders the document, walks its anchors or carries an approval.
+	ledger.writer = tx
+	st.ledger, st.tx = ledger, tx
+	owner, open, err := lockArtifactOwner(ctx, tx, room)
+	if err != nil {
+		return st.stoppedShort(err)
+	}
+	// The issue's state is read under the owner's lock this transaction now holds, in the
+	// statement after it (lockArtifactOwner), not the room's record of it: a close takes that lock
+	// too, so a close this process has not heard of yet is read here, and no close commits until
+	// this settlement's transaction ends.
+	st.owner, st.issueClosed = owner, !open
+	// A delete that committed while this waited for the owner's lock leaves nothing for it to
+	// settle, and its pending row to the restore: the mark is read in the statement after the lock
+	// (lockArtifactOwner's Removed), as documentRemoved reads it for a settlement that stopped short.
+	if owner.Removed {
+		return settleOutcome{}
+	}
+	if err := lockSettlementFence(ctx, tx, room); err != nil {
+		return st.stoppedShort(err)
+	}
+	// The owner is read under its lock in this transaction, so the repairs settlement injects
+	// below do not read it again: that read would be a second pooled connection taken while
+	// this transaction holds one, which is what deadlocks the pool.
+	ctx = withOwnerVerified(ctx)
+	if step, outcome := st.readLocked(ctx, parent); step != settleOn {
+		return outcome
+	}
+	switch step, outcome := st.applyStamp(ctx); step {
+	case settleStampOnly:
+		// The document moved under the settlement's read, so the stamp in the room is all it
+		// commits. Committing it here rather than below is what keeps the copy lock
+		// reconcileAskBlocks takes out of the transaction that holds the stamp's pending row.
+		_, stamped := st.commitStamp(ctx)
+		return stamped
+	case settleDone:
+		return outcome
+	}
+	if step, outcome := st.planRepairs(ctx); step != settleOn {
+		return outcome
+	}
+	if step, outcome := st.commitRepairs(ctx); step != settleOn {
+		return outcome
+	}
+	_, outcome := st.commitVersion(ctx)
+	return outcome
+}
+
+// readBeforeLock is what the settlement reads and spells before its transaction begins, holding no
+// lock and no connection while it spells: the room's tree at an exact commit position
+// (readSettlementTree), which its version is, watched from before it is read (watch); the latest
+// version's number and seeds, read on a pooled connection returned before the spelling
+// (latestStoredVersion); and the read's spelling within a write place, with those seeds, which
+// its stages under the lock reuse (spelling). A read that holds no candidate spells nothing and
+// needs no place (spellInRun), so it reads no version here: a settlement that spells nothing
+// sends no statement more than before it spelled before its lock.
+// Edits that land in the room while it spells are no part of this settlement's version: they arm
+// the next settlement.
+func (st *settlement) readBeforeLock(ctx context.Context) (settleStep, settleOutcome) {
+	s, room, state := st.service, st.room, st.state
+	state.mu.Lock()
+	st.supersede = state.supersede
+	s.unlockState(room, state)
+	// Registered before the tree is read: a store that commits an update the read lacks commits
+	// after the read, so the watch notes it (readLocked).
+	st.watch = s.cursorOf(st.doc).watchRead()
+	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+	if err != nil {
+		if skipUnreadableSettlement(s.logger, room, err) {
+			return settleDone, settleOutcome{}
+		}
+		return settleDone, st.stoppedShort(err)
+	}
+	st.first, st.read = first, first.tree
+	st.watch.place(first.point.seq)
+	// A read that lacks block ids is versioned stamped (applyStamp): that tree is the one spelled.
+	spelled := first.tree
+	if pmdoc.BlockIDRepairCount(first.tree) > 0 {
+		st.stamped = withBlockIDs(first.tree, nil)
+		pmdoc.EnsureBlockIDsCount(st.stamped)
+		spelled = st.stamped
+	}
+	if !pmdoc.HoldsCandidate(spelled) {
+		st.seedsUnderLock = true
+		if s.afterSettleReadBeforeLock != nil {
+			s.afterSettleReadBeforeLock(room)
+		}
+		return settleOn, settleOutcome{}
+	}
+	var markdown string
+	st.latestBeforeLock, markdown, err = s.latestStoredVersion(ctx, room)
+	if err != nil {
+		return settleDone, st.stoppedShort(fmt.Errorf("read the latest document version before the settlement's lock: %w", err))
+	}
+	st.seeds = seedsOf(markdown)
+	if err := st.seeds.seed(spelled); err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
+	// A spelling that fails is the version's own refusal, which the stage that renders the read
+	// meets under the lock (spellRun.refused).
+	st.readSpelling, _ = s.spellInRun(ctx, room, pathSettlement, settlementForm, spelled)
+	if s.afterSettleReadBeforeLock != nil {
+		s.afterSettleReadBeforeLock(room)
+	}
+	return settleOn, settleOutcome{}
+}
+
+// endWatch ends the read's watch (readWatch.end), so no cursor keeps it past the try.
+func (st *settlement) endWatch() {
+	st.watch.end()
+}
+
+// latestStoredVersion is artifactID's latest stored version's number and markdown, read on a
+// pooled connection returned before it answers, for a write that holds no lock: -1 and "" for a
+// document with no version.
+func (s *Service) latestStoredVersion(ctx context.Context, artifactID string) (number int, markdown string, err error) {
+	err = s.store.Pool.QueryRow(ctx, `
+		select v.number, v.markdown from artifact_versions v where v.artifact_id = $1
+		order by v.number desc limit 1
+	`, artifactID).Scan(&number, &markdown)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return -1, "", err
+	}
+	return number, markdown, nil
+}
+
 // readLocked is what the settlement reads once its transaction holds the document's owner lock: the
 // latest version, which must be the one its read before the lock found and whose seeds a read that
 // spells nothing takes here, the document's cursor lock, the catch-up that brings the room's
@@ -123,21 +293,32 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	}
 	st.readHead = head
 	// The room committed after the read before this lock: its persistence may have stored those
-	// updates already, and it records no position of the room's commit each stored update came
-	// from, so the head can stand past what the read holds. Every writer stores the instance's
-	// updates in commit order (flushRun), so while an update the read holds is unstored, none after
-	// it is, and the head this settlement's own flush leaves is the read's position. Where every
-	// update of the read was stored at the read, its position is the head stored then
-	// (storedAtRead), unless a version committed since records a later one: that version holds
-	// updates the read lacks, and this one would follow it with older text. A read with no
-	// position its version could record is read and spelled again. The version leaves the document
-	// owing a settlement, which versions the updates after the read (commitRepairs).
+	// updates already, at versions the store does not tie to the room's commits, so the head can
+	// stand past what the read holds. Every writer stores the instance's updates in commit order
+	// (flushRun, storeRepair), so while an update the read holds is unstored, none after it is,
+	// and the head this settlement's own flush leaves is the read's position; so it is where no
+	// store of a commit past the read has committed. Where one has, every update the read holds
+	// was stored before it, and the read's watch, registered before the read, noted the version
+	// the read's last update was stored at (readWatch), which is the read's position, unless a
+	// version committed since records a later one: that version holds updates the read lacks, and
+	// this one would follow it with older text. Both are read under the room's state lock, which a
+	// joined transaction holds from its commit to its marks (commitConsuming), and the document's
+	// lock, which the room's own batch holds to its marks (appendRoomTx). A room that records no
+	// commit position cannot say what its read holds, and is read and spelled again unless an
+	// update of the read is unstored. The version leaves the document owing a settlement, which
+	// versions the updates after the read (commitRepairs).
 	if seq, known := s.roomSeq(st.doc); !known || seq != st.first.point.seq {
 		state.mu.Lock()
 		unstored := state.holdsUnstoredLocked(st.first.point)
+		storedAt, passed := st.watch.stored()
 		s.unlockState(room, state)
-		if !unstored && (st.storedAtRead < 0 || st.storedAtRead < latest.docUpdateVersion) {
+		st.storedAtRead = -1
+		switch {
+		case unstored:
+		case !known || st.watch == nil || (passed && storedAt < latest.docUpdateVersion):
 			return st.startAgain()
+		case passed:
+			st.storedAtRead = storedAt
 		}
 		st.owesAfterRead = true
 	}
