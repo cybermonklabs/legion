@@ -159,8 +159,8 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 }
 
 // A running claim that records no agent takes the start's agent as that session's once the agent has
-// acknowledged the prompt of its task (acked), not before the adoption and the prompt run: a prompt
-// the agent refuses records nothing, so the agent is never recorded for a task that reached no
+// acknowledged the prompt of its task (acked), not before the prompt runs: a prompt the agent
+// refuses records nothing, so the agent is never recorded for a task that reached no
 // session. The control, an acknowledged prompt, records it. The fault: the agent was recorded before
 // the prompt went out, so a refused send left it recorded for a task the session never saw.
 func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
