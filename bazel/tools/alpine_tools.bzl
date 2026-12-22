@@ -1,11 +1,9 @@
 """Alpine Git, run with the repository's own musl loader.
 
-The repository holds every package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64 or
-aarch64), each fetched by its SHA-256 from its copy in the package .github/ci-tools.yaml's
-`registry:` names (.github/scripts/mirror-ci-tools.sh fills it, since a stable Alpine branch keeps
-only the newest build of a package), or where the copy is absent from Alpine's CDN, and unpacked by
-Bazel itself (an APK is a tar.gz stream), each into pkg/<package>. LEGION_ALPINE_COPY_BASE and
-LEGION_ALPINE_CDN replace the two hosts for a test of the fallback; no CI job sets either.
+The repository fetches each package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64
+or aarch64) from Alpine's CDN, with a GHCR blob as a fallback if the mirror holds it. Both
+sources must match the pinned SHA-256. Bazel unpacks the APK (a tar.gz stream) into pkg/<package>.
+LEGION_ALPINE_CDN and LEGION_ALPINE_COPY_BASE replace the two hosts for tests.
 A wrapper starts each program with the pinned loader and libraries. Git's system configuration
 and attributes are off. Its templates and network trust roots come from the pinned packages
 unless the caller supplies its own. Git's helper path holds its shell commands and wraps each
@@ -29,15 +27,12 @@ here=${{self%/*/*}}
 p=$here/pkg
 : "${{GIT_EXEC_PATH:=$here/exec}}"
 : "${{GIT_CONFIG_NOSYSTEM:=1}}"
-export GIT_EXEC_PATH GIT_CONFIG_NOSYSTEM
+: "${{GIT_ATTR_NOSYSTEM:=1}}"
+export GIT_EXEC_PATH GIT_CONFIG_NOSYSTEM GIT_ATTR_NOSYSTEM
 case "${{0##*/}}" in
     git)
-        case "${{1:-}}" in
-            init|clone)
-                : "${{GIT_TEMPLATE_DIR:=$p/git-init-template/usr/share/git-core/templates}}"
-                export GIT_TEMPLATE_DIR
-                ;;
-        esac
+        : "${{GIT_TEMPLATE_DIR:=$p/git-init-template/usr/share/git-core/templates}}"
+        export GIT_TEMPLATE_DIR
         ;;
     git-remote-http|git-remote-https)
         export OPENSSL_MODULES="$p/libcrypto3/usr/lib/ossl-modules" OPENSSL_ENGINES="$p/libcrypto3/usr/lib/engines-3"
@@ -84,12 +79,10 @@ def _pull_token(rctx, url):
 def _fetch_packages(rctx, release, arch, packages, registry):
     """Downloads each APK of the lock to downloads/<name>.tar.gz, held to its sha256.
 
-    Each is asked for at its copy first, the blob of the package registry: names whose digest is
-    the APK's (.github/scripts/mirror-ci-tools.sh fills it), and then at Alpine's CDN. A copy not
-    filled yet answers 404, which Bazel does not retry, so the CDN is asked at once; a registry
-    that does not answer costs one cycle of Bazel's connection attempts. The downloads start
-    together, and --http_max_parallel_downloads bounds how many run at a time. Bazel refuses bytes
-    whose sha256 is not the one asked for, from either URL."""
+    Try Alpine's CDN first, then the digest-named blob in the configured registry. Alpine can
+    remove superseded packages. The fallback only works for blobs that someone has mirrored.
+    The downloads start together, and --http_max_parallel_downloads bounds how many run at
+    a time. Bazel refuses bytes whose SHA-256 does not match the lock from either URL."""
     host, _, path = registry.partition("/")
     base = rctx.getenv("LEGION_ALPINE_COPY_BASE", "https://" + host)
     cdn = rctx.getenv("LEGION_ALPINE_CDN", "https://dl-cdn.alpinelinux.org")
@@ -109,7 +102,7 @@ def _fetch_packages(rctx, release, arch, packages, registry):
         # that holds the blob nor the CDN carries the token.
         auth = {copy: {"type": "pattern", "pattern": "Bearer <password>", "password": token}} if token else {}
         download = rctx.download(
-            url = [copy, apk],
+            url = [apk, copy],
             # An APK is a tar.gz stream, and extract() tells an archive's kind by its name.
             output = "downloads/%s.tar.gz" % name,
             sha256 = digest,
@@ -117,7 +110,7 @@ def _fetch_packages(rctx, release, arch, packages, registry):
             allow_fail = True,
             block = False,
         )
-        pending.append(("%s-%s (sha256 %s): neither its copy %s nor %s" % (name, entry["version"], digest, copy, apk), download))
+        pending.append(("%s-%s (sha256 %s): neither %s nor its copy %s" % (name, entry["version"], digest, apk, copy), download))
     failed = []
     for failure, download in pending:
         if not download.wait().success:

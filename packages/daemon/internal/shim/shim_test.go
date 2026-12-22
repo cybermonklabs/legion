@@ -59,6 +59,16 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
 	}
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		for _, name := range []string{"git", "go", "jj"} {
+			path, err := exec.LookPath(name)
+			if err != nil || !strings.HasPrefix(filepath.Clean(path), prefix) {
+				fmt.Fprintf(os.Stderr, "Bazel must provide %s from runfiles: resolved %q (%v)\n", name, path, err)
+				os.Exit(1)
+			}
+		}
+	}
 	// The tests run real git and jj, in the shim's adoption (fixtureenv.MustGuard).
 	fixtureenv.MustGuard()
 	os.Exit(m.Run())

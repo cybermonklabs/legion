@@ -54,7 +54,6 @@ TOOLS = {
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",
-            "CXX": "//bazel/tools:zig-cc.sh",
             "LEGION_ZIG": "//bazel/tools:zig",
         },
         data = ["//bazel/tools:zig_lib"],

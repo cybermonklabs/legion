@@ -7,7 +7,7 @@
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
 #   one that exits 1) answers nothing;
-# - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
+# - the program runs, and if it has a row file, prints the release that file (the repository's ci_tools_row.txt,
 #   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
@@ -26,6 +26,9 @@
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
+# - for Git: the declared executable clones a local repository through its upload-pack helper;
+# - for the C compiler: the declared compiler builds and runs a C program;
+# - for the strace recorder: the declared recorder captures an executable that it runs;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
