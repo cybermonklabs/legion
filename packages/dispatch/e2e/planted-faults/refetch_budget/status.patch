@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/api/event-feed.ts b/packages/dispatch/web/src/api/event-feed.ts
+--- a/packages/dispatch/web/src/api/event-feed.ts
++++ b/packages/dispatch/web/src/api/event-feed.ts
+@@ -277,6 +277,14 @@ export function useEventFeed({
+         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
+         // payload, which the route table carries as `unknown`.
+         const event = raw as DispatchEvent;
++        if (
++          event.type === "issue.updated" &&
++          event.issue_key !== null &&
++          event.payload.changed?.includes("status") &&
++          queryClient.getQueryCache().find({ queryKey: ["issue-summary", event.issue_key], exact: true })?.isActive()
++        ) {
++          void fetch(`/api/v1/issues/${event.issue_key}`);
++        }
+         if (event.type === "github_repository.invalidated") {
+           invalidateGitHubSnippets(
+             event.payload.every_repository ? undefined : event.payload.repository_ids
