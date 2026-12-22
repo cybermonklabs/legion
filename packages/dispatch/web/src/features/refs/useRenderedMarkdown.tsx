@@ -163,6 +163,12 @@ export interface RenderedMarkdown {
  *  element or add to it, and it leaves every anchor where the link pass put it. */
 export type DecorateMarkdown = (element: HTMLElement) => void;
 
+/** Takes anchors a surface will draw itself, and returns those still drawn by RefLink. */
+export type TransformReferenceAnchors = (
+  element: HTMLElement,
+  anchors: readonly ReferenceAnchor[]
+) => readonly ReferenceAnchor[];
+
 /** Replaces a live body in slices, restoring the previous body if interrupted during attachment. */
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
@@ -285,6 +291,8 @@ export type RenderedMarkdownOptions = {
    *  (`keepTheReadersPlace`), as it does by default. False where the surface holds the reader's
    *  place across that paint, so its growth has one keeper (`ReasoningBody`). */
   keepsPlace?: boolean;
+  /** The surface's own reference drawing, after the host has decided whether links are live. */
+  transformReferences?: TransformReferenceAnchors;
   /** Called after each paint lands, with whether it was for the latest committed render. */
   onRendered?: (current: boolean) => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
@@ -381,11 +389,13 @@ function prepareDraftMarkdown(body: ParentNode): void {
   }
 }
 
-/** Runs the link pass, the host's own pass over what it linked, `decorate` and the picture pass
- *  over a freshly painted element, in that order, and answers what the portals mount into. */
+/** Runs the link pass, the host's own pass over what it linked, the surface's anchor transform,
+ *  `decorate` and the picture pass over a freshly painted element, in that order, and answers
+ *  what the portals mount into. */
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
+  transformReferences: TransformReferenceAnchors | undefined,
   references: ReferenceLinking | undefined,
   host: ReferenceHost,
   extent?: TextExtent
@@ -396,11 +406,12 @@ function portalAnchors(
     found = collectReferenceAnchors(element);
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
+  const drawn = transformReferences?.(element, live) ?? live;
   decorate?.(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
-    references: live.length === 0 ? NO_ANCHORS : live,
+    references: drawn.length === 0 ? NO_ANCHORS : drawn,
   };
 }
 
@@ -695,6 +706,7 @@ export function useRenderedMarkdown(
     wholeText = false,
     tracksDrawnReferences = false,
     taskComments,
+    transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
@@ -815,7 +827,9 @@ export function useRenderedMarkdown(
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
-      setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
+      setAnchors(
+        portalAnchors(element, decorate, transformReferences, references, host, { wholeText })
+      );
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
@@ -873,7 +887,9 @@ export function useRenderedMarkdown(
           prepared?.asks ??
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
-        setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
+        setAnchors(
+          prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
+        );
         const stopHighlighting = drawCodeHighlights(element);
         // After the highlighter's pass, so a snippet that draws from a kept answer here colours
         // its own lines once (`drawGitHubSnippets`).
@@ -969,7 +985,7 @@ export function useRenderedMarkdown(
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, references, host),
+          ...portalAnchors(draft, decorate, transformReferences, references, host),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -1065,6 +1081,7 @@ export function useRenderedMarkdown(
     root,
     softBreaks,
     taskComments,
+    transformReferences,
     tree,
     wholeText,
   ]);
