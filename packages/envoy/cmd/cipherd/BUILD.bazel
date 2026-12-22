@@ -24,6 +24,8 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/fileerr",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -180,6 +182,7 @@ go_test(
         "edge_line_test.go",
         "edge_server_test.go",
         "edge_test.go",
+        "github_quota_metrics_test.go",
         "google_api_caller_test.go",
         "grant_protocol_test.go",
         "groups_test.go",
@@ -277,6 +280,8 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cipherclient",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",

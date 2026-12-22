@@ -44,6 +44,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
@@ -236,10 +237,12 @@ type Options struct {
 	// BROKER_AIRLOCK_TEST_AZURE_AUTHORITY is it in the broker's local stack, whose token
 	// authority is a stand-in.
 	AzureAuthority string
-	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching
-	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
-	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
+	// GitHubAPIHost is the lower-case host name, with no port, for conditional GET caching,
+	// quota observation and the App's JSON Web Token. An empty value uses api.github.com.
+	// A local stack can name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
+	// GitHubQuota observes actual responses from the GitHub API origin. Nil disables observation.
+	GitHubQuota *githubrate.QuotaObserver
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
@@ -294,6 +297,7 @@ type Server struct {
 	azureAuthority string
 	// gitHubAPIHost is Options.GitHubAPIHost, or githubname.APIHost if none was given.
 	gitHubAPIHost string
+	gitHubQuota   *githubrate.QuotaObserver
 
 	// outer serves the bound listener: CONNECT and absolute-URL proxy requests. inner serves
 	// what the outer one decrypted, through innerLn.
@@ -450,6 +454,7 @@ func New(o Options) *Server {
 	if s.gitHubAPIHost == "" {
 		s.gitHubAPIHost = githubname.APIHost
 	}
+	s.gitHubQuota = o.GitHubQuota
 	s.upstream = &http.Transport{
 		// The whole check-and-dial, so that a request to a bound host reaches the address
 		// this proxy resolved and checked for the name and no other: net/http hands this the

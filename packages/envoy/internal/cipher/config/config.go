@@ -77,6 +77,9 @@ type Config struct {
 	// the load balancer sends every caller to. It is a third port of the same process, bound and
 	// drained with the API's, and a pod that cannot bind it refuses to start.
 	MetricsListenAddr string
+	// BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR: an optional host:port for the GitHub quota
+	// scrape alone. Empty disables the listener.
+	GitHubQuotaListenAddr string
 	// BROKER_DATABASE_URL: the Postgres connection URL, the one variable that says which database
 	// the broker uses and how it signs in. Required. The broker applies its own migrations at
 	// startup. A URL that names a user and no password (neither in the URL nor from PGPASSWORD or a
@@ -3303,6 +3306,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ServiceEnrollers:          policyInputs.ServiceEnrollers,
 		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
 		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
+		GitHubQuotaListenAddr:     strings.TrimSpace(getenv("BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR")),
 		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
 		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
 		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),

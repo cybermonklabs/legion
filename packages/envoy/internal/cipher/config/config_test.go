@@ -1036,6 +1036,20 @@ func TestLoadReadsTheMetricsListenAddr(t *testing.T) {
 	}
 }
 
+func TestLoadReadsOptionalGitHubQuotaMetricsListenAddr(t *testing.T) {
+	for _, addr := range []string{"", "127.0.0.1:0"} {
+		e := validEnv()
+		e["BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR"] = addr
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.GitHubQuotaListenAddr; got != addr {
+			t.Errorf("GitHub quota metrics address = %q, want %q", got, addr)
+		}
+	}
+}
+
 // TestTheAirlocksProxyURLIsHeldToItsForm: every release of a name the rules hold back carries
 // this string, and a command's own client reads it as the proxy to dial, so a value with no
 // scheme or no host must refuse the boot rather than fail every airlock run one command at a

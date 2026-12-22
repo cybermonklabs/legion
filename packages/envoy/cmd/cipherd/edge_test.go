@@ -163,11 +163,8 @@ func (l closeWatched) Close() error {
 	return l.Listener.Close()
 }
 
-// TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing: whichever bind after the API's
-// refuses the boot, the airlock's, the edge's or the metrics port's, the boot answers that bind's
-// own error, and closes every socket it bound before it, each once and in the order it bound
-// them, before it ends the serving context, so nothing the serving context runs outlives a
-// socket the refused boot still holds.
+// TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing checks that a failed bind after
+// the API's closes all earlier sockets before the serving context ends.
 //
 // The named reverts, each failing every row it touches: end the serving context before the
 // sockets close; close the sockets in another order; leave the last socket bound before the
@@ -181,6 +178,7 @@ func TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing(t *testing.T) {
 		{theAirlockBind, []string{theBind}},
 		{theEdgeBind, []string{theBind, theAirlockBind}},
 		{theMetricsBind, []string{theBind, theAirlockBind, theEdgeBind}},
+		{"the GitHub quota metrics bind", []string{theBind, theAirlockBind, theEdgeBind, theMetricsBind}},
 	} {
 		t.Run(row.refused, func(t *testing.T) {
 			refusal := errors.New(row.refused + " is already held")
@@ -209,14 +207,15 @@ func TestARefusedBootClosesEverySocketItBoundBeforeItEndsServing(t *testing.T) {
 					serving = ctx
 					return nil, nil
 				},
-				StartListener: func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
-				Listen:        bind(theBind),
-				ListenAirlock: bind(theAirlockBind),
-				ListenEdge:    bind(theEdgeBind),
-				ListenMetrics: bind(theMetricsBind),
-				ListenWait:    bootListenWait,
-				Catchup:       func(context.Context, *policy.Current) error { return nil },
-				Log:           orderingLog(),
+				StartListener:            func(_ context.Context, _ *policy.Current, onConnected func()) { onConnected() },
+				Listen:                   bind(theBind),
+				ListenAirlock:            bind(theAirlockBind),
+				ListenEdge:               bind(theEdgeBind),
+				ListenMetrics:            bind(theMetricsBind),
+				ListenGitHubQuotaMetrics: bind("the GitHub quota metrics bind"),
+				ListenWait:               bootListenWait,
+				Catchup:                  func(context.Context, *policy.Current) error { return nil },
+				Log:                      orderingLog(),
 			})
 			if !errors.Is(err, refusal) {
 				t.Fatalf("boot refused at %s = %v; want that bind's own refusal", row.refused, err)

@@ -383,8 +383,7 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 			call.Installation = g.options.Installations[scope.owner]
 		}
 	}
-	// An API call under an installation's token is counted against that installation, and its
-	// answer names the count as GitHub's do: X-RateLimit-Resource, -Remaining and -Used.
+	// An API call under an installation's token is counted against that installation.
 	if call.Minted && githubCredential(seen) != "" {
 		resource := githubRateResource(seen)
 		g.mu.Lock()
@@ -399,6 +398,10 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(githubRateLimit))
 		w.Header().Set("X-RateLimit-Used", strconv.FormatInt(used, 10))
 		w.Header().Set("X-RateLimit-Remaining", strconv.FormatInt(githubRateLimit-used, 10))
+		if w.Header().Get("X-RateLimit-Reset") == "" {
+			reset := g.options.Now().Truncate(time.Hour).Add(time.Hour)
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		}
 	}
 	status := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	// Recorded however the answer ends: a write whose answer the stand cuts (DropNextWrite) ends

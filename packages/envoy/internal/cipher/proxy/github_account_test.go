@@ -160,6 +160,11 @@ func newRoutedRig(t *testing.T, options proxyrulestest.GitHubOptions, names ...r
 // kind on the bound host and on github.com, its credential in Authorization.
 func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
 	t.Helper()
+	return newRoutedRigWithProxy(t, fake, source, Options{}, options, names...)
+}
+
+func newRoutedRigWithProxy(t *testing.T, fake *fakeGrants, source GrantSource, proxy Options, options proxyrulestest.GitHubOptions, names ...routedName) *routedRig {
+	t.Helper()
 	bindings := make([]proxyrules.Binding, len(names))
 	for i, name := range names {
 		bindings[i] = swapBinding(name.name, "github")
@@ -169,7 +174,8 @@ func newRoutedRigOn(t *testing.T, fake *fakeGrants, source GrantSource, options 
 	if source == nil {
 		source = fake
 	}
-	r := newRuledRig(t, fake.rules, Options{GitHubAPIHost: boundHost, Grants: source})
+	proxy.GitHubAPIHost, proxy.Grants = boundHost, source
+	r := newRuledRig(t, fake.rules, proxy)
 	r.grants = fake
 	stand := proxyrulestest.NewGitHubStand(options)
 	r.answerWith(stand.Answer)

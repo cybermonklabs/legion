@@ -8,6 +8,7 @@ go_library(
         "limits.go",
         "native.go",
         "native_reader.go",
+        "proxyquota.go",
         "quota.go",
         "untagged.go",
     ],

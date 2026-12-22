@@ -45,12 +45,13 @@
 #     refused to DEMO_GITHUB_ADMIN_READ, whose organization_administration the cut left out, and
 #     DEMO_GITHUB_APP's statuses at write write a status for the commit the repository holds and
 #     are answered 422 for another.
+#     Its paid GitHub read also appears on the quota listener, not the general metrics listener.
 #   - p4: POST /v1/requests and POST /v1/grants/{id}/values, each sent with curl and a body
 #     carrying github_app, are each refused 400 GITHUB_APP_FIELD_REMOVED with its message, the
 #     stack's broker running with BROKER_GITHUB_APP_FIELD=off.
-#   - p5: github.demo.read with --target acme-org runs its child, and the stand-in GitHub is sent
-#     a token request for the read permissions cut to what the installation holds; github.demo
-#     by its own name is refused PROFILE_REFUSED naming github-app-by-name and github.demo.push,
+#   - p5: github.demo.read runs its child with the account and with a repository target.
+#     The repository target sends a new token request with the exact repository and read
+#     permissions. github.demo by its own name is refused PROFILE_REFUSED naming github-app-by-name and github.demo.push,
 #     and runs nothing; github.demo.push with --target other-org is refused TARGET_REFUSED, runs
 #     nothing and sends GitHub no token request.
 #   - p6: under github.demo.app, the child's GET /app through the proxy reaches the stand-in
@@ -290,6 +291,7 @@ echo "github-profile-check: starting the stack (dev-broker.sh, the proxied GitHu
 # before the field is read, and p4 would hold nothing about the field.
 DEV_BROKER_PROXIED_GITHUB_IP="$GITHUB_IP" DEV_BROKER_GITHUB_PERMISSIONS="$INSTALLATION_PERMISSIONS" \
 	BROKER_GITHUB_APP_FIELD=off \
+	BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR=127.0.0.1:0 \
 	setsid bash "$SCRIPT_DIR/dev-broker.sh" >"$STACK_LOG" 2>&1 &
 STACK_PID=$!
 STACK_STARTED=$SECONDS
@@ -585,6 +587,23 @@ judge "p3 the same child's read through the proxy is served (it answered $(answe
 p3_header="$(tls_records | jq -r --arg path "/repos/$OWNER/proofs" '[(. // [])[] | select(.method == "GET" and .path == $path)] | (last // {}) | .header.Authorization[0] // ""')"
 judge "p3 that read reached GitHub carrying a token GitHub minted for $OWNER, not the placeholder (its Authorization header is ${#p3_header} characters)" \
 	holds "Bearer ghs_standin_${OWNER}_" "$p3_header"
+p3_quota_addr="$(jq -Rr 'fromjson? | select(.message == "broker GitHub quota metrics listening") | .addr' "$BROKER_LOG")"
+p3_metrics_addr="$(jq -Rr 'fromjson? | select(.message == "broker metrics listening") | .addr' "$BROKER_LOG")"
+if [[ "$p3_quota_addr" == 127.0.0.1:* && "$p3_metrics_addr" == 127.0.0.1:* && "$p3_quota_addr" != "$p3_metrics_addr" ]] &&
+	curl -fsS --noproxy '*' --max-time 8 "http://$p3_quota_addr/metrics" >"$WORK_DIR/github-quota.metrics" &&
+	curl -fsS --noproxy '*' --max-time 8 "http://$p3_metrics_addr/metrics" >"$WORK_DIR/broker.metrics"; then
+	printf -v p3_quota_sample '^github_api_rate_limit_used\\{installation="%s",resource="core",source="response",window_slot="[0-9]+"\\} [1-9][0-9]*$' "$DEV_BROKER_GITHUB_INSTALLATION"
+	judge "p3 the paid GitHub read appears on the quota listener for its installation" \
+		grep -Eq -- "$p3_quota_sample" "$WORK_DIR/github-quota.metrics"
+	judge "p3 the general listener still serves the broker registry" \
+		grep -q '^# TYPE broker_policy_store_reads_total ' "$WORK_DIR/broker.metrics"
+	judge "p3 the general listener does not serve GitHub quota" \
+		is 0 "$(grep -c '^github_api_rate_limit_' "$WORK_DIR/broker.metrics" || true)"
+	judge "p3 the quota listener does not serve the general broker registry" \
+		is 0 "$(grep -c '^# TYPE broker_policy_store_reads_total ' "$WORK_DIR/github-quota.metrics" || true)"
+else
+	judge "p3 the two metrics addresses are distinct loopback listeners and both scrapes answer" false
+fi
 p3_asked="$(asked_since "$p3_mark")"
 judge "p3 the profile's token was asked for with its permissions cut, $READ_CUT (the requests asked: ${p3_asked:-nothing})" \
 	is "$READ_CUT" "$p3_asked"
@@ -636,13 +655,20 @@ judge "p4 POST /v1/grants/{id}/values with a github_app body is refused 400 GITH
 
 # --- p5: a dotted App serves words, not its own name ------------------------------------------
 
-p5_mark="$(token_requests "$DEV_BROKER_GITHUB_INSTALLATION")"
 run_agent_secrets github.demo.read --target "$OWNER" -- sh -c 'echo ran'
 judge "p5 github.demo.read with --target $OWNER runs its child (agent-secrets exited $STATUS)" \
 	ran 0 "$STATUS" "$CHILD_OUT"
-p5_asked="$(asked_since "$p5_mark")"
-judge "p5 GitHub got a read token request with the cut $READ_CUT (it got: ${p5_asked:-nothing})" \
-	is "$READ_CUT" "$p5_asked"
+
+# The account-wide word can reuse p3's token. Narrow to a repository to make GitHub answer a new scope.
+p5_mark="$(token_requests "$DEV_BROKER_GITHUB_INSTALLATION")"
+run_agent_secrets github.demo.read --target "$OWNER/proofs" -- sh -c 'echo ran'
+judge "p5 github.demo.read with --target $OWNER/proofs runs its child (agent-secrets exited $STATUS)" \
+	ran 0 "$STATUS" "$CHILD_OUT"
+p5_asked="$(records | jq -cS --arg path "/app/installations/$DEV_BROKER_GITHUB_INSTALLATION/access_tokens" \
+	--argjson at "$p5_mark" '[(. // [])[] | select(.method == "POST" and .path == $path)][$at:]
+		| map(.body | fromjson | {permissions, repositories}) | unique')"
+judge "p5 GitHub got only the proofs repository and the read permissions cut (it got: $p5_asked)" \
+	is "[{\"permissions\":$READ_CUT,\"repositories\":[\"proofs\"]}]" "$p5_asked"
 
 run_agent_secrets github.demo -- sh -c 'echo ran; true'
 judge "p5 github.demo by its own name runs nothing (agent-secrets exited $STATUS)" \

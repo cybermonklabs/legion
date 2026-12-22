@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Cipher can expose GitHub quota from upstream replies on a separate metrics port. Set `BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to enable it. The port does not expose Cipher's other metrics.
+time: 2026-12-22T05:39:31Z
+custom:
+    Issue: "11851"

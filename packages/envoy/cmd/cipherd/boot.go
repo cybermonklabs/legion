@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"time"
@@ -46,6 +47,8 @@ type brokerBoot struct {
 	// net.Listen("tcp", cfg.MetricsListenAddr). Every deployment has that port, so a boot given
 	// no ListenMetrics refuses before it runs anything.
 	ListenMetrics func() (net.Listener, error)
+	// ListenGitHubQuotaMetrics is nil unless the deployment configures a quota scrape port.
+	ListenGitHubQuotaMetrics func() (net.Listener, error)
 	// ListenWait bounds how long the bind waits for that first LISTEN. In production:
 	// rereadListenWait, whose own comment says what the bound is for and what reaching it costs.
 	ListenWait time.Duration
@@ -79,7 +82,8 @@ type booted struct {
 	// yet either.
 	EdgeListener net.Listener
 	// MetricsListener is the metrics port's bound socket. Nothing is serving it yet either.
-	MetricsListener net.Listener
+	MetricsListener            net.Listener
+	GitHubQuotaMetricsListener net.Listener
 }
 
 // boot takes the broker from its first policy load to a bound socket, in the one order that
@@ -246,16 +250,21 @@ func boot(ctx context.Context, b brokerBoot) (booted, error) {
 			return refuse(err)
 		}
 	}
-	// The metrics port, bound last and inside the boot for the reason the proxy port is: what it
-	// serves is how this pod is watched from outside it, so a pod that cannot bind it - an
-	// address another process holds - fails its boot rather than serving callers nobody can
-	// watch it serve. Last, because nothing a caller is answered depends on it.
+	// Fail startup rather than serve a pod its configured scrapers cannot watch.
 	metricsListener, err := bind(b.ListenMetrics)
 	if err != nil {
 		return refuse(err)
 	}
+	var quotaListener net.Listener
+	if b.ListenGitHubQuotaMetrics != nil {
+		quotaListener, err = bind(b.ListenGitHubQuotaMetrics)
+		if err != nil {
+			return refuse(fmt.Errorf("BROKER_GITHUB_QUOTA_METRICS_LISTEN_ADDR: %w", err))
+		}
+	}
 	return booted{Serving: serving, EndServing: endServing, Policy: current, Listener: listener,
-		AirlockListener: airlockListener, EdgeListener: edgeListener, MetricsListener: metricsListener}, nil
+		AirlockListener: airlockListener, EdgeListener: edgeListener, MetricsListener: metricsListener,
+		GitHubQuotaMetricsListener: quotaListener}, nil
 }
 
 // listenTCP is brokerBoot.Listen in production: the bind on addr, which boot runs synchronously,
@@ -299,7 +308,8 @@ type brokerStop struct {
 	// ShutdownMetrics drains the metrics port, which every broker binds. It is nil only in a row
 	// of ordering_test.go about another step, for which drainBeside answers nil at once. In
 	// production: the metrics server's Shutdown.
-	ShutdownMetrics func(ctx context.Context) error
+	ShutdownMetrics            func(ctx context.Context) error
+	ShutdownGitHubQuotaMetrics func(ctx context.Context) error
 	// EndServing ends the work that outlived the drain. In production: booted.EndServing.
 	EndServing func()
 	// CloseStore releases the database pools. In production: store.Store.Close.
@@ -353,6 +363,7 @@ func stop(ctx context.Context, s brokerStop) {
 	airlockDrained := drainBeside(shutdownCtx, s.ShutdownAirlock)
 	edgeDrained := drainBeside(shutdownCtx, s.ShutdownEdge)
 	metricsDrained := drainBeside(shutdownCtx, s.ShutdownMetrics)
+	quotaMetricsDrained := drainBeside(shutdownCtx, s.ShutdownGitHubQuotaMetrics)
 	if err := s.Shutdown(shutdownCtx); err != nil {
 		s.Log.Warn("broker: shutdown", "error", err)
 	}
@@ -372,6 +383,9 @@ func stop(ctx context.Context, s brokerStop) {
 	}
 	if err := <-metricsDrained; err != nil {
 		s.Log.Warn("broker: metrics shutdown", "error", err)
+	}
+	if err := <-quotaMetricsDrained; err != nil {
+		s.Log.Warn("broker: GitHub quota metrics shutdown", "error", err)
 	}
 	// Shutdown has returned, either having answered the last request or having spent the 60
 	// seconds above, so the work kept alive through the drain has nothing left to serve: this is
