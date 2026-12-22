@@ -1,0 +1,53 @@
+package w3
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestLedgerRefusesOversizedBody(t *testing.T) {
+	body := strings.Repeat("x", 65530) + "\n## Ledger\nold\n"
+	if _, err := SpliceLedger(body, "## Ledger\nnew\n"); err == nil {
+		t.Fatal("accepted a body above GitHub's character limit")
+	}
+	if _, err := SpliceLedger("intro\n## Ledger\nold\n", "## Ledger\nnew\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCitationPinsFollowTheirClause(t *testing.T) {
+	line := "- x (`internal/bus/async.go:225-252` at this head), base `a_test.go:151` and (`:307`), fixed on `main` by #1 `1e3411a725aa` (`cmd/listener/main_test.go:901`), (`b.go:5` at `940ad3a2b1fb`); the next clause (`:160`), (`c.go:7`, `09146afdc9a8`)"
+	got := ParseCitations(line)
+	want := []struct {
+		name, pin, commit string
+		start, end        int
+	}{
+		{"internal/bus/async.go", "head", "", 225, 252},
+		{"a_test.go", "base", "", 151, 151},
+		{"a_test.go", "base", "", 307, 307},
+		{"cmd/listener/main_test.go", "main", "", 901, 901},
+		{"b.go", "named", "940ad3a2b1fb", 5, 5},
+		{"b.go", "named", "940ad3a2b1fb", 160, 160},
+		{"c.go", "", "", 7, 7},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("parsed %d citations, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.Name != w.name || g.Pin != w.pin || g.Commit != w.commit || g.Start != w.start || g.End != w.end {
+			t.Errorf("citation %d = %+v, want %+v", i, g, w)
+		}
+	}
+}
+
+func TestArtifactMembersAndHeadClaims(t *testing.T) {
+	members := ArtifactMembers("- C P584-*: dispatch://INFRA-8446/artifact/step2-live-and-manifest-b2f34681-tar-gz (`manifest.md` and `patches/`); `main` changed none of `relay_socket.go`")
+	if len(members) != 2 || members[0].File != "manifest.md" || members[1].File != "patches/" {
+		t.Fatalf("artifact members = %+v, want manifest.md and patches/", members)
+	}
+	claims := HeadClaims("- Issue pod at `3bd920b6ae84`, this head\n- at `09146afdc9a8`, the head before that merge\n- this head (`eb2934face43`)")
+	if len(claims) != 2 || claims[1][0] != "3bd920b6ae84" || claims[3][0] != "eb2934face43" {
+		t.Fatalf("head claims = %v, want lines 1 and 3 only", claims)
+	}
+}
