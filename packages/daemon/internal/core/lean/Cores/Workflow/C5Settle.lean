@@ -332,14 +332,6 @@ elab "adds_step" : tactic => withMainContext do
       evalTactic (← `(tactic| first | exact optAddsStep_yield_none | apply optAddsStep_yield_same))
     | _ => evalTactic (← `(tactic| split))
     return
-  -- The read the settle asks at the run of a task's place answers a pair: the stepping is its first.
-  let fst? : Option Expr := match x with
-    | .proj ``Prod 0 d => some d.consumeMData
-    | _ => if x.isAppOfArity ``Prod.fst 3 then some x.appArg!.consumeMData else none
-  if let some d := fst? then
-    if d.isAppOf ``Workflow.queueAttestationReadAtRun then
-      evalTactic (← `(tactic| apply Workflow.AddsOwes.queueAttestationReadAtRun))
-      return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
@@ -455,19 +447,10 @@ theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (
   ok_unfold [Workflow.queueAttestationRead]
   repeat' adds_step
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping
-emits a `read_inputs` at most, no run-end effect, and owes no task. -/
-theorem AddsOwes.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : AddsOwes a x) :
-    AddsOwes a (queueAttestationReadAtRun x s' t).1 := by
-  unfold Workflow.queueAttestationReadAtRun
-  generalize latestRunAt s'.runs t.id t.«at» = p
-  obtain ⟨run, ok⟩ := p
-  cases ok
-  · exact h
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact h
-    · exact AddsOwes.emit (by not_run_end) h
+theorem AddsOwes.readForward {a x : Stepping} {t : Task} {head : String} (h : AddsOwes a x) :
+    AddsOwes a (readForward x t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' adds_step
 
 theorem AddsOwes.finishPass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (finishPass x) := by
   ok_unfold [Workflow.finishPass]
@@ -509,24 +492,6 @@ theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : Adds
     AddsOwes a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
-
-/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, puts a told record and
-emits that notice, no run-end effect, or changes nothing where that record stands; it owes no task. -/
-theorem AddsOwes.tellGateNotice {a x : Stepping} {t : Task} {n : Notice} (h : AddsOwes a x) :
-    AddsOwes a (tellGateNotice x t n) := by
-  ok_unfold [Workflow.tellGateNotice]
-  repeat' adds_step
-
-/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
-theorem AddsOwes.tellGateStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
-    AddsOwes a (tellGateStalled x t) :=
-  AddsOwes.tellGateNotice h
-
-/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`): `tellGateNotice` with the
-notice of that work. -/
-theorem AddsOwes.tellGateWorkStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
-    AddsOwes a (tellGateWorkStalled x t) :=
-  AddsOwes.tellGateNotice h
 
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
 theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :
@@ -643,8 +608,7 @@ theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} 
     AddsOwes.mk hq rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
-/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin and its tell of a
-stall at the merge's gate owe none. -/
+/-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
 theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -657,10 +621,10 @@ theorem AddsOwes.returnLacking {a x : Stepping} (h : AddsOwes a x) : AddsOwes a 
       · exact AddsOwes.waitVerifying hp
       · exact AddsOwes.returnMoved hp
     · split
+      · exact AddsOwes.rejoinAttester hp
       · split
-        · exact AddsOwes.tellGateStalled hp
-        · exact AddsOwes.rejoinAttester hp
-      · exact hp
+        · exact AddsOwes.readForward hp
+        · exact hp
 
 /-! ## The clause -/
 

@@ -74,16 +74,12 @@ theorem notReadyOut_is_not_a_settle :
   have hL2 : ∀ k, k < 2 →
       ¬ Rejoins notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
-  have hW : ∀ k, k < 2 →
-      ¬ TellsUnreadStalled notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
-        ¬ TellsWorkStalled notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
       SettleChain notReadyCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))
-      (fun k hk => hW k (by rw [hlen] at hk; exact hk))).1
+    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
@@ -99,16 +95,12 @@ theorem reviewOut_is_not_a_settle :
   have hL1 : ∀ k, k < 1 →
       ¬ Rejoins reviewCase.s (reviewCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
-  have hW : ∀ k, k < 1 →
-      ¬ TellsUnreadStalled reviewCase.s (reviewCase.s.tasks.getD k default) ∧
-        ¬ TellsWorkStalled reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
   have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →
       SettleChain reviewCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))
-      (fun k hk => hW k (by rw [hlen] at hk; exact hk))).1
+    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)

@@ -9,9 +9,8 @@ No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Linger
 attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
-`JoinedAgain` states doc.go's fourth pass (lines 693-695), each join naming the gate snapshot its task's gate
-reads on the state the pass has reached at it (`carriedGate`, `joinStateAt`), and `joinedAgain_joinCarried`
-proves the copy's `joinCarried` meets it.
+`JoinedAgain` states doc.go's fourth pass (lines 693-695) and `joinedAgain_joinCarried` proves the copy's
+`joinCarried` meets it.
 -/
 
 namespace Workflow.SettleKeeps
@@ -51,6 +50,14 @@ def OptKeptStep (a : Stepping) {β : Type} : ForInStep (Option (Bool × Stepping
 variable {a : Stepping}
 
 theorem kept_emit {st : Stepping} {f : Effect} (h : Kept a st) : Kept a (emit st f).2 := h
+
+theorem Kept.readForward {st : Stepping} {t : Task} {head : String} (h : Kept a st) :
+    Kept a (Workflow.readForward st t head) := by
+  unfold Workflow.readForward
+  dsimp only
+  split
+  · exact h
+  · exact kept_emit h
 
 theorem kept_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Kept a x) (hy : Kept a y) :
     Kept a (if c then x else y) := by
@@ -423,45 +430,9 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`) writes a told record and a notice alone. -/
-theorem Kept.tellGateStalled {st : Stepping} {t : Task} (h : Kept a st) : Kept a (tellGateStalled st t) := by
-  kept_unfold [Workflow.tellGateStalled, Workflow.tellGateNotice]
-  repeat' kept_step
-
-/-- The tell of work a blocked join lacks (`tellGateWorkStalled`) writes a told record and a notice
-alone. -/
-theorem Kept.tellGateWorkStalled {st : Stepping} {t : Task} (h : Kept a st) : Kept a (tellGateWorkStalled st t) := by
-  kept_unfold [Workflow.tellGateWorkStalled, Workflow.tellGateNotice]
-  repeat' kept_step
-
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping is
-the input, or the input with the read emitted. -/
-theorem Kept.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Kept a st) :
-    Kept a (queueAttestationReadAtRun st s' t).1 := by
-  unfold Workflow.queueAttestationReadAtRun
-  generalize latestRunAt s'.runs t.id t.«at» = p
-  obtain ⟨run, ok⟩ := p
-  cases ok
-  · exact h
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact h
-    · exact kept_emit h
-
-/-- The same read where the walk split its pair (`kept_step` splits the match): the stepping it names. -/
-theorem Kept.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Task} {b : Bool}
-    (he : Workflow.queueAttestationReadAtRun st s' t = (y, b)) (h : Kept a st) : Kept a y := by
-  have hk := Kept.queueAttestationReadAtRun (s' := s') (t := t) h
-  rw [he] at hk
-  exact hk
-
-/-- One settle pass keeps the fields in `Kept`, including when it queues a read or tells a stall. -/
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]
   repeat' kept_step
-  all_goals first
-    | exact Kept.queueAttestationReadAtRun_eq (by assumption) (by assumption)
-    | exact Kept.queueAttestationReadAtRun (by assumption)
 
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
   SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settlePass hx) st h
@@ -480,41 +451,19 @@ def JoinsAgain (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (JoinsAgain t) := by unfold JoinsAgain; infer_instance
 
-/-- doc.go: `t` after the pass: JoinUnqueued becomes false where `t` is joined again. -/
-def joinedTask (t : Task) : Task := if JoinsAgain t then { t with joinUnqueued := false } else t
-
-/-- The state the pass reads at the task at index `k` of `s`: each task up to and including `k` as the pass writes it
-(`joinedTask`), each after it as in `s`. -/
-def joinStateAt (s : State) (k : Nat) : State :=
-  { s with tasks := (s.tasks.take (k + 1)).map joinedTask ++ s.tasks.drop (k + 1) }
-
-/-- The gate snapshot a carried join of `t` names, read on `s`: if its last capture has a nonempty head and the inputs
-of its head's read are ready, the capture of those inputs; otherwise an absent snapshot. -/
-def carriedGate (s : State) (t : Task) : GateSnapshot :=
-  if t.gateSnapshot.present && t.gateSnapshot.head != "" then
-    if (readInputs s t).2 then (gateSnapshotOf s t (readInputs s t).1).gateSnapshot else default
-  else default
-
-/-- doc.go: `t` joined again (join, Carried) at its JoinAttempt, with the Role, Place and Phase of its step at At, and
-the gate snapshot it reads on `s` (`carriedGate`). -/
-def carriedJoin (s : State) (t : Task) : Effect :=
+/-- doc.go: `t` joined again (join, Carried) at its JoinAttempt, with the Role, Place and Phase of its step at At. -/
+def carriedJoin (t : Task) : Effect :=
   { (default : Effect) with
     kind := EffectJoin
     join := { (default : Join) with
       task := t.id, attempt := t.joinAttempt, role := (stepAt t t.«at»).1.role, place := t.«at»,
-      phase := (stepAt t t.«at»).1.phase, carried := true, snapshot := carriedGate s t } }
+      phase := (stepAt t t.«at»).1.phase, carried := true } }
 
-/-- The joins of the tasks of `s` before index `n`, in task order: each task that joins again, as the pass writes it,
-its gate read on the state the pass has reached at it (`joinStateAt`). -/
-def carriedJoinsTo (s : State) : Nat → List Effect
-  | 0 => []
-  | k + 1 => carriedJoinsTo s k ++
-      (if JoinsAgain (s.tasks.getD k default) then
-        [carriedJoin (joinStateAt s k) (joinedTask (s.tasks.getD k default))]
-      else [])
+/-- doc.go: `t` after the pass: JoinUnqueued becomes false where `t` is joined again. -/
+def joinedTask (t : Task) : Task := if JoinsAgain t then { t with joinUnqueued := false } else t
 
-/-- The joins of the tasks of `s`, in their order. -/
-def carriedJoins (s : State) : List Effect := carriedJoinsTo s s.tasks.length
+/-- The joins of the tasks `ts`, in their order. -/
+def carriedJoins (ts : List Task) : List Effect := (ts.filter fun t => decide (JoinsAgain t)).map carriedJoin
 
 /-- Effects numbered one after another after the id `last`. -/
 def numbered : Core.EffectID → List Effect → List Effect
@@ -527,13 +476,12 @@ def lastOf : Core.EffectID → List Effect → Core.EffectID
   | last, _ :: es => lastOf (last + 1) es
 
 /-- doc.go's fourth pass from the stepping `C`: where Lingers is false, each task `JoinsAgain` names is joined again
-in task order, its JoinUnqueued becomes false, and its join names the gate snapshot read on the state the pass has
-reached at it (`carriedJoins`); where the tree lingers, nothing. -/
+in task order, and its JoinUnqueued becomes false; where the tree lingers, nothing. -/
 def JoinedAgain (C D : Stepping) : Prop :=
   (C.s.lingers = true → D = C) ∧
   (C.s.lingers = false →
-    D = { s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s) },
-          effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s),
+    D = { s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s.tasks) },
+          effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s.tasks),
           «at» := C.«at» })
 
 theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Effect),
@@ -564,66 +512,19 @@ theorem take_succ_map (l : List Task) (k : Nat) (hk : k < l.length) :
   simp only [List.take_add_one, List.getElem?_eq_getElem hk, Option.toList_some, List.map_append, List.map_cons,
     List.map_nil, List.append_assoc, List.singleton_append]
 
-/-- A carried join's gate reads of the state only its tasks, its evidence and its generation. -/
-theorem carriedGate_congr {a b : State} (ht : a.tasks = b.tasks) (he : a.evidence = b.evidence)
-    (hg : a.generation = b.generation) (t : Task) : carriedGate a t = carriedGate b t := by
-  have hr : readInputs a t = readInputs b t := by
-    unfold readInputs neededAttestationHeads
-    rw [ht, he]
-  have hs : ∀ i, gateSnapshotOf a t i = gateSnapshotOf b t i := by
-    intro i
-    unfold gateSnapshotOf
-    rw [hg]
-  unfold carriedGate
-  rw [hr, hs]
-
-/-- A task whose last join has no captured gate head names no gate snapshot. -/
-theorem carriedGate_uncaptured {s : State} {t : Task}
-    (h : t.gateSnapshot.present = false ∨ t.gateSnapshot.head = "") :
-    carriedGate s t = default := by
-  unfold carriedGate
-  rcases h with h | h <;> simp [h]
-
-theorem carriedJoin_congr {a b : State} (ht : a.tasks = b.tasks) (he : a.evidence = b.evidence)
-    (hg : a.generation = b.generation) (t : Task) : carriedJoin a t = carriedJoin b t := by
-  unfold carriedJoin
-  rw [carriedGate_congr ht he hg t]
-
-/-- The carried joins read of the state only its tasks, its evidence and its generation. -/
-theorem carriedJoins_congr {a b : State} (ht : a.tasks = b.tasks) (he : a.evidence = b.evidence)
-    (hg : a.generation = b.generation) : carriedJoins a = carriedJoins b := by
-  have h : ∀ n, carriedJoinsTo a n = carriedJoinsTo b n := by
-    intro n
-    induction n with
-    | zero => rfl
-    | succ n ih =>
-      have hc := carriedJoin_congr (a := joinStateAt a n) (b := joinStateAt b n)
-        (by simp only [joinStateAt, ht]) (by simp only [joinStateAt, he]) (by simp only [joinStateAt, hg])
-      simp only [carriedJoinsTo, ih, ht, hc]
+theorem carriedJoins_take_succ (l : List Task) (k : Nat) (hk : k < l.length) :
+    carriedJoins (l.take (k + 1)) =
+      carriedJoins (l.take k) ++ (if JoinsAgain l[k] then [carriedJoin l[k]] else []) := by
   unfold carriedJoins
-  rw [h, ht]
-
-/-- Where no task of `s` joins again, the pass emits no join before any index up to its length. -/
-theorem carriedJoinsTo_nil {s : State} (h : ∀ t ∈ s.tasks, ¬ JoinsAgain t) :
-    ∀ n, n ≤ s.tasks.length → carriedJoinsTo s n = []
-  | 0, _ => rfl
-  | n + 1, hn => by
-    have hk : n < s.tasks.length := Nat.lt_of_succ_le hn
-    have hj : ¬ JoinsAgain (s.tasks.getD n default) := by
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
-      exact h _ (List.getElem_mem hk)
-    simp only [carriedJoinsTo, carriedJoinsTo_nil h n (Nat.le_of_lt hk), hj, ↓reduceIte, List.append_nil]
-
-/-- Where no task of `s` joins again, the pass emits no join. -/
-theorem carriedJoins_nil {s : State} (h : ∀ t ∈ s.tasks, ¬ JoinsAgain t) : carriedJoins s = [] :=
-  carriedJoinsTo_nil h _ (Nat.le_refl _)
+  simp only [List.take_add_one, List.getElem?_eq_getElem hk, Option.toList_some, List.filter_append]
+  by_cases h : JoinsAgain l[k] <;> simp [h]
 
 /-- The join pass after the tasks before `k`. -/
 def joinsSoFar (C : Stepping) (k : Nat) : Stepping :=
   { s := { C.s with
       tasks := (C.s.tasks.take k).map joinedTask ++ C.s.tasks.drop k,
-      lastEffect := lastOf C.s.lastEffect (carriedJoinsTo C.s k) },
-    effects := C.effects ++ numbered C.s.lastEffect (carriedJoinsTo C.s k),
+      lastEffect := lastOf C.s.lastEffect (carriedJoins (C.s.tasks.take k)) },
+    effects := C.effects ++ numbered C.s.lastEffect (carriedJoins (C.s.tasks.take k)),
     «at» := C.«at» }
 
 theorem joinsSoFar_getD (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
@@ -633,41 +534,23 @@ theorem joinsSoFar_getD (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
   rw [List.getElem?_append_right (by omega), hlen, Nat.sub_self, List.drop_eq_getElem_cons hk]
   rfl
 
-/-- The pass at the task at index `k`, from `joinsSoFar C k`, as the copy writes it: the task written, then its join,
-whose gate is read on the state that write leaves. -/
 theorem joinsSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
     (if JoinsAgain C.s.tasks[k] then
       (emit { joinsSoFar C k with
           s.tasks := putTask (joinsSoFar C k).s.tasks k { C.s.tasks[k] with joinUnqueued := false } }
-        (carriedJoin { (joinsSoFar C k).s with
-            tasks := putTask (joinsSoFar C k).s.tasks k { C.s.tasks[k] with joinUnqueued := false } }
-          { C.s.tasks[k] with joinUnqueued := false })).2
+        (carriedJoin C.s.tasks[k])).2
      else joinsSoFar C k) = joinsSoFar C (k + 1) := by
   have hT := take_succ_map C.s.tasks k hk
-  have hgd : C.s.tasks.getD k default = C.s.tasks[k] := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
+  have hJ := carriedJoins_take_succ C.s.tasks k hk
   by_cases hj : JoinsAgain C.s.tasks[k]
-  · have hjt : joinedTask C.s.tasks[k] = { C.s.tasks[k] with joinUnqueued := false } := by
+  · simp only [hj, ↓reduceIte] at hJ ⊢
+    obtain ⟨hn, hl⟩ := numbered_append C.s.lastEffect (carriedJoins (C.s.tasks.take k)) (carriedJoin C.s.tasks[k])
+    have hjt : joinedTask C.s.tasks[k] = { C.s.tasks[k] with joinUnqueued := false } := by
       simp only [joinedTask, hj, ↓reduceIte]
-    have hJ : carriedJoinsTo C.s (k + 1) =
-        carriedJoinsTo C.s k ++ [carriedJoin (joinStateAt C.s k) { C.s.tasks[k] with joinUnqueued := false }] := by
-      simp only [carriedJoinsTo, hgd, hj, ↓reduceIte, hjt]
-    have hc : carriedJoin { (joinsSoFar C k).s with
-          tasks := putTask (joinsSoFar C k).s.tasks k { C.s.tasks[k] with joinUnqueued := false } }
-        { C.s.tasks[k] with joinUnqueued := false } =
-        carriedJoin (joinStateAt C.s k) { C.s.tasks[k] with joinUnqueued := false } := by
-      apply carriedJoin_congr
-      · simp only [joinsSoFar, joinStateAt, putTask, take_set_step C.s.tasks k hk, hT, hjt]
-      · rfl
-      · rfl
-    obtain ⟨hn, hl⟩ := numbered_append C.s.lastEffect (carriedJoinsTo C.s k)
-      (carriedJoin (joinStateAt C.s k) { C.s.tasks[k] with joinUnqueued := false })
-    rw [hc, ite_eq_left hj]
-    simp only [joinsSoFar, emit_eq, putTask, take_set_step C.s.tasks k hk, hT, hJ, hn, hl, hjt, List.append_assoc]
-  · have hJ : carriedJoinsTo C.s (k + 1) = carriedJoinsTo C.s k := by
-      simp only [carriedJoinsTo, hgd, hj, ↓reduceIte, List.append_nil]
+    simp only [joinsSoFar, emit_eq, putTask, take_set_step C.s.tasks k hk, hT, hJ, hn, hl, hjt,
+      List.append_assoc]
+  · simp only [hj, ↓reduceIte, List.append_nil] at hJ ⊢
     have hjt : joinedTask C.s.tasks[k] = C.s.tasks[k] := by simp only [joinedTask, hj, ↓reduceIte]
-    rw [ite_eq_right hj]
     simp only [joinsSoFar, hJ]
     rw [hT, hjt, ← List.drop_eq_getElem_cons hk]
 
@@ -684,7 +567,7 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
     have hF : res = joinsSoFar C C.s.tasks.length := by
       rw [← hres]
       refine forIn_range_induct _ _ _ (fun k b => b = joinsSoFar C k) (by simp [joinsSoFar, lastOf, numbered,
-        carriedJoinsTo]) ?_
+        carriedJoins]) ?_
       intro k b hk hb
       subst hb
       refine ⟨joinsSoFar C (k + 1), ?_, rfl⟩

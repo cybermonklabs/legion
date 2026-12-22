@@ -30,10 +30,9 @@ def view (u : Task) : String × List String × List LineStep × String × String
 
 /-! ## A task whose attestation is complete -/
 
-/-- doc.go lines 565-569: a task's attestation is complete where its needs are done, its join is current, every
-attester of it and of each input they co-read covered its inputs, its join holds each head required by the current
-plan's attesters that do not read it, and its own head is current: a read of it stands for the inputs it needs
-now (`readStands`). -/
+/-- doc.go: a task's attestation is complete where its needs are done, its join is current, every attester of it and of
+its co-read inputs covered them, where it implements or merges its join holds each head required by the current plan's
+attesters that do not read it, and its own head is current: a read of it stands for its inputs (`readStands`). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
@@ -216,7 +215,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
         return .yield (tellGateWorkStalled st t)
     return .yield (rejoinAttester st ti false)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
         (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
@@ -225,7 +224,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -263,15 +262,15 @@ def WorkRejected (s : State) (t : Task) : Prop :=
 Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
 def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
 
-/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
+/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, or of a head from which only
+merges of main lead to it (`carriedTo`: each pass carries across a merge of main), and on a person's approval only
 where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
-approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
-such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
-completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
-11:30:16Z). -/
+approval (doc.go:824-825), unless the task's own pull request merged to main: such a task stands as on main and its
+gate opens on its own merge. The rejoin keeps of its step's report only the completion's time and verdict
+(`rejoinedRow`), so a report from before it passes nothing. -/
 def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
+    (stepRow s t).decision.state = DecisionApproved ∧ carriedTo t (stepRow s t).decision.head = true ∧
       ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
@@ -413,12 +412,12 @@ def EndsStep (s : State) (t : Task) (l : List Effect) : Prop :=
     f.step.role = (stepAt t t.«at»).1.role ∧ f.step.claim = (stepRow s t).claim ∧
     f.step.record = (stepRow s t).record ∧ f.step.result = ResultPassed
 
-/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary
-and Report as Body, under its phase's handoff word where the row's role writes that phase. -/
+/-- doc.go line 557's report a move on carries: its row's Version, Role, Session, Commit as Head, Verdict, Summary,
+Report as Body and Record, under its phase's handoff word where the row's role writes that phase. -/
 def rowHandoff (p : Phase) (row : Row) : Handoff :=
   { word := if (handoffOf p).2 = row.role then (handoffOf p).1 else "", version := row.version,
     role := row.role, session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary,
-    body := row.report }
+    body := row.report, record := row.record }
 
 /-! ## The ancestry read the rounds ask -/
 

@@ -55,9 +55,7 @@ theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed
   have h1 := hs 1 (by decide)
   unfold SettleStep at h0 h1
   dsimp only at h0 h1
-  have hX1 : X 1 = X 0 :=
-    (h0.2.2 (by decide +kernel) (by decide +kernel)).2.2.2
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have hX1 : X 1 = X 0 := h0.2.2 (by decide +kernel) (by decide +kernel)
   have hX2 : X 2 = rejoinedFrom (X 1) 1 := (h1.1 (Or.inl (by decide +kernel))).1 (by decide +kernel)
   have hown : (X 0).s.owed = rejoinOwedCase.s.owed := by unfold Keeps3 at hK; rw [hK]
   have hid : ((X 0).s.tasks.getD 1 default).id = "a" := by rw [ht]; decide +kernel

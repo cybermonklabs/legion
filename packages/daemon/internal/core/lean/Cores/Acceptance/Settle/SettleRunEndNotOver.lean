@@ -189,10 +189,10 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
   have h1 : (endsB eS).2.length = 3 := by decide +kernel
   have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
-  have h3 : SettleKeeps.carriedJoins s0 = [] := by decide +kernel
+  have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel
   have hD1 : D.effects.length = 1 := by
     rw [hDe]
-    show ([] ++ (runEnds s0 [] none).1 ++ SettleKeeps.numbered B.s.lastEffect (SettleKeeps.carriedJoins s0)).length = 1
+    show ([] ++ (runEnds s0 [] none).1 ++ SettleKeeps.numbered B.s.lastEffect (SettleKeeps.carriedJoins s0.tasks)).length = 1
     rw [h3]
     simp only [List.nil_append, SettleKeeps.numbered, List.append_nil]
     exact h2

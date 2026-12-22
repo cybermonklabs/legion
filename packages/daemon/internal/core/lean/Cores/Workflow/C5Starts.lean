@@ -633,14 +633,6 @@ elab "keeps_step" : tactic => withMainContext do
       evalTactic (← `(tactic| first | exact optKeepsStep_yield_none | apply optKeepsStep_yield_same))
     | _ => evalTactic (← `(tactic| split))
     return
-  -- The read the settle asks at the run of a task's place answers a pair: the stepping is its first.
-  let fst? : Option Expr := match x with
-    | .proj ``Prod 0 d => some d.consumeMData
-    | _ => if x.isAppOfArity ``Prod.fst 3 then some x.appArg!.consumeMData else none
-  if let some d := fst? then
-    if d.isAppOf ``Workflow.queueAttestationReadAtRun then
-      evalTactic (← `(tactic| apply Workflow.KeepsStarts.queueAttestationReadAtRun))
-      return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
@@ -753,19 +745,9 @@ theorem KeepsStarts.queueAttestationRead {a x : Stepping} {s' : State} {t : Task
   ok_unfold [Workflow.queueAttestationRead]
   repeat' keeps_step
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping
-emits a `read_inputs` at most. -/
-theorem KeepsStarts.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsStarts a x) :
-    KeepsStarts a (queueAttestationReadAtRun x s' t).1 := by
-  unfold Workflow.queueAttestationReadAtRun
-  generalize latestRunAt s'.runs t.id t.«at» = p
-  obtain ⟨run, ok⟩ := p
-  cases ok
-  · exact h
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact h
-    · exact KeepsStarts.emit h
+theorem KeepsStarts.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsStarts a x) :
+    KeepsStarts a (readForward x t head) :=
+  readForward_of (P := KeepsStarts a) h (fun _ _ => KeepsStarts.emit h) t head
 
 theorem KeepsStarts.finishPass {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (finishPass x) := by
   ok_unfold [Workflow.finishPass]
@@ -811,24 +793,6 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : K
     KeepsStarts a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
-
-/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
-that notice alone. -/
-theorem KeepsStarts.tellGateNotice {a x : Stepping} {t : Task} {n : Notice} (h : KeepsStarts a x) :
-    KeepsStarts a (tellGateNotice x t n) := by
-  ok_unfold [Workflow.tellGateNotice]
-  repeat' keeps_step
-
-/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
-theorem KeepsStarts.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
-    KeepsStarts a (tellGateStalled x t) :=
-  KeepsStarts.tellGateNotice h
-
-/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`): `tellGateNotice` with the
-notice of that work. -/
-theorem KeepsStarts.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
-    KeepsStarts a (tellGateWorkStalled x t) :=
-  KeepsStarts.tellGateNotice h
 
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by
@@ -953,10 +917,10 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
       · exact KeepsStarts.waitVerifying hp
       · exact KeepsStarts.returnMoved hp
     · split
+      · exact KeepsStarts.rejoinAttester hp
       · split
-        · exact KeepsStarts.tellGateStalled hp
-        · exact KeepsStarts.rejoinAttester hp
-      · exact hp
+        · exact KeepsStarts.readForward hp
+        · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`): each failed
 input's return is `returnInputStep`, whose search writes the failed input only into the start an `await_agent` of its

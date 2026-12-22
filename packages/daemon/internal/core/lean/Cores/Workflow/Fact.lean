@@ -322,21 +322,20 @@ def readKey (t : Task) : String := "read:" ++ t.id
 def readComparedKey (t : Task) : String := "read:" ++ t.id ++ ".compared"
 
 /-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
-`workflow/attestation.go:634-690` at #10082's head 0d2156a2). The engine records nothing for an answer outside it:
-- the read is of the task's joined head, which is not empty (`:636`, `:647-649`, `ATTESTATION_STALE_READ`);
-- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:654-657`; the copy's `readInputs`);
+`workflow/attestation.go:614-666`). The engine records nothing for an answer outside it:
+- the read is of the task's joined head, which is not empty (`:615-616`, `:627-629`, `ATTESTATION_STALE_READ`);
+- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:634-637`; the copy's `readInputs`);
 - each input of the answer is the task's own head at its joined head (`record.HeadReadKey`), or the head the read
-  expects under its key (`:661-668`); `:658-660` compares the source heads the read was asked with, which the copy's
-  read does not carry, so that check is the read being asked of the inputs the task needs now;
-- where the task has a pull request (the loader reads `pullState` and `pullHead` from one row), it stands at the read's
-  head (`:669-676`). The copy reads a pull request as present where its state is not empty, as `passedHeadCurrent` does.
-`:635-646` (the plan attests, the join attempt, branch and needs, the task passed or waiting for its attestation, the
-run the read names) are the read being due and asked. -/
+  expects under its key (`:641-648`); `:638-640` compares the source heads the read was asked with, which the copy's
+  read does not carry, so that check is the read being asked of the inputs the task needs now.
+The read is of the joined head, a commit that does not change, so the head the task's pull request stands at does not
+fence it: whether a pass at the joined head stands at the pull request's head is the core's to read (`carriedTo`,
+`passedHeadCurrent`). `:615-626` (the plan attests, the join attempt, branch and needs, the task passed or
+waiting for its attestation, the run the read names) are the read being due and asked. -/
 def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
   let t := s.tasks.getD i default
   t.joinedHead ≠ "" ∧ (readInputs s t).2 = true ∧
-    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head) ∧
-    (t.pullState = "" ∨ t.pullHead = t.joinedHead)
+    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head)
 
 instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
   unfold ReadAnswerOK; infer_instance

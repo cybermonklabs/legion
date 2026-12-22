@@ -116,17 +116,11 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     rcases ha with ha | ha
     · exact hp ha
     · exact hr ha.1
-  | notice _ hn _ =>
-    cases hn <;> first
-      | exact hr ‹Idle t›.1
-      | exact hr ‹GateStalled s t›.1
-      | exact hr ‹SettleAttest.TellsUnreadStalled s t›.2.1.1
-      | exact hr ‹SettleAttest.TellsWorkStalled s t›.2.1.1
+  | notice _ hn _ => cases hn <;> exact hr ‹Idle t›.1
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady _ hu _ => exact hr hu.1
   | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
-  | pendingHold htt _ => rcases htt with hg | hg <;> exact hr hg.2.1.1
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
@@ -160,14 +154,10 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
     | closeHeld _ hp _ _ => exact hM hp
     | pullRequestClosed _ hp _ => exact hM hp
-    | gateStalled hg => exact absurd (hw.symm.trans hg.2.1) (by decide)
-    | gateUnreadStalled hg _ => exact absurd (hw.symm.trans hg.2.1.2.1) (by decide)
-    | gateWorkStalled hg _ => exact absurd (hw.symm.trans hg.2.1.2.1) (by decide)
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
   | heldByVerifying hv _ => rw [hw] at hv; exact absurd hv (by decide)
-  | pendingHold htt _ => rcases htt with hg | hg <;> exact absurd (hw.symm.trans hg.2.1.2.1) (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -188,16 +178,10 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact hna ha
   | needsWait hu' _ _ _ _ => exact hu hu'
-  | notice _ hn _ =>
-    cases hn <;> first
-      | exact hni ‹Idle t›
-      | exact absurd (hw.symm.trans ‹GateStalled s t›.2.1) (by decide)
-      | exact absurd (hw.symm.trans ‹SettleAttest.TellsUnreadStalled s t›.2.1.2.1) (by decide)
-      | exact absurd (hw.symm.trans ‹SettleAttest.TellsWorkStalled s t›.2.1.2.1) (by decide)
+  | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
   | heldByVerifying hv _ => exact absurd (hw.symm.trans hv) (by decide)
-  | pendingHold htt _ => rcases htt with hg | hg <;> exact absurd (hw.symm.trans hg.2.1.2.1) (by decide)
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default
@@ -467,10 +451,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
   cases hw with
   | readAnswer i inputs digest compared _ _ _ _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
-  | captureGateJoin i head snapshot _ _ _ _ =>
-    exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
-  | joinAnswer i head inputs blocked _ =>
-    exact Or.inl (unheld_set h (unheld_of_state (by rw [joinedTask_eq]) (unheld_getD h i)))
+  | joinAnswer i head inputs _ => exact Or.inl (unheld_set h (unheld_of_state rfl (unheld_getD h i)))
   | startRun r _ _ => exact Or.inl h
   | runEnd r _ _ => exact Or.inl h
   | gitHub pr linked rows tasks hg =>

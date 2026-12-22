@@ -1,18 +1,50 @@
 import Cores.Workflow.ProgressStalls
-import Cores.Workflow.GateUnreadRules
-import Cores.Workflow.OwnHeadRead
 
 /-!
-# A missing attestation head at a merge gate
+# Reach `MergeMissingAttestationHead` (INFRA-6532, over #10082's core)
 
-An ancestry read can omit an attestation head that is not an ancestor of the merge task's head.
-The engine accepts that answer, and the task joins again so its next read can include the head.
+Lines are of this tree: `infra-6532/g1-plants`, the copy of cybermonklabs/legion #10082's workflow core. The stall
+(`ProgressClose.lean:216-221`, `Close.MergeMissingAttestationHead`): an open attesting task that merges and implements
+nothing, whose joins lack the head a tester that does not read it read its input at (`containsAttestationHeads s t =
+false`, `Attest.lean:759-760`, its loop `heldAttestationHeads`, `:738-749`). The finish and the merge's gate wait for
+that fence (`finishPass`, `Attest.lean:873-874`; `mergeAttested`, `:905-913`), and `returnLacking` returns only a task
+that implements (`readLacksInput`, `Attest.lean:818-820`; `returnsLacking`, `Step.lean:961-964`) and rejoins one that
+implements nothing only where no read of it can be asked (`rejoinsUnread`, `Step.lean:974-977`).
 
-The fixture has three tasks: `w` implements at `hw`, `v` tests `w` at `r`, and `t` tests `w` and
-merges. `t` needs `w` and `v`, and its read compares `attestation:w:v:1` at `r`. A tester report
-and an answer missing `r` reach `r2`, where `t` waits for its new join (`route_rejoins`).
-The answer containing `r` opens the merge gate (`control_full`); an answer holding only `t`'s
-own head also rejoins because the join is stale (`control_own_head_only`).
+The read's answer is main's E1 (`EngineWrite.readAnswer`, `Fact.lean:262-264`). Its guard `ReadAnswerOK`
+(`Fact.lean:200-204`) takes an answer each input of which is the task's own head at its joined head, or a head its read
+compares (`readInputs`, `Attest.lean:781-788`: the inputs its join takes and the `attestation:` heads,
+`neededAttestationHeads`, `:766-776`). The engine writes the answer in place of the task's joined inputs, with the digest
+of the inputs the read compared (`answeredTask`, `Fact.lean:213-215`), so the read then stands (`readStands`,
+`Attest.lean:797-798`: `readComparedKnown`, and `readCompared` the inputs the task needs now). The guard bounds the
+answer from above. It asks for no input.
+
+**Answer: REACHED, by two facts the engine can apply, from a state that keeps `Inv` and `Kept` where every open task has
+a next move** (`route_stalls`, in `ProgressStalls.Stalls`'s form, from `r1` by fact 2).
+
+Fixture `r0` (three tasks, the plan's one sink `t`): `w` implements, done at `hw`; `v` tests `w` and then has an
+auditor's step (`[testV, xStep]`), done at `hv`, its tester's pass of `w` read at `r` (`vPassW`); `t` is the merge task
+(`[testT, mergeStep]`), implements nothing, needs `w` and `v`, joined at `h` (`v` at `hv`, `w` at `hw`), its own pull
+request open at `h`, and stands at its test with its tester's run open and the report owed (M3). `v` does not read `t`,
+so `t`'s fence asks for `attestation:w:v:1` at `r`.
+
+* Fact 1 (`acts1`): `t`'s tester passes `w` at `t`'s joined head `h`. `passAttested` (`Attest.lean:932-963`) records
+  `h` (the test is `t`'s last step place: `isStepPlace` excludes the merge) and reads the merge's gate (`mergeAttested`):
+  no read of `h` stands, so `t` waits for its attestation and the read of `h` is due (M4).
+* Fact 2 (`acts2`): the read's answer holds `head:t` at `h`, `v` at `hv` and `w` at `hw`, and not `attestation:w:v:1` at
+  `r`. It meets `ReadAnswerOK` (`guard_takes`). The read stands, and the close's gate finds every term true but the fence:
+  `containsAttestationHeads` is false, since `t`'s joined head `h` is not `r` and its joins hold no `attestation:w:v:1`.
+  `returnLacking` neither returns `t` (it implements nothing) nor rejoins it (its read stands); the settle's rejoin of a
+  waiting task needs a failed row or a stale join (`Step.lean:495-498`), and the join is current. No read is due. `t` has
+  no next move; the state is a fixpoint of the close and is `MergeMissingAttestationHead`.
+
+**Fact 2 re-chosen on this core.** b66's answer held `head:t` alone, which b66's `PullHeadRules.answered` added to the
+joined inputs. E1 writes the answer in place of them, so that answer drops `v` and `w`: the join is stale and the settle
+rejoins `t` (`Step.lean:496-498`), which then waits for its join (M5, `control_own_head_only`). Go's outbox puts in the
+answer each input the head holds (below), so the answer here holds `v` and `w` too.
+
+Control (`control_full`): the same read answered with `attestation:w:v:1` at `r` too, which the guard also takes, opens
+the gate: `t` moves to its merge, its own pull request open (M8). So the one input the answer omits decides the state.
 
 ## Go's side: no contract on the answer excludes it
 
@@ -192,146 +224,31 @@ theorem acts2_ok : FactActs step 300 [] [] r1 [] (acts2 r1) := by
     (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
-/-- The old stall does not survive the partial answer: the merge task cannot remain unchanged at
-its attestation wait with `MergeMissingAttestationHead`. -/
+/-- `t` has no next move in `r2`, whatever notices reach: it waits for its attestation (not idle, no join or agent
+wait), its read of `h` stands, and it waits for no task (`WaitsForCases` false of each: `w` and `v` are done, `v`'s
+pass of `w` covers it). -/
+theorem t_no_move (reaches : Notice → Prop) : ¬ NextMove reaches r2 (r2.tasks.getD 2 default) :=
+  not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- **The route reaches `MergeMissingAttestationHead`** (a reachability witness for the close's case split on
+`Close.MergeMissingAttestationHead`). From `r1`, which keeps `Inv` and `Kept` (and is reached from `r0` by fact 1), fact
+2 meets its contract and leaves `t` open with no next move (`Stalls`). Its result `r2` keeps `Inv` and `Kept` and is a
+fixpoint of the close; `t` waits for its attestation at the merge's gate, its read standing, its joins without
+`attestation:w:v:1`, so the fence is false while every other term of the gate holds. -/
 theorem route_stalls :
-    ¬ ((r2.tasks.getD 2 default).wait = WaitAttestation ∧
-      closeFact step r2 400 [] [] = r2 ∧ MergeMissingAttestationHead r2) := by
-  decide +kernel
-
-/-- The partial answer makes the merge task rejoin, leaving it waiting for its join. -/
-theorem route_rejoins :
-    Inv r2 ∧ Progress.Kept r2 ∧
-      (r2.tasks.getD 2 default).state = TaskRunning ∧
-      (r2.tasks.getD 2 default).wait = WaitJoin ∧
-      (r2.tasks.getD 2 default).«at» = 1 ∧
-      (r2.tasks.getD 2 default).joinAttempt = 2 ∧
-      Progressing (fun _ => True) r2 := by
-  refine ⟨by inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, ?_⟩
-  intro _ x ⟨hx, hF⟩
-  exact three_tasks (P := fun x => Finished x = false → NextMove (fun _ => True) r2 x) (by decide +kernel)
-    (fun h => absurd h (by decide +kernel)) (fun h => absurd h (by decide +kernel))
-    (fun _ => .join (by decide +kernel) (by decide +kernel)) x hx hF
-
-def capturedR2 : State :=
-  let t := r2.tasks.getD 2 default
-  withTask r2 2 (capturedGateTask t t.joinedHead (gateSnapshot r2 t).gateSnapshot)
-
-set_option maxRecDepth 100000 in
-/-- Enqueuing before the carrier write drops the captured head; the write makes the join name it. -/
-theorem control_capture_before_enqueue :
-    headOf (joinInputs r2.tasks (r2.tasks.getD 2 default)).1 "attestation:w:v:1" = "" ∧
-      headOf (joinInputs capturedR2.tasks (capturedR2.tasks.getD 2 default)).1 "attestation:w:v:1" = "r" ∧
-      EngineWrite r2 capturedR2 [] [] ∧ CloseAct r2 (.write capturedR2) := by
-  refine ⟨by decide +kernel, by decide +kernel, ?_, ?_⟩
-  · exact EngineWrite.captureGateJoin r2 2 (r2.tasks.getD 2 default).joinedHead
-      (gateSnapshot r2 (r2.tasks.getD 2 default)).gateSnapshot
-      (by decide +kernel) rfl (Or.inl rfl) (by decide +kernel)
-  · exact CloseAct.captureGateJoin r2 2 (r2.tasks.getD 2 default).joinedHead
-      (gateSnapshot r2 (r2.tasks.getD 2 default)).gateSnapshot
-      (by decide +kernel) rfl (Or.inl rfl) (by decide +kernel)
-
-def changedGateTask : Task :=
-  { (r2.tasks.getD 2 default) with
-    wait := WaitAttestation,
-    joinedInputs := [{ key := "attestation:w:v:1", head := "new" }, { key := "head:t", head := "h" },
-      { key := "v", head := "hv" }, { key := "w", head := "hw" }],
-    gateSnapshot := { needed := [{ key := "attestation:w:v:1", head := "old" }] },
-    readCompared := [{ key := "attestation:w:v:1", head := "new" }, { key := "v", head := "hv" },
-      { key := "w", head := "hw" }], readComparedKnown := true }
-
-def changedGateState : State :=
-  { r2 with tasks := [wTask, vTask, changedGateTask], evidence := [tPassW, { vPassW with readHead := "new" }] }
-
-/-- A changed attestation makes the old captured head irrelevant to the current read, not to the captured join. -/
-theorem changed_attestation_keeps_current_work :
-    joinedCurrent changedGateState.tasks changedGateTask = true ∧
-      OwnHeadRead.ReadFound changedGateState changedGateTask ∧
-      headOf (joinInputs changedGateState.tasks changedGateTask).1 "attestation:w:v:1" = "old" := by
-  refine ⟨by decide +kernel, ?_, by decide +kernel⟩
-  exact OwnHeadRead.readFound_of_complete (by decide +kernel)
-
-def noHeadTask : Task :=
-  { tTask with
-    wait := WaitAttestation, needs := ["w"], joinedInputs := [{ key := "w", head := "hw" }],
-    gateSnapshot := { present := true, head := "h", generation := 3, compared := [{ key := "w", head := "hw" }] } }
-
-def noHeadState : State :=
-  { r0 with tasks := [wTask, noHeadTask], evidence := [], runs := [], rows := [] }
-
-/-- A repeated unreadable gate with no captured attestation head names no missing head. -/
-theorem no_head_gate_notice :
-    unreadable noHeadState noHeadTask = true ∧ gateSnapshotSame noHeadState noHeadTask = true ∧
-      (gateStalledNotice noHeadState noHeadTask).why =
-        "task t of L-7 has no current ancestry read after its join. Check its inputs or stop the task." ∧
-      (returnLacking { s := noHeadState, effects := [], «at» := 5 }).effects.any
-        (fun e => e.kind == EffectNotice && e.notice.why ==
-          "task t of L-7 has no current ancestry read after its join. Check its inputs or stop the task.") = true := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
-
-def twoHeadTask : Task :=
-  let snapshot : GateSnapshot := {
-    present := true
-    head := "h"
-    generation := 3
-    compared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }]
-    needed := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }]
-  }
-  { noHeadTask with gateSnapshot := snapshot }
-
-theorem missing_heads_gate_notice :
-    (gateStalledNotice noHeadState twoHeadTask).why =
-      "task t of L-7 has no current ancestry read after its join. Check its inputs or stop the task." := by
-  decide +kernel
-
-def partialGateTask : Task :=
-  let snapshot : GateSnapshot := {
-    present := true
-    head := "h"
-    generation := 3
-    compared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" },
-      { key := "v", head := "hv" }, { key := "w", head := "hw" }]
-    needed := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }]
-  }
-  { tTask with wait := WaitAttestation,
-    joinedInputs := [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" },
-      { key := "v", head := "hv" }, { key := "w", head := "hw" }],
-    readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" },
-      { key := "v", head := "hv" }, { key := "w", head := "hw" }], readComparedKnown := true,
-    gateSnapshot := snapshot }
-
-def partialGateState : State :=
-  { r0 with tasks := [wTask, { vTask with line := [testV, testV] }, partialGateTask],
-    evidence := [vPassW, { vPassW with position := 2, readHead := "r-extra" }] }
-
-/-- A standing read that found one captured head names only the other as missing. -/
-theorem partial_read_gate_notice :
-    readStands partialGateState partialGateTask = true ∧
-      (gateStalledNotice partialGateState partialGateTask).why =
-        "task t of L-7 still lacks required attestation heads after its join: inputs not contained: attestation:w:v:2=r-extra. Make the task's branch contain those heads or stop the task." := by
-  exact ⟨by decide +kernel, by decide +kernel⟩
+    Stalls.Stalls r1 (acts2 r1) 300 [] [] (r2.tasks.getD 2 default) ∧ Inv r2 ∧ Progress.Kept r2 ∧
+      closeFact step r2 400 [] [] = r2 ∧
+      MergeMissingAttestationHead r2 ∧ (r2.tasks.getD 2 default).wait = WaitAttestation ∧
+      readStands r2 (r2.tasks.getD 2 default) = true ∧
+      headOf (r2.tasks.getD 2 default).joinedInputs "attestation:w:v:1" = "" ∧
+      containsAttestationHeads r2 (r2.tasks.getD 2 default) = false ∧
+      passedHeadCurrent r2 (r2.tasks.getD 2 default) = true ∧ joinedCurrent r2.tasks (r2.tasks.getD 2 default) = true ∧
+      taskAttested r2 "t" = true ∧ attesterCovered r2 (r2.tasks.getD 2 default) = true :=
+  ⟨⟨r1_inv.1, r1_inv.2, acts2_ok, by decide +kernel, by decide +kernel, by decide +kernel, t_no_move⟩,
+    by inv_dec rank, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-! ## Controls -/
-
-def passedReadState : State := readOf r1 answer
-def passedReadTask : Task := { (passedReadState.tasks.getD 2 default) with state := TaskPassed }
-
-def withoutRunningGate (s : State) (t : Task) : Bool :=
-  gateReadLacksHead s { t with state := TaskRunning }
-
-def mutantRejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
-    (t.state == TaskPassed || (t.state == TaskRunning && t.wait == WaitAttestation && merges t)) &&
-    !implements t && (unreadable s t || withoutRunningGate s t)
-
-/-- Dropping the running-state test makes the original passed/gate split false. -/
-theorem control_passed_split_breaks :
-    gateReadLacksHead passedReadState passedReadTask = false ∧
-      mutantRejoinsUnread passedReadState passedReadTask = true ∧
-      (GateUnreadRules.passedRejoins passedReadState passedReadTask ||
-        GateUnreadRules.gateRejoins passedReadState passedReadTask) = false := by
-  decide +kernel
 
 def r2full : State := factOf step r1 [.write (readOf r1 full)] 300 [] []
 
@@ -367,364 +284,8 @@ theorem control_own_head_only :
       NextMove (fun _ => True) r2own (r2own.tasks.getD 2 default) :=
   ⟨by decide +kernel, by decide +kernel, .join (by decide +kernel) (by decide +kernel)⟩
 
-/-! ## A stale work input at the same gate snapshot -/
-
-section WorkGateWitnesses
-
-set_option maxRecDepth 100000
-
-def staleWorkGateTask : Task :=
-  { noHeadTask with passedHead := "h", joinedInputs := ownOnly }
-
-def standingWorkGateTask : Task :=
-  { staleWorkGateTask with readCompared := [{ key := "w", head := "hw" }], readComparedKnown := true }
-
-def gateWorkRow : Row :=
-  { (default : Row) with
-    task := "t", place := 1, role := Tester, claim := "qt",
-    completed := 200, verdict := VerdictPass, commit := "h", record := "rec-t" }
-
-def gateWorkRun : Run :=
-  { (default : Run) with
-    task := "t", place := 1, role := Tester, claim := "qt",
-    entry := 2, given := true, phase := Testing }
-
-def workGateState (need waiting : Task) (runs : List Run) : State :=
-  { noHeadState with tasks := [need, waiting], rows := [gateWorkRow], runs, openRuns := [] }
-
-def passedWorkNeed : Task :=
-  { wTask with state := TaskPassed, pullState := PullRequestOpen, pullHead := "pending-w" }
-
-/-- A passed dependency makes the join ready, but does not let the gate ask for a read. -/
-theorem gate_rejoins_with_passed_need :
-    let s := workGateState passedWorkNeed staleWorkGateTask [gateWorkRun]
-    let out := step s (NewSettle 300)
-    stepsPassed passedWorkNeed = true ∧ inputsDone s.tasks staleWorkGateTask = false ∧
-      gateSnapshotSame s staleWorkGateTask = true ∧ joinedCurrent s.tasks staleWorkGateTask = false ∧
-      readStands s staleWorkGateTask = false ∧
-      (latestRunAt s.runs "t" 1).2 = true ∧
-      (out.1.tasks.getD 0 default).state = TaskPassed ∧
-      (out.1.tasks.getD 1 default).wait = WaitJoin ∧
-      out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- A done dependency cannot make up for the missing run. The settle asks only for a join. -/
-theorem gate_rejoins_without_current_run :
-    let s := workGateState wTask staleWorkGateTask []
-    let out := step s (NewSettle 300)
-    inputsDone s.tasks staleWorkGateTask = true ∧
-      gateSnapshotSame s staleWorkGateTask = true ∧ joinedCurrent s.tasks staleWorkGateTask = false ∧
-      readStands s staleWorkGateTask = false ∧ (latestRunAt s.runs "t" 1).2 = false ∧
-      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- Restoring the run lets the same gate ask only for a read of the current attempt. -/
-theorem gate_reads_with_current_run :
-    let s := workGateState wTask staleWorkGateTask [gateWorkRun]
-    let out := step s (NewSettle 300)
-    inputsDone s.tasks staleWorkGateTask = true ∧
-      gateSnapshotSame s staleWorkGateTask = true ∧ joinedCurrent s.tasks staleWorkGateTask = false ∧
-      readStands s staleWorkGateTask = false ∧ (latestRunAt s.runs "t" 1).2 = true ∧
-      out.1.tasks.getD 1 default = staleWorkGateTask ∧ out.2.map (·.kind) = [EffectReadInputs] ∧
-      (out.2.getD 0 default).inputs = { task := "t", attempt := 1, position := 1, entry := 2 } := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- A read already asked by this step counts as queued and is not emitted twice. -/
-theorem gate_already_queued_read_counts :
-    let s := workGateState wTask staleWorkGateTask [gateWorkRun]
-    let e : Effect := { (default : Effect) with
-      kind := EffectReadInputs, inputs := { task := "t", attempt := 1, position := 1, entry := 2 } }
-    let st : Stepping := { s := s, effects := [e], «at» := 300 }
-    inputsDone s.tasks staleWorkGateTask = true ∧ readStands s staleWorkGateTask = false ∧
-      (queueAttestationReadAtRun st s staleWorkGateTask).2 = true ∧
-      (queueAttestationReadAtRun st s staleWorkGateTask).1.effects = [e] ∧
-      (queueAttestationReadAtRun st s staleWorkGateTask).1.s.lastEffect = s.lastEffect := by
-  decide +kernel
-
-def workGateTold : Told := { kind := ToldGateStalled, key := "L-7:3:t:1" }
-
-def unreadBlockedWorkGateTask : Task := { staleWorkGateTask with joinBlocked := true }
-
-def unreadBlockedWorkGate : State := workGateState wTask unreadBlockedWorkGateTask []
-
-def unreadBlockedWorkOut : State × List Effect := step unreadBlockedWorkGate (NewSettle 300)
-
-/-- With no run and a blocked join, one notice serves both settle passes and subsequent settles. -/
-theorem gate_unread_blocked_notifies_once :
-    let t := unreadBlockedWorkGateTask
-    let s := unreadBlockedWorkGate
-    let out := unreadBlockedWorkOut
-    inputsDone s.tasks t = true ∧ gateSnapshotSame s t = true ∧ joinedCurrent s.tasks t = false ∧
-      readStands s t = false ∧ (latestRunAt s.runs "t" 1).2 = false ∧
-      out.1.tasks.getD 1 default = t ∧ out.2.map (·.kind) = [EffectNotice] ∧
-      (out.2.getD 0 default).notice = gateStalledNotice s t ∧
-      out.1.told = [workGateTold] ∧ (step out.1 (NewSettle 301)).2 = [] := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- Changing only the waiting task's head allows a new join after the unread notice. -/
-theorem gate_rejoins_after_unread_gate_head_changes :
-    let t := { unreadBlockedWorkGateTask with joinedHead := "h-new" }
-    let s := withTask unreadBlockedWorkOut.1 1 t
-    let out := step s (NewSettle 301)
-    s.told = [workGateTold] ∧ t.joinBlocked = true ∧ (latestRunAt s.runs "t" 1).2 = false ∧
-      gateSnapshotSame s t = false ∧ (out.1.tasks.getD 1 default).wait = WaitJoin ∧
-      out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- Changing only the dependency's head also allows a new join after the unread notice. -/
-theorem gate_rejoins_after_unread_gate_input_changes :
-    let w := { wTask with passedHead := "hw-new", joinedHead := "hw-new" }
-    let s := withTask unreadBlockedWorkOut.1 0 w
-    let t := s.tasks.getD 1 default
-    let out := step s (NewSettle 301)
-    s.told = [workGateTold] ∧ t.joinBlocked = true ∧ (latestRunAt s.runs "t" 1).2 = false ∧
-      gateSnapshotSame s t = false ∧ (out.1.tasks.getD 1 default).wait = WaitJoin ∧
-      out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- A standing read that omits `w=hw` is not an excuse to leave an unblocked task waiting. -/
-theorem gate_rejoins_after_standing_work_read :
-    let s := workGateState wTask standingWorkGateTask [gateWorkRun]
-    let out := step s (NewSettle 300)
-    gateSnapshotSame s standingWorkGateTask = true ∧ readStands s standingWorkGateTask = true ∧
-      joinedCurrent s.tasks standingWorkGateTask = false ∧
-      lackingInputs s standingWorkGateTask = [{ key := "w", head := "hw" }] ∧
-      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-def blockedWorkGateTask : Task := { standingWorkGateTask with joinBlocked := true }
-
-def blockedWorkGate : State := workGateState wTask blockedWorkGateTask [gateWorkRun]
-
-def blockedWorkOut : State × List Effect := step blockedWorkGate (NewSettle 300)
-
-/-- The blocked task keeps its gate and the notice identifies the missing work, once per join attempt. -/
-theorem gate_work_blocked_names_input_once :
-    gateSnapshotSame blockedWorkGate blockedWorkGateTask = true ∧
-      readStands blockedWorkGate blockedWorkGateTask = true ∧
-      joinedCurrent blockedWorkGate.tasks blockedWorkGateTask = false ∧
-      blockedWorkOut.1.tasks.getD 1 default = blockedWorkGateTask ∧
-      blockedWorkOut.2.map (·.kind) = [EffectNotice] ∧
-      (blockedWorkOut.2.getD 0 default).notice = gateWorkStalledNotice blockedWorkGate blockedWorkGateTask ∧
-      (blockedWorkOut.2.getD 0 default).notice.why =
-        "task t of L-7 still lacks required work after its join: inputs not contained: w=hw. Resolve the join conflict or stop the task." ∧
-      blockedWorkOut.1.told = [workGateTold] ∧ (step blockedWorkOut.1 (NewSettle 301)).2 = [] := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- When the standing read lacks both kinds of input, the work notice uses the key that the later
-    attestation pass would use. Removing just that key lets the later pass send its notice. -/
-theorem gate_work_and_attestation_stalls_share_notice_key :
-    let unread := { blockedWorkGateTask with readCompared :=
-      [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }] }
-    let base := { blockedWorkGate with tasks := [wTask, vTask, unread], evidence := [vPassW] }
-    let t := gateSnapshot base unread
-    let s := withTask base 2 t
-    let out := step s (NewSettle 300)
-    gateSnapshotSame s t = true ∧ readStands s t = true ∧
-      lackingInputs s t = [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }] ∧
-      out.1.tasks.getD 2 default = t ∧ rejoinsUnread out.1 t = true ∧
-      out.2.map (·.kind) = [EffectNotice] ∧
-      (out.2.getD 0 default).notice.why =
-        "task t of L-7 still lacks required work after its join: inputs not contained: w=hw. Resolve the join conflict or stop the task." ∧
-      out.1.told = [workGateTold] ∧ (step out.1 (NewSettle 301)).2 = [] ∧
-      (returnLacking { s := { out.1 with told := [] }, effects := [], «at» := 300 }).effects.map (·.notice) =
-        [gateStalledNotice out.1 t] := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- A new task head permits a join even with the old notice key and the blocked flag still present. -/
-theorem gate_rejoins_after_work_gate_head_changes :
-    let t := { blockedWorkGateTask with joinedHead := "h-new" }
-    let s := withTask blockedWorkOut.1 1 t
-    let out := step s (NewSettle 301)
-    s.told = [workGateTold] ∧ gateSnapshotSame s t = false ∧ readStands s t = false ∧
-      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- A new dependency head also permits a join without clearing the blocked flag or the old notice key. -/
-theorem gate_rejoins_after_work_gate_input_changes :
-    let w := { wTask with passedHead := "hw-new", joinedHead := "hw-new" }
-    let s := withTask blockedWorkOut.1 0 w
-    let out := step s (NewSettle 301)
-    s.told = [workGateTold] ∧ gateSnapshotSame s blockedWorkGateTask = false ∧
-      readStands s blockedWorkGateTask = false ∧
-      (out.1.tasks.getD 1 default).wait = WaitJoin ∧ out.2.map (·.kind) = [EffectJoin] ∧
-      (out.2.getD 0 default).join.task = "t" ∧ (out.2.getD 0 default).join.attempt = 2 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- Covering `w=hw` silences the work notice even though the join is marked blocked.
-    This fixture still has no attestation from the tester, so the merge gate remains closed. -/
-theorem gate_covered_work_stays_quiet :
-    let t := { blockedWorkGateTask with joinedInputs := ownOnly ++ [{ key := "w", head := "hw" }] }
-    let s := workGateState wTask t [gateWorkRun]
-    let out := step s (NewSettle 300)
-    gateSnapshotSame s t = true ∧ readStands s t = true ∧ joinedCurrent s.tasks t = true ∧
-      lackingInputs s t = [] ∧ out.1.tasks.getD 1 default = t ∧ out.1.told = [] ∧ out.2 = [] := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-end WorkGateWitnesses
-
-/-! ## A verifying starts after the attestation pass has told the gate stall
-
-`w` has finished; `t` is its non-merging tester, with a standing read missing `w`. The unique
-merge task `m` was held at its merge beside the retro. The child hold's cause is now gone and
-`m`'s own pull request has merged to main. The close settles attestations before releasing
-the held start, so no additional engine write or hand-off is needed to reach the pending hold.
--/
-
-section PendingHoldWitness
-
-set_option maxRecDepth 100000
-set_option maxHeartbeats 0
-
-def pendingWaiter : Task := { blockedWorkGateTask with line := [testT] }
-
-def pendingMerger : Task :=
-  { (default : Task) with
-    id := "m", line := [{ implStep with claim := "im" }, mergeStep], «at» := 2,
-    state := TaskHeldForChildren, needs := ["t"], passedHead := "hm", joinedHead := "hm",
-    pullState := PullRequestMerged, pullHead := "hm", pullRepo := "o/r", pullNumber := 17 }
-
-def pendingStart : State :=
-  { blockedWorkGate with tasks := [wTask, pendingWaiter, pendingMerger],
-    pullRequest := { (default : PullRequest) with
-      task := "m", state := PullRequestMerged, head := "hm", repo := "o/r", number := 17 } }
-
-def pendingRank (id : String) : Nat := if id == "m" then 2 else if id == "t" then 1 else 0
-
-def pendingAfterTell : Stepping :=
-  settleAttestations { s := pendingStart, effects := [], «at» := 300 }
-
-def pendingClose : State × List Effect := step pendingStart (NewSettle 300)
-
-/-- The initial fixture meets `ContractL` and its fact meets `FactActsL`. Since `m` starts
-held, `InvL`'s implication from `NoHolds` is vacuous. This is a model-contract check,
-not a witness that the production loader yields this fixture. -/
-theorem pending_hold_start_contract :
-    InvL pendingStart ∧ ¬ NoHolds pendingStart ∧ FactActsL step 300 [] [] pendingStart [] [] := by
-  have hn : ¬ NoHolds pendingStart := by decide +kernel
-  refine ⟨⟨contractL_of (by contract_dec pendingRank), fun h => (hn h).elim⟩, hn, ?_⟩
-  exact ⟨rfl, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
-
-/-- The attestation pass tells `t` while there is no verifier. The release later in the same
-`NewSettle` takes `m`'s merge and leaves `t` at `WaitAttestation`. -/
-theorem pending_hold_reached_by_close :
-    SettleAttest.TellsWorkStalled pendingStart pendingWaiter ∧
-      aTaskVerifies pendingAfterTell.s.tasks = false ∧
-      pendingAfterTell.s.tasks = pendingStart.tasks ∧
-      pendingAfterTell.effects.map (·.notice) = [gateWorkStalledNotice pendingStart pendingWaiter] ∧
-      pendingClose.2.map (·.kind) = [EffectNotice, EffectTakeMerge] ∧
-      (pendingClose.2.getD 1 default).step.task = "m" ∧
-      (pendingClose.2.getD 1 default).merge.number = 17 ∧
-      (pendingClose.1.tasks.getD 2 default).state = TaskVerifying ∧
-      pendingClose.1.tasks.getD 1 default = pendingWaiter ∧
-      pendingClose.1.told = [workGateTold] ∧
-      closeFact step pendingStart 300 [] [] = pendingClose.1 := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-theorem pending_hold_scoped :
-    Inv pendingClose.1 ∧ Progress.Kept pendingClose.1 ∧
-      pendingWaiter ∈ pendingClose.1.tasks ∧ merges pendingWaiter = false ∧
-      pendingWaiter.wait = WaitAttestation ∧ pendingWaiter.wait ≠ WaitVerifying ∧
-      (SettleAttest.TellsUnreadStalled pendingClose.1 pendingWaiter ∨
-        SettleAttest.TellsWorkStalled pendingClose.1 pendingWaiter) ∧
-      aTaskVerifies pendingClose.1.tasks = true := by
-  refine ⟨by inv_dec pendingRank, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
-
-/-- The old next-move constructors all need one of these at their root: an idle task
-(including an unstarted task or queued merge), an agent or join wait, a due read, a
-dependency, an owed notice, or a recorded verifying wait. Even this disjunction,
-which does not require the dependent task to move or a notice to arrive, is false. -/
-theorem pending_hold_old_statement_false :
-    ¬ (Idle pendingWaiter ∨
-      pendingWaiter.wait = WaitAgent ∨ pendingWaiter.wait = WaitJoin ∨
-      (Attesting pendingWaiter ∧ ReadDue pendingClose.1 pendingWaiter) ∨
-      (∃ u ∈ pendingClose.1.tasks, WaitsForCases pendingClose.1 pendingWaiter u) ∨
-      (∃ n, NoticeOwed pendingClose.1 pendingWaiter n) ∨ pendingWaiter.wait = WaitVerifying) := by
-  have hIdle : ¬ Idle pendingWaiter := by decide +kernel
-  have hGate : ¬ GateStalled pendingClose.1 pendingWaiter := by decide +kernel
-  have hVerifies : aTaskVerifies pendingClose.1.tasks ≠ false := by decide +kernel
-  rintro (h | h | h | h | h | ⟨n, h⟩ | h)
-  · exact hIdle h
-  · exact (by decide +kernel : pendingWaiter.wait ≠ WaitAgent) h
-  · exact (by decide +kernel : pendingWaiter.wait ≠ WaitJoin) h
-  · exact (by decide +kernel : ¬ (Attesting pendingWaiter ∧ ReadDue pendingClose.1 pendingWaiter)) h
-  · exact (by decide +kernel : ¬ (∃ u ∈ pendingClose.1.tasks, WaitsForCases pendingClose.1 pendingWaiter u)) h
-  · cases h <;> first
-    | exact hIdle ‹Idle pendingWaiter›
-    | exact hGate ‹GateStalled pendingClose.1 pendingWaiter›
-    | exact hVerifies ‹aTaskVerifies pendingClose.1.tasks = false›
-  · exact (by decide +kernel : pendingWaiter.wait ≠ WaitVerifying) h
-
-theorem pending_hold_is_next_move (reaches : Notice → Prop) :
-    NextMove reaches pendingClose.1 pendingWaiter :=
-  .pendingHold (Or.inr (by decide +kernel)) (by decide +kernel)
-
-def PendingHoldRecordsWait (stepFn : State → Event → State × List Effect) : Prop :=
-  let out := stepFn pendingClose.1 (NewSettle 301)
-  out.1.tasks.getD 1 default = { pendingWaiter with wait := WaitVerifying } ∧
-    (out.1.tasks.getD 2 default).state = TaskVerifying ∧
-    out.1.told = pendingClose.1.told ∧ out.2 = []
-
-/-- On this actual core event the stale, blocked gate must record the hold, not do nothing
-because the preceding settle already told it. A verifier branch that skips the write fails
-the exact task equality even if its effects remain empty. -/
-theorem pending_hold_next_settle_records_wait : PendingHoldRecordsWait step := by
-  unfold PendingHoldRecordsWait
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-- An open pull request at the held merge is not taken. The same stale gate sends its first
-notice and keeps its attestation wait, not a verifying hold or a duplicate notice. -/
-theorem pending_hold_no_verifier_control :
-    let m := { pendingMerger with pullState := PullRequestOpen }
-    let s := { pendingStart with tasks := [wTask, pendingWaiter, m],
-      pullRequest.state := PullRequestOpen }
-    let out := step s (NewSettle 300)
-    aTaskVerifies out.1.tasks = false ∧ out.1.tasks.getD 1 default = pendingWaiter ∧
-      (out.2.filter (fun e => e.kind == EffectNotice)).map (·.notice) =
-        [gateWorkStalledNotice s pendingWaiter] ∧
-      (step out.1 (NewSettle 301)).1.tasks.getD 1 default = pendingWaiter ∧
-      (step out.1 (NewSettle 301)).2 = [] := by
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-/-!
-The pending state is the core's output before reloading the engine record. In
-`workflow/line.go:619-630`, `ownStateAfter` retains the verifying state only if
-`issuePhaseOfTasks` returns `Done`; the running task `t`, still waiting for attestation,
-prevents that. Without the issue's own verifying state, the loader's `line.state`
-(`corerun/workflowcore/line.go`) reads a done merge row as `TaskDone`, not `TaskVerifying`.
-`judgeCloseNoting` returns without closing outside verifying (`workflow/close_wait.go:1293-1296`),
-so checks finishing first is not an alternative transition from this fixture.
-
-`TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses`
-(`workflow/verifying_split_record_test.go`) covers the different persisted case: the
-waiter already has the verifying hold, the issue stands in verifying, and a successful
-checks close leaves no task waiting.
--/
-end PendingHoldWitness
-
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_rejoins
+/-- info: 'Workflow.Witnesses.ReachMergeMissing.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_stalls
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms acts1_ok
 /-- info: 'Workflow.Witnesses.ReachMergeMissing.acts2_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/

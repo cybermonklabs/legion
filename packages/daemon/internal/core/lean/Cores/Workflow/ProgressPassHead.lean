@@ -7,22 +7,21 @@ import Cores.Workflow.DoneOnly
 # Every pass in the evidence records a read head (`PassReadHead`, INFRA-6532)
 
 `PassReadHead s`: each attestation of `s.evidence` whose verdict is a pass records a read head. #10082's core writes
-the evidence at three sites, each through `putAttestation` (`Attest.lean:202-206`), which keeps the old rows and puts
+the evidence at three sites, each through `putAttestation` (`Attest.lean:183-187`), which keeps the old rows and puts
 the new one:
 
-- a report's evidence (`keepAttestations`, `Attest.lean:552-555`, of `attestationOf`'s rows, `Attest.lean:505-541`):
-  each row's read head is the report's commit (`attestationsKept`, `Attest.lean:427-442`), and `attestationOf` keeps
-  rows only past its check of every expected input (`Attest.lean:537-540`), which refuses a report with no commit
+- a report's evidence (`keepAttestations`, `Attest.lean:533-536`, of `attestationOf`'s rows, `Attest.lean:486-522`):
+  each row's read head is the report's commit (`attestationsKept`, `Attest.lean:408-423`), and `attestationOf` keeps
+  rows only past its check of every expected input (`Attest.lean:518-521`), which refuses a report with no commit
   (`ATTESTATION_OLD_HEAD`); where the step attests an input, that input is expected (`completionInputs`,
-  `Attest.lean:165-182`), so a kept row comes with a commit (`attestationOf_good`);
+  `Attest.lean:146-163`), so a kept row comes with a commit (`attestationOf_good`);
 - a review round's approval (`approveAttestation`, `Review.lean:363-388`): its rows are passes at the decision's head,
   and it writes nothing where that head is empty (`Review.lean:368-369`);
 - a review round's rejection (`rejectedAttestation`, `Review.lean:429-459`): its one row is a fail
   (`Review.lean:458-459`).
 
 No other engine write `EngineWrite` models changes the evidence (`Fact.lean`; the read's answer, main's E1, writes the
-task's joined inputs and the inputs the read compared, `answeredTask`, and the join carrier's capture writes the task's
-joined head and gate snapshot, `capturedGateTask`) but the engine's review handler and its settle
+task's joined inputs and the inputs the read compared, `answeredTask`) but the engine's review handler and its settle
 of a review round, whose rows are the engine's rejection, a fail, and approval, passes at the decision's head
 (`Ph.engineSettleReview`, `reviewHandler_passReadHead`, `roundSettle_passReadHead`); no `CloseAct` does. A write no
 constructor models (`EngineWrite.unlisted`) admits any state, so its case of `write_passReadHead` is a `sorry` named by
@@ -478,7 +477,7 @@ theorem ph_forIn_put {l : List Attestation} {x : Stepping} {f : Attestation → 
   rw [hf a b]
   exact good_put hb (hl a ha)
 
-/-- Every row `attestationsKept` builds records the report's commit as its read head (`Attest.lean:440-441`). -/
+/-- Every row `attestationsKept` builds records the report's commit as its read head (`Attest.lean:421-422`). -/
 theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     ∀ a ∈ attestationsKept s t row entry r, a.readHead = r.commit := by
   ok_unfold [attestationsKept]
@@ -490,7 +489,7 @@ theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Ru
   · exact hb a ha
   · rw [List.mem_singleton.mp ha]
 
-/-- Where the step attests no input, `attestationsKept` builds no row (`Attest.lean:428, 434`). -/
+/-- Where the step attests no input, `attestationsKept` builds no row (`Attest.lean:409, 420`). -/
 theorem attestationsKept_nil {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
     (h : attestedInputs s t t.«at» = []) : attestationsKept s t row entry r = [] := by
   unfold attestationsKept
@@ -504,7 +503,7 @@ theorem putInput_ne (l : List Input) (x : Input) : putInput l x ≠ [] := by
   rw [h] at this
   exact List.not_mem_nil this
 
-/-- The loop of `completionInputs` over the attested inputs (`Attest.lean:177-181`): it stops with `([], false)`, or runs
+/-- The loop of `completionInputs` over the attested inputs (`Attest.lean:158-162`): it stops with `([], false)`, or runs
 to its end putting an input each pass, so where it ran over some input and did not stop, its inputs are not empty. -/
 theorem putLoop {l : List String} (hl : l ≠ []) {acc : List Input}
     {f : String → Option (List Input × Bool) × List Input → Id (ForInStep (Option (List Input × Bool) × List Input))}
@@ -530,7 +529,7 @@ theorem putLoop {l : List String} (hl : l ≠ []) {acc : List Input}
         exact ⟨Or.inl rfl, fun _ => hy'⟩
 
 /-- Where `completionInputs` is ready and the step attests some input, its expected inputs are not empty: it put each
-attested input (`Attest.lean:177-182`). -/
+attested input (`Attest.lean:158-163`). -/
 theorem completionInputs_ne {s : State} {t : Task} {p : Int64} (hr : (completionInputs s t p).2 = true)
     (hn : attestedInputs s t p ≠ []) : (completionInputs s t p).1 ≠ [] := by
   have tail : ∀ acc : List Input,
@@ -564,14 +563,14 @@ theorem completionInputs_ne {s : State} {t : Task} {p : Int64} (hr : (completion
     · exact absurd hr (by decide)
     · rename_i hj
       simp only [hj, Bool.false_eq_true, ↓reduceIte, Id.run_bind] at hr ⊢
-      obtain ⟨h1, h2⟩ := tail (workInputs s.tasks t).1
+      obtain ⟨h1, h2⟩ := tail (joinInputs s.tasks t).1
       rcases h1 with h1 | h1
       · simp only [h1, Id.run_pure] at hr ⊢
         exact h2 h1
       · simp only [h1, Id.run_pure] at hr
         exact absurd hr (by decide)
 
-/-- The check of every expected input `attestationOf` makes before it keeps rows (`Attest.lean:537-540`): it stops with
+/-- The check of every expected input `attestationOf` makes before it keeps rows (`Attest.lean:518-521`): it stops with
 a refusal that keeps no row, or runs to its end, and where it ran over some input, the report has a commit. -/
 theorem oldHeadLoop {commit : String} {l : List Input}
     {f : Input → Option (List Attestation × String × String) × Unit →
@@ -743,40 +742,9 @@ theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 
-/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
-that notice alone. -/
-theorem Ph.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Ph st) : Ph (tellGateNotice st t n) := by
-  ok_unfold [Workflow.tellGateNotice]
+theorem Ph.readForward {st : Stepping} {t : Task} {head : String} (h : Ph st) : Ph (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
   repeat' ph_step
-
-/-- A stalled gate's tell (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
-theorem Ph.tellGateStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateStalled st t) :=
-  Ph.tellGateNotice h
-
-/-- The tell of work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that work. -/
-theorem Ph.tellGateWorkStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateWorkStalled st t) :=
-  Ph.tellGateNotice h
-
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping is
-the input, or the input with the read emitted. -/
-theorem Ph.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Ph st) :
-    Ph (queueAttestationReadAtRun st s' t).1 := by
-  unfold Workflow.queueAttestationReadAtRun
-  generalize latestRunAt s'.runs t.id t.«at» = p
-  obtain ⟨run, ok⟩ := p
-  cases ok
-  · exact h
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact h
-    · exact ph_emit h
-
-/-- The same read where a walk split its pair: the stepping it names. -/
-theorem Ph.queueAttestationReadAtRun_eq {st y : Stepping} {s' : State} {t : Task} {b : Bool}
-    (he : Workflow.queueAttestationReadAtRun st s' t = (y, b)) (h : Ph st) : Ph y := by
-  have hk := Ph.queueAttestationReadAtRun (s' := s') (t := t) h
-  rw [he] at hk
-  exact hk
 
 /-- A report's evidence keeps the rule where each row it keeps does. -/
 theorem Ph.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
@@ -1169,15 +1137,11 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- One settle pass finishes attestations, then moves or rejoins tasks, holds a rejoin while a task verifies, or
-handles an unchanged gate snapshot by asking a read at the task's run or telling the architect about a stall.
-The read's pair needs its own frame lemma. -/
+/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
+each task. -/
 theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' ph_step
-  all_goals first
-    | exact Ph.queueAttestationReadAtRun (by assumption)
-    | exact Ph.queueAttestationReadAtRun_eq (by assumption) (by assumption)
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
@@ -1202,8 +1166,8 @@ theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying s
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The last pass holds tasks while a task verifies, returns or rejoins other tasks that lack inputs, and tells
-the architect when a gate stalls. None of these operations writes evidence. -/
+/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, or, while a
+task verifies, holds them (`waitVerifying`). -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -1216,13 +1180,10 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
       · rw [← returnInput_moved]
         exact Ph.returnInput hy
     · split
-      · repeat' first
-          | exact Ph.waitVerifying hy
-          | exact Ph.tellGateStalled hy
-          | exact Ph.rejoinAttester hy
-          | exact hy
-          | split
-      · exact hy
+      · exact Ph.rejoinAttester hy
+      · split
+        · exact Ph.readForward hy
+        · exact hy
 
 /-! ## Every event keeps the rule -/
 
@@ -1332,15 +1293,13 @@ theorem roundSettle_passReadHead (s : State) («at» : Core.Time) (task : String
 
 /-- **Every engine write `EngineWrite` models keeps `PassReadHead`**: none of them changes the evidence but a
 re-admission that does not carry the plan, which leaves none of the new generation (`Fact.lean`; the read's answer
-writes the task's joined inputs and the inputs the read compared, `answeredTask`, and the join carrier's capture its
-joined head and gate snapshot, `capturedGateTask`), and the review handler and its settle of a round, whose evidence
-writes keep the rule (`reviewHandler_passReadHead`, `roundSettle_passReadHead`). A write no constructor models
-(`unlisted`) admits any state: that case is a `sorry`, named by its gap. -/
+writes the task's joined inputs and the inputs the read compared, `answeredTask`), and the review handler and its
+settle of a round, whose evidence writes keep the rule (`reviewHandler_passReadHead`, `roundSettle_passReadHead`). A
+write no constructor models (`unlisted`) admits any state: that case is a `sorry`, named by its gap. -/
 theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (h : PassReadHead s) : PassReadHead s' := by
   cases hw with
   | readAnswer => exact h
-  | captureGateJoin => exact h
   | joinAnswer => exact h
   | startRun => exact h
   | runEnd => exact h
@@ -1445,7 +1404,7 @@ theorem not_noReadHead {s : State} {t : Task} {p : Int64} {id : String} (h : Pas
   fun ⟨hf, _, hv, he⟩ => readHead_of_found h hf hv he
 
 /-- **The coverage's check reads no empty read head.** Where `PassReadHead` holds, `attesterCovered`'s check of an input
-(`DoneOnly.coverBad`, `Attest.lean:699-700`) fails exactly where one of its other clauses holds: the attester has no
+(`DoneOnly.coverBad`, `Attest.lean:680-681`) fails exactly where one of its other clauses holds: the attester has no
 evidence for the input there, the input has no passed head, another task's input has not passed its steps, the evidence
 is at another head, or it is no pass. The check's last clause, an empty read head, adds nothing. -/
 theorem coverBad_eq {s : State} {X : Task} {p : Int64} {id : String} (h : PassReadHead s) :

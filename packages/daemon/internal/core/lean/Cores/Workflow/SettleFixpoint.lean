@@ -77,21 +77,6 @@ theorem quiet_queue (st : Stepping) (s : State) (T : Task) : Quiet st (queueAtte
     | exact Quiet.refl _
     | exact quiet_emit _ _ _ rfl
 
-/-- Each stall writer either returns before writing its marker, or appends its own notice with the marker write. -/
-private theorem quiet_tellGateStalled (st : Stepping) (t : Task) : Quiet st (tellGateStalled st t) := by
-  unfold tellGateStalled tellGateNotice
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Quiet.refl st
-  · exact quiet_emit st _ _ rfl
-
-private theorem quiet_tellGateWorkStalled (st : Stepping) (t : Task) : Quiet st (tellGateWorkStalled st t) := by
-  unfold tellGateWorkStalled tellGateNotice
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Quiet.refl st
-  · exact quiet_emit st _ _ rfl
-
 theorem foldl_quiet {α : Type} (f : Stepping → α → Stepping) (hf : ∀ x a, Quiet x (f x a)) :
     ∀ (l : List α) (x : Stepping), Quiet x (l.foldl f x)
   | [], x => Quiet.refl x
@@ -336,13 +321,6 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     rw [hX]; exact ext_settleAt x hk (by rw [hn]; exact Nat.le_refl _)
   have hlen : ∀ k, k ≤ n → (settleAt x k).effects.length ≤ x.effects.length := fun k hk => by
     rw [← hxe]; exact (hlen' k hk).le
-  have quiet_step : ∀ k, k < n → Quiet (settleAt x k) (settleAt x (k + 1)) →
-      settleAt x (k + 1) = settleAt x k := by
-    intro k hk hqk
-    have hbase : Ext x (settleAt x 0) := by rw [settleAt_zero]; exact ext_finish x
-    have hprefix : Ext (settleAt x 0) (settleAt x k) :=
-      ext_settleAt x (Nat.zero_le k) (by rw [hn]; omega)
-    exact hqk.eq (Nat.le_trans (hlen (k + 1) (by omega)) (hbase.trans hprefix).le)
   have hnorej : ∀ k, k < n → Rejoins x.s (x.s.tasks.getD k default) →
       (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true →
         aTaskVerifies (settleAt x k).s.tasks = true := by
@@ -361,7 +339,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
       GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k := by
     intro k hk hmv
     by_cases hc : ¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k
-    · obtain ⟨⟨l, hl', f, hf, -⟩, -⟩ := ((hgood k hk).2.1 hmv).1 hc
+    · obtain ⟨⟨l, hl', f, hf, -⟩, -⟩ := ((hgood k hk).2 hmv).1 hc
       rw [hxe] at hl'
       have : l = [] := by
         have := congrArg List.length hl'
@@ -374,8 +352,9 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   have hstep : ∀ k, k < n → settleAt x (k + 1) = settleAt x k ∨
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
         settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) ∨
-      (settleAt x (k + 1) = waitVerifying (settleAt x k) k ∧
-        DoneOrSame (verifyingHeld (x.s.tasks.getD k default)) ((settlePass x).s.tasks.getD k default)) := by
+      (Rejoins x.s (x.s.tasks.getD k default) ∧
+        (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = true ∧
+        settleAt x (k + 1) = waitVerifying (settleAt x k) k) := by
     intro k hk
     have hs := hsteps k hk
     unfold SettleStep at hs
@@ -383,49 +362,18 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     by_cases hr : Rejoins x.s (x.s.tasks.getD k default)
     · cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2
       · exact Or.inl ((hs.1 hr).2 hok)
-      · have hv := hnorej k hk hr hok
-        exact Or.inr (Or.inr ⟨((hs.1 hr).1 hok).trans (rejoinedFrom_verifying _ k hv),
-          ((hgood k hk).1 hr hok).2 hv⟩)
+      · exact Or.inr (Or.inr ⟨hr, rfl,
+          ((hs.1 hr).1 hok).trans (rejoinedFrom_verifying _ k (hnorej k hk hr hok))⟩)
     · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
       · have hms := hs.2.1 hmv
         unfold MovedStep at hms
         dsimp only at hms
         obtain ⟨hgr, hgo⟩ := hnomove k hk hmv
         exact Or.inr (Or.inl ⟨hmv, (hms.2 hgr hgo).2.2.2⟩)
-      · let T := x.s.tasks.getD k default
-        let X := settleAt x k
-        let Y := settleAt x (k + 1)
-        let outT := (settlePass x).s.tasks.getD k default
-        have gate_step (normal : Stepping) (he : Y = GateStepResult T k X normal) (hq : Quiet X normal)
-            (held : aTaskVerifies X.s.tasks = true → (stepAt T (firstAttesting T)).2 = true →
-              DoneOrSame (verifyingHeld T) outT) :
-            Y = X ∨ (SettleAttest.MovesOn x.s T ∧ Y = waitAttestation (gateRead X k) k) ∨
-              (Y = waitVerifying X k ∧ DoneOrSame (verifyingHeld T) outT) := by
-          unfold GateStepResult at he
-          by_cases hv : aTaskVerifies X.s.tasks = true
-          · rw [if_pos hv] at he
-            by_cases hok : (stepAt T (firstAttesting T)).2 = true
-            · rw [if_pos hok] at he
-              exact Or.inr (Or.inr ⟨he.trans (rejoinedFrom_verifying X k hv), held hv hok⟩)
-            · rw [if_neg hok] at he
-              exact Or.inl he
-          · rw [if_neg hv] at he
-            refine Or.inl (quiet_step k hk ?_)
-            change Quiet X Y
-            rw [he]
-            exact hq
-        obtain ⟨hQueue, hUnread, hWork, hSkip⟩ := hs.2.2 hr hmv
-        obtain ⟨-, -, hQueueGood, hWorkGood, hUnreadGood⟩ := hgood k hk
-        by_cases hq : QueuesRead x.s T
-        · exact gate_step _ (hQueue hq) (quiet_queue _ _ _) fun hv hok => ((hQueueGood hq).2 hv).1 hok
-        by_cases hu : TellsUnreadStalled x.s T
-        · exact gate_step _ (hUnread hu) (quiet_tellGateStalled _ _) fun hv hok => ((hUnreadGood hu).2 hv).1 hok
-        by_cases hw : TellsWorkStalled x.s T
-        · exact gate_step _ (hWork hw) (quiet_tellGateWorkStalled _ _) fun hv hok => ((hWorkGood hw).2 hv).1 hok
-        exact Or.inl (hSkip hq hu hw)
+      · exact Or.inl (hs.2.2 hr hmv)
   have hcount_step : ∀ k, k < n → doneCount (settleAt x k).s.tasks ≤ doneCount (settleAt x (k + 1)).s.tasks := by
     intro k hk
-    rcases hstep k hk with h | ⟨-, h⟩ | ⟨h, -⟩
+    rcases hstep k hk with h | ⟨-, h⟩ | ⟨-, -, h⟩
     · rw [h]; exact Nat.le_refl _
     · rw [h]; exact (held_mono _ k).2.1
     · rw [h, count_waitVerifying]; exact Nat.le_refl _
@@ -463,7 +411,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
           (i < k + 1 ∧ holdable (x.s.tasks.getD i default) = true ∧
             (settleAt x k).s.tasks.getD i default = { x.s.tasks.getD i default with wait := WaitVerifying })) :=
         fun i h => h.imp id fun h => ⟨Nat.lt_succ_of_lt h.1, h.2⟩
-      rcases hstep k hk' with h | ⟨hmv, h⟩ | ⟨h, -⟩
+      rcases hstep k hk' with h | ⟨hmv, h⟩ | ⟨-, -, h⟩
       · rcases ih (by omega) with ⟨hl, hrl⟩ | hc
         · rw [h]; exact Or.inl ⟨hl, fun i => hlift i (hrl i)⟩
         · rw [h]; exact Or.inr hc
@@ -524,7 +472,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         exact hcount 0 n (Nat.zero_le _) (Nat.le_refl n)
     | succ k ih =>
       have hx := ih (by omega)
-      rcases hstep k (by omega) with h | ⟨hmv, h⟩ | ⟨h, hG⟩
+      rcases hstep k (by omega) with h | ⟨hmv, h⟩ | ⟨hr, hok, h⟩
       · rw [h, hx]
       · rw [hx] at h
         have hY := held_mono x k
@@ -557,6 +505,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         by_cases hw : (x.s.tasks.getD k default).wait = WaitVerifying
         · exact waitVerifying_of_not_holdable x k (Or.inr hw)
         · exfalso
+          have hG := ((hgood k (by omega)).1 hr hok).2 (hnorej k (by omega) hr hok)
           rw [hfinal] at hG
           unfold verifyingHeld at hG
           rw [if_pos hp] at hG
@@ -652,7 +601,7 @@ theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     have hlf : k < (finishAttested x).s.tasks.length := by
       rw [length_of_ids (whole_finishAttested x).1.2.2.1]; exact hk
     have hgood := hL.2.2.2.1 k hlf
-    obtain ⟨-, hmo⟩ := (hgood.2.1 hmv).1 hg
+    obtain ⟨-, hmo⟩ := ((hgood.2 hmv).1 hg)
     obtain ⟨s', effs, -, -, hB, hMF, -, hd⟩ := hmo
     have hBl : k < (passedFrom (settleAt x k) k).s.tasks.length := by
       refine Decidable.byContradiction fun hc => ?_

@@ -285,7 +285,6 @@ theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (carr
   · exact Or.inr (Or.inr ⟨hp, hv, hw, he⟩)
   · exact Or.inr (Or.inl ⟨hw hj, he⟩)
 
-set_option backward.split false in
 /-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by
   unfold settlePass
@@ -331,20 +330,11 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       (hx.1.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
     have hxw : (x.s.tasks.getD n default).wait = WaitAttestation := by rw [hxn]; exact hw
     have hxs : (x.s.tasks.getD n default).state ≠ TaskPassed := by rw [hxn, hr]; exact running_ne_passed
-    have hsame (y : Stepping) (hxy : Same x y) :
-        Inv st (finishAttested st).s.tasks (n + 1) y ∧ Waits st y :=
-      ⟨hx.1.same_step hxy, hx.2.whole hxy.whole⟩
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
       | with_reducible exact hrej _
-      | with_reducible exact hsame _ (same_queueAtRun x (finishAttested st).s
-          ((finishAttested st).s.tasks.getD n default))
-      | with_reducible exact hsame _ (same_tellGateStalled x
-          ((finishAttested st).s.tasks.getD n default))
-      | with_reducible exact hsame _ (same_tellGateWorkStalled x
-          ((finishAttested st).s.tasks.getD n default))
       | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
           hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
 

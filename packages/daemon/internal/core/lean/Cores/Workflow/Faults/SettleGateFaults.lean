@@ -34,21 +34,10 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
-    if !rejected && !unreported row && gateSnapshotSame settled t then
-      if !readStands settled t then
-        if inputsDone settled.tasks t then
-          let (next, queued) := queueAttestationReadAtRun st settled t
-          if queued then
-            return .yield next
-        if t.joinBlocked then
-          return .yield (tellGateStalled st t)
-      else if t.joinBlocked then
-        return .yield (tellGateWorkStalled st t)
+  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-        (!row.decision.person || row.commit != "" || row.record != "")) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
@@ -56,7 +45,7 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (move st ti t { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- The settle's pass (`settlePass`) with its move on `move`. -/
 def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (st : Stepping) :

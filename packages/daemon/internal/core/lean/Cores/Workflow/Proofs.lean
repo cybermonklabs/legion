@@ -119,10 +119,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
     no owed task but the run's closed, the gate's tells and reads, and `end_step` for the reporting
     run unless that task was already waiting for attestation; then the attestations settle. Once they settle,
     T still waits for its attestation, waits for a verifying that holds it, or is done, unless the settle
-    emitted something. A rejoin tells its attester, or, while a task verifies, holds the attester
-    (`settle_soFarWait`). When a reported, unrejected attester's work is stale on the same gate
-    snapshot, a queued read or blocked-join notice can replace the rejoin without writing any task.
-    If the input state has distinct task ids, as the loader's contract requires, the verifier T waits
+    emitted something: every move the settle makes ends a run, every rejoin tells its attester, and while a
+    task verifies the settle moves no task but to wait for that verifying (`settle_soFarWait`). Where the
+    state the report read has distinct task ids, as the loader's contract keeps them, the verifying T waits
     for is a task of the state the step leaves (`KeptFrom`). The preservation proof (`settle_soFar`)
     keeps that witness even if task IDs repeat. The separate movement frame requires distinct task IDs
     (`SettleFrame.settle_moves_false_dup` and `SettleFrame.settle_moves_coverage`). So a
@@ -273,7 +272,8 @@ def carried (s : State) (t : Core.Time) (r : Report) : Handoff :=
   let row := completedRow s t r
   let h := handoffOf (Case.reported s r)
   { word := if (!(h.1 != "" && h.2 == r.role)) = true then "" else h.1, version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+    record := row.record }
 
 /-- The phase-finished notice of the step `T` leaves. -/
 def ended (s : State) (t : Core.Time) (r : Report) : Notice :=
@@ -369,32 +369,31 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.true_and] at l3 l4
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     have hsite : site s r = stepOfRole (Case.task s r) r.role := by
       simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-      hlf]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk, hlf]
     done
 
 /-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -432,7 +431,7 @@ marked spent adds (r.Key, r.Body) to Applied ...; an unspent one does not"):
 - rule 14c (doc.go:497-510): 409 and the code rule 14c names (`AttestRules.attestCode`), unspent;
 - rule 15 (doc.go:514-515): 400 HANDOFF_REPORT_REQUIRED where reported ends with r.Role's handoff record and r has no
   Body, else HANDOFF_REPORT_UNEXPECTED, unspent;
-- rule 16 (doc.go:516-517): 400 PLAN_RATING_REQUIRED where r ends the retro, else PLAN_RATING_UNEXPECTED, unspent. -/
+- rule 16 (doc.go:570-571): a rating refuses nothing. -/
 def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop :=
   (Serves s r → r.role = Architect → RefusedSpent s r "ACCEPTANCE_IS_SIGN_OFF" out) ∧
   (Serves s r → r.role ≠ Architect → (taskIndex s.tasks (scopeTask s r)).2 = false →
@@ -450,10 +449,7 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
       (Case.current s r) (Case.late s r)) out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → BodyMismatch s r →
-    Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+    Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out)
 
 /-- Clause 5b. Where the run's task runs at the run's place and waits for nothing (`runsFreeAt`), it sends the
 entry again: it resends an already owed entry without opening a second obligation, else it owes it. Where that task
@@ -1496,7 +1492,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
   refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl hRet => ?_, fun hJ hcl hl hRet hF => ?_, fun hJ hcl hl hRet hF hAt => ?_,
-    fun hJ hcl hl hRet hF hAt hB => ?_, fun hJ hcl hl hRet hF hAt hB hRat => ?_⟩
+    fun hJ hcl hl hRet hF hAt hB => ?_⟩
   -- rule 4: the architect
   · have f0 := Fresh.bools hS.1
     navigate [↓ite_serves hS, f0, beq_iff_eq.mpr ha]
@@ -1622,61 +1618,6 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
         navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
           hF', hAt', hb1, hb2]
         exact refused_refuse s t _ _ _
-  -- rule 16: the plan's rating
-  · have f0 := Fresh.bools hJ.1.1.1.1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-    have fwk := OfTheWorker.bool hJ.1
-    simp only [Case.worker] at fwk
-    have fe := hJ.entry_bools
-    have hw := returnBool_not hRet
-    obtain ⟨hb1, hb2⟩ := body_bools_not hB
-    by_cases hc : Current s r
-    · have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-      rw [hsite] at hw
-      have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
-        simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-      have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
-          (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
-        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
-          Decidable.not_not] using hAt
-      have hrr := rating_bools hRat
-      simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false] at hrr
-      rcases hrr with hr | ⟨hr1, hr2⟩
-      · have hE : EndsRetro s r := by
-          refine ⟨hc, ?_⟩
-          simp only [Bool.and_eq_true, beq_iff_eq] at hr
-          exact hr.1.1
-        simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
-          hF', hAt', hb1, hb2, hr]
-        exact refused_refuse s t _ _ _
-      · have hE : ¬ EndsRetro s r := by
-          intro h
-          simp only [Bool.and_eq_true, Bool.not_eq_true', beq_eq_false_iff_ne, bne_iff_ne] at hr2
-          exact hr2.1 h.2
-        simp only [hE, ↓reduceIte]
-        navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl,
-          hF', hAt', hb1, hb2, hr1, hr2]
-        exact refused_refuse s t _ _ _
-    · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
-      have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-        simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-      rw [hsite] at hw
-      have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
-        simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-      have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") =
-          false := by
-        simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
-          Decidable.not_not] using hAt
-      have hE : ¬ EndsRetro s r := fun h => hc h.1
-      have hrr := rating_bools hRat
-      simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
-      simp only [hE, ↓reduceIte]
-      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl,
-        hF', hAt', hb1, hb2, hrr]
-      exact refused_refuse s t _ _ _
 
 
 
@@ -4862,11 +4803,7 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -4904,11 +4841,7 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let mut head := row.commit
-    if step.phase == Reviewing && row.decision.state == DecisionApproved then
-      head := row.decision.head
-    if head == "" && t.pullState != "" then
-      head := t.pullHead
+    let head := passHead st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
@@ -4920,7 +4853,7 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   unfold recordThen passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
@@ -4933,7 +4866,7 @@ theorem passRecorded_at (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 -- The gate's result stays named: unfolding it would reduce its ancestry read on free tasks.
@@ -4958,7 +4891,7 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- A pass the merge's gate holds (doc.go "To record a pass"): the gate's part keeps every task's place, owes and runs
@@ -5684,20 +5617,6 @@ theorem waits_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact waits_end hg _
     · exact hk rfl
 
-theorem waits_of_same {i : Nat} {a b : Stepping} (h : SettleFrame.Same a b) : WaitsAt i a b := by
-  obtain ⟨ht, -, -, l, he⟩ := h
-  exact ⟨l, he, fun _ hw => by rw [ht]; exact hw⟩
-
-theorem waits_atRun (i : Nat) (st : Stepping) (s : State) (T : Task) :
-    WaitsAt i st (queueAttestationReadAtRun st s T).1 :=
-  waits_of_same (SettleFrame.same_queueAtRun st s T)
-
-theorem waits_tellGateStalled (i : Nat) (st : Stepping) (T : Task) : WaitsAt i st (tellGateStalled st T) :=
-  waits_of_same (SettleFrame.same_tellGateStalled st T)
-
-theorem waits_tellGateWorkStalled (i : Nat) (st : Stepping) (T : Task) : WaitsAt i st (tellGateWorkStalled st T) :=
-  waits_of_same (SettleFrame.same_tellGateWorkStalled st T)
-
 /-- One attestation pass preserves the wait shape of a kept task unless it emits. It does not need an input verifier
 for an existing `WaitVerifying` wait; `pass_soFar` carries that witness when supplied. -/
 theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
@@ -5711,9 +5630,6 @@ theorem pass_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD
     intro _ x hx
     repeat' split
     all_goals first
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (waits_atRun i _ _ _))
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (waits_tellGateStalled i _ _))
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (waits_tellGateWorkStalled i _ _))
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (waits_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (waits_moveOn i _ _ _ _ _)⟩
@@ -5765,25 +5681,6 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
   · rw [clearRejoinedRound_eq]
     exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
-/-- Queueing a read or telling of a blocked join leaves the entire task list, including any verifier, intact. -/
-theorem keeps_of_same {i : Nat} {a b : Stepping} (h : SettleFrame.Same a b) : KeepsAt i a b := by
-  obtain ⟨ht, -, -, l, he⟩ := h
-  refine ⟨l, he, fun _ hk => ?_⟩
-  unfold Kept at hk ⊢
-  rw [ht]
-  exact hk
-
-theorem keeps_atRun (i : Nat) (st : Stepping) (s : State) (T : Task) :
-    KeepsAt i st (queueAttestationReadAtRun st s T).1 :=
-  keeps_of_same (SettleFrame.same_queueAtRun st s T)
-
-theorem keeps_tellGateStalled (i : Nat) (st : Stepping) (T : Task) : KeepsAt i st (tellGateStalled st T) :=
-  keeps_of_same (SettleFrame.same_tellGateStalled st T)
-
-theorem keeps_tellGateWorkStalled (i : Nat) (st : Stepping) (T : Task) :
-    KeepsAt i st (tellGateWorkStalled st T) :=
-  keeps_of_same (SettleFrame.same_tellGateWorkStalled st T)
-
 /-- A move on keeps task `i` kept: it emits an end effect, or is the pass of a task held at its gate
 (`keeps_passAttested`). -/
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
@@ -5810,7 +5707,7 @@ theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b
   obtain ⟨m, hm, -⟩ := h
   exact ⟨m, hm⟩
 
-/-- One pass only appends effects, including the read or stall notice it may emit instead of a gate rejoin. -/
+/-- One pass of the settle of the attestations only appends effects. -/
 theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
   unfold settlePass
   dsimp only [Id.run, pure, bind]
@@ -5820,9 +5717,6 @@ theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
     intro _ x hx
     repeat' split
     all_goals first
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_atRun 0 _ _ _).grows)
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_tellGateStalled 0 _ _).grows)
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.trans (keeps_tellGateWorkStalled 0 _ _).grows)
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
       | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
@@ -5845,9 +5739,6 @@ theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i defau
     intro _ x hx
     repeat' split
     all_goals first
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_atRun i _ _ _))
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_tellGateStalled i _ _))
-      | (refine ⟨_, rfl, ?_⟩; with_reducible exact hx.step (keeps_tellGateWorkStalled i _ _))
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
@@ -5898,7 +5789,7 @@ theorem passRecorded_line (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- doc.go "To record a pass" (lines 562-566): the stepping `st` with the pass of the task at `ti` recorded, its
@@ -6500,39 +6391,6 @@ theorem Al.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Al 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' al_step
 
-/-- The read the settle queues emits the read or nothing. `Al.settlePass` handles the pair's first projection here. -/
-theorem Al.atRun_fst {st : Stepping} {s' : State} {t : Task} (h : Al L st) :
-    Al L (queueAttestationReadAtRun st s' t).1 := by
-  unfold queueAttestationReadAtRun
-  generalize latestRunAt s'.runs t.id t.«at» = p
-  obtain ⟨run, ok⟩ := p
-  cases ok
-  · exact h
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact h
-    · exact al_emit h
-
-/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
-emits that notice, or nothing where that record stands. -/
-theorem Al.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Al L st) : Al L (tellGateNotice st t n) := by
-  unfold Workflow.tellGateNotice
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  · apply al_emit
-    unfold Al at h ⊢
-    exact h
-
-/-- The notice of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
-theorem Al.tellGateStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateStalled st t) :=
-  Al.tellGateNotice h
-
-/-- The notice of the work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that
-work. -/
-theorem Al.tellGateWorkStalled {st : Stepping} {t : Task} (h : Al L st) : Al L (tellGateWorkStalled st t) :=
-  Al.tellGateNotice h
-
 theorem Al.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Al L st) :
     Al L (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
@@ -6704,12 +6562,9 @@ theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' al_step
 
-/-- Number a pass's effects, including the blocked-join notices and the read returned by
-`queueAttestationReadAtRun`. -/
 theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' al_step
-  all_goals exact Al.atRun_fst (by assumption)
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
   SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
@@ -6790,7 +6645,7 @@ theorem passRecorded_unchanged (st : Stepping) (ti : Nat) (h : (passRecorded st 
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro h
     refine ⟨rfl, ?_⟩
     simpa using h
@@ -9145,8 +9000,8 @@ theorem valid_report_advances_coverage_6 :
     Invalid (at_ 3) { tester VerdictFail with returnTo := 3 } ∧
     Invalid (at_ 1) { planner with body := "" } ∧
     Invalid (at_ 5) { retro with body := "{}" } ∧
-    Invalid (at_ 5) { retro with mustRate := true } ∧
-    Invalid (at_ 1) { planner with rating := 3 } := by
+    ¬ Invalid (at_ 5) retro ∧
+    ¬ Invalid (at_ 1) { planner with rating := 3 } := by
   decide
 
 /-- The merge forward's fence (rule 14a) and the inputs a step attests (rule 14c). -/
@@ -9170,6 +9025,49 @@ theorem valid_report_advances_coverage_7 :
     (Valid (lastTest true) lastTester ∧ Passing (lastTest true) 200 lastTester ∧
       (stepAt (Case.task (lastTest true) lastTester) 3).1.phase = Accepting) := by
   decide
+
+/-- An unrated retro advances without a rating effect; a rated retro sends one rating for its own run.
+A tester's rating does not stop the report or appear in the row or effects. -/
+private def ratingCompletions (runStep : State → Event → State × List Effect) : Bool :=
+  let unrated := runStep (at_ 5) (NewReport 300 retro)
+  let rated := runStep (at_ 5) (NewReport 300 { retro with rating := 4, reason := "fit" })
+  let tested := runStep (at_ 3) (NewReport 200 { tester VerdictPass with rating := 4, reason := "fit" })
+  let plain := runStep (at_ 3) (NewReport 200 (tester VerdictPass))
+  let ratings := fun out : State × List Effect =>
+    (out.2.filter (·.kind == EffectRateRetro)).map
+      (fun f => (f.step.task, f.step.place, f.step.role, f.step.claim, f.step.entry, f.step.rating, f.step.reason))
+  unrated.1.tasks.map (·.«at») == [6] && (ratings unrated).isEmpty &&
+    rated.1.tasks.map (·.«at») == [6] &&
+    (rated.1.rows.find? (fun row => row.place == 5 && row.role == Implementer)).map
+      (fun row => (row.rating, row.reason)) == some (4, "fit") &&
+    ratings rated == [("a", 5, Implementer, "i", 2, 4, "fit")] &&
+    tested.1.tasks.map (·.«at») == [4] &&
+    (tested.1.rows.find? (fun row => row.place == 3 && row.role == Tester)).map
+      (fun row => (row.completed, row.rating, row.reason)) == some (200, 0, "") &&
+    (ratings tested).isEmpty && decide (tested.2 = plain.2)
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1000000 in
+example : ratingCompletions step = true := by
+  decide +kernel
+
+/-- Put back one rule 16 refusal at a time, only once the report would otherwise be taken.
+For the required-rating branch, this models the old caller with `MustRate = true`. -/
+private def restoreRatingRefusal (required : Bool) (s : State) (e : Event) : State × List Effect :=
+  let r := e.report
+  if e.kind == EventReport && decide (Taken s r) then
+    if required && decide (EndsRetro s r) && r.rating == 0 then
+      refuse { s, effects := [], «at» := e.«at» } 400 "PLAN_RATING_REQUIRED" ""
+    else if !required && !decide (EndsRetro s r) && r.rating != 0 then
+      refuse { s, effects := [], «at» := e.«at» } 400 "PLAN_RATING_UNEXPECTED" ""
+    else step s e
+  else step s e
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1000000 in
+example : ratingCompletions (restoreRatingRefusal true) = false ∧
+    ratingCompletions (restoreRatingRefusal false) = false := by
+  constructor <;> decide +kernel
 
 /-- Clause 7 at the holds a move meets (doc.go "A move holds the start"), and at an owner's retro. -/
 theorem valid_report_advances_coverage_7_holds :
@@ -10481,18 +10379,12 @@ def Takes : Prop := (handoffOf (reported s r)).1 ≠ "" ∧ (handoffOf (reported
 /-- Rule 15 refuses r (doc.go:514-515). -/
 def BodyMismatch : Prop := Takes s r ∧ r.body = "" ∨ ¬ Takes s r ∧ r.body ≠ ""
 
-/-- Rule 16 (doc.go:516): r ends the retro (current at retro). -/
-def EndsRetro : Prop := Current s r ∧ stands s r = Retro
-
-/-- Rule 16 refuses r (doc.go:516-517). -/
-def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
-
-/-- Rules 10 to 16 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
+/-- Rules 10 to 15 refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r ∨ RatingMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r
 
-/-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 16. -/
+/-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 15. -/
 def Invalid : Prop :=
   Serves s r ∧ (r.role = Architect ∨ ¬ Found s r ∨ (task s r).state = TaskPassed) ∨
   Judged s r ∧ RefusedLater s r
@@ -10501,7 +10393,6 @@ def Invalid : Prop :=
 def Taken : Prop := Judged s r ∧ ¬ RefusedLater s r
 
 instance : Decidable (Takes s r) := by unfold Takes; infer_instance
-instance : Decidable (EndsRetro s r) := by unfold EndsRetro; infer_instance
 
 end Cases
 
@@ -10563,13 +10454,9 @@ theorem takes_iff : Takes s r ↔ Workflow.Takes s r := by
   simp only [Takes, Workflow.Takes, reported_eq]
 theorem bodyMismatch_iff : BodyMismatch s r ↔ Workflow.BodyMismatch s r := by
   simp only [BodyMismatch, Workflow.BodyMismatch, takes_iff]
-theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
-  simp only [EndsRetro, Workflow.EndsRetro, current_iff, stands_eq]
-theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r := by
-  simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
-    attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff]
+    attestationRefused_iff, bodyMismatch_iff]
 theorem invalid_iff : Invalid s r ↔ Workflow.Invalid s r := by
   simp only [Invalid, Workflow.Invalid, serves_iff, found_iff, task_eq, judged_iff, refusedLater_iff,
     Bool.not_eq_true]
@@ -10666,10 +10553,7 @@ def InvalidOutcome (out : State × List Effect) : Prop :=
     AttestationRefused s r → Refused s 409 (attestCode s r) out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
     ¬ AttestationRefused s r → BodyMismatch s r →
-    Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out) ∧
-  (Judged s r → Current s r ∨ Left s r → s.lingers = false → ¬ ReturnRefused s r → ¬ ForwardFenced s r →
-    ¬ AttestationRefused s r → ¬ BodyMismatch s r → RatingMismatch s r →
-    Refused s 400 (if EndsRetro s r then "PLAN_RATING_REQUIRED" else "PLAN_RATING_UNEXPECTED") out)
+    Refused s 400 (if Takes s r then "HANDOFF_REPORT_REQUIRED" else "HANDOFF_REPORT_UNEXPECTED") out)
 
 end Steps
 
@@ -10709,7 +10593,7 @@ theorem invalidOutcome_iff (out : State × List Effect) :
     InvalidOutcome s r out ↔ Workflow.InvalidOutcome s r out := by
   simp only [InvalidOutcome, Workflow.InvalidOutcome, serves_iff, found_iff, task_eq, judged_iff, current_iff,
     left_iff, returnRefused_iff, forwardFenced_iff, attestationRefused_iff, attestCode_eq, bodyMismatch_iff,
-    takes_iff, ratingMismatch_iff, endsRetro_iff, Bool.not_eq_true]
+    takes_iff, Bool.not_eq_true]
 
 end StepsEqual
 
@@ -11003,10 +10887,6 @@ end Workflow
 #guard_msgs in #print axioms Workflow.ReportRule.takes_iff
 /-- info: 'Workflow.ReportRule.bodyMismatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.bodyMismatch_iff
-/-- info: 'Workflow.ReportRule.endsRetro_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.endsRetro_iff
-/-- info: 'Workflow.ReportRule.ratingMismatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.ratingMismatch_iff
 /-- info: 'Workflow.ReportRule.refusedLater_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReportRule.refusedLater_iff
 /-- info: 'Workflow.ReportRule.invalid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

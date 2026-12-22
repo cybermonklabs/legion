@@ -214,6 +214,16 @@ structure LineStep where
   claimAgent : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Forward` (`attest.go`): Dispatch's answer to the read of whether only merges of main lead from `from` to
+`to` on a task's own pull request (`record.ForwardRead`, Dispatch's `base_merges_only`): `carries` where every commit
+`from..to` that main lacks is a merge commit of exactly two parents, one of them a commit of main, whatever tree it
+records. `from` "" is no answer: no read, a read still pending, or one Dispatch could not read. -/
+structure Forward where
+  «from» : String
+  to : String
+  carries : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -259,6 +269,10 @@ structure Task where
   pullNumber : Int64 := 0
   /-- The gate rejoin's capture, separate from current work coverage in `joinedInputs`. -/
   gateSnapshot : GateSnapshot := default
+  /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
+  (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
+  where none is. -/
+  forward : Forward := default
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -326,6 +340,8 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  /-- The handoff record that holds the report: the reporting row's `record` (Go `Handoff.Record`). -/
+  record : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
@@ -343,6 +359,9 @@ structure FailedInput where
   /-- Where the settle returns a task no read can serve: its step has no run in this generation (main's start words,
   `workflow/attestation.go:806-808`). -/
   unread : Bool := false
+  /-- Where the settle returns a task whose pass at `head` went stale: the head its own pull request moved to by a
+  commit that is no merge of main (`movedFrom`). -/
+  moved : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Owe where
@@ -508,9 +527,9 @@ structure Report where
   gitHubUnread : Bool
   rating : Int64
   reason : String
-  mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
+  place : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step
@@ -521,10 +540,12 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.PullRequestEvent`: an opened, a reopen, a synchronize, a merge or a close of a pull request. Whether the
+pull request is the task's own is the core's judgement, from `State.PullRequest` (`State.ownsPullRequest`, `Held.lean`;
+Go's `State.OwnsPullRequest`). -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
-  own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 
@@ -699,6 +720,14 @@ structure Join where
   snapshot : GateSnapshot := default
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.ReadForward` (`attest.go`): the read a pass at `from` waits for, of `task`'s own pull request, which holds
+`to`: whether only merges of main lead from `from` to `to` (`EffectReadForward`). -/
+structure ReadForward where
+  task : String
+  «from» : String
+  to : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.Message` (`review.go`). -/
 structure Message where
   to : String
@@ -724,6 +753,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  forward : ReadForward := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

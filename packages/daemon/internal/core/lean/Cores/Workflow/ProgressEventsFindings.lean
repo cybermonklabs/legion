@@ -136,19 +136,11 @@ theorem apart_no_progress (reaches : Notice → Prop) :
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Accepting›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Implementing›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Merging›) (by decide)
-      | exact hA (Or.inr ⟨‹GateStalled _ idleTask›.1, ‹GateStalled _ idleTask›.2.1⟩)
-      | have hs := ‹SettleAttest.TellsUnreadStalled _ idleTask›.2.1
-        exact hA (Or.inr ⟨hs.1, hs.2.1⟩)
-      | have hs := ‹SettleAttest.TellsWorkStalled _ idleTask›.2.1
-        exact hA (Or.inr ⟨hs.1, hs.2.1⟩)
+      | exact absurd (hph.symm.trans ‹phaseAt idleTask = Reviewing›) (by decide)
   | mergeQueued hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | needsWait hu _ _ _ _ => exact absurd hu.2.2 (by kdecide)
   | startReady _ hu _ => exact absurd hu.2.2 (by kdecide)
   | heldByVerifying hv _ => exact absurd hv (by kdecide)
-  | pendingHold hs _ =>
-    rcases hs with hs | hs
-    · exact hA (Or.inr ⟨hs.2.1.1, hs.2.1.2.1⟩)
-    · exact hA (Or.inr ⟨hs.2.1.1, hs.2.1.2.1⟩)
 
 /-- **The `OwesApart` split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; the SHARED row
 "Re-admission carrying open runs (OwesApart)"): `apart0` meets the statement's premises (`InvL`, `Kept`: no evidence),
