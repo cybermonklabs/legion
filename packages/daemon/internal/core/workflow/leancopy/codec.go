@@ -308,9 +308,9 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Linked:           leancodec.MarkList(at+26, s.Linked, MarkPullRequest), CloseHeld: leancodec.MarkBool(at+27, s.CloseHeld),
 		Entries: leancodec.MarkList(at+28, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+29, s.AgentWaiters, MarkAgentWaiter),
 		RunningAgentsKnown: leancodec.MarkBool(at+30, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+31, s.RunningAgents, MarkAgentOccupant),
-		OpenRuns:  leancodec.MarkList(at+32, s.OpenRuns, MarkOpenRun),
-		OpenStep:  MarkStepEntry(at+33, s.OpenStep),
-		LostWorkers: leancodec.MarkList(at+34, s.LostWorkers, MarkLostWorker),
+		OpenRuns:       leancodec.MarkList(at+32, s.OpenRuns, MarkOpenRun),
+		OpenStep:       MarkStepEntry(at+33, s.OpenStep),
+		LostWorkers:    leancodec.MarkList(at+34, s.LostWorkers, MarkLostWorker),
 		AwaitingPerson: leancodec.MarkBool(at+35, s.AwaitingPerson), OwnState: leancodec.MarkString(at+36, s.OwnState)}
 }
 
@@ -732,12 +732,13 @@ func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.String(string(u.Phase))
 	w.Bool(u.ReviewType)
 	w.Bool(u.BeforeWait)
+	w.Bool(u.Ended)
 }
 
 func GetRun(r *leancodec.Reader) workflow.Run {
 	return workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
 		MovedBack: r.Bool(), Given: r.Bool(), Reviewed: r.String(), Phase: workflow.Phase(r.String()), ReviewType: r.Bool(),
-		BeforeWait: r.Bool()}
+		BeforeWait: r.Bool(), Ended: r.Bool()}
 }
 
 func MarkRun(at int64, u workflow.Run) workflow.Run {
@@ -746,7 +747,8 @@ func MarkRun(at int64, u workflow.Run) workflow.Run {
 		Entry: leancodec.MarkInt64(at+5, u.Entry), MovedBack: leancodec.MarkBool(at+6, u.MovedBack),
 		Given: leancodec.MarkBool(at+7, u.Given), Reviewed: leancodec.MarkString(at+8, u.Reviewed),
 		Phase:      workflow.Phase(leancodec.MarkString(at+9, string(u.Phase))),
-		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait)}
+		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait),
+		Ended: leancodec.MarkBool(at+12, u.Ended)}
 }
 
 func PutRow(w *leancodec.Writer, o workflow.Row) {

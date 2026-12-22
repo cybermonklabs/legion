@@ -140,13 +140,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	// Phase alone would also read as current a report of another place of t whose phase is t's, or one
-	// another task running r.Role makes current, so past this rule a report of t's phase is of t's
-	// active place and of t's own current run there.
-	if reported == stands && !reportPlaced(s, t, place, r) {
+	current := reported == stands
+	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	// A matching phase and place may still name an ended run. Do not advance that run.
+	// The late review of a failed attestation is the exception: it records the failed inputs.
+	if current && (!reportPlaced(s, t, place, r) || entry.Ended && !lateReview) {
 		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
-	current := reported == stands
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
@@ -173,7 +173,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if words, fenced := mergedForwardRefusal(s, t, r, reported, current); fenced {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
-	lateReview := current && lateReviewReport(s, t, row, entry, r)
 	kept, code, words := attestationOf(s, t, row, entry, r, current, lateReview)
 	if code != "" {
 		return st.refuse(409, code, words)

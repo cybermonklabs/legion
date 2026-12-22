@@ -2384,11 +2384,10 @@ These arrive as messages on the Dispatch issue:
   run, logging `workflow: the version that ends the hold of its issue starts a task that stood at a
   step with no run`.
 - **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
-  task stands in, but not of the task's own current run at the step the task stands at: the run
-  it reports is of another step of the task in the same phase (a late report of a step the task
-  has left, or of a step ahead of it that it ran before a return), its role has no step on the
-  task's line, or the task waits for its agent at its step, so no run of it is current there,
-  whatever another task runs at that role. No task moves, no completion fact is recorded, no pass
+  task stands in, but not of its own open run at the current step. The run may have ended even
+  if the task still stands at that step. The refusal also covers a run of another step in the
+  same phase, a role with no step on the task's line, or a step waiting for its agent. No task
+  moves, no completion fact is recorded, and no pass
   is counted and the completion's key stays unspent. The refusal names the role, the task, the issue and the
   step the task stands at, and tells the worker to end the turn without completing, in the same
   words the `legion` tool's description gives for the code

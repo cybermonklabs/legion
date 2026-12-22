@@ -481,7 +481,8 @@
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
-//     says reported is phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
+//     says reported is phase(T). 9a: current and either not Placed (below) or the entry has ended
+//     and is not a late review of a failed attestation: refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
 //  10. Not current: the report left its phase where (phase(T) is at') the merger reports at
 //     verifying while MergerOwed, or at' is not admitted, a running task works at' and r.Role does
 //     not. In both cases r ran unreported: r.Claim named, row not completed, entry given and not
