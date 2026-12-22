@@ -561,6 +561,18 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 		checkRoots(t, "TR-3", before, "TR\tTR-3\tTR-2\tTR-1\t2")
 		checkRoots(t, "TR-3", moved, "TR\tTR-3\tTR-2\tXR-1\t2")
 	})
+	t.Run("ParentRemoved", func(t *testing.T) {
+		// A whole issue.updated whose parent is null removes RM-2's parent from its time on. An
+		// earlier partial fact, which carries no parent, does not remove it.
+		const claimed, removed, justBefore = "2026-12-16 09:00:00", "2026-12-18 09:00:00.500", "2026-12-18 09:00:00.499"
+		dispatchRow(t, store, liveEvents, 9500060, "issue.created", "RM", "RM-1", filed, whole("", "todo"))
+		dispatchRow(t, store, liveEvents, 9500061, "issue.created", "RM", "RM-2", filed, whole("RM-1", "todo"))
+		dispatchRow(t, store, liveEvents, 9500062, "issue.created", "RM", "RM-3", filed, whole("RM-2", "todo"))
+		dispatchRow(t, store, liveEvents, 9500063, "issue.claimed", "RM", "RM-2", claimed, `{"status":"in_progress"}`)
+		dispatchRow(t, store, liveEvents, 9500064, "issue.updated", "RM", "RM-2", removed, `{"parent":null,"status":"in_progress","labels":[]}`)
+		checkRoots(t, "RM-%", justBefore, "RM\tRM-1\t\tRM-1\t0\nRM\tRM-2\tRM-1\tRM-1\t1\nRM\tRM-3\tRM-2\tRM-1\t2")
+		checkRoots(t, "RM-%", removed, "RM\tRM-1\t\tRM-1\t0\nRM\tRM-2\t\tRM-2\t0\nRM\tRM-3\tRM-2\tRM-2\t1")
+	})
 	exec(t, telemetrytest.Admin, "SYSTEM STOP MERGES events.issue_facts")
 	t.Run("LiveWins", func(t *testing.T) {
 		// Both copies arrive after the migration and disagree for the same key.
@@ -602,6 +614,25 @@ VALUES (9500031, 'issue.updated', 'TR', 'TR-2', 'session', 'later-id', '2026-12-
 		check(t, telemetrytest.DispatchReader, "SELECT project, issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'TR'",
 			"TR\tTR-2\t2026-12-17 10:00:00.125\tuser\tann@example.com")
 	})
+	exec(t, telemetrytest.Admin, "SYSTEM STOP MERGES events.issue_facts")
+	t.Run("FirstStartFromHistory", func(t *testing.T) {
+		start := func(table string, id int, key, at, actor string) {
+			t.Helper()
+			exec(t, telemetrytest.Admin, fmt.Sprintf(`INSERT INTO events.%s (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'FS', '', [], now64(3))`, table, id, key, actor, at, whole("", "in_progress")))
+		}
+		// FS-1's first start is in the history load alone, by another actor than its later live start.
+		start(historyEvents, 9500070, "FS-1", "2026-12-16 08:00:00.250", "history-actor")
+		start(liveEvents, 9500071, "FS-1", "2026-12-17 08:00:00.250", "live-actor")
+		// The history and live copies of FS-2's one start disagree on its time and actor. The live
+		// copy arrives second, and FINAL keeps it over the earlier time of the history copy.
+		start(historyEvents, 9500072, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
+		start(liveEvents, 9500072, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
+		check(t, telemetrytest.DispatchReader, "SELECT actor_id FROM events.issue_facts WHERE project = 'FS' AND issue_key = 'FS-2' ORDER BY actor_id", "history-copy\nlive-copy")
+		check(t, telemetrytest.DispatchReader, "SELECT issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'FS' ORDER BY issue_key",
+			"FS-1\t2026-12-16 08:00:00.250\tsession\thistory-actor\nFS-2\t2026-12-16 09:00:00.250\tsession\tlive-copy")
+	})
+	exec(t, telemetrytest.Admin, "SYSTEM START MERGES events.issue_facts")
 	t.Run("Cycle", func(t *testing.T) {
 		row(liveEvents, 9500040, "issue.created", "CY", "CY-1", filed, "CY-2", "todo")
 		row(liveEvents, 9500041, "issue.created", "CY", "CY-2", filed, "CY-1", "todo")
