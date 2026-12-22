@@ -259,12 +259,13 @@ func TestTheStateNamesTheVerifyingAPassedTaskWaitsFor(t *testing.T) {
 		issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "Wait for the verifying", Generation: 1,
 			Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo}
 		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		mustTaskWrite(t, records.MarkRunStarted(ctx, tx, key, 1, key, now, true))
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-209-architect", GivenAt: now}
 		tasks := []record.PlanTask{
-			{Task: "m", State: record.TaskDone, Place: stepAt(1), Needs: []string{"t"}, Merges: true},
-			{Task: "t", State: record.TaskPassed, Place: stepAt(1), Needs: []string{"x"}},
-			{Task: "x", State: record.TaskDone, Place: stepAt(1)},
+			{Task: "x", State: record.TaskDone, Place: stepAt(1), PassedHead: "head-x"},
+			{Task: "t", State: record.TaskPassed, Place: stepAt(1), Needs: []string{"x"}, PassedHead: "head-t"},
+			{Task: "m", State: record.TaskDone, Place: stepAt(1), Needs: []string{"t"}, Merges: true, PassedHead: "head-m"},
 		}
 		var steps []record.PlanStep
 		for i := range tasks {
@@ -277,7 +278,7 @@ func TestTheStateNamesTheVerifyingAPassedTaskWaitsFor(t *testing.T) {
 			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 1, Role: role, Type: stepType,
 				Agent: claim.Agent(role + "-" + r.Task)})
 		}
-		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
+		mustTaskWrite(t, recordtest.PutPlan(ctx, tx, records, version, tasks, steps))
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "t", record.StepWait("verifying"), &now))
 		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
 		return err

@@ -28,6 +28,19 @@ func assertTaskBranch(t *testing.T, pool *pgxpool.Pool, key, task, branch string
 	}
 }
 
+// giveTaskBranch records the branch of a task whose work can precede its first step.
+func giveTaskBranch(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string) string {
+	t.Helper()
+	var branch string
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		var err error
+		branch, err = records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, key, generation, task))
+		return err
+	})
+	return branch
+}
+
 // taskBranch is the branch task of key's plan at the issue's generation holds on its row, the one
 // its start gave it (record.Store.StartTask). A plan that holds no such task, and a task that has
 // not started, which holds none, fail the test.

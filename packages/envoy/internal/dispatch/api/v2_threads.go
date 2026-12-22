@@ -143,7 +143,7 @@ type commentReadV2 struct {
 	shapedComment
 	Replies []shapedComment `json:"replies"`
 	// Blocks are the comment's current blocks, with include=blocks.
-	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
+	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
@@ -193,7 +193,7 @@ func messageThreadOf(read messageRead) messageThreadV2 {
 type messageReadV2 struct {
 	messageThreadV2
 	// Blocks are the current blocks of the message the path names, with include=blocks.
-	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
+	Blocks *displaymodel.ItemBlocks `json:"blocks,omitempty"`
 }
 
 // postCorrectionsV2Query is the query of a post's corrections, GET /api/v2/comments/{id}/corrections
@@ -369,7 +369,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	}
 	who, trees := s.requestReader(r), wantsDisplayTrees(r)
 	var read commentRead
-	var blocks *model.ItemBlocks
+	var blocks *displaymodel.ItemBlocks
 	var err error
 	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
 		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
@@ -379,6 +379,11 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if blocks != nil {
+		// The blocks are shaped after the thread, whose own reader has resolved, so they are
+		// shaped over a reader of their own.
+		s.withItemBlockTrees(r, blocks)
 	}
 	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
 }
@@ -453,6 +458,15 @@ func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 	for index, entry := range read.Entries {
 		items[index] = postCorrectionV2{ID: entry.id, postHistoryEntry: entry}
 	}
+	// The trees are registered against the page's own entries, which stand where they will
+	// still stand when the reader resolves: the copies above are what the answer carries. Each
+	// kept body is read in the body mode every body is read in (displayTreeReader.body), as
+	// /api/v1's own history read reads it (writePostHistory).
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range items {
+		reader.body(&items[index].BodyTree, items[index].Body)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, postCorrectionsV2{
 		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, page: newPage(items, tally.total, query.pageQuery),
 	})
@@ -742,6 +756,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		s.withItemBlockTrees(r, &blocks)
 		answer.Blocks = &blocks
 	}
 	WriteJSON(w, http.StatusOK, answer)
