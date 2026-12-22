@@ -26,10 +26,6 @@
  *    on both of its sides, so a step that lost a box's state would lose it on both; this stage
  *    would not. A word here ends at white space and at a hard break, both of which stage 2 holds
  *    exactly.
- *
- * A file holding a typed block the editor may not create yet (a `plan_role`, inside a task and
- * outside one) is one whose parse the live editor refuses with that block's reason, and whose paste
- * leaves the document as it was.
  */
 
 import { expect, test } from "bun:test";
@@ -63,17 +59,17 @@ interface Fixture {
   readonly pm_json: DocumentJSON;
 }
 
-/** A fixture's live-policy tree, or the live editor's refusal of it (`task-form-live.json`). */
+/** A fixture's live-policy tree (`task-form-live.json`). */
 interface LiveFixture {
   readonly name: string;
   readonly live_pm_json?: DocumentJSON;
-  readonly live_err?: string;
 }
 
 /** What the generator recorded of a fixture's paste (`task-form-paste.json`). */
-type PasteRecord =
-  | { readonly name: string; readonly differences: readonly PasteDifference[] }
-  | { readonly name: string; readonly refused: string; readonly unchanged: boolean };
+interface PasteRecord {
+  readonly name: string;
+  readonly differences: readonly PasteDifference[];
+}
 
 const fixtures = [
   ...table<Fixture[]>("fixtures.json").filter(({ name }) => name.startsWith("task-")),
@@ -83,14 +79,6 @@ const liveTable = table<{ fixtures: LiveFixture[] }>("task-form-live.json");
 const live = new Map(liveTable.fixtures.map((entry) => [entry.name, entry] as const));
 const pasteTable = table<{ fixtures: PasteRecord[] }>("task-form-paste.json");
 const records = new Map(pasteTable.fixtures.map((record) => [record.name, record] as const));
-
-/** The refusal of a `plan_role`, a typed block this editor may not create yet. */
-const PLAN_ROLE_REFUSAL = 'this editor cannot create typed block "plan_role" yet';
-
-/** Whether the tree holds a node of `type`. */
-function holdsType(node: DocumentJSON, type: string): boolean {
-  return node.type === type || (node.content ?? []).some((child) => holdsType(child, type));
-}
 
 /** `make`'s answer, made the first time a row asks for it. */
 function once<T>(make: () => Promise<T>): () => Promise<T> {
@@ -206,21 +194,6 @@ for (const fixture of fixtures) {
   const tree = entry?.live_pm_json;
   const record = records.get(name);
   const pasted = once(() => pasteBoth(fixture, tree));
-
-  if (holdsType(fixture.pm_json, "plan_role")) {
-    test(`the live parser refuses ${name} for its plan_role`, async () => {
-      expect(entry?.live_err, "the generator recorded no refusal").toContain(PLAN_ROLE_REFUSAL);
-      expect<unknown>((await liveReadings()).get(name)).toEqual({ err: entry?.live_err });
-    });
-    test(`a plain-text paste of ${name} is refused for its plan_role and changes nothing`, async () => {
-      const { actual } = await pasted();
-      expect<unknown>(actual).toEqual({ refused: entry?.live_err, unchanged: true });
-      expect<unknown>({ name, ...actual }, "the paste against the generator's record").toEqual(
-        record
-      );
-    });
-    continue;
-  }
 
   test(`stage 1: the live parser reads ${name} as its live-policy tree`, async () => {
     expect(tree, "the generator recorded no live-policy tree").toBeDefined();

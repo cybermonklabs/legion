@@ -183,12 +183,9 @@ func NewControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *Control
 		Repos: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}})
 }
 
-// ControllerDaemonOptions configures NewControllerDaemonWithOptions: the design-gate steps the
-// project gates, the repositories the project's live records name (for
-// the state route), and, for the tests of the controller's GitHub credential route, a Tokens fake,
-// the repositories the daemon serves, which are also the project's repositories the controller's
-// bundle names (api.Options.ProjectRepositories), and the deployment's configured renames, which
-// decide the directories its bundle holds of the owners the fake says the App is installed on.
+// ControllerDaemonOptions configures the design-gate steps, the repositories the project
+// serves, its live repositories in the state route, and the token fake and renames for
+// controller GitHub credential tests.
 type ControllerDaemonOptions struct {
 	Steps        []record.DesignStep
 	Tokens       appauth.Source
@@ -313,8 +310,7 @@ func NewControllerDaemonWithOptions(t *testing.T, opts ControllerDaemonOptions) 
 		Steps: opts.Steps, Dispatch: d.Dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ControllerRepository: opts.ControllerRepository,
 		Tokens:               opts.Tokens, Served: ServesOneOf(opts.Repos), RepositoryRenames: opts.Renames,
-		ProjectRepositories: func() []ghrepo.Repository { return opts.Repos },
-		State:               fixedStateSource{repositories: opts.Repositories}, StateTransactions: fixedStateTransactions{},
+		State: fixedStateSource{repositories: opts.Repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

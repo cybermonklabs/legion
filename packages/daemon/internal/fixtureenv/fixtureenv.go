@@ -175,8 +175,7 @@ func MustGuard(keep ...string) {
 }
 
 // guardFailed ends the test process MustGuard could not guard. Guard can fail while changing its
-// environment or while realTools cannot identify a git or jj from the PATH it was given; that
-// second failure is observable outside this process (TestGuardNamesAToolItCannotRead). This
+// environment or while realTools cannot identify a git or jj from the PATH it was given. This
 // function is separate because it is the half of MustGuard a test can run.
 func guardFailed(err error) {
 	fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -357,15 +356,6 @@ func Live(t testing.TB) {
 		key, value, _ := strings.Cut(entry, "=")
 		t.Setenv(key, value)
 	}
-}
-
-// Kept is the names the last Guard kept beyond the test inputs, nil before any Guard. A TestMain
-// that reads it immediately after its own Guard holds what that Guard was handed, which a Guard a
-// test runs later cannot change: a package whose gated proofs read an operator's variables can
-// then assert that its entry point kept them, where reading the live state would pass on whatever
-// the test that ran first had set.
-func Kept() []string {
-	return slices.Clone(guardedKeep)
 }
 
 // RequireGuarded fails the test unless the package's TestMain ran Guard and the process holds

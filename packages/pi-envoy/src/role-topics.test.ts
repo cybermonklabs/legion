@@ -32,6 +32,20 @@ describe("readRoleTopics", () => {
     expect(read.topicsFor("reviewer")).toEqual([]);
   });
 
+  test("role topics use the listener's claim identity", () => {
+    const read = readRoleTopics(
+      JSON.stringify({ "_.alpha": [ALERTS], "PRIV.alpha": ["notifications.team.private"] })
+    );
+    expect(read.topicsFor("alpha")).toEqual([ALERTS]);
+    expect(read.topicsFor("_.alpha")).toEqual([ALERTS]);
+    expect(read.topicsFor("PRIV.alpha")).toEqual(["notifications.team.private"]);
+    const both = readRoleTopics(
+      JSON.stringify({ alpha: [ALERTS], "_.alpha": ["notifications.team.other"] })
+    );
+    expect(both.error).toBeUndefined();
+    expect(both.topicsFor("alpha")).toEqual([ALERTS, "notifications.team.other"]);
+  });
+
   // Each refusal names the role or the topic that caused it; the sentence around it is the
   // plugin's wording, which no program parses, so only the documented prefix is held, in one row.
   const LONG_TOPIC = `notifications.slack.*.${"C".repeat(4_032)}.message`;

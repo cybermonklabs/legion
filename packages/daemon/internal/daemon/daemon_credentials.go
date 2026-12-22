@@ -214,7 +214,7 @@ type listenerCredential struct {
 // envoy_url and ENVOY_PUBLIC_URL: a 401 or 403, which a listener that takes no broker token and
 // has a bearer of its own, or one whose ENVOY_PUBLIC_URL is not envoy_url (the origin every proof
 // names), gives every call (an open listener, which checks no credential, admits the lookup and
-// is not caught here: docs/kubernetes.md); a
+// is not caught here: docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md); a
 // redirect or a body that is not the listener's (a 404 it cannot read, say), which is a server at
 // envoy_url that is not the listener; and every other status, a 408, a 501 or a 505 among them.
 // Otherwise every listener call the daemon makes would fail for ever and no line would say why. A
@@ -348,7 +348,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 }
 
 // RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
-// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// on send over clientBase with a record of each TLS handshake timeout it meets (r),
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
@@ -359,7 +359,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
 // report writes nothing anywhere. Every other process of legion keeps that default too.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
-	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
+	cipherclient.SetTransport(tlstimeout.Transport(clientBase, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures

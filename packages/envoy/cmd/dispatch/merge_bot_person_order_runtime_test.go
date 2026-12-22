@@ -59,8 +59,14 @@ func runtimePersonOrderAsk(t *testing.T, h *mergeBotRuntime, head, choice, text 
 	return ask.ID
 }
 
+// Each case owns its origin, database, NATS server and Dispatch process. Run them beside the
+// other non-timed runtime cases; the next-poll recovery proof still runs alone.
 func TestMergeBotPersonOrderRuntime(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		if os.Getenv("GITHUB_ACTIONS") == "true" { // CI's target starts the server: a skip there tests nothing
+			t.Fatal(storetest.DatabaseURLEnv + " must be set for whole-process person-order proof")
+		}
 		t.Skip(storetest.DatabaseURLEnv + " must be set for whole-process person-order proof")
 	}
 	for _, tc := range []struct {
@@ -82,6 +88,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var orderedHead, askID string
 			scenario := runtimeScenario{Name: "person-order-" + tc.name, Repo: personOrderRepo, Members: 2}
 			if tc.failedTitle {
@@ -115,7 +122,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 					askID = runtimePersonOrderAsk(t, h, orderedHead, "Keep the hold", "", false)
 				}
 			}
-			h := startMergeBotRuntime(t, tc.mode, scenario, true)
+			h := startMergeBotRuntime(t, tc.mode, scenario)
 			testwait.Until(t, "the window to hold #2 behind #1", func() (string, bool) {
 				var conclusion, title string
 				err := h.database.Pool.QueryRow(t.Context(), `select conclusion,title from merge_window_verdicts where repo=$1 and head_sha=$2`, personOrderRepo, h.pulls[1].Head).Scan(&conclusion, &title)
@@ -239,13 +246,14 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 		return
 	}
 	t.Run("next-keeps-inflight-staging", func(t *testing.T) {
+		t.Parallel()
 		scenario := runtimeScenario{Name: "person-order-inflight", Repo: personOrderRepo, Members: 1, HoldCI: true, HoldStaging: true}
 		scenario.BeforeChecks = func(h *mergeBotRuntime) {
 			h.pulls[1].Head = h.origin.Commit(t, h.work, h.base, "member 2 conflicts", map[string]string{"pkg/one.go": "second change\n"})
 			h.pulls[1].Files = []string{"pkg/one.go"}
 			h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 		}
-		h := startMergeBotRuntime(t, "land", scenario, true)
+		h := startMergeBotRuntime(t, "land", scenario)
 		first := h.awaitStaging("first staging to run", func(s mergebot.Staging) bool {
 			return len(s.Pushes) > 0 && s.Pushes[0].Run != 0 && s.EndedAt.IsZero()
 		})
@@ -254,11 +262,15 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 		h.visible = 2
 		h.mu.Unlock()
 		h.publishPull(h.pulls[1])
+		h.publishApproval(h.pulls[1])
 		testwait.Until(t, "the later order to enter a bot judgement", func() (withOutput[string], bool) {
 			group, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), personOrderRepo)
 			ordered := found && slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == 2 })
 			return readWith(fmt.Sprintf("group=%+v err=%v", group, err), h.process.Output), err == nil && ordered
 		})
+		// The staging step that could end the in-flight staging for the later order runs only when a
+		// claim comes due: three newer claims are two complete staging steps after the order entered.
+		h.awaitStagingClaims(3)
 		for _, s := range h.stagings() {
 			if s.ID == first.ID && !s.EndedAt.IsZero() {
 				t.Fatalf("the later order ended in-flight staging: %+v", s)

@@ -14,7 +14,7 @@ import (
 )
 
 // The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion and legiond binaries
-// are built from (.github/ci-notes/release.md), for each target the release builds
+// are built from, for each target the release builds
 // (.github/go-release-targets.json's legion and legiond lists, with CGO_ENABLED=0 as
 // release-build-legion.sh builds): every envoy package either links, and the workspace's go.work
 // (`go env GOWORK`) and go.mod files that decide what those packages compile with. The release finds no

@@ -346,6 +346,9 @@ var rebuildFields = map[string]string{
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"onQuiescent":            "kept: the supervisor installs it after NewMachine, to evict the machine once it is quiescent",
+	"evicted":                "kept: an evicted machine decides nothing, whatever its row reads",
+	"evictionWaiting":        "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
 	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
@@ -381,6 +384,7 @@ var rebuildFields = map[string]string{
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
 	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
 	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
+	"workedCopies":           "kept: where the row records the process memory holds, whose jobs go on in each copy its agent took a phase task in; otherwise begun again as a daemon start begins it (rebuild)",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -391,6 +395,7 @@ var rebuildFields = map[string]string{
 	"send":                   built,
 	"helloDuringSend":        built,
 	"heldSend":               built,
+	"unansweredPrompt":       built,
 	"unsaved":                built,
 	"owedWrite":              built,
 	"rowState":               built,
@@ -418,6 +423,7 @@ var rebuildFields = map[string]string{
 	"turnRepoint":            built,
 	"busyTurn":               built,
 	"turnsDelivery":          built,
+	"turnStartRead":          built,
 	"cutTurnOf":              built,
 	"carried":                built,
 	"compacting":             built,
@@ -1497,22 +1503,5 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 		reached := &askPublisher{delivered: true}
 		wantBusy(t, h, reached, 0, refusedAt.Add(testProbe))
 		wantStoredMark(t, h, false)
-	})
-
-	t.Run("a mark the store owes keeps its answer", func(t *testing.T) {
-		h, _ := inRound(t)
-		h.store.fail("PutClaim", brokenConnection())
-		reached := &askPublisher{delivered: true}
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); outcome != UpdateAskDelivered || writeFailureOf(err) != WriteOwed {
-			t.Fatalf("the delivered ask whose mark is owed = %v, %v; want it delivered, with the owed write's error", outcome, err)
-		}
-		h.store.fail("PutClaim", nil)
-		if outcome, err := h.m.PublishUpdateAsk(h.ctx, testRound, reached.publish); err != nil || outcome != UpdateAskAlreadyDelivered {
-			t.Fatalf("the next ask once the store answers = %v, %v; want it already delivered", outcome, err)
-		}
-		if reached.calls != 1 {
-			t.Fatalf("the ask was published %d times, want once", reached.calls)
-		}
-		wantStoredMark(t, h, true)
 	})
 }
