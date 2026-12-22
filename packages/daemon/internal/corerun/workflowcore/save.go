@@ -210,7 +210,11 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // recordRowOf is the record row the core's row of role at place of l is, as record.RoleRowAt finds
 // it among phases: the step's own row where one stands, else the role's row of no step, which
 // stands for it until the step's entry moves it there; a new row of the step only where neither
-// stands.
+// stands. A core row at place 0 — a run whose place a plan version left off its task's line
+// (load.go's runOf) — is written only to its own (task, 0, role) row, never to the role's row of no
+// step: the loader reads no place-0 row (load.go's rowAt), while the no-step row stands for the
+// role's steps of other tasks, so the fallback would overwrite a row the core still reads with a
+// completion it never does.
 func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role claim.Role) record.PhaseRow {
 	task, place := l.rowKey(at)
 	own, noStep := -1, -1
@@ -226,7 +230,7 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 	switch {
 	case own >= 0:
 		return phases[own]
-	case noStep >= 0:
+	case noStep >= 0 && !(l.planned && at == 0):
 		return phases[noStep]
 	}
 	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}

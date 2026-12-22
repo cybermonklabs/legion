@@ -112,7 +112,14 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
-	worker := entry.Claim
+	// A run of the role can start between the route's read of r and this step, so where t gives the
+	// role no place the worker and the entry are checked against the role's newest run as the step
+	// reads the runs. The row and run r completes stay t's own, so no other task's row is written.
+	checked := entry
+	if place == 0 {
+		checked, _ = roleEntryRun(s.Runs, r.Role)
+	}
+	worker := checked.Claim
 	if _, ok := stepAt(t, place); ok && !ran {
 		worker = claimOf(s, t, place)
 	}
@@ -122,29 +129,29 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	// A report read against a run whose entry is below a start the core owes the task at that place
 	// and role is of a superseded run: for example, a start can be refused for an unlisted model
 	// before it opens a run. The old report is refused, unspent.
-	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
-		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
+	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, checked.Entry); Superseded(superseding, checked.Entry) {
+		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, checked.Entry, superseding))
 	}
-	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
+	if r.Entry != 0 && checked.Entry != 0 && r.Entry != checked.Entry {
 		switch {
 		case !runsAt(s, stands, r.Role):
 			return st.refuse(409, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
-		case r.Entry > entry.Entry:
-			return st.refuse(409, "HANDOFF_STALE_ENTRY", unraisedEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry))
+		case r.Entry > checked.Entry:
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", unraisedEntryWords(s.Issue, r.Role, stands, checked.Entry, r.Entry))
 		}
 		word, _ := handoffOf(stands)
-		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if runsFreeAt(s.Tasks, entry.Task, entry.Place) {
-				step, _ := stepAt(t, entry.Place)
-				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
-				if owes(s.Owed, r.Claim, entry) {
+		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, checked.MovedBack); clause != "" {
+			if runsFreeAt(s.Tasks, checked.Task, checked.Place) {
+				step, _ := stepAt(t, checked.Place)
+				owe := Owe{Claim: r.Claim, Role: checked.Role, Task: checked.Task, Place: checked.Place, Phase: step.Phase, Entry: checked.Entry, MovedBack: checked.MovedBack}
+				if owes(s.Owed, r.Claim, checked) {
 					owe.Resent = true
 					st.emit(Effect{Kind: EffectOweEntry, Owe: owe})
 				} else {
 					st.owe(Effect{Kind: EffectOweEntry, Owe: owe})
 				}
 			}
-			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, entry.Entry, r.Entry, clause))
+			return st.refuse(409, "HANDOFF_STALE_ENTRY", staleEntryWords(s.Issue, r.Role, stands, checked.Entry, r.Entry, clause))
 		}
 	}
 	reported := reportedPhase(s, r, stands)
@@ -1036,6 +1043,17 @@ func reportPlaced(s State, t Task, place int64, r Report) bool {
 		Own: found && run.Role == r.Role, RunTask: run.Task, RunPlace: run.Place})
 }
 
+// ownRunOn is the run of a report whose role works no step of task: r's own run (reportedRun) where
+// it is a run of task and of r's role, else none. The role's newer run of another task is never
+// read: a late report of a task a plan version left without its role's step would else take that
+// other task's row and step record.
+func ownRunOn(s State, r Report, task string) (Run, bool) {
+	if run, ok := reportedRun(s, r); ok && run.Task == task && run.Role == r.Role {
+		return run, true
+	}
+	return Run{}, false
+}
+
 // ReportSite is where a report is read on a state (ReportSiteOf): the index of the task it is read
 // on, its role's place there, the row it completes where the step takes it, and the run of its role
 // that row stands on, with whether the record holds one.
@@ -1048,7 +1066,8 @@ type ReportSite struct {
 }
 
 // ReportSiteOf reads the task and place of a report and the latest row and run there.
-// For a role its task gives no place, it reads the row and run of the role's highest entry.
+// For a role its task gives no place, it reads r's own run of that task (ownRunOn) and the row of
+// that run's place, else the row at place 0.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	if run, ok := exactAuxiliaryRun(s, r); ok {
 		if i, found := taskIndex(s.Tasks, r.Task); found && run.Task == r.Task {
@@ -1063,20 +1082,23 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	place := rolePlace(t, r.Role)
-	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
-	if entry.Entry != r.Entry || entry.Claim != r.Claim {
-		if exact := exactReportPlace(s.Runs, t, r); exact != 0 && exact != place {
-			place = exact
-			entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
-		}
-	}
-	row := rowAt(s.Rows, t.ID, place, r.Role)
+	var entry Run
+	var ran bool
+	rowPlace := place
 	if place == 0 {
-		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
-			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
+		if entry, ran = ownRunOn(s, r, t.ID); ran {
+			rowPlace = entry.Place
+		}
+	} else {
+		entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
+		if entry.Entry != r.Entry || entry.Claim != r.Claim {
+			if exact := exactReportPlace(s.Runs, t, r); exact != 0 && exact != place {
+				place, rowPlace = exact, exact
+				entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
+			}
 		}
 	}
-	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
+	return ReportSite{Task: ti, Place: place, Row: rowAt(s.Rows, t.ID, rowPlace, r.Role), Entry: entry, Ran: ran}, true
 }
 
 func exactReportPlace(runs []Run, t Task, r Report) int64 {
@@ -1103,7 +1125,9 @@ func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 }
 
 // roleEntryRun is role's run of its highest entry on the issue, the entry of a role its task gives
-// no place: equal entries prefer the later task, then the later place (record.RoleEntryRun).
+// no place: equal entries prefer the later task, then the later place (record.RoleEntryRun). Rules
+// 7 to 8 judge a report at place 0 against it; the run and row the report completes are its own
+// (ownRunOn).
 func roleEntryRun(runs []Run, role string) (Run, bool) {
 	var found Run
 	ran := false

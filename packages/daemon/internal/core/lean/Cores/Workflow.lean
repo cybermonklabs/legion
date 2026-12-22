@@ -245,6 +245,7 @@ import Cores.Workflow.Faults.ReturnKeepsMark
 import Cores.Workflow.Witnesses.MarkReadByAttester
 import Cores.Workflow.Faults.SignOffStaleVisit
 import Cores.Workflow.Faults.AcceptanceReport
+import Cores.Workflow.Faults.PlaceZeroOwnRun
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

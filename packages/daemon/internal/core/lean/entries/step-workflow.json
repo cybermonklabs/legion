@@ -92,6 +92,7 @@
       "Cores.Workflow.Faults.PassLosesWitness",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
+      "Cores.Workflow.Faults.PlaceZeroOwnRun",
       "Cores.Workflow.HeldRelease",
       "Cores.Workflow.Faults.HeldReleaseEarly",
       "Cores.Workflow.Fact",
@@ -2083,9 +2084,9 @@
       "test": "TestLean_Witnesses_late_review_reports_step"
     },
     {
-      "name": "Workflow.Witnesses.row_falls_back_to_latest_run",
+      "name": "Workflow.Witnesses.row_reads_own_task",
       "module": "Cores.Workflow.Witnesses.Restated",
-      "test": "TestLean_Witnesses_row_falls_back_to_latest_run"
+      "test": "TestLean_Witnesses_row_reads_own_task"
     },
     {
       "name": "Workflow.Witnesses.busy_retro_start_empties_told_record",
@@ -2411,6 +2412,11 @@
       "name": "Workflow.CaseRules.entryRun_rule",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_entryRun_rule"
+    },
+    {
+      "name": "Workflow.CaseRules.ownRunOn_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_ownRunOn_rule"
     },
     {
       "name": "Workflow.CaseRules.roleEntryRun_rule",
@@ -7136,6 +7142,41 @@
       "name": "Workflow.Faults.OnMainWaitingPasses.plant_stalls",
       "module": "Cores.Workflow.Faults.OnMainWaitingPasses",
       "test": "TestLean_Faults_OnMainWaitingPasses_plant_stalls"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.control",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_control"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.fires",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_fires"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.fires_shared",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_fires_shared"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.refutes",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_refutes"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.control_own",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_control_own"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.control_worker",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_control_worker"
+    },
+    {
+      "name": "Workflow.Faults.PlaceZeroOwnRun.control_same_phase",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_control_same_phase"
     },
     {
       "name": "Workflow.Faults.MergedSentBack.drops_fires",
@@ -12712,6 +12753,16 @@
       "test": "TestLean_Faults_OnMainWaitingPasses_refutes_guard",
       "valid": "Workflow.Faults.OnMainWaitingPasses.controls",
       "valid_test": "TestLean_Faults_OnMainWaitingPasses_controls"
+    },
+    {
+      "id": "place-zero-newest-run",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PlaceZeroOwnRun",
+      "refutes": "Workflow.Faults.PlaceZeroOwnRun.PlaceZeroOwnRow",
+      "witness": "Workflow.Faults.PlaceZeroOwnRun.refutes",
+      "test": "TestLean_Faults_PlaceZeroOwnRun_refutes",
+      "valid": "Workflow.Faults.PlaceZeroOwnRun.control",
+      "valid_test": "TestLean_Faults_PlaceZeroOwnRun_control"
     },
     {
       "id": "merged-passed-pull-request-moves",

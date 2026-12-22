@@ -1247,7 +1247,7 @@ theorem Ph.settleStep {st : Stepping} (h : Ph st) : PhR (report.settleStep st) :
 /-- A report keeps the rule: its one evidence write is `keepAttestations` of `attestationOf`'s rows
 (`attestationOf_good`), and everything after is a function of the step. -/
 theorem phR_report (s : State) (at_ : Core.Time) (r : Report) (h : PassReadHead s) : PhR (report s at_ r) := by
-  ok_unfold [Workflow.report]
+  ok_unfold [Workflow.report, Workflow.reportBy]
   repeat' ph_step
   all_goals first | exact attestationOf_good _ _ _ _ _ _ _ _ ‹_› | assumption
 

@@ -1120,8 +1120,15 @@ def writesAcceptance (s : State) (t : Task) (row : Row) : Bool :=
   let (step, ok) := stepAt u row.place
   ok && step.phase == Accepting
 
-/-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
-both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
+/-- The end of every report the step reads past its refusals: the attestations settle on the stepping. -/
+def report.settleStep (st : Stepping) : State × List Effect :=
+  let st := settleAttestations st
+  (st.s, st.effects)
+
+/-- Go's `report` (`step.go`) over `placeZeroRun`, the run (and so the row) a report whose role works no step of its
+task (`rolePlace` 0) is read on: the copy's `report` reads the report's own run there (`ownRunOn`). It tests no key
+Applied holds and no write of the route: the runner's contracts make both unreachable (LEGION, 2026-12-18 23:12Z,
+INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
 - The key: the report's `key` is the runner's event key (`ReportOf(key, fact)`, `corerun/workflowcore/report.go:16-17`,
   called with the apply's key at `completion.go:41`). The runner answers a key an earlier apply spent with that apply's
@@ -1131,7 +1138,8 @@ both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited 
 - The write: `ReportOf` sets `Write` to `WriteWritten` or leaves it `WriteNone` (`report.go:22-24`), so the
   refusals of `key_reused` and `failed` (`step.go:87-92`) are gone with those values, and with them every read of
   `Write`: the copy's `Report` holds no such field (`Types.lean`). -/
-def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
+def reportBy (placeZeroRun : State → Report → String → Run × Bool) (s : State) («at» : Core.Time) (r : Report) :
+    State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
     return refuse st 400 "INVALID_RETURN_TO" (invalidReturnToWords r.returnTo)
@@ -1163,10 +1171,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  -- A run of the role can start between the route's read of `r` and this step, so where `t` gives the role no place
+  -- the worker and the entry are checked against the role's newest run as the step reads the runs. The run and row `r`
+  -- completes stay `placeZeroRun`'s, so no other task's row is written.
+  let (checked, _) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  let (entry, ran) := if place == 0 then placeZeroRun s r t.id else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
-  let mut worker := entry.claim
+  let mut worker := checked.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
     worker := claimOf s t place
@@ -1175,27 +1187,27 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   -- LEGION 2026-12-19 04:37:14Z (#10082 design row 3): a report read against a run whose entry is below a start the
   -- core owes the task at that place and role is of a superseded run (the owed start's run the record does not hold,
   -- its role or model gone): refused, unspent, as main, whose stop ends that run, never takes it.
-  let superseding := supersedingEntry s.owed t.id place r.role entry.entry
-  if superseding > entry.entry then
-    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands entry.entry superseding)
-  if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
+  let superseding := supersedingEntry s.owed t.id place r.role checked.entry
+  if superseding > checked.entry then
+    return refuse st 409 "HANDOFF_RUN_SUPERSEDED" (runSupersededWords s.issue r.role stands checked.entry superseding)
+  if r.entry != 0 && checked.entry != 0 && r.entry != checked.entry then
     if !runsAt s stands r.role then
       return refuse st 409 "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
-    else if r.entry > entry.entry then
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands entry.entry r.entry)
+    else if r.entry > checked.entry then
+      return refuse st 409 "HANDOFF_STALE_ENTRY" (unraisedEntryWords s.issue r.role stands checked.entry r.entry)
     let (word, _) := handoffOf stands
-    let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
+    let clause := behindClause (word != "") r.commit s.pullRequest.head checked.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
+      let (step, _) := stepAt t checked.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
-        if owes s.owed r.claim entry then
+        claim := r.claim, role := checked.role, task := checked.task, place := checked.place, phase := step.phase,
+        entry := checked.entry, movedBack := checked.movedBack }
+      if runsFreeAt s.tasks checked.task checked.place then
+        if owes s.owed r.claim checked then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
           st := owe st EffectOweEntry owed
-      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
+      return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands checked.entry r.entry clause)
   let reported := reportedPhase s r stands
   -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
   -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
@@ -1259,7 +1271,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
-    return settleStep st
+    return report.settleStep st
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
@@ -1274,7 +1286,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return settleStep st
+    return report.settleStep st
   let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
@@ -1301,11 +1313,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         reason := r.reason } }).2
   if deferred then
     st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
-where
-  settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
-    (st.s, st.effects)
+  return report.settleStep st
+
+/-- Go's `report`: a report whose role works no step of its task is read on its own run (`ownRunOn`). -/
+def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect := reportBy ownRunOn s «at» r
 
 def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     (point : Option WorkPoint) : State × List Effect := Id.run do

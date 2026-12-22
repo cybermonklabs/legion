@@ -606,6 +606,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
+	// A completion of a phase its role no longer works is refused here, not left to the workflow
+	// core, because the route reads the role's runs of every task, a deleted task's among them, and
+	// the core does not load those. It follows the key, so a retry of an accepted completion is still
+	// answered as received, and the finished-task refusal, which names the truer reason. It precedes
+	// GitHub, the Dispatch record and the fact, so the refusal writes nothing and leaves the key for
+	// the task's own turn. A run that starts after this read is the core's to judge when it applies
+	// the fact. The architect is left to the core, which refuses each architect completion as a
+	// sign-off.
+	if works && role != claim.RoleArchitect && position.runLeftLine(role) && position.completion != stands {
+		if record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
+			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
+			return
+		}
+	}
 	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
@@ -1604,6 +1618,35 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 	}
 	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
 		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
+}
+
+// notRunningPhaseCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's completion of a
+// phase p of issue the role no longer works, in the workflow core's words for the same refusal, so
+// the answer reads the same whichever of the two refuses.
+func notRunningPhaseCompletion(role claim.Role, p phase.Phase, issue string) string {
+	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
+}
+
+// runLeftLine says the claim's run (RunOfClaim) is of a step a plan version took off its task's
+// line for role: a step place whose plan step is gone or works another role
+// (record.PlaceRoleAt, the role a run of that place stores: the architect for an owner's
+// acceptance), or a merge of a task that no longer merges. The workflow core reads a run of a place
+// its task's line no longer holds at place 0 (corerun/workflowcore's line.place, runOf), and one of a
+// place the line still holds, now another role's step, at that place. It reads the completion on
+// that run's row only where the task gives role no place (the core's rolePlace 0); where the task
+// gives role a place, it reads that place. A run of a task with no plan rows, of a retro, or of a
+// step still role's, has not left the line.
+func (p completionPosition) runLeftLine(role claim.Role) bool {
+	if !p.ran || p.task == "" || p.plan == nil {
+		return false
+	}
+	switch p.run.Ref.Kind() {
+	case record.PlaceStep:
+		return record.PlaceRoleAt(p.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p.run.Ref.Position()}) != role
+	case record.PlaceMerge:
+		return !p.merges
+	}
+	return false
 }
 
 // agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal
