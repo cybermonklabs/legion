@@ -888,6 +888,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	MemoryGuardKillNotice:          ClassWake,
 	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
+	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
