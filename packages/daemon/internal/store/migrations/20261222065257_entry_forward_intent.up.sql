@@ -1,0 +1,75 @@
+-- 20261222065257_entry_forward_intent — keep the exact merge-forward ask on a busy merger's saved start.
+--
+-- Way back: for each project crossing to a daemon without scoped merger asks, set
+-- legion.entry_forward_project to the project's Dispatch key and run this block before stopping
+-- it, then again after stopping it. The project check is read-only, even if no migration is
+-- crossed. A refusal lists the work that still needs this release. Keep that release and let it
+-- settle the work; do not delete the rows. A query error is also a refusal.
+-- With all daemons on the database stopped and going back past this migration, run the block
+-- in a new connection without the setting. It checks every project before dropping the column
+-- and its version. A project-only pin keeps the column and version for projects still using it.
+--
+-- begin;
+-- do $entry_forward$
+-- declare
+--   project_key text := current_setting('legion.entry_forward_project', true);
+--   blocked text;
+-- begin
+--   if project_key is not null and project_key !~ '^[A-Z][A-Z0-9_]*$' then
+--     raise exception 'set legion.entry_forward_project to the Dispatch project key, not %', project_key;
+--   end if;
+--   if not exists (select from information_schema.columns where table_schema = current_schema()
+--       and table_name = 'plan_tasks' and column_name = 'start_forward_ask') then
+--     if project_key is not null or exists (select from schema_version where version = 20261222065257) then
+--       raise exception 'the saved merge-forward intent census cannot read plan_tasks.start_forward_ask';
+--     end if;
+--     return;
+--   end if;
+--   with eligible as (
+--     select t.*, count(*) over (partition by t.issue, t.generation) as mergers
+--     from plan_tasks t join issues i on (i.key, i.generation) = (t.issue, t.generation)
+--     where (project_key is null or split_part(t.issue, '-', 1) = project_key) and t.state <> 'left'
+--       and (t.running_kind = 'merge' or (
+--         (cardinality(t.needs) > 0 or exists (select from plan_steps s
+--           where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task) and s.type = 'implementation'))
+--         and (t.merges or not exists (select from plan_tasks other
+--           where (other.issue, other.generation) = (t.issue, t.generation) and t.task = any(other.needs)))
+--       ))
+--   ), work as (
+--     select distinct format('live merger ask: %s/%s generation %s, %s#%s at %s', t.issue, t.task,
+--       t.generation, pr.repo, pr.number, pr.head_sha) as item
+--     from eligible t join issues i on i.key = t.issue join pull_requests pr on pr.issue = t.issue
+--     where t.mergers > 1 and t.running_kind = 'merge' and t.state in ('running', 'held', 'stopped')
+--       and not t.hold_origin_unknown and i.phase <> 'done' and i.status not in ('triage', 'icebox', 'backlog', 'done')
+--       and not coalesce(i.children_wait_owner = t.task and i.children_wait_start = 'merging' and t.state = 'running', false)
+--       and (pr.branch = t.branch or exists (select from step_starts r
+--         where (r.issue, r.generation, r.task) = (t.issue, t.generation, t.task) and r.kind = 'merge'
+--         and (r.pr_repo, r.pr_number) = (pr.repo, pr.number)))
+--       and pr.state = 'open' and pr.head_sha <> '' and pr.merge_forward->>'head' = pr.head_sha
+--       and pr.merge_forward->>'role' = 'merger' and coalesce(pr.merge_forward->>'landed', '') = ''
+--       and not coalesce((pr.merge_forward->>'withdrawn')::boolean, false)
+--     union all
+--     select format('saved merger ask: %s/%s generation %s, %s#%s at %s, wait %s', t.issue, t.task, t.generation,
+--       t.start_forward_ask->>'repo', t.start_forward_ask->>'number', t.start_forward_ask->>'head', t.start_forward_ask->>'waitEffect')
+--     from plan_tasks t where (project_key is null or split_part(t.issue, '-', 1) = project_key)
+--       and t.start_forward_ask is not null
+--     union all
+--     select format('queued scoped merger ask: %s/%s generation %s, %s#%s at %s, outbox row %s', o.issue,
+--       o.payload#>>'{target,task}', o.payload#>>'{target,generation}', o.payload->>'repo', o.payload->>'pullRequest', o.payload->>'head', o.id)
+--     from outbox o where o.kind = 'scoped_merge_forward_ask' and (project_key is null or split_part(o.issue, '-', 1) = project_key)
+--     union all
+--     select format('saved unproved sign-off: %s/%s generation %s, wait %s', t.issue, t.task, t.generation, t.agent_wait_effect)
+--     from plan_tasks t where (project_key is null or split_part(t.issue, '-', 1) = project_key)
+--       and nullif(to_jsonb(t)->>'start_sign_off_unproved', '') is not null
+--   ) select string_agg(item, E'\n' order by item) into blocked from work;
+--   if blocked is not null then
+--     raise exception 'the earlier daemon cannot carry this merge-entry work' using detail = blocked;
+--   end if;
+--   if project_key is null then
+--     alter table plan_tasks drop column start_forward_ask;
+--     delete from schema_version where version = 20261222065257;
+--   end if;
+-- end
+-- $entry_forward$;
+-- commit;
+alter table plan_tasks add column start_forward_ask jsonb;

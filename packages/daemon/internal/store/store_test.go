@@ -921,6 +921,9 @@ const startFreshVersion = 20261222023602
 // that reads through record applies it first (applyVersion).
 const taskMergerDebtsVersion = 20261222043544
 
+// entryForwardIntentVersion adds the saved-start column read by Plan.
+const entryForwardIntentVersion = 20261222065257
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),

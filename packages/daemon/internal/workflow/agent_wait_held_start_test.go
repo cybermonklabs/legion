@@ -31,9 +31,9 @@ const legacyWaitConversionStamp = 20261218200127
 // release's reads of a plan name (record's planTaskColumns and planTaskAttestations):
 // 20261221042130_ended_unmerged, 20261221042131_verifying_over,
 // 20261221181800_carried_task_attestations, 20261222023602_start_fresh and
-// 20261222043544_task_merger_debts.
+// 20261222043544_task_merger_debts and 20261222065257_entry_forward_intent.
 var seedReadColumns = map[int]bool{20261221042130: true, 20261221042131: true, 20261221181800: true, 20261222023602: true,
-	20261222043544: true}
+	20261222043544: true, 20261222065257: true}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's

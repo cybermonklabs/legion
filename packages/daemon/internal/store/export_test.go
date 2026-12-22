@@ -26,6 +26,7 @@ const (
 	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
 	StartFreshVersion              = startFreshVersion
 	TaskMergerDebtsVersion         = taskMergerDebtsVersion
+	EntryForwardIntentVersion      = entryForwardIntentVersion
 )
 
 const PullRequestDraftVersion = 20261212225005

@@ -138,7 +138,10 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
 	marks.afterSignOff = row.AfterSignOff
-	return e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
+	if err := e.startWaited(ctx, tx, s, role, row.WaitedStart, marks); err != nil {
+		return err
+	}
+	return e.giveWaitedForwardAsk(ctx, tx, s, row, role)
 }
 
 // StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
