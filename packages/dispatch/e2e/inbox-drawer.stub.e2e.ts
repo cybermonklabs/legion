@@ -33,7 +33,8 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
   // (`peekTrigger`): this row runs above the compact width, where the rail carries it.
   const trigger = peekTrigger(page);
   await trigger.click();
-  await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
+  const row = drawer(page).locator(`[data-inbox-row="${scene.askId}"]`);
+  await expect(row.locator("[data-inbox-row-head]")).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}$`));
   await attachShot(page, testInfo, "inbox-drawer-over-issue");
 
@@ -61,7 +62,8 @@ test("on a phone the inbox drawer opens from the compact top bar and covers the 
 }, testInfo) => {
   await page.goto(`/issues/${scene.issueKey}`);
   await peekTrigger(page).click();
-  await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
+  const row = drawer(page).locator(`[data-inbox-row="${scene.askId}"]`);
+  await expect(row.locator("[data-inbox-row-head]")).toBeVisible();
   const box = await drawer(page).boundingBox();
   const viewport = page.viewportSize();
   expect(box?.x).toBe(0);

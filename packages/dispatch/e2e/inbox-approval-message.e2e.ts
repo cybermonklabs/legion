@@ -13,7 +13,7 @@ import {
 } from "./api";
 import { holdFirstRequest } from "./editor";
 import { nextFrames } from "./frames";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -470,7 +470,7 @@ test("a reply typed in the approval pane and not sent is not read as a reply to 
     await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     await navigateInApp(page, `/issues/${seed.issueKey}`);
     await peekTrigger(page).click();
-    const card = drawer(page).getByTestId(`ask-${seed.askId}`);
+    const card = (await openDrawerRow(page, seed.askId)).getByTestId(`ask-${seed.askId}`);
     await expect(card).toBeVisible();
     await expect(card.getByRole("radio", { name: /^Approve/ })).toBeVisible();
     await unsent();

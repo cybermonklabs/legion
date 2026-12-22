@@ -38,10 +38,24 @@ test("each box at rest is no taller than at d452b82d", async ({ page }) => {
   // so each box's page lets the next navigation go.
   for (const box of boxes) {
     const { field, scope } = await openBox(page, world, box);
+    let headHeight = 0;
+    if (box === "ask answer") {
+      const head = scope.locator("[data-ask-card-head]");
+      await expect(head).toBeVisible();
+      headHeight = (await head.boundingBox())?.height ?? Number.NaN;
+      expect(headHeight, "the shared header is drawn outside the writing box").toBeGreaterThan(0);
+      // The card has its own head now, but a reader must still be able to write and send
+      // without scrolling at this viewport. The separate phone tests bound the card head.
+      await expect(field, "the answer field fits without scrolling").toBeInViewport({ ratio: 1 });
+      await expect(
+        scope.locator("[data-ask-action]"),
+        "Answer fits without scrolling"
+      ).toBeInViewport({ ratio: 1 });
+    }
     heights.push([
       box,
       {
-        box: (await scope.boundingBox())?.height ?? Number.NaN,
+        box: ((await scope.boundingBox())?.height ?? Number.NaN) - headHeight,
         field: (await field.boundingBox())?.height ?? Number.NaN,
       },
     ]);
