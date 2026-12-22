@@ -32,8 +32,9 @@ var captureGhHelpWalk = flag.Bool("capture-gh-help-walk", false, "save the help 
 // and no extension of this machine's. It runs only with -capture-gh-help-walk:
 //
 //	LEGION_GH_PATH=/path/to/gh go test -run '^TestCaptureGhHelpWalk$' ./internal/ghroute/ -args -capture-gh-help-walk
+//
+//nolint:paralleltest // with -capture-gh-help-walk it removes and writes again the saved help under testdata/gh-help-walk, which parallel tests read.
 func TestCaptureGhHelpWalk(t *testing.T) {
-	// Not parallel: with -capture-gh-help-walk it removes and writes again the saved help under testdata/gh-help-walk, which parallel tests read.
 	if !*captureGhHelpWalk {
 		t.Skip("pass -capture-gh-help-walk, with LEGION_GH_PATH naming a gh, to save that release's help")
 	}

@@ -125,7 +125,7 @@ func (r *outbox) startOnStepSuspension(ctx context.Context, row record.OutboxRow
 	if standsInStep && stepRole == payload.Role && held.SessionOfAnotherAgent(stepAgent) {
 		r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for the step the issue stands at; waiting for its step's agent start",
 			"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
-		return false, routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent", payload.Role, issue.Key)}
+		return false, wait.Routine(wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for the step's agent", payload.Role, issue.Key))
 	}
 	r.log.Info("outbox start names no agent on a claim whose step suspension the issue has moved past; acting on it",
 		"row", row.ID, "issue", issue.Key, "role", payload.Role)

@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const goingRunTablesVersion = 20261222072943
+const goingRunTablesVersion = 20261222135923
 
 const goingRunSeed = `
 	insert into going_runs (id, author_login, words, conversation_id, level, mode, state, shape, first_step_at, first_text_at)

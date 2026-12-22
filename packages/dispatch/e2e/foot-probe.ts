@@ -45,28 +45,26 @@ import { expect, type Page } from "@playwright/test";
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
-  FOOT_LAYERS,
+  LAYER_INSET,
   MARK_ATTRIBUTE,
 } from "../web/src/hooks/useFootInset";
 
 /** The names by which the hook marks the page (`web/src/hooks/useFootInset.ts`): the attribute of
  *  a scroller that holds end room, the custom property that holds that room, the attribute of
- *  the element whose content the document scrolls, and the custom property of each layer of the
- *  foot that has one, from the bottom up. Each read of the page that reads a mark or a layer
- *  takes them as its argument. A read runs in the page and can import nothing there, and a name
- *  it spelled itself would, after a rename in the hook, find no mark and pass. */
+ *  the element whose content the document scrolls, and the property that positions a float.
+ *  The browser receives these names as arguments so a rename cannot make the probe miss them. */
 export interface FootNames {
   readonly mark: string;
   readonly clearance: string;
   readonly documentScroll: string;
-  readonly layers: readonly string[];
+  readonly layerInset: string;
 }
 
 /** The hook's own names (`FootNames`), as the hook exports them. */
 export const FOOT_NAMES: FootNames = {
   clearance: CLEARANCE_PROPERTY,
   documentScroll: DOCUMENT_SCROLL_ATTRIBUTE,
-  layers: FOOT_LAYERS.flatMap(({ property }) => (property === null ? [] : [property])),
+  layerInset: LAYER_INSET,
   mark: MARK_ATTRIBUTE,
 };
 
@@ -1046,10 +1044,8 @@ export async function readSidewaysBox({
 }
 
 /**
- * Samples the foot every 100 ms for `ms` milliseconds: each layer property of the foot
- * (`names.layers`) on the document element, the document's height, the scroll, and every mark
- * (`names.mark`) with the room it holds. Answers the distinct states seen; a page at rest answers
- * one.
+ * Samples the foot every 100 ms for `ms` milliseconds: the inset each float holds, the document's
+ * height, the scroll, and each scroller with end room. A page at rest answers one distinct state.
  */
 export async function sampleFootRest({
   ms,
@@ -1059,9 +1055,16 @@ export async function sampleFootRest({
   readonly names: FootNames;
 }): Promise<string[]> {
   const seen = new Set<string>();
+  const floatIds = new Map<HTMLElement, number>();
   const start = performance.now();
   while (performance.now() - start < ms) {
-    const css = getComputedStyle(document.documentElement);
+    const insets = [...document.querySelectorAll<HTMLElement>(`[style*="${names.layerInset}:"]`)]
+      .map((element) => {
+        const id = floatIds.get(element) ?? floatIds.size;
+        floatIds.set(element, id);
+        return `${id}:${element.style.getPropertyValue(names.layerInset)}`;
+      })
+      .join(",");
     const marks = [...document.querySelectorAll<HTMLElement>(`[${names.mark}]`)]
       .map(
         (element) =>
@@ -1070,14 +1073,7 @@ export async function sampleFootRest({
           }`
       )
       .join(",");
-    seen.add(
-      [
-        ...names.layers.map((property) => css.getPropertyValue(property)),
-        document.documentElement.scrollHeight,
-        Math.round(scrollY),
-        marks,
-      ].join("|")
-    );
+    seen.add([insets, document.documentElement.scrollHeight, Math.round(scrollY), marks].join("|"));
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return [...seen];
