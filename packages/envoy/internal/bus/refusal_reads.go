@@ -46,10 +46,10 @@ func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStre
 // list reports no error a refusal could answer; Publish and the asynchronous publishes, which the
 // bus makes for every message it stores and whose refusal they read off the same record
 // themselves, as the refusal arrives (sendStored, window.acknowledged);
-// GetLastMsg, a read of one key that GetFromLeader reads the record for after the read
-// (refusedAfter); and CreateKeyValue, whose requests EnsureKeyValue makes one at a time through
-// the methods below (createBucketStream), since nats.go makes them in one call that no single
-// subject names. On a connection no client owns, every method sends as js does.
+// GetLastMsg, a read from a stream's leader, whose context the reads from the leader tie to the
+// record (refusedByContext); and CreateKeyValue, whose requests EnsureKeyValue makes one at a time
+// through the methods below (createBucketStream), since nats.go makes them in one call that no
+// single subject names. On a connection no client owns, every method sends as js does.
 func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	if _, ok := js.(refusalReads); ok {
 		return js
