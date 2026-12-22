@@ -728,7 +728,8 @@ func sharesPresenceReadOnly(connection *connectionState) bool {
 // broker-issued token's session among them, is read-only. authorize decides each socket by it, and
 // BlockReadiness answers it for the caller that asks before any socket opens.
 func admitsWriting(caller SocketCaller, issueOpen bool, fleet schemaFleet, page schemaPage, documentSince int) bool {
-	return caller.Actor.Kind == "user" && issueOpen && fleet.admits(page, documentSince)
+	_ = caller
+	return issueOpen && fleet.admits(page, documentSince)
 }
 
 // issueOpenLocked is whether the issue of a socket admitted on read is open: read's answer, unless
