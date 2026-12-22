@@ -44,7 +44,7 @@ import (
 // test can read (the shared server and its cleanup, shared and sharedCleanup), takes
 // internal/testwait's process-wide clock (testwait.SetUpDone) outside a child test binary, sets the
 // environment, or has a wall-clock bound close to what it waits for. Each exception says why in a
-// `// Not parallel:` comment on its first line.
+// `//nolint:paralleltest` directive above the function.
 //
 // A child-only test calls t.Parallel. It takes testwait's clock only after the child's environment
 // check, in the child binary its parent starts, where it is the only test that runs. The tests
@@ -98,6 +98,7 @@ func (f *fatalRecorder) Fatal(args ...any) {
 	f.failedAt, f.message = time.Now(), fmt.Sprint(args...)
 	runtime.Goexit()
 }
+
 func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	f.failedAt, f.message = time.Now(), fmt.Sprintf(format, args...)
 	runtime.Goexit()

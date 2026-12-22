@@ -1166,7 +1166,6 @@ GROUPS = [
         "TestEveryFreshModeDurableCallLostWithItsConnectionRecovers",
         "TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss",
         "TestEveryReaderFindsTheCurrentName",
-        "TestEveryTestCallsParallelOrSaysWhyNot",
         "TestEveryWakeReportCrossesTheBusAsAValidEnvelope",
         "TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget",
         "TestFanoutLeavesATopicOnlyTheDeployedStreamCapturesToTheSessionsConsumer",

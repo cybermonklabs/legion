@@ -217,8 +217,9 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 // the listener then receives a message whole. A pause a day ahead, which nats-server keeps across
 // every update, is the listener's refusal of the durable (errListenerDurableRefused), an
 // ErrUnexpectedConsumer naming pause_until, and is neither published nor bound.
+//
+//nolint:paralleltest // it requires the adopted candidate's message within 3 s of the bind.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: it requires the adopted candidate's message within 3 s of the bind.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name    string

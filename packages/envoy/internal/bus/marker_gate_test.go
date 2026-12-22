@@ -34,10 +34,9 @@ import (
 // reports shows a gate about to open. Every call is made under the shared wait's context
 // (testwait.Context), and one that sent nothing because the session consumers' client read its
 // connection down is made again once the connection is back (madeAgainOnceBack).
+//
+//nolint:paralleltest // it holds a 4 s window after the reconnect hook's read in which the rows that create nothing must have every registration refused, and the load of the parallel tests could hold a create that would have landed past that window.
 func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.T) {
-	// Not parallel: it holds a 4 s window after the reconnect hook's read in which the rows that
-	// create nothing must have every registration refused, and the load of the parallel tests
-	// could hold a create that would have landed past that window.
 	for _, tc := range []struct {
 		name string
 		// cutOff is what changes the sentinel while the process is cut off.
@@ -293,10 +292,9 @@ func TestOpenMarkerAnswersAtItsBudgetWhileNATSHoldsTheConnectionLock(t *testing.
 // is sent on the new one, which no read has admitted. The gate is open before the cut. The control
 // is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
 // it once the server is back, creating the consumer.
+//
+//nolint:paralleltest // it holds a 3 s quiet window in which the create the rows other than the control published while cut off must not reach the server, and the load of the parallel tests could hold such a create past that window.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
-	// Not parallel: it holds a 3 s quiet window in which the create the rows other than the
-	// control published while cut off must not reach the server, and the load of the parallel
-	// tests could hold such a create past that window.
 	for _, tc := range []struct {
 		name     string
 		buffered bool

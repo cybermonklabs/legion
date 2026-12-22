@@ -38,9 +38,9 @@ func TestABoundedBesideCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T)
 // boundedBeside's call does: the caller recovers the value the call panicked with, once the stack
 // of the call's goroutine is logged at ERROR. A call on no client's connection logs where
 // slog.Default points (loggerOwning).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which a wait on no client's connection logs to.
 func TestABoundedCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), which a wait on no client's
-	// connection logs to.
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	recovered := recoverFrom(func() { _, _, _ = Bounded(t.Context(), nil, panicsInABoundedCall) })

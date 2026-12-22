@@ -4341,7 +4341,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the sixteen leases are observable here inside a window a test can wait out, and they
+// Five of the fifteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4353,7 +4353,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other eleven are not observable, and this row says so rather than
+// count is held to one. The other ten are not observable, and this row says so rather than
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
@@ -4379,12 +4379,10 @@ const (
 // stored texts, walks each by keyset over its primary key, storing the tree of each row written
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
-// stored texts the passes take milliseconds and whether two of them meet is luck; hnsw-freeze's
+// stored texts the passes take milliseconds and whether two of them meet is luck; and hnsw-freeze's
 // first pass is at each process's start, and on a database whose HNSW tables are below the freeze
 // threshold it reads the catalog and runs no vacuum
-// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease); and parent-status-fix is
-// taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
-// (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
+// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -4493,7 +4491,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
 		{"hnsw-freeze", "its first pass is at each process's start, and on a database whose HNSW tables are below the freeze threshold it reads the catalog and runs no vacuum; TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease"},
-		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
 			t.Logf("%s ran %d times in the window, which this row does not hold to a count: %s",
@@ -5272,41 +5269,46 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 
 	a = replace(a, "A", c2)
 	waitForAnnouncements(t, announced, fleetBuildC1, fleetBuildC2)
-	requireAnnouncedTupleKinds(t, pair.database, fleetBuildC1, fleetBuildC2)
+	requireAnnouncedBuildLists(t, pair.database, fleetBuildC1, fleetBuildC2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
 	time.Sleep(fleetQuiet)
 	requireAnnouncements(t, announced(), fleetBuildC1, fleetBuildC2)
 }
 
-// requireAnnouncedTupleKinds reads server_build_announcements in seq order and requires one row
-// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds. The rows
-// are the ones the server's own main wrote through the announcer it wires, so a main that passes
-// the announcer another list, or none, fails here where a test that builds its own announcer
-// cannot.
-func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...string) {
+// requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
+// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
+// and plan events as its emits, and an empty emits_fields, not null. The rows are the ones the
+// server's own main wrote through the announcer it wires, so a main that passes the announcer
+// another list, or none, fails here where a test that builds its own announcer cannot. The emits
+// are held to the two kinds by name, not to model.RecordEventTypes, so a build whose list loses
+// one fails too.
+func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds from server_build_announcements order by seq`)
+	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
 	if err != nil {
 		t.Fatalf("read the announcements: %v", err)
 	}
 	type announcement struct {
 		commit string
 		kinds  []string
+		emits  []string
+		fields []string
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (announcement, error) {
 		var a announcement
-		err := row.Scan(&a.commit, &a.kinds)
+		err := row.Scan(&a.commit, &a.kinds, &a.emits, &a.fields)
 		return a, err
 	})
 	if err != nil {
 		t.Fatalf("scan the announcements: %v", err)
 	}
 	// The rows are held to the commits the stream announced, so a table that holds no row
-	// cannot pass the check of the kinds by having nothing to check.
+	// cannot pass the check of the lists by having nothing to check.
 	if len(read) != len(commits) {
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
+	emits := []string{"step.recorded", "plan.recorded"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -5314,6 +5316,14 @@ func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...
 		if !slices.Equal(row.kinds, want) {
 			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
 				i, row.commit, row.kinds, want)
+		}
+		if !slices.Equal(row.emits, emits) {
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+				i, row.commit, row.emits, emits)
+		}
+		if row.fields == nil || len(row.fields) != 0 {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
+				i, row.commit, row.fields)
 		}
 	}
 }

@@ -42,9 +42,8 @@
     "scripts": {
       "entry": [
         // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: *.test.ts in the
-        // bun_test_* targets of //scripts, e2e/lib in //scripts/e2e/lib:bun_test (the root
-        // package.json's test:e2e-lib) and :bun_test_worker_tar, and dispatch, conflicts and
-        // sessions in each directory's :bun_test.
+        // bun_test_* targets of //scripts and //scripts/e2e/lib, and dispatch, conflicts
+        // and sessions in each directory's :bun_test.
         "**/*.test.ts",
         // conflicts/README.md gives its commands.
         "conflicts/measure.ts",
