@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A viewer that watches a Claude Code session before its transcript follower has gone live no longer sees a response twice, once as the live step and once restored from the transcript. The mod queues its reports, so the transcript can hold a response before the session hears of it. A restore now never cuts above the first step the session drew. If the step itself is reported only after the restore drew its row, the step's frame names the restored copy it supersedes (`supersedes`), and the viewer removes that copy in the same update. The live view keeps the step of each row noted while a restore applies, up to 512 rows; a note it drops at that bound is logged as a warning: if that restore drew the row, its copy stays beside the step.
+time: 2026-12-18T22:35:20Z
+custom:
+    Issue: INFRA-7852

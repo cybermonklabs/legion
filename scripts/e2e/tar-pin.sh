@@ -65,7 +65,7 @@ transcript_to "$evidence/transcript.log"
 # The three images of .github/ci-images.yaml: the tar-build image the worker's tar stage starts
 # from, which compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's
 # runtime-base.
-tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 

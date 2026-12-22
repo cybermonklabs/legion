@@ -3,8 +3,8 @@ name: Release Packages
 # Each package is built by a build job of its own and published by the one publish job. A build
 # job runs the dependencies' code and every module it links, so it holds no write scope and no
 # secret, hands what it made over as an artifact, and ends in a tripwire (`release-push.sh
-# no-credential`). Each build's names job checks what that build hands publish for private names
-# with the deployment's term list, which no build job holds; the jobs that read a secret name the
+# no-credential`). Where a package has a names job, it checks what its build hands publish for
+# private names with the deployment's term list, which no build job holds; the jobs that read a secret name the
 # release Environment, which admits main alone. publish holds the credentials and runs no
 # dependency code: only release-push.sh, git, gh, jq, sha256sum, npm and the pinned actions its
 # steps use, with no cache restored, and the deploy key reaches only the steps that push a tag.
@@ -408,34 +408,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the tarball pi_envoy_build packed and of the changelog entries it
-  # rendered, as legion_names says; publish's pi-envoy steps run only when it succeeded.
-  pi_envoy_names:
-    needs: pi_envoy_build
-    if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: release
-      deployment: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - uses: ./.github/actions/private-names-release-notes
-        if: needs.pi_envoy_build.outputs.notes == 'true'
-        with:
-          artifact: pi-envoy-notes
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-      - uses: ./.github/actions/private-names-packed-plugin
-        with:
-          artifact: pi-envoy-tarball
-          package: pi-envoy
-          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
-
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
     # Only main publishes.
@@ -709,7 +681,7 @@ jobs:
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   publish:
-    needs: [pi_envoy_build, pi_envoy_names, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
+    needs: [pi_envoy_build, pi_legion_build, pi_legion_names, claude_envoy_build, claude_envoy_names, legion_build, legion_names]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -730,6 +702,10 @@ jobs:
       # The legion release this run made; empty unless legion released in this run.
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
+      # The section-sha256 of legion's changelog section, set before its write into that release's
+      # body whether the write succeeds or not, and empty when no changelog was written: the
+      # content worker_image_release's section write must find in the body before it writes.
+      legion_changelog: ${{ steps.legion_changelog.outputs.sha256 }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
@@ -749,7 +725,7 @@ jobs:
       # package's reset of the checkout removes it and no git command sees it.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
-        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pi-envoy-tarball
@@ -1115,11 +1091,16 @@ jobs:
           path: ${{ runner.temp }}/legion-notes
 
       - name: "legion: Write the changelog into the release body"
+        id: legion_changelog
         if: ${{ !cancelled() && steps.legion_notes.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.legion_assets.outputs.tag }}
         run: |
+          # The digest first, so worker_image_release waits for this content even when the write
+          # below reports a failure after GitHub took it.
+          sha256=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" section-sha256 "$RUNNER_TEMP/legion-notes/release-notes.md")
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           # legion_build's one rendered file, written into the body as the plugins' are above.
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
@@ -1166,7 +1147,7 @@ jobs:
       skip_attest: ${{ needs.publish.outputs.pair_ok != 'true' || needs.worker_image.outputs.kept == 'true' }}
 
   worker_image_release:
-    needs: [worker_image, worker_image_attest, publish]
+    needs: [worker_image, worker_image_attest, publish, legion_build]
     if: >-
       always() &&
       needs.worker_image.result == 'success' &&
@@ -1212,16 +1193,40 @@ jobs:
           test -n "$DIGEST"
           test -n "$VERSION"
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
-          if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the digest worker_image gave"
-            exit 1
-          fi
+          # A registry can answer "not found", or the digest a tag named before, for a moment after
+          # it wrote the tag, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+          # seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION") || tagged=''
+            if [ "$tagged" = "$DIGEST" ]; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::$IMAGE:$VERSION names ${tagged:-nothing buildx could read (its words are above)}, not $DIGEST, the digest worker_image gave"
+              exit 1
+            fi
+            echo "$IMAGE:$VERSION names ${tagged:-nothing buildx could read} yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
           echo "$IMAGE:$VERSION names $DIGEST"
 
+      # After the publish job's write of legion's changelog section, when it made one: a read of the
+      # body that does not show that section's content yet would write the body back without it.
+      # The publish job was to write legion's changelog and leave its digest unless legion_build's
+      # notes output says it rendered none (false); with no digest otherwise, what the body should
+      # hold is unknown, so the step writes nothing.
       - name: Name the worker image on the legion release
+        env:
+          CHANGELOG: ${{ needs.publish.outputs.legion_changelog }}
+          NOTES: ${{ needs.legion_build.outputs.notes }}
         run: |
           test -n "$REF"
+          after=()
+          if [ -n "$CHANGELOG" ]; then
+            after=(--after '## Changelog' "$CHANGELOG")
+          elif [ "$NOTES" != false ]; then
+            echo "::error::The publish job left no digest of legion's changelog, and legion_build's notes output is '$NOTES', not false: release $RELEASE_TAG's body may hold a changelog a read of it cannot be checked for, so nothing was written. Re-run the publish job, then this one."
+            exit 1
+          fi
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
-            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$RELEASE_TAG" '## Worker image' -
+            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "${after[@]}" "$RELEASE_TAG" '## Worker image' -
