@@ -54,6 +54,94 @@ Go that keeps it.
 namespace Workflow
 namespace Progress
 
+/-- The writers modeled by the progress proofs. Unlisted writes are outside this relation. -/
+inductive ModelledWrite : State → State → Prop
+  | readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) : i < s.tasks.length →
+      Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
+      ModelledWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
+  | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) :
+      (s.tasks.getD i default).wait = WaitJoin →
+      ModelledWrite s
+        (withTask s i { (s.tasks.getD i default) with wait := "", joinedHead := head, joinedInputs := inputs })
+  | startRun (s : State) (r : OpenRun) : r.generation = s.generation →
+      (∀ t ∈ s.tasks, t.id = r.task → t.«at» = r.place →
+        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧
+          (phaseAt t = Merging → t.pullState = PullRequestMerged →
+            t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true)) →
+      ModelledWrite s { s with openRuns := s.openRuns ++ [r] }
+  | runEnd (s : State) (r : OpenRun) : r ∈ s.openRuns → RunOver s r →
+      ModelledWrite s { s with openRuns := s.openRuns.erase r }
+  | gitHub (s : State) (pr : PullRequest) (linked : List PullRequest) (rows : List Row) (tasks : List Task) :
+      GitHubWrite s pr rows tasks → ModelledWrite s { s with pullRequest := pr, linked, rows, tasks }
+  | snapshot (s : State) (ra : List AgentOccupant) : SnapshotOf s ra →
+      ModelledWrite s { s with runningAgents := ra }
+  | readmit (s s' : State) : Readmitted s s' → ModelledWrite s s'
+  | readmitFresh (s s' : State) : ReadmittedFresh s s' → ModelledWrite s s'
+  | firstPlan (s s' : State) : FirstPlan s s' → ModelledWrite s s'
+  | runStarted (s s' : State) : RunStarted s s' → ModelledWrite s s'
+  | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → ModelledWrite s { s with tasks }
+  | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
+      t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
+      (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
+      ModelledWrite s (withTask s i t)
+  | wanted (s : State) (out : Bool) : ModelledWrite s { s with outOfWorkflow := out }
+  | readyJoin (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      (stepAt (s.tasks.getD i default) 1).2 = true →
+      ModelledWrite s (withTask s i (joinWaiting (s.tasks.getD i default)))
+  | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → ModelledWrite s { s with movedAt := m }
+  | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
+      HandoffCleared s id rows linked → ModelledWrite s { s with rows, linked }
+  | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      ModelledWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" })
+  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
+      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      ModelledWrite s (childrenHeld s i cw since mf)
+
+/-- Each modelled write is an engine write. -/
+theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
+  cases h with
+  | readAnswer i inputs digest compared h1 h2 h3 h4 => exact ⟨_, _, .readAnswer s i inputs digest compared h1 h2 h3 h4⟩
+  | joinAnswer i head inputs h1 => exact ⟨_, _, .joinAnswer s i head inputs h1⟩
+  | startRun r h1 h2 => exact ⟨_, _, .startRun s r h1 h2⟩
+  | runEnd r h1 h2 => exact ⟨_, _, .runEnd s r h1 h2⟩
+  | gitHub pr linked rows tasks h1 => exact ⟨_, _, .gitHub s pr linked rows tasks h1⟩
+  | snapshot ra h1 => exact ⟨_, _, .snapshot s ra h1⟩
+  | readmit s' h1 => exact ⟨_, _, .readmit s s' h1⟩
+  | readmitFresh s' h1 => exact ⟨_, _, .readmitFresh s s' h1⟩
+  | firstPlan s' h1 => exact ⟨_, _, .firstPlan s s' h1⟩
+  | runStarted s' h1 => exact ⟨_, _, .runStarted s s' h1⟩
+  | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
+  | engineMove i t h1 h2 h3 h4 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4⟩
+  | wanted out => exact ⟨_, _, .wanted s out⟩
+  | readyJoin i h1 h2 h3 h4 => exact ⟨_, _, .readyJoin s i h1 h2 h3 h4⟩
+  | moved m h1 => exact ⟨_, _, .moved s m h1⟩
+  | clearHandoff id rows linked h1 => exact ⟨_, _, .clearHandoff s id rows linked h1⟩
+  | stopTask i h1 h2 => exact ⟨_, _, .stopTask s i h1 h2⟩
+  | childrenHold i cw since mf h1 h2 => exact ⟨_, _, .childrenHold s i cw since mf h1 h2⟩
+
+/-- Each actual write is modeled at the state that precedes it in the replay. -/
+def ModelledReplay (stepFn : State → Event → State × List Effect) (s : State) : List Act → Prop
+  | [] => True
+  | .event e :: tail => ModelledReplay stepFn (stepFn s e).1 tail
+  | .write s' :: tail => ModelledWrite s s' ∧ ModelledReplay stepFn s' tail
+
+def ModelledClose (stepFn : State → Event → State × List Effect)
+    (s : State) («at» : Core.Time) (mid post : List Act) : Prop :=
+  let start := (stepFn s (NewSettle «at»)).1
+  ModelledReplay stepFn start mid ∧
+    ModelledReplay stepFn (stepFn (runActs stepFn start mid) (NewAgentAvailable «at» start.generation)).1 post
+
+def ModelledFact (stepFn : State → Event → State × List Effect)
+    (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act) : Prop :=
+  ModelledReplay stepFn s acts ∧ ModelledClose stepFn (runActs stepFn s acts) «at» mid post
+
+def ModelledFacts (stepFn : State → Event → State × List Effect)
+    (s : State) : List (List Act × Core.Time × List Act × List Act) → Prop
+  | [] => True
+  | (acts, «at», mid, post) :: tail =>
+    ModelledFact stepFn s acts «at» mid post ∧ ModelledFacts stepFn (factOf stepFn s acts «at» mid post) tail
+
 /-! ## Open -/
 
 /-- An open task: a task of the state that is not finished (`Finished`, `Fact.lean`). -/
