@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -52,6 +52,18 @@ const FILE_TOKEN = fixtureSecret("file");
 const POINTER_TOKEN = fixtureSecret("pointer");
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** What `read` resolves to on a held clock, for a read that must run a `!` command to its end: the
+ * command runs in real time, and its 10 s bound is a timer the held clock never reaches, so a
+ * loaded machine cannot end the command before it runs. The file's guard still ends a hang. */
+async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
+  jest.useFakeTimers();
+  try {
+    return await read();
+  } finally {
+    jest.useRealTimers();
+  }
 }
 
 /** The configuration read from a file holding `contents`, with no checkout file beside it. */
@@ -313,6 +325,8 @@ describe("envoySettings", () => {
       enabled: true,
       url: "http://127.0.0.1:9020",
       token: undefined,
+      noCredential:
+        "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_URL names no secrets broker to trade it at",
       inbound: {
         natsUrls: ["nats://nats.internal.example:4222"],
         natsServersSetting: "ENVOY_NATS_URL",
@@ -630,7 +644,7 @@ describe("the NATS seed in envoy.json", () => {
       ENVOY_NATS_URL:
         " nats://two.internal.example:4222,nats://one.internal.example:4222, nats://two.internal.example:4222",
     };
-    expect(await envoySettings(same, config)).toMatchObject({
+    expect(await onHeldClock(() => envoySettings(same, config))).toMatchObject({
       enabled: true,
       inbound: {
         natsCredential: {
@@ -664,6 +678,24 @@ describe("the NATS seed in envoy.json", () => {
         inbound: { off: expect.stringContaining("ENVOY_NATS_URL names other servers") },
       });
     }
+  });
+
+  test("binds a file seed to the WSS default port 443, not port 4222", async () => {
+    const config = await configFrom({
+      envoy: { natsUrls: ["wss://hub.internal.example"], natsSeed: "SUFILESEED" },
+    });
+    expect(
+      await envoySettings({ ENVOY_NATS_URL: "wss://hub.internal.example:443/" }, config)
+    ).toMatchObject({
+      enabled: true,
+      inbound: { natsCredential: { seed: { value: "SUFILESEED" } } },
+    });
+    expect(
+      await envoySettings({ ENVOY_NATS_URL: "wss://hub.internal.example:4222" }, config)
+    ).toMatchObject({
+      enabled: true,
+      inbound: { off: expect.stringContaining("ENVOY_NATS_URL names other servers") },
+    });
   });
 
   test("a seed from the variables goes with whatever servers ENVOY_NATS_URL names", async () => {
@@ -972,10 +1004,10 @@ describe("which inbound a session takes", () => {
       )
     ).toMatchObject({ enabled: false });
     expect(existsSync(runs)).toBe(false);
-    await envoySettings({ PATH: process.env.PATH }, await withListener("http://127.0.0.1:9020"), {
-      nats: false,
-      session: "ses_a",
-    });
+    const local = await withListener("http://127.0.0.1:9020");
+    await onHeldClock(() =>
+      envoySettings({ PATH: process.env.PATH }, local, { nats: false, session: "ses_a" })
+    );
     expect(existsSync(runs)).toBe(true);
   });
 

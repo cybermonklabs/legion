@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // unshownTexts counts the texts unshownText has made, so each one differs from every text this
@@ -235,7 +236,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// never needs. Armed pastTheRun out, it does not run beside the read, and the quiet wait
 		// below, which counts an armed settlement due before its deadline, does not wait for it.
 		// An hour's delay can be due before that deadline under a -timeout over an hour, as the
-		// API race step's 70 minutes is, and the wait then waits the hour out.
+		// race targets' 70-minute deadline is, and the wait then waits the hour out.
 		settle: pastTheRun,
 	})
 	bodies := []string{
@@ -280,7 +281,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 
 // A read inside a read-only transaction stores nothing and reads nothing: it holds a pooled
 // connection already, and a second one taken while one is held is the deadlock
-// store.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
+// poolguard.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
 // transaction). Every text is read where it stands, and the shaping answers its trees as it
 // always did. Outside the transaction the same store writes, which is what makes the skip the
 // held connection's doing and not the text's.
@@ -290,7 +291,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	served := directServer(deps)
 	const body = "A body shaped inside a **read-only** transaction."
 
-	held := store.WithTransactionTracking(context.Background())
+	held := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.BeginTx(held, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("open the read-only transaction: %v", err)
@@ -371,8 +372,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 }
 
 // A past version is read in the version mode, which keeps the attributes the server wrote, and
-// no write stores that mode: the first read of a version is where its tree reaches the table,
-// and the latest mode's row of the same text is a row of its own.
+// no write stores that mode: the first read of a version is where its tree reaches the table.
 func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -393,9 +393,6 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	}
 	if want := sameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(sameShape(t, stored), want) {
 		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
-	}
-	if _, latest := storedTreeIn(t, database, pmdoc.DisplayLatest, version.Markdown); !latest {
-		t.Errorf("the version write stored no latest-mode tree of %q, which the document's own reads answer", version.Markdown)
 	}
 }
 

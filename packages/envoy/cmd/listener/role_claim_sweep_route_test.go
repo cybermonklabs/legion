@@ -158,8 +158,8 @@ func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRol
 // putSweepRouteRoleClaim stores role's claim naming holder, and instance as the process holding it
 // (none where instance is empty), as a claim POST /v1/roles/set wrote reads from the bucket. It
 // returns its error rather than failing the test, because the pool below calls it from goroutines
-// of its own. Its ClaimedAt is read from the wall clock, the clock the registry these cases open
-// stamps and weighs a claim by (store.Open's default: setupSessionsTest gives it none).
+// of its own. Its ClaimedAt is read from the wall clock, at or ahead of the clock the registries
+// these cases open stand on (setupSessionsTest), and nothing these cases run weighs a claim's age.
 func putSweepRouteRoleClaim(kv natsgo.KeyValue, role, holder, instance string) error {
 	value, err := json.Marshal(store.RoleClaim{HolderSessionID: holder, ClaimedAt: time.Now().UnixMilli(), ClientInstanceID: instance})
 	if err != nil {

@@ -35,7 +35,7 @@ base_only="$fragments/$project-98-Fixed-20260102-030405.yaml"
 fragment "$base_only" "$project-98" 'Only on main.'
 fragment "$shared" "$project-100" 'Added independently on both branches.'
 mkdir -p .github/scripts
-cp "$script_dir"/{check-changelog-fragments.py,edited-migrations-base.sh,fetch-depth-if-shallow.sh} .github/scripts/
+cp "$script_dir"/{check-changelog-fragments.py,edited-migrations-base.sh} .github/scripts/
 git add .
 git commit -qm 'Advance main'
 git switch -q feature
@@ -71,7 +71,9 @@ git branch "legion/$project-1" feature
 git branch legion/LEGION-1 main
 git branch legion/ACME-1 main
 git branch legion/UTF-8-example main
-git clone -q --depth=1 --no-tags "file://$work" "$work/checkout"
+# A whole clone, as a developer's is: edited-migrations-base.sh reads the base from the history
+# the repository holds and fetches nothing, and it refuses a shallow one.
+git clone -q --no-tags "file://$work" "$work/checkout"
 cd "$work/checkout"
 export GITHUB_EVENT_NAME=pull_request GITHUB_SHA
 GITHUB_SHA=$(git rev-parse HEAD)

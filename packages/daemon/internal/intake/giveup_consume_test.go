@@ -117,7 +117,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-			pool := &failingRecordPool{TxPool: raw}
+			pool := &failingRecordPool{TxPool: countedFixturePool(raw)}
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 3, time.Nanosecond)
 			var calls atomic.Int32
@@ -129,7 +129,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 				return Result{}, ctx.Err()
 			})
 			run := func() func() {
-				consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+				consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 				if err != nil {
 					t.Fatalf("OpenConsumers: %v", err)
 				}
@@ -296,7 +296,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
-	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 // that a client takes after the stop and never handles, as a stopping one can. After the restart
 // the handler runs once for each delivery the bound has left.
 func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
-	// Not parallel: it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
+	// Not parallel: it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
 	for _, row := range []struct {
 		name string
 		// taken is how many deliveries a client takes after the stop and never handles.
@@ -544,7 +544,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 				mu.Unlock()
 				return Result{}, nil
 			})
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+			consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 			if err != nil {
 				t.Fatalf("OpenConsumers: %v", err)
 			}
@@ -564,7 +564,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 					t.Fatalf("delete the Dispatch durable: %v", err)
 				}
 				failing.Store(false)
-				if consumers, err = OpenConsumers(context.Background(), js, pool, spec); err != nil {
+				if consumers, err = OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
 					t.Fatalf("OpenConsumers at the stored position: %v", err)
 				}
 				stop = runConsumers(t, consumers, handler)

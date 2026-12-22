@@ -5,15 +5,18 @@ import * as path from "node:path";
 import { controllerToken, LISTENER_CALL_ATTEMPTS, ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   deleteRelayCapturingStreams,
   newestMessage,
   ompNatsGuard,
+  ownMessages,
   type RelayConnection,
   relayFirstAnswers,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
 import {
@@ -244,27 +247,41 @@ await connection.close();`,
 );
 
 /**
- * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
- * to make a stream. CI's pi-legion job runs nats:2.10 with no JetStream, where no stream can capture
- * a relay subject and `deleteRelayCapturingStreams` deletes nothing (the relay case above runs that
- * path there); a pod's `nats-server -js` runs them.
+ * The NATS server with JetStream that the two cases below make a stream on: the first of
+ * LEGION_TEST_NATS_URLS, which //packages/pi-legion:bun_test_plugin's nats_jetstream service gives
+ * (bazel/go/services.bzl), else LEGION_TEST_NATS_URL where that server runs JetStream, as a pod's
+ * `nats-server -js` does. The target's nats service, which the panes and the relay case above read
+ * as LEGION_TEST_NATS_URL, runs no JetStream, so no stream can capture a relay subject there and
+ * `deleteRelayCapturingStreams` deletes nothing (the relay case above runs that path).
  */
-const natsJetStream =
-  natsUrl === undefined
-    ? false
-    : await (async (): Promise<boolean> => {
-        const probe = await connect({ servers: natsUrl });
-        try {
-          await probe.jetstreamManager();
-          return true;
-        } catch (error) {
-          // nats.js answers a server with no JetStream with the code "503".
-          if (error instanceof Error && "code" in error && error.code === "503") return false;
-          throw error;
-        } finally {
-          await probe.close();
-        }
-      })();
+const jetStreamUrl =
+  process.env.LEGION_TEST_NATS_URLS?.split(",")[0] ||
+  (natsUrl !== undefined && (await runsJetStream(natsUrl)) ? natsUrl : undefined);
+
+/** Whether the NATS server at `url` runs JetStream. */
+async function runsJetStream(url: string): Promise<boolean> {
+  const probe = await connect({ servers: url });
+  try {
+    await probe.jetstreamManager();
+    return true;
+  } catch (error) {
+    // nats.js answers a server with no JetStream with the code "503".
+    if (error instanceof Error && "code" in error && error.code === "503") return false;
+    throw error;
+  } finally {
+    await probe.close();
+  }
+}
+
+/** Without a JetStream server the two cases skip outside CI and fail under GITHUB_ACTIONS, naming
+ *  what is missing (hostGate): the CI target starts one, so a skip there would be a pass that
+ *  tested nothing, and the remote cache would keep it. */
+const jetStream = hostGate({
+  reason:
+    jetStreamUrl === undefined
+      ? "No NATS server with JetStream: LEGION_TEST_NATS_URLS names none, and LEGION_TEST_NATS_URL names none or one without JetStream."
+      : "",
+});
 
 /**
  * A stream of the case's own on one relay subject of its own, which `deleteRelayCapturingStreams`
@@ -302,10 +319,10 @@ const OWN_STREAM_TRIES = 5;
 // only once both calls have theirs. It holds that both calls go on, and that the stream is gone,
 // once the two deletes of it were answered one taken and one "stream not found", which is the
 // interleaving made.
-test.skipIf(!natsJetStream)(
+jetStream.test(
   "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
   async () => {
-    const connection = await connect({ servers: natsUrl ?? "" });
+    const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
     const stream = ownRelayStream(manager, "TWO_CALLS");
@@ -371,10 +388,10 @@ test.skipIf(!natsJetStream)(
 // The control of the case above: a stream that captures a relay subject and is there after the
 // deletes fails the call, by name, however its delete was answered. The stream is made again as
 // soon as its delete is answered, before the call lists the streams again.
-test.skipIf(!natsJetStream)(
+jetStream.test(
   "a stream on the relay subjects made again after its delete fails the call, naming it",
   async () => {
-    const connection = await connect({ servers: natsUrl ?? "" });
+    const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
     const stream = ownRelayStream(manager, "REMADE");
@@ -535,7 +552,12 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const session = await startController();
     const start = await session.nextTurn("the start turn's model request");
-    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
+    const prompt = ownMessages(start.request.body).find((message) =>
+      JSON.stringify(message).includes(START_MESSAGE_JSON)
+    );
+    expect(prompt).toMatchObject({ role: "user" });
+    // The tag marks the start in the session's journal alone: no request carries it.
+    expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
     expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
@@ -549,9 +571,9 @@ test.skipIf(skip)(
     await session.transcriptWhole();
     const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const userMessages = (await session.messages())
-      .filter(({ message }) => message.role === "user")
-      .map((entry) => JSON.stringify(entry));
+    const entries = (await session.messages()).filter(({ message }) => message.role === "user");
+    expect(entries[0]?.message.tag).toBe(CONTROLLER_START_TAG);
+    const userMessages = entries.map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
     expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
   },
@@ -1043,13 +1065,21 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// The row's subject is the turn after a stuck tool's deadline, not the cold pane start before it:
+// the start runs under the file's cold-pane guard, as every other daemon-controller row's does,
+// and once the pane is ready the turn has STUCK_TURN_GUARD_MS of its own (restartRowGuard), so a
+// slow start on a loaded machine no longer eats into it, and a turn that does not continue still
+// fails within it.
+const STUCK_TURN_GUARD_MS = 25_000;
+
 test.skipIf(skip)(
   "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
   async () => {
-    useRowGuard(25_000);
+    useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
     const session = await startDaemonController({ ready }, { stuckToolDeadlineMs: 100 });
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
+    restartRowGuard(STUCK_TURN_GUARD_MS);
     ready.release();
     await session.state();
     session.deliver(START_MESSAGE);
@@ -1063,5 +1093,5 @@ test.skipIf(skip)(
       (await session.state()).isSettled ? true : undefined
     );
   },
-  30_000
+  COLD_PANE_GUARD_MS + STUCK_TURN_GUARD_MS
 );

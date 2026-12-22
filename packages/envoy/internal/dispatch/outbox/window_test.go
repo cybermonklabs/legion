@@ -24,40 +24,105 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// heldPublisher answers no publish until the test answers it, as NATS answers a publish a round
-// trip after it was sent.
+// heldPublisher answers no publish of the outbox's batch until the test answers it, as NATS
+// answers a publish a round trip after it was sent. The batch is the first window that sends: a
+// window opened only to probe the connection (Outbox.answering) sends nothing. The rows that use
+// it hold, order and count that batch's sends (sent, accept, answeredBefore, taken). A window that
+// sends after it is the outbox reading again the events whose outcome the batch could not record:
+// that write has its own bound (recordTimeout), past which it is left undone and the events are
+// read again, which a loaded database reaches. No row answers such a batch, so its publishes are
+// answered at once and kept apart (sentAgain), rather than held for an answer that never comes: in
+// run 50114608865 the batch's record timed out, the batch read again sent event 1 a sixth time,
+// and TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch waited 57 minutes on it.
 type heldPublisher struct {
 	publishOnly
 	mu       sync.Mutex
+	windows  int
+	batch    int
 	topics   []string
 	answers  []chan error
 	answered int
 	after    []int
+	again    []string
 }
 
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	return deadlineWindow{Sender: p, deadline: deadline}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.windows++
+	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.windows}, deadline: deadline}
 }
 
+// PublishAsync holds a publish sent outside a window as the batch's.
 func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {
+	return p.send(0, item)
+}
+
+// Request holds a role forward as PublishAsync holds a publish, by its envelope's topic, the role's.
+func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return p.send(0, item)
+}
+
+// send holds item when window is the batch's, or no window (0), and answers it at once otherwise.
+func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer := make(chan error, 1)
+	if p.batch == 0 {
+		p.batch = window
+	}
+	if window != 0 && window != p.batch {
+		p.again = append(p.again, item.Topic)
+		answer <- nil
+		return answer
+	}
 	p.topics = append(p.topics, item.Topic)
 	p.answers = append(p.answers, answer)
 	p.after = append(p.after, p.answered)
 	return answer
 }
 
-// Request holds a role forward as PublishAsync holds a publish, by its envelope's topic, the role's.
-func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return p.PublishAsync(item)
+// heldWindow is one window onto heldPublisher.
+type heldWindow struct {
+	publishOnly
+	publisher *heldPublisher
+	window    int
 }
 
+func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+// sent is the batch's publishes, in send order.
 func (p *heldPublisher) sent() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.topics)
+}
+
+// sentAgain is the publishes of every window that sent after the batch, in send order.
+func (p *heldPublisher) sentAgain() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.again)
+}
+
+// waitFor waits until condition holds, as the package's waitFor does, for a step of the batch.
+// A window that sent after the batch means the batch ended before the step, so the step can never
+// come; the wait then fails at once, naming the later batch's sends, rather than at the test
+// binary's deadline.
+func (p *heldPublisher) waitFor(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	waitFor(t, what, func() bool {
+		if again := p.sentAgain(); len(again) > 0 {
+			t.Fatalf("the batch ended before %s: a later batch read the events again and sent %v", what, again)
+		}
+		return condition()
+	})
 }
 
 // answeredBefore records how many answers had been given when each send was made.
@@ -108,29 +173,29 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	defer stop()
 
 	firstTopics := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
+	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
 	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
 		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
 	}
 
 	publisher.accept(0, 1)
 	firstProjectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != firstProjectTopic || after[3] != 1 {
 		t.Fatalf("sent %v with %v answers before each, want the first event's project subject fourth after the legacy answer", got, after)
 	}
 	publisher.accept(3, 4)
-	waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
+	publisher.waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[4] != "notifications.dispatch.issue.T-1.message.created" || after[4] != 2 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's legacy subject after both first-event issue answers", got, after)
 	}
 	publisher.accept(1, 3)
-	waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[5] != roleTopic || after[5] != 4 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's role route after the first role's answer", got, after)
 	}
 	publisher.accept(4, 5)
-	waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
+	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
 	if got := publisher.sent(); got[6] != contracts.DispatchIssueSubject("TT", "T-1", second.Type) {
 		t.Fatalf("sent %v, want the second event's project subject after its legacy answer", got)
 	}
@@ -152,7 +217,10 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
 	if got := publisher.sent(); len(got) != 7 {
-		t.Fatalf("sent %v, want the two events' seven destinations once each", got)
+		t.Fatalf("the batch sent %v, want the two events' seven destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
 	}
 }
 
@@ -171,12 +239,12 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	publisher := &heldPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
-	waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
+	publisher.waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
 	publisher.accept(0, 3)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
 	publisher.accept(3, 4)
-	waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
-	waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
+	publisher.waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
+	publisher.waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
 	stop()
 
 	if publishedAt(t, database, first.ID) == nil {

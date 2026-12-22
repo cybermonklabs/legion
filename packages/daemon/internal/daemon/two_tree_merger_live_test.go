@@ -81,7 +81,7 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 	}
 	if r.twoTreeInputs != nil && r.twoTreeInputs.ViaSupport {
 		path := "/legion/v1/issues/" + r.key + "/record?claim=" + url.QueryEscape(string(held.Token))
-		status, body := r.d.request(http.MethodGet, path, nil, false)
+		status, body := r.d.request(http.MethodGet, path, nil, true)
 		var current api.Issue
 		if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
 			current.Generation != generation || current.CompletionPhase != phase.Merging {

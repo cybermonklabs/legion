@@ -49,7 +49,7 @@ func (s *server) blockLinkDocuments(ctx context.Context, caller model.Actor, raw
 	for index, param := range [2]string{"from", "to"} {
 		named[index], invalid[index] = s.blockLinksReference(param, strings.TrimSpace(raws[index]))
 	}
-	hidden, err := s.hiddenDocumentRefs(ctx, caller, named[:])
+	hidden, err := s.hiddenDocumentRefs(withRequestViewer(ctx, caller), named[:])
 	if err != nil {
 		return documents, err
 	}

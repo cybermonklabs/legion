@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -39,6 +41,8 @@ const (
 	// waitRepo the repository they resolve to.
 	waitProject = "LEGION"
 	waitRepo    = "acme/widgets"
+	// waitOperator is the operator bearer of this file's daemon, which its state read presents.
+	waitOperator = "waiting-reported-operator-bearer"
 )
 
 // waitNow is the instant this file's pass and projection are taken at.
@@ -97,7 +101,7 @@ func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep
 func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue record.Issue, lifecycle bool) {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
@@ -251,7 +255,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{},
-		Steps: steps, Clock: func() time.Time { return waitNow }}, quiet)
+		Steps: steps, Clock: func() time.Time { return waitNow }}, quiet, workflowtest.Core)
 	admission := admit.New(records, engine, 8, waitProject, quiet)
 	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick", intake.ControllerTick{}, engine, admission); err != nil {
 		t.Fatalf("run an admission pass: %v", err)
@@ -260,8 +264,10 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	// The state route answers from the store's pool, as the daemon's server does.
 	server := api.NewServer("127.0.0.1", 8437, api.Options{
 		Steps: steps, State: projectedSource{records: records, steps: steps}, Pool: st.Pool(), StateTransactions: st.Pool(),
+		OperatorToken: waitOperator,
 	})
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+waitOperator)
 	recorder := httptest.NewRecorder()
 	server.Handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {

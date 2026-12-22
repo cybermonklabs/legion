@@ -7,13 +7,10 @@ go_test(
         "groups_e2e_test.go",
         "release_compat_test.go",
     ],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",

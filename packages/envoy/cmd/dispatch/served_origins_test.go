@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // startsAt answers where GET /auth/start at host sends the issuer back to (redirect_uri), or the
@@ -48,7 +50,7 @@ func servedOriginsReachTheirReaders(t *testing.T) {
 	if want := []string{"https://b.example.test", "http://c.example.test:8080"}; !slices.Equal(boot.ServedOrigins, want) {
 		t.Fatalf("ServedOrigins = %q, want %q", boot.ServedOrigins, want)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), ServerURL: "https://a.example.test"})
+	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
 	for host, callback := range map[string]string{
 		"b.example.test":      "https://b.example.test/auth/callback",
 		"c.example.test:8080": "http://c.example.test:8080/auth/callback",
@@ -80,7 +82,7 @@ func formerOriginsReachTheirReaders(t *testing.T) {
 	if want := []string{"https://old.example.test"}; !slices.Equal(boot.FormerOrigins, want) {
 		t.Fatalf("FormerOrigins = %q, want %q", boot.FormerOrigins, want)
 	}
-	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot), ServerURL: "https://a.example.test"})
+	handler := routerFor(t, boot, routes.AppContextOptions{SignIn: signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))), ServerURL: "https://a.example.test"})
 	for _, host := range []string{"old.example.test", "old.example.test:8443"} {
 		if status, _ := startsAt(t, handler, host); status != http.StatusNotFound {
 			t.Errorf("GET /auth/start at Host %s: %d, want 404, a former address's", host, status)

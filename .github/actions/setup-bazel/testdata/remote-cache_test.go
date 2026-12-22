@@ -496,9 +496,11 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 				"--experimental_remote_failure_rate_threshold=10",
 				"--experimental_remote_failure_window_interval=60s",
 				"--experimental_remote_min_call_count_to_compute_failure_rate=10",
+				"--remote_max_connections=1",
+				"--remote_max_concurrency_per_connection=100",
 			} {
 				if !strings.Contains(rc, "common "+option+"\n") {
-					t.Errorf("missing read/write or fallback setting %s", option)
+					t.Errorf("missing read/write, fallback or concurrency setting %s", option)
 				}
 			}
 			// Bazel's defaults stay: top-level downloads, and 5 retries of a command that lost an input.
@@ -826,6 +828,9 @@ func TestDrainReturnsAtOnceWhenEveryAcceptedUploadIsShownComplete(t *testing.T) 
 	if got := hitCounts(t, out); got != [3]int{} {
 		t.Fatalf("hits %v from a log that read no action cache entry, want none: %q", got, out)
 	}
+	if got, want := uploadCounts(t, out), []int{4, 4, 0, 0, 0}; !slices.Equal(got, want) {
+		t.Fatalf("uploads accepted, stored, pending, failed, dropped %v, want %v: %q", got, want, out)
+	}
 	// No bazel-remote directory to size the one download from: it counts, unread.
 	if got, want := downloadCounts(t, out), [3]int{1, 0, 1}; got != want {
 		t.Fatalf("downloads, bytes, unread %v, want %v: %q", got, want, out)
@@ -883,6 +888,9 @@ func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	if took > 5*time.Second {
 		t.Fatalf("the drain waited %s for uploads bazel-remote dropped", took)
 	}
+	if got, want := uploadCounts(t, out), []int{3, 1, 0, 0, 2}; !slices.Equal(got, want) {
+		t.Fatalf("uploads accepted, stored, pending, failed, dropped %v, want %v: %q", got, want, out)
+	}
 	// The counts: uploads not shown finished, the bound in seconds, failed uploads and drops.
 	if got, want := warnedCounts(t, out), []int{0, 30, 0, 2}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
@@ -914,6 +922,9 @@ func TestDrainCountsFailedUploads(t *testing.T) {
 	}
 	if got, want := warnedCounts(t, out), []int{0, 30, 1, 0}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
+	}
+	if got, want := uploadCounts(t, out), []int{3, 2, 0, 1, 0}; !slices.Equal(got, want) {
+		t.Fatalf("uploads accepted, stored, pending, failed, dropped %v, want %v: %q", got, want, out)
 	}
 	if strings.Contains(out, fixtureR2Bucket) {
 		t.Fatal("the drain printed a line of the private log")
@@ -1002,8 +1013,8 @@ func TestDrainWithNoBazelRemoteReturnsAtOnce(t *testing.T) {
 	}
 }
 
-// lineCounts is the three counts of the one line in out that pattern matches.
-func lineCounts(t *testing.T, out, pattern string) [3]int {
+// lineInts is the counts of the one line in out that pattern matches, one a group.
+func lineInts(t *testing.T, out, pattern string) []int {
 	t.Helper()
 	var counts [][]string
 	for _, line := range strings.Split(out, "\n") {
@@ -1014,7 +1025,7 @@ func lineCounts(t *testing.T, out, pattern string) [3]int {
 	if len(counts) != 1 {
 		t.Fatalf("%d lines matching %s in %q, want one", len(counts), pattern, out)
 	}
-	var got [3]int
+	got := make([]int, len(counts[0]))
 	for i, digits := range counts[0] {
 		n, err := strconv.Atoi(digits)
 		if err != nil {
@@ -1023,6 +1034,19 @@ func lineCounts(t *testing.T, out, pattern string) [3]int {
 		got[i] = n
 	}
 	return got
+}
+
+// lineCounts is the three counts of the one line in out that pattern matches.
+func lineCounts(t *testing.T, out, pattern string) [3]int {
+	t.Helper()
+	return [3]int(lineInts(t, out, pattern))
+}
+
+// uploadCounts is the accepted, stored, pending, failed and dropped counts of the one
+// remote-cache-uploads line in out.
+func uploadCounts(t *testing.T, out string) []int {
+	t.Helper()
+	return lineInts(t, out, `^setup-bazel remote-cache-uploads: accepted=(\d+) stored=(\d+) pending=(\d+) failed=(\d+) dropped=(\d+)$`)
 }
 
 // hitCounts is the build, test and unread counts of the one remote-cache-hits line in out.

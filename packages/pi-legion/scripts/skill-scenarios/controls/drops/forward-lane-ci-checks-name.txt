@@ -1,1 +1,0 @@
-   The check's name is right: the implementer adds the label and starts a run as the repository's documents specify.

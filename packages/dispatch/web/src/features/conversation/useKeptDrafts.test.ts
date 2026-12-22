@@ -101,3 +101,46 @@ test("a refused edit is weighed by the text its reader wrote over the refusal, n
     stoppedThatLanded: { body: "T1", changed: "T2", taken: false },
   });
 });
+
+/** What the composer of `comment-1`'s edit opens with over the draft `written` it kept when it
+ *  went away, written over "B", now that the comment reads `comment`. */
+function openedOverKept(written: string, comment: string) {
+  const unsent = unsentDraftsOf(new QueryClient());
+  const composerName = "comment-edit:comment-1";
+  unsent.keepAway(composerName, {
+    anchor: undefined,
+    base: "B",
+    draft: { body: written, replacement: "" },
+    owner: request.owner,
+    replyTo: null,
+    statement: undefined,
+  });
+  const { body, changed, taken } = mountDraft({
+    anchor: undefined,
+    composerName,
+    edit: { body: comment, id: "comment-1" },
+    held: undefined,
+    inline: false,
+    kind: "comment",
+    owner: request.owner,
+    replyTo: null,
+    seedMentions: [],
+    standing: false,
+    statement: undefined,
+    unsent,
+  });
+  return { body, changed: changed?.body, taken };
+}
+
+// This build saves an edit trimmed (`composeRequest`), so a draft kept for an edit over a comment
+// saved since as that draft trimmed is the text a save of it would save: it goes back in the field
+// with nothing beside the comment. A draft whose words differ waits beside the comment.
+test("a kept edit draft over a comment saved since as that draft trimmed goes in the field, and one of other words waits beside it", () => {
+  expect({
+    otherWords: openedOverKept("  newer", "new"),
+    trimmedSaved: openedOverKept("  new \n", "new"),
+  }).toEqual({
+    otherWords: { body: "new", changed: "  newer", taken: false },
+    trimmedSaved: { body: "  new \n", changed: undefined, taken: true },
+  });
+});

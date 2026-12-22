@@ -14,7 +14,7 @@
 # PATH that record each call: the check resolves nothing and starts none of them.
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_azure_cli_lock_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -47,7 +47,8 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/$lock_dir"
   ln -s "$check_script" "$root/.github/scripts/check-azure-cli-lock.sh"
-  cp "$repo_root/$lock_dir/requirements.in" "$repo_root/$lock_dir/requirements.txt" "$root/$lock_dir/"
+  cp "$repo_root/$lock_dir/requirements.in" "$repo_root/$lock_dir/requirements.txt" "$root/$lock_dir/" &&
+    chmod u+w "$root/$lock_dir/requirements.in" "$root/$lock_dir/requirements.txt" || return 1
   echo "$root"
 }
 

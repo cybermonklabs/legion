@@ -11,21 +11,12 @@
 # the daemon's worker stream and its routes, and writes and reads with the real `dispatch` CLI
 # (packages/envoy-client/bin/dispatch.ts under bun): the owner in its own session, the reader as a
 # person of the project with the personal token Dispatch minted for that person. Dispatch's
-# block-schema manifest reads plan_role from version 13, its since, and creates it only from its
-# creatable_since, above the manifest's own version, so what ships is the daemon's read of the
-# roles a stored plan defines: the driver has the owner's write of the role block refused first,
-# then writes creatable_since at the manifest's own version, on the plan_role node of Dispatch's
-# database, which models a store whose manifest creates plan_role at its own version, not a real
-# build that creates it, and proves the daemon reads the stored plan's role and runs it. Each check
-# prints `== <name>`, what it observed and `ok <name>`, or `FAIL <name>`; the first that fails ends
-# the run non-zero, naming it:
-#   - plan-role-refused: `dispatch artifact` of plan.md with the role block on the first issue, as
-#     the owner's session, exits non-zero printing INVALID_MARKDOWN and `this Dispatch build reads
-#     typed block "plan_role" but cannot write it yet`, and POST /api/v1/issues/<KEY>/artifacts of
-#     the same text as a person is answered 400 INVALID_MARKDOWN with those words;
-#   - plan-role-creatable: creatable_since at the manifest's own version is written on the
-#     plan_role supertag node of Dispatch's database, and GET /api/v1/schema/blocks serves
-#     plan_role as a type it creates;
+# block-schema manifest reads plan_role from version 13, its since, and this build creates it, so
+# the owner writes the role block through the real CLI. Each check prints `== <name>`, what it
+# observed and `ok <name>`, or `FAIL <name>`; the first that fails ends the run non-zero, naming
+# it:
+#   - plan-role-creatable: GET /api/v1/schema/blocks serves plan_role as a type this build
+#     creates, so a build or a store that stages the type fails here and not on a write;
 #   - role-block-stored: `dispatch artifact` writes plan.md on the first issue as the owner's
 #     session, and version 1 read with ?blocks=true lists plan_role prober with type=testing,
 #     model=prober-model and the plan's prompt as its body, and plan_task a;
@@ -51,8 +42,8 @@
 # create) and drops it on exit. That server must be this machine's: prerequisites reads the DSN
 # with lib/loopback-dsn.sh's require_loopback_dsn and refuses a host that is not 127.0.0.1,
 # localhost or ::1 with exit 2, before it builds or starts anything. This script starts no
-# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. PLAN_ROLES_EVIDENCE_DIR (default a fresh directory under TMPDIR, or
+# database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the one built
+# at packages/envoy's pin. PLAN_ROLES_EVIDENCE_DIR (default a fresh directory under TMPDIR, or
 # /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
 # deployed Dispatch. A run takes two to five minutes, most of it building Dispatch and the driver.

@@ -11,6 +11,8 @@ go_library(
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
     ],
 )
 
@@ -23,13 +25,16 @@ go_binary(
 go_test(
     name = "calloutd_test",
     srcs = ["main_test.go"],
+    data = [":calloutd"],  # keep
     embed = [":calloutd_lib"],
-    # Its tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its tests start the calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "calloutd",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :calloutd)",
+        }],
+    })},  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",

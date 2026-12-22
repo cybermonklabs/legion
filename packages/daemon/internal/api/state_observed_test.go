@@ -74,7 +74,7 @@ func observedFixture() State {
 				Slot:      &SlotView{Index: 0, AdmittedAt: time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)},
 				Architect: &ClaimView{State: string(supervise.StateIdle), Session: "ses_architect_1"},
 				Workers: map[claim.Role]PhaseView{claim.RoleImplementer: {
-					Claim: ClaimView{State: string(supervise.StateWorking), Session: "ses_implementer_1"}, Pass: 2, Rounds: 1}}},
+					Claim: ClaimView{State: string(supervise.StateWorking), Session: "ses_implementer_1"}, Pass: 2}}},
 			"LEGION-7": {Key: "LEGION-7", Phase: Unrecorded, Architect: &ClaimView{State: string(supervise.StateLaunching)}},
 		},
 	}
@@ -162,9 +162,9 @@ func TestTheStateRouteServesTheWholeStateForAnyOtherView(t *testing.T) {
 		var logged strings.Builder
 		src := &observingSource{observed: observedFixture()}
 		server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-			Log: slog.New(slog.NewJSONHandler(&logged, nil))})
+			OperatorToken: testOperatorToken, Log: slog.New(slog.NewJSONHandler(&logged, nil))})
 		recorder := httptest.NewRecorder()
-		server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state"+query, nil))
+		server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state"+query))
 		return recorder, src, warnRecords(t, logged.String())
 	}
 
@@ -235,9 +235,10 @@ func TestTheObservedViewReportsASourceFailure(t *testing.T) {
 	var logged strings.Builder
 	src := &observingSource{observed: observedFixture(), err: errors.New("dial db.internal: refused")}
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
-	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, Log: slog.New(slog.NewTextHandler(&logged, nil))})
+	server := NewServer("127.0.0.1", 8437, Options{State: src, StateTransactions: txs, OperatorToken: testOperatorToken,
+		Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state?view=observed", nil))
+	server.Handler.ServeHTTP(recorder, operatorRead("/legion/v1/state?view=observed"))
 
 	if body := strings.TrimSpace(recorder.Body.String()); recorder.Code != http.StatusInternalServerError || body != `{"error":"state unavailable"}` {
 		t.Fatalf("a failed observed read = %d %s, want 500 state unavailable", recorder.Code, body)

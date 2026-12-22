@@ -100,12 +100,12 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 }
 
 // seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
-// words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
+// TestEveryIssueInTheWorkflowHasAPlace over the real store. A ready child whose parent awaits
+// merge is in the waiting line (LEGION-173). The held list includes a member of a closed tree (LEGION-101) and of a parked tree
 // (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
 // live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
 // under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor),
+// issue past its review (LEGION-172, at_work),
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
@@ -197,12 +197,12 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		// the implementer's, 4, is its run's (below).
 		{Issue: "LEGION-300", Role: claim.RoleArchitect, Claim: "legion-legion-legion-300-architect", Entry: 2},
 		{Issue: "LEGION-300", Role: claim.RoleImplementer, Claim: "legion-legion-legion-300-implementer", HandoffCommit: "c0ffee",
-			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3},
+			Pass: 2, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3},
 		{Issue: "LEGION-300", Role: claim.RolePlanner, Claim: "legion-legion-legion-300-planner", Pass: 1},
 		{Issue: "LEGION-300", Role: claim.RoleTester, Claim: "legion-legion-legion-300-tester-retired-long-ago"},
 		{Issue: "LEGION-301", Role: claim.RolePlanner, Claim: "legion-legion-legion-301-planner"},
 		{Issue: "LEGION-303", Role: claim.RoleImplementer, Claim: "legion-legion-legion-303-implementer", Pass: 1},
-		{Issue: "LEGION-303", Role: claim.RoleReviewer, Claim: "legion-legion-legion-303-reviewer", Rounds: 2,
+		{Issue: "LEGION-303", Role: claim.RoleReviewer, Claim: "legion-legion-legion-303-reviewer", Pass: 2,
 			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "head-303"}},
 		{Issue: "LEGION-303", Role: claim.RoleTester},
 		{Issue: "LEGION-150", Role: claim.RoleArchitect, Claim: "legion-legion-legion-150-architect"},
@@ -472,7 +472,7 @@ func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 	listed := make([]record.PhaseRow, len(rows))
 	for i, row := range rows {
 		listed[i] = record.PhaseRow{Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit,
-			Pass: row.Pass, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion, Rounds: row.Rounds,
+			Pass: row.Pass, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion,
 			BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask, StepPlace: row.StepPlace}
 	}
 	return listed

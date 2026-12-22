@@ -59,7 +59,7 @@ The native shapes use these commands, after the common flags below:
 The Playwright captures install `@playwright/test@1.64.1` in a scratch directory and run the copied spec with `bunx playwright test --reporter=json`, `PLAYWRIGHT_JSON_OUTPUT_FILE` and an empty marker directory.
 Neither spec opens a browser.
 
-Without `--bazel` or `--bazel-remote`, the capture runs the pinned Go tools through `go run`.
+Without `--bazel` or `--bazel-remote`, the capture fetches that tool's release with `.github/scripts/fetch-ci-tool.sh`, which reads the `bazelisk` or `bazel-remote` row of `.github/ci-tools.yaml` for the machine and holds the binary to that row's sha256, into its scratch directory and runs it.
 The Bazel captures end with `bazel shutdown`.
 Every Bazel command has `--output_user_root=… --host_jvm_args=-Xmx1536m` and an environment of `PATH`, `HOME`, `USER` and `TMPDIR` plus the explicit tool settings, because build events record the client environment.
 Invocations use `--jobs=1 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048`, `--nozip_undeclared_test_outputs` and `--nobuild_event_json_file_path_conversion`.

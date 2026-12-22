@@ -63,7 +63,7 @@ const keyApp = (id: string, command = `cat -- ${shellQuote(join(dir, `key-${id}.
 // is given stdin, so a token command that inherited it would read `stdin-leak` where the
 // closed-stdin case expects nothing.
 async function run(path: string, env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", script, path, standIn], {
+  const child = Bun.spawn([process.execPath, script, path, standIn], {
     env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
     stdin: new Blob(["stdin-leak"]),
     stdout: "pipe",
@@ -266,6 +266,30 @@ describe("app-logins.ts", () => {
         "both github_apps roles are the App example-review[bot]: the workflow needs two, unless github_apps.one_app_for_both_roles is true"
       );
     }
+  });
+
+  // The daemon reads a block that turns one_app_for_both_roles on and leaves the review role out
+  // as the review role working as the implement App (internal/config, readGitHubApps), so the
+  // proof does too: it proves that App for both roles, each against its own role's permission.
+  // Without the setting the review role is required, as the daemon requires it.
+  test("a block that leaves the review role out under one_app_for_both_roles proves the implement App for both roles", async () => {
+    const leftOut = (setting: string) => {
+      const path = join(dir, `legion-${++configs}.yaml`);
+      writeFileSync(path, `project: ACME\ngithub_apps:\n${setting}  implement:\n${app("202")}\n`);
+      return path;
+    };
+    const taken = await run(leftOut("  one_app_for_both_roles: true\n"));
+    expect(taken.stderr).toBe("");
+    expect(taken.code).toBe(0);
+    expect(JSON.parse(taken.stdout)).toEqual({
+      implement: "example-review[bot]",
+      review: "example-review[bot]",
+    });
+    holdsNoToken(taken.stdout);
+    const refused = await run(leftOut(""));
+    expect(refused.code).toBe(1);
+    expect(refused.stdout).toBe("");
+    expect(refused.stderr).toContain("github_apps.review.app_id is not set");
   });
 
   // The key path, which lib/github-apps.sh writes for the review role: the App's own key behind

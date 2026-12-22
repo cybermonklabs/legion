@@ -8,12 +8,14 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ownWriteIssue is the issue these tests write the status of.
@@ -524,4 +526,78 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 			t.Fatalf("the rows after the write's event = %q, want none", left)
 		}
 	})
+}
+
+// WriteOwnStatus records a write's row at read committed, whatever level the database gives a
+// transaction that names none (default_transaction_isolation): the record reads the row its insert
+// waited on in a statement after the insert, which sees that row only with a snapshot of its own,
+// and at repeatable read the insert fails to serialize once the row it waited on commits. Here
+// every transaction that names no level runs at repeatable read; the same write's row is recorded
+// and held uncommitted, the write's record waits on it, and once it commits the write is sent under
+// that row, which this call did not record.
+func TestAWriteRecordsItsRowAtReadCommittedWhateverTheDatabasesDefault(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	base := migratedPool(t)
+	config := base.Config()
+	config.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	raw, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a pool whose transactions default to repeatable read: %v", err)
+	}
+	t.Cleanup(raw.Close)
+	var level string
+	if err := raw.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
+		t.Fatalf("the pool's transactions run at %q, %v; want repeatable read, or this test proves nothing", level, err)
+	}
+
+	first := routeWrite(4, "todo", claim.RoleController, "")
+	second := first
+	second.Operation += ":again"
+	holder, err := base.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the first write's record: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	var pid int32
+	if err := holder.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatalf("read the first write's backend: %v", err)
+	}
+	if _, recorded, err := record.NewStore().RecordOwnWriteAsker(ctx, holder, first); err != nil || !recorded {
+		t.Fatalf("record the first write = %t, %v; want it recorded", recorded, err)
+	}
+
+	type sent struct {
+		row      record.OwnWriteAsker
+		recorded bool
+	}
+	sends := make(chan sent, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- WriteOwnStatus(ctx, store.NewPool(raw), record.NewStore(), OwnWrite{Asker: second, RetakesSameWrite: true,
+			Send: func(row record.OwnWriteAsker, recorded bool) (bool, error) {
+				sends <- sent{row: row, recorded: recorded}
+				return false, nil
+			}})
+	}()
+	testwait.Eventually(t, "the second write's record to wait on the first's uncommitted row", func() bool {
+		var waiting bool
+		err := base.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`,
+			pid).Scan(&waiting)
+		return err == nil && waiting
+	})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the first write's row: %v", err)
+	}
+	if err := testwait.Receive(t, "the second write's answer", done); err != nil {
+		t.Fatalf("the second write = %v, want it sent under the first write's row", err)
+	}
+	select {
+	case got := <-sends:
+		if got.recorded || got.row != first {
+			t.Fatalf("the second write was sent under %+v, recorded %t; want the first write's row %+v, which it did not record", got.row, got.recorded, first)
+		}
+	default:
+		t.Fatal("the second write answered nil and sent nothing")
+	}
 }

@@ -154,14 +154,16 @@ type ghRequests struct {
 type ghRouteCounts struct {
 	Charged     int `json:"charged,omitempty"`
 	Revalidated int `json:"revalidated,omitempty"`
+	First       int `json:"first,omitempty"`
+	Repeated    int `json:"repeated,omitempty"`
 }
 
 func (r ghRouteCounts) plus(other ghRouteCounts) ghRouteCounts {
-	return ghRouteCounts{r.Charged + other.Charged, r.Revalidated + other.Revalidated}
+	return ghRouteCounts{r.Charged + other.Charged, r.Revalidated + other.Revalidated, r.First + other.First, r.Repeated + other.Repeated}
 }
 
 func (r ghRouteCounts) minus(other ghRouteCounts) ghRouteCounts {
-	return ghRouteCounts{r.Charged - other.Charged, r.Revalidated - other.Revalidated}
+	return ghRouteCounts{r.Charged - other.Charged, r.Revalidated - other.Revalidated, r.First - other.First, r.Repeated - other.Repeated}
 }
 
 const (
@@ -253,7 +255,14 @@ func newGhCall(env map[string]string, stderr io.Writer) *ghCallRecord {
 	return call
 }
 
+// observe reads the pod's record of finished objects before it takes mu, since that read waits on
+// the cache directory's lock.
 func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response *http.Response, err error) {
+	status := 0
+	if err == nil && response != nil {
+		status = response.StatusCode
+	}
+	read := c.relays.cache.finishedRead(request, status, c.cacheError)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
@@ -262,27 +271,23 @@ func (c *ghCallRecord) observe(kind ghCallKind, request *http.Request, response 
 	case request.URL.Path == "/graphql":
 		c.countRequest(kind, true)
 	default:
-		status := 0
-		if err == nil && response != nil {
-			status = response.StatusCode
-		}
-		c.observeREST(kind, request.Method, request.URL.Path, status)
+		c.observeREST(kind, request.Method, request.URL.Path, status, read)
 	}
 }
 
-// observeREST counts one attempted REST request and the HTTP status actually received, if any.
-// c.mu is held. A body interrupted after its headers still received that status.
-func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status int) {
+// observeREST counts one attempted REST request and the HTTP status actually received, if any,
+// on its route, beside what the pod's record said of the read (read's First or Repeated). c.mu is
+// held. A body interrupted after its headers still received that status.
+func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status int, read ghRouteCounts) {
 	c.countRequest(kind, false)
-	var outcome ghRouteCounts
 	if status == http.StatusNotModified {
 		c.gh.Revalidated++
-		outcome.Revalidated = 1
+		read.Revalidated = 1
 	} else if status != 0 && (method != http.MethodGet || path != "/rate_limit") {
 		c.gh.Charged++
-		outcome.Charged = 1
+		read.Charged = 1
 	}
-	c.gh.addRoute(ghRESTKey(path), outcome)
+	c.gh.addRoute(ghRESTKey(path), read)
 }
 
 // countRequest assigns visibility attempts to the guard unless this record is the read itself.
@@ -313,7 +318,7 @@ func (c *ghCallRecord) curlRead(kind ghCallKind) func(string, leakguard.CurlResp
 		status, _ := response.Status()
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.observeREST(kind, http.MethodGet, "/"+path, status)
+		c.observeREST(kind, http.MethodGet, "/"+path, status, ghRouteCounts{})
 	}
 }
 

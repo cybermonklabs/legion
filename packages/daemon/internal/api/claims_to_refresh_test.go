@@ -43,7 +43,7 @@ func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
 // A plugin below claimsToRefreshContract is served no `claimsToRefresh` at all: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole
 // body for a key it does not name, and one built after strips the key, so the strip is what
-// keeps the count from a caller that did not ask for it. The route authenticates nobody, so it
+// keeps the count from a caller that did not ask for it. A credential shapes no answer, so it
 // knows that plugin by the pod the request came from. The key is left off rather than zeroed,
 // because that reader refuses it when it is 0 as surely as when it names a number.
 func TestTheCountOfClaimsLeftToRefreshIsStrippedBelowItsContract(t *testing.T) {

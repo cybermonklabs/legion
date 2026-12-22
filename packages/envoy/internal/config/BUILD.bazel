@@ -18,9 +18,9 @@ go_test(
     name = "config_test",
     srcs = ["config_test.go"],
     embed = [":config"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fixtureenv",
     ],
 )

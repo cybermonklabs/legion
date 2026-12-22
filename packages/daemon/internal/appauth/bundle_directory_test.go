@@ -9,23 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// Every directory of a bundle holds the lease of the owner its own name means, and of no other,
-// so no directory named for one owner hands out a token minted on another owner's
-// installation — which is what a `gh` command spelling that name would be refused for. A
-// directory is an owner and never a repository: a lease reaches every repository its
-// installation holds, so there is nothing narrower for a name to stand for (INFRA-2543).
+// Every installed owner's directory holds that owner's installation-wide lease. A resolving
+// rename gives an owner with no installation an alias for the moved-to owner's lease, but never
+// replaces a lease when the old owner has its own installation.
 //
-// The one name that means another owner's installation is an owner a resolving rename moved a
-// repository away from while the App is installed on no account of that name: it means the
-// repository the pair moved, which GitHub redirects to the owner it moved to, and the lease it
-// holds is that owner's.
-//
-// The case: the project serves cybermonklabs/legion, cybermonklabs/tools and sjawhar/tools, the
-// pair sjawhar/legion -> cybermonklabs/legion resolves, and the App is installed on
-// cybermonklabs and sjawhar both. Each of the two directories holds its own owner's lease
-// whichever repository the issue is recorded on, the pair's `from` among them: the App's
-// installation on sjawhar makes that account an owner in its own right, and the repository the
-// pair moved is reached through the directory of the owner GitHub holds it under.
+// The project serves cybermonklabs/legion, cybermonklabs/tools and sjawhar/tools, and the pair
+// sjawhar/legion -> cybermonklabs/legion resolves. Both accounts have installations, so each
+// directory holds its own owner's lease whichever repository the issue is recorded on.
 func TestEveryDirectoryHoldsTheLeaseOfTheOwnerItsNameMeans(t *testing.T) {
 	names := []string{"cybermonklabs/legion", "cybermonklabs/tools", "sjawhar/tools"}
 	served := servesOneOf(names...)
@@ -33,12 +23,18 @@ func TestEveryDirectoryHoldsTheLeaseOfTheOwnerItsNameMeans(t *testing.T) {
 	for _, rec := range []string{"sjawhar/tools", "sjawhar/legion", "cybermonklabs/tools", "cybermonklabs/legion"} {
 		t.Run("an issue recorded on "+rec, func(t *testing.T) {
 			credential := GitHubCredential(sourceOf(ownerTokens{}, installedOnOwners("cybermonklabs", "sjawhar")), served,
-				renames, nil, nil, RoleApps{}, quietBundleLog())
+				renames, nil, nil, RoleApps{},
+				quietBundleLog())
+
 			bundle, err := credential(context.Background(), "", claim.RoleImplementer, ghrepo.MustParse(rec))
 			if err != nil {
 				t.Fatalf("credential: %v", err)
 			}
-			for dir, token := range bundleTokens(t, bundle) {
+			tokens := bundleTokens(t, bundle)
+			if len(tokens) != 2 || tokens["cybermonklabs"] == "" || tokens["sjawhar"] == "" {
+				t.Fatalf("the bundle holds %v, want a directory for each installed owner", tokens)
+			}
+			for dir, token := range tokens {
 				if strings.Contains(dir, "/") {
 					t.Fatalf("the bundle holds the repository directory %s: a directory is an owner account", dir)
 				}

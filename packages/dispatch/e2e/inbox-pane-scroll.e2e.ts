@@ -4,6 +4,7 @@
  *  approval it is marked against */
 import { type Browser, expect, test } from "@playwright/test";
 
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
 import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
@@ -32,7 +33,10 @@ import {
   QUESTION_BLOCK,
   type QuestionRun,
   RECOVERY_NOTE,
+  REWORDED_BUDGET,
   restingColumn,
+  rewordBelow,
+  runOutPlacement,
   SECOND_BLOCK,
   SECOND_HEADING,
   SECOND_NOTE,
@@ -47,7 +51,6 @@ import {
   seedTwoThreads,
   session,
   THREAD_REPLY,
-  waitOutPlacement,
   watchLiveEvents,
   watchLiveGap,
   watchWhoAmI,
@@ -152,10 +155,10 @@ test("the approval pane keeps the place the reader scrolled to", async ({ browse
 // ---------------------------------------------------------------------------
 
 /**
- * One run of the question rows: the reader opens the item, waits the placement's bound out,
- * moves the column below the opened block, and reads the block standing at the top of it after
- * each drive. The block is what the row reads, and not the column's number, because text drawn
- * above the reader moves that number by the browser's own scroll anchoring.
+ * One run of the question rows: the reader opens the item, runs the placement's bound out on the
+ * page's clock, moves the column below the opened block, and reads the block standing at the top
+ * of it after each drive. The block is what the row reads, and not the column's number, because
+ * text drawn above the reader moves that number by the browser's own scroll anchoring.
  */
 async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void> {
   const seed = await seedQuestionColumn(run);
@@ -174,11 +177,14 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     // The thread run serves the thread's replies only once the reader has moved the column.
     const replies = run === "thread" ? await holdThreadReplies(page, seed.artifactId) : undefined;
     const pane = inboxPane(page);
+    // Before the first load, so the placement's limit and the socket's reconnect wait below are
+    // timers of the page's own clock, which the row spends rather than waits out.
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.item));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await waitOutPlacement(page);
+    await runOutPlacement(page);
 
     // The reader moves the column by writing the scroller's position, which is how a test
     // drives a scroll the pane's four reader actions do not carry. They stop below the opened
@@ -253,7 +259,18 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     // every read it holds.
     const beforeGap = reads();
     await gap.open();
-    await expect.poll(() => gap.starts().slice(0, 2)).toEqual([true, false]);
+    // The page reopens the socket after a wait it draws from [0, `RECONNECT_SPREAD_MS`) of its own
+    // time (`reconnectDelayMs`, `web/src/api/live-socket.ts`), which its clock spends. The close
+    // may not have reached the page when the first jump lands, so the jump repeats.
+    await expect
+      .poll(
+        async () => {
+          await page.clock.fastForward(RECONNECT_SPREAD_MS);
+          return gap.starts().slice(0, 2);
+        },
+        { intervals: [50, 50, 100, 200, 500] }
+      )
+      .toEqual([true, false]);
     await expect.poll(reads).toBeGreaterThan(beforeGap);
     expect((await restingColumn(page)).block).toBe(standing);
 
@@ -350,21 +367,24 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
   }
 }
 
-// SLOW(>=2s): the 3 s bound waited out, then six drives and a read that fails and recovers.
+// SLOW(>=2s): six drives, each a write, a socket gap or a refocus the page must draw, and a read
+// that fails and recovers.
 test("the question pane leaves the column where the reader put it, under a heading", async ({
   browser,
 }) => {
   await keepsTheColumn(browser, "heading");
 });
 
-// SLOW(>=2s): the 3 s bound waited out, then six drives and a read that fails and recovers.
+// SLOW(>=2s): six drives, each a write, a socket gap or a refocus the page must draw, and a read
+// that fails and recovers.
 test("the question pane leaves the column where the reader put it, with no heading above the block", async ({
   browser,
 }) => {
   await keepsTheColumn(browser, "plain");
 });
 
-// SLOW(>=2s): the 3 s bound waited out, then six drives, a failed read and the late reply.
+// SLOW(>=2s): six drives, each a write, a socket gap or a refocus the page must draw, a read that
+// fails and recovers, and the late reply.
 test("the question pane leaves the column where the reader put it, for an anchored thread", async ({
   browser,
 }) => {
@@ -459,7 +479,8 @@ test("a second question with no heading above it opens at the start of the colum
   }
 });
 
-// SLOW(>=2s): the 3 s bound waited out between the two threads of one drawn document.
+// SLOW(>=2s): seeds a document with two threads on one block and opens the pane on each in turn,
+// each a document the page reads and draws.
 test("a second thread anchored to the same block opens at that block's section", async ({
   browser,
 }) => {
@@ -470,6 +491,8 @@ test("a second thread anchored to the same block opens at that block's section",
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
     const pane = inboxPane(page);
+    // Before the first load, so the placement's limit is a timer of the page's own clock.
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.firstItem));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstItem);
@@ -477,7 +500,7 @@ test("a second thread anchored to the same block opens at that block's section",
     await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
 
     // The reader reads on, far past the block both threads are anchored to.
-    await waitOutPlacement(page);
+    await runOutPlacement(page);
     await moveColumnBelow(page, seed.blockId, 600);
     expect((await restingColumn(page)).block).not.toBe(seed.blockId);
 
@@ -521,7 +544,8 @@ test("Next change moves the column to the next changed block", async ({ browser 
   }
 });
 
-// SLOW(>=2s): the diagram is held undrawn, so the row waits the placement's 3 s limit out.
+// SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
+// reword to be drawn, then for the page clock past the placement's limit.
 test("Skip to the answer pressed while the placement runs leaves the column at the answer", async ({
   browser,
 }) => {
@@ -534,6 +558,8 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     // and the press below lands while the placement is still writing the column.
     await holdMermaidWorkers(page);
     const pane = inboxPane(page);
+    // Before the first load, so the placement's limit is a timer of the page's own clock.
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
@@ -541,9 +567,20 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     );
     await pane.getByRole("button", { name: "Skip to the answer" }).click();
 
-    // Read once the bound has passed rather than polled for: a placement still holding the
-    // column would have had every drawing pass until then to put it back at the section.
-    await waitOutPlacement(page);
+    // A drawing pass inside the placement's bound that moves no block: another session rewords a
+    // line far below the question and leaves it as long as it was. A placement still holding the
+    // column answers every drawing pass by writing the column back to the section
+    // (`PaneDocument.tsx`), while Skip's own re-run answers only a diagram drawing or a change of
+    // the drawn document's height (`refocusWhenSettled`), so after this pass the question stands
+    // at the top only if Skip let the placement go. The reword drawn says the pass has run.
+    await rewordBelow(seed.artifactId);
+    await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
+    expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
+    expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
+
+    // Then the rest of the bound, run out on the page's clock: every page timer due in it fires
+    // in its order, and a column read past it is one no placement may write again.
+    await runOutPlacement(page);
     expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
     expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
   } finally {
@@ -551,7 +588,6 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
   }
 });
 
-// SLOW(>=2s): the 3 s bound waited out before the held replies are served and read.
 test("a thread whose replies are served after the placement opens at its anchored section", async ({
   browser,
 }) => {
@@ -563,12 +599,14 @@ test("a thread whose replies are served after the placement opens at its anchore
     await holdReadMarks(page);
     const replies = await holdThreadReplies(page, seed.artifactId);
     const pane = inboxPane(page);
+    // Before the first load, so the placement's limit is a timer of the page's own clock.
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.item));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    await waitOutPlacement(page);
+    await runOutPlacement(page);
 
     // The thread is drawn after the placement has been let go, and it is drawn under the
     // anchored block, below the reader, so nothing it draws moves them. The column is still
@@ -588,10 +626,7 @@ test("a thread whose replies are served after the placement opens at its anchore
 // marked against both arrive as markdown alone. The pane parses them, as every view of a stored
 // text does, so the reader still sees what changed and still has a change to step to - where a
 // baseline read for its reading alone left the approval with no marks at all.
-// @pr: An approval whose answers carry no reading still marks its changed blocks and offers Next change.
-test("an approval whose answers carry no reading still marks what changed @pr", async ({
-  browser,
-}) => {
+test("an approval whose answers carry no reading still marks what changed", async ({ browser }) => {
   const seed = await seedApprovalWithMarks();
   const alice = await asUser(browser, "alice");
   try {

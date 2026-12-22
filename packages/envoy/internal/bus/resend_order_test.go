@@ -110,12 +110,13 @@ func TestARequestTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T
 //
 // The row pulls an empty session consumer through a reply hold, a proxy and a relay nearest the
 // server that counts the sends of the consumer's pull request subject; the stream's owner connects
-// to the server directly. Once Next waits for the server, the hold drops the connection and refuses
-// every reconnect (Cut), which ends the pull with ErrSessionPullReconnected. The proxy withholds
-// every pull request from then on (Withhold), and the caller waits through Reconnected before it
-// pulls again. While that caller waits, nothing has reached the proxy or the server. Once the hold
-// lets the connection back, the proxy holds back the new pull's one request, and once that is let through
-// the server has had that one request.
+// to the server directly. Once Next waits for the server, and the relay has had that first pull's
+// request, so that none of it is still in flight to be counted as the new pull's, the hold drops
+// the connection and refuses every reconnect (Cut), which ends the pull with
+// ErrSessionPullReconnected. The proxy withholds every pull request from then on (Withhold), and
+// the caller waits through Reconnected before it pulls again. While that caller waits, nothing has
+// reached the proxy or the server. Once the hold lets the connection back, the proxy holds back the
+// new pull's one request, and once that is let through the server has had that one request.
 //
 // The control removes only the caller's Reconnected wait. The new Pull then answers an unsent
 // loss at once, before any request reaches the proxy, and nothing is sent after reconnect.
@@ -170,6 +171,15 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 		default:
 		}
 		return "Next does not wait yet", false
+	})
+	testwait.Until(t, "the relay nearest the server to have had the first pull's request", func() (int, bool) {
+		select {
+		case err := <-ended:
+			t.Fatalf("the pull of an empty consumer answered %v before its request reached the server", err)
+		default:
+		}
+		sent := sends.Sent()
+		return sent, sent > 0
 	})
 	hold.Cut()
 	defer hold.Restore()

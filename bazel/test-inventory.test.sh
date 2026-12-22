@@ -7,12 +7,12 @@
 # (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
 # attributes the script asks for, and two rules of its own: a test that holds the case's held
 # labels in its data, and each Bun test target of the case, whose direct inputs are the lock inputs
-# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins,
-# the ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
+# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins and
+# the ignored directories are .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
-#   good                  the pair, with daily-compare on the wrapper, passes, and so do the graph
+#   good                  the pair passes, and so do the graph
 #                         checks; the script calls Bazel once, for one query of every rule (//...),
 #                         which asks for each select() flattened, the shape the script reads;
 #   shared answer         with --rules naming a file not there yet, the script asks Bazel and
@@ -30,7 +30,6 @@
 #     inner               manual alone, which no test holds in its data, passes: that manual test
 #                         is outside the rules rdeps(tests(//...), inners, 1) read, so no leak;
 #   held by an inner      an inner only another ci-inner test holds fails the same way;
-#   daily-compare         daily-compare on the inner fails, naming it and its wrapper;
 #   <attribute> left      for each attribute the script compares (tags, target_compatible_with,
 #                         env, env_inherit, args, data, size, timeout), the wrapper without the
 #                         inner's value fails, naming the inner, the attribute, the value and the
@@ -56,6 +55,10 @@
 #   lock input missing    for each lock input (bun.lock, the root manifest, the workspace's, its
 #                         file: tarball and the patch), a Bun test target that installs without it
 #                         fails, naming both; a target tagged bun-no-install without any passes;
+#                         a target that runs the runner from its data under with-tools.sh without
+#                         them fails, naming each, and a harness that holds the runner passes; a
+#                         timed Bun service owner with no install passes with bun-runner on its
+#                         inner alone, and fails, naming it, with the tag on its public test;
 #   lock input held       a Bun test target that holds the lock inputs through a filegroup, and
 #     through others      bun.lock through the output file of a rule that reads it, passes;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
@@ -153,7 +156,8 @@ graph_rule() {
 json_list() { jq -R . | jq -sc .; }
 # The lock inputs of the scratch checkout, as labels.
 LOCK_INPUTS=(//:bun.lock //:package.json //:web/package.json //:vendor/sdk.tgz //:patches/one.patch)
-BUN_SRCS=$(set_attr srcs '"stringListValue":["//bazel/bun:runner.sh"]')
+# What bazel/bun/defs.bzl's macros give every Bun test target, whatever runs first: the tag.
+BUN_TAGS=$(set_attr tags '"stringListValue":["bun-runner"]')
 
 declare -A INNER WRAPPER
 INNER[tags]=$(set_attr tags '"stringListValue":["ci-inner","manual","no-sandbox","x86_64"]')
@@ -164,7 +168,7 @@ INNER[args]=$(set_attr args '"stringListValue":["-test.run","^TestA$$"]')
 INNER[data]=$(set_attr data '"stringListValue":["//pkg:all_files","//:bazel_pins"]')
 INNER[size]=$(set_attr size '"stringValue":"large"')
 INNER[timeout]=$(set_attr timeout '"stringValue":"long"')
-WRAPPER[tags]=$(set_attr tags '"stringListValue":["daily-compare","deadline:900","external","no-sandbox","x86_64"]')
+WRAPPER[tags]=$(set_attr tags '"stringListValue":["deadline:900","external","no-sandbox","x86_64"]')
 WRAPPER[target_compatible_with]=${INNER[target_compatible_with]}
 WRAPPER[env]=${INNER[env]}
 WRAPPER[env_inherit]=${INNER[env_inherit]}
@@ -220,7 +224,7 @@ run() {
     while read -r target; do
       graph_rule "$target" sh_test \
         "$(printf '%s\n' "${LOCK_INPUTS[@]}" | while read -r label; do grep -qxF "$label $target" "$dir/missing" || echo "$label"; done | json_list)" \
-        '[]' "$BUN_SRCS"
+        '[]' "$BUN_TAGS"
     done < "$dir/bun"
   } > "$dir/answer.jsonl"
   STUB_DIR=$dir BAZEL=$work/bazel "$checkout/bazel/test-inventory.sh" ${INVENTORY_ARGS[@]+"${INVENTORY_ARGS[@]}"} \
@@ -239,7 +243,7 @@ check "the test-file check still passes" "$(contains "$(cat "$work/good.out")" "
 check "the graph checks pass" "$(contains "$(cat "$work/good.out")" "every Bun test target that installs holds the lock inputs")"
 check "it calls Bazel once" "$(is "$(wc -l < "$work/good/calls")" 1)"
 check "for one query of every rule of the main repository, with their inputs, each select() flattened and the attributes it reads" \
-  "$(is "$(cat "$work/good/calls")" "query --output=streamed_jsonproto --noproto:locations --proto:rule_inputs_and_outputs --proto:flatten_selects --proto:output_rule_attrs=srcs,tags,target_compatible_with,env,env_inherit,args,data,size,timeout,test,service,race,binaries //...")"
+  "$(is "$(cat "$work/good/calls")" "query --output=streamed_jsonproto --noproto:locations --proto:rule_inputs_and_outputs --proto:flatten_selects --proto:output_rule_attrs=srcs,tags,target_compatible_with,env,env_inherit,args,data,size,timeout,test,service,race,binaries,gotags,gc_goopts,x_defs,importpath,embedsrcs //...")"
 
 echo "shared answer"
 pair > "$(case_dir shared)/rules.jsonl"
@@ -438,19 +442,9 @@ run inner_held
 check "it fails" "$(is "$(cat "$work/inner_held.status")" 1)"
 check "an inner's data does not count" "$(contains "$(cat "$work/inner_held.out")" "::error:://pkg:x_test_inner is tagged ci-inner, and no test that is not ci-inner holds it in its data")"
 
-echo "daily-compare"
-{
-  wrapper
-  inner tags="$(set_attr tags '"stringListValue":["ci-inner","daily-compare","manual","no-sandbox","x86_64"]')"
-} > "$(case_dir daily)/rules.jsonl"
-run daily
-check "it fails" "$(is "$(cat "$work/daily.status")" 1)"
-check "it names the inner and its wrapper" "$(contains "$(cat "$work/daily.out")" "::error:://pkg:x_test_inner is tagged ci-inner and daily-compare: .* (//pkg:x_test), never on its inner")"
-check "it names nothing else, the wrapper carrying daily-compare too" "$(is "$(grep -c '^::error:://pkg:' "$work/daily.out")" 1)"
-
 # For each attribute: the wrapper's value without the inner's, and the value the error names.
 declare -A LEFT=(
-  [tags]="$(set_attr tags '"stringListValue":["daily-compare","deadline:900","external","x86_64"]')|no-sandbox"
+  [tags]="$(set_attr tags '"stringListValue":["deadline:900","external","x86_64"]')|no-sandbox"
   [target_compatible_with]="|@platforms//os:linux"
   [env]="$(set_attr env '"stringDictValue":[{"key":"MODE","value":"local"}]')|MODE=ci"
   [env_inherit]="|HOME"
@@ -626,9 +620,53 @@ for input in "${LOCK_INPUTS[@]}"; do
   check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/$name.out")" 1)"
 done
 echo "lock inputs missing on a target tagged bun-no-install"
-{ pair; graph_rule //pkg:plain_bun_test sh_test '[]' '[]' "$BUN_SRCS" "$(set_attr tags '"stringListValue":["bun-no-install"]')"; } > "$(case_dir no_install)/rules.jsonl"
+{ pair; graph_rule //pkg:plain_bun_test sh_test '[]' '[]' "$(set_attr tags '"stringListValue":["bun-runner","bun-no-install"]')"; } > "$(case_dir no_install)/rules.jsonl"
 run no_install
 check "it passes" "$(is "$(cat "$work/no_install.status")" 0)"
+
+echo "lock inputs missing on a Bun target that runs the runner from its data"
+# A requires-docker bun_test (bazel/bun/defs.bzl) runs with-tools.sh, which runs the runner its
+# data holds: it installs, so it must hold the lock inputs, as //packages/envoy-client:bun_test
+# does. A harness that holds the runner in its data to test it runs harness.sh, and is no Bun test
+# target.
+{
+  pair
+  graph_rule //pkg:docker_bun_test sh_test '["//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr srcs '"stringListValue":["//bazel/tools:with-tools.sh"]')" \
+    "$(set_attr data '"stringListValue":["//bazel/bun:runner.sh"]')" "$BUN_TAGS"
+  graph_rule //pkg:runner_harness_test sh_test '["//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr srcs '"stringListValue":["//bazel/sh:harness.sh"]')" \
+    "$(set_attr data '"stringListValue":["//bazel/bun:runner.sh"]')"
+} > "$(case_dir wrapped_bun)/rules.jsonl"
+run wrapped_bun
+check "it fails" "$(is "$(cat "$work/wrapped_bun.status")" 1)"
+check "it names the wrapped target and the lock file" \
+  "$(contains "$(cat "$work/wrapped_bun.out")" "::error:://pkg:docker_bun_test: //:bun.lock is no input of it, and every Bun test target that installs must hold it")"
+check "it names each of the five lock inputs, and no harness" \
+  "$(is "$(grep -c '^::error::' "$work/wrapped_bun.out")" 5)"
+
+echo "a timed Bun service owner with no install"
+# The inner runs the runner and carries bun-runner.
+timed_owner() {
+  pair
+  graph_rule //pkg:svc_bun_test timed_service_test '["//pkg:svc_bun_test_service","//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr tags "\"stringListValue\":[$1\"bun-no-install\",\"block-network\",\"deadline:300\"]")" \
+    "$(set_attr service '"stringValue":"//pkg:svc_bun_test_service"')"
+  graph_rule //pkg:svc_bun_test_service service_test '["//pkg:svc_bun_test_inner","//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr tags '"stringListValue":["manual","ci-service-inner"]')" \
+    "$(set_attr test '"stringValue":"//pkg:svc_bun_test_inner"')"
+  graph_rule //pkg:svc_bun_test_inner sh_test '["//bazel/bun:runner.sh"]' '[]' \
+    "$(set_attr srcs '"stringListValue":["//bazel/bun:runner.sh"]')" \
+    "$(set_attr tags '"stringListValue":["manual","ci-service-inner","bun-runner","bun-no-install"]')"
+}
+timed_owner "" > "$(case_dir timed_bun_owner)/rules.jsonl"
+run timed_bun_owner
+check "it passes" "$(is "$(cat "$work/timed_bun_owner.status")" 0)"
+timed_owner '"bun-runner",' > "$(case_dir timed_bun_public)/rules.jsonl"
+run timed_bun_public
+check "with bun-runner on its public test, it fails" "$(is "$(cat "$work/timed_bun_public.status")" 1)"
+check "it names the public test" \
+  "$(contains "$(cat "$work/timed_bun_public.out")" "::error:://pkg:svc_bun_test: a timed_service_test carries the tag bun-runner")"
 
 echo "lock inputs held through others"
 # bun.lock through the output file of a rule that reads it, the rest through a filegroup.
@@ -636,7 +674,7 @@ through() {
   pair
   graph_rule //:bun_install_inputs filegroup '["//:package.json","//:web/package.json","//:vendor/sdk.tgz","//:patches/one.patch"]' '[]'
   graph_rule //:lock_copy genrule '["//:bun.lock"]' "$1"
-  graph_rule //pkg:a_bun_test sh_test '["//:bun_install_inputs","//:lock_copy.txt"]' '[]' "$BUN_SRCS"
+  graph_rule //pkg:a_bun_test sh_test '["//:bun_install_inputs","//:lock_copy.txt"]' '[]' "$BUN_TAGS"
 }
 through '["//:lock_copy.txt"]' > "$(case_dir through)/rules.jsonl"
 : > "$work/through/bun"
@@ -654,8 +692,8 @@ pair > "$(case_dir nobun)/rules.jsonl"
 : > "$work/nobun/bun"
 run nobun
 check "it fails" "$(is "$(cat "$work/nobun.status")" 1)"
-check "it says no target runs the Bun runner" \
-  "$(contains "$(cat "$work/nobun.out")" "::error::no test target runs //bazel/bun:runner.sh, so no Bun test target exists")"
+check "it says no target carries the Bun macros' tag" \
+  "$(contains "$(cat "$work/nobun.out")" "::error::no test target carries the tag bun-runner, which bazel/bun/defs.bzl gives each that runs //bazel/bun:runner.sh, so no Bun test target exists")"
 
 echo "answer lost a test"
 make_tree "$work/tree-f1"

@@ -105,10 +105,12 @@ func (p *PodRecords) MarkMessage(ctx context.Context, tx pgx.Tx, token claim.Tok
 }
 
 // MarkClaimMessage is MarkClaimMessageTx in a transaction of its own: the write the outbox makes
-// before it runs a start row whose wake carried a message.
+// before it runs a start row whose wake carried a message. The transaction names read committed
+// rather than taking the database's default level, since the mark's read after its update depends
+// on it (MarkClaimMessageTx).
 func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at time.Time) (time.Time, error) {
 	var mark time.Time
-	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactWith(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		mark, err = MarkClaimMessageTx(ctx, tx, token, at)
 		return err
@@ -134,18 +136,30 @@ func MarkClaimMessage(ctx context.Context, pool *Pool, token claim.Token, at tim
 // It is the only write of the column but that clear. A machine writes the whole claim it holds in
 // memory (PutClaim), so a mark written with the claim would be undone by the next write of a
 // machine that read the claim before the mark was made.
+//
+// It runs the update first, and where the update writes nothing, it reads the mark that stands in
+// a statement of its own. An update that meets the claim's row held by another transaction waits
+// for it, and checks its condition again against the row that transaction commits; a read in the
+// update's own statement would read the claim as it stood when the update began, before that
+// commit, and answer a mark the other write cleared, a retirement's among them. The read after the
+// update has a snapshot of its own, taken once the update has ended, so it reads the mark that
+// stands then. tx runs at read committed: at repeatable read the update that waited fails to
+// serialize instead, and the read after it would read the claim as the transaction first saw it.
+// Both transactions it runs in name that level, whatever the database's default: MarkClaimMessage's
+// own, and the fact transaction of a listener's report, which intake.ApplyFact begins
+// (PodRecords.MarkMessage).
 func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error) {
 	var mark *time.Time
-	err := tx.QueryRow(ctx, `with marked as (
-			update claims set message_mark_at = $2 where token = $1 and state <> $3 and (
-				message_mark_at is null or message_mark_at <= last_turn_start or
-				($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)))
-			returning message_mark_at)
-		select message_mark_at from marked
-		union all
-		select message_mark_at from claims where token = $1 and state <> $3
-			and message_mark_at > coalesce(last_turn_start, '-infinity') and not exists (select 1 from marked)`,
+	err := tx.QueryRow(ctx, `update claims set message_mark_at = $2 where token = $1 and state <> $3 and (
+			message_mark_at is null or message_mark_at <= last_turn_start or
+			($2 < message_mark_at and (last_turn_start is null or $2 > last_turn_start)))
+		returning message_mark_at`,
 		string(token), at, string(supervise.StateRetired)).Scan(&mark)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `select message_mark_at from claims where token = $1 and state <> $2
+			and message_mark_at > coalesce(last_turn_start, '-infinity')`,
+			string(token), string(supervise.StateRetired)).Scan(&mark)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil
 	}
@@ -157,10 +171,12 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 
 // MarkClaimSignOff is markClaimSignOffTx in a transaction of its own: the write the outbox makes
 // before it runs a start row that carries the mark of the owner's sign-off
-// (record.SuperviseRequest.AfterSignOff).
+// (record.SuperviseRequest.AfterSignOff). The transaction names read committed rather than taking
+// the database's default level, since the mark's read after its update depends on it
+// (markClaimSignOffTx).
 func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, row int64, at time.Time, entry int64) (supervise.SignOffMarked, error) {
 	var mark supervise.SignOffMarked
-	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactWith(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		mark, err = markClaimSignOffTx(ctx, tx, token, row, at, entry)
 		return err
@@ -183,18 +199,23 @@ func MarkClaimSignOff(ctx context.Context, pool *Pool, token claim.Token, row in
 //
 // A machine writes the whole claim it holds in memory (PutClaim), so a mark written with the claim
 // would be undone by the next write of a machine that read the claim before the mark was made.
+//
+// It runs the update first, and where the update writes nothing, it reads the mark the claim holds
+// in a statement of its own, as MarkClaimMessageTx reads its mark. An update that waited on another
+// transaction's write of the claim, a newer row's mark among them, checks its condition again
+// against the row that transaction commits, while a read in its own statement would answer the
+// claim as it stood before that commit. tx runs at read committed.
 func markClaimSignOffTx(ctx context.Context, tx pgx.Tx, token claim.Token, row int64, at time.Time, entry int64) (supervise.SignOffMarked, error) {
 	mark := supervise.SignOffMarked{Claim: token}
 	var markAt *time.Time
-	err := tx.QueryRow(ctx, `with marked as (
-			update claims set sign_off_mark_row = $2, sign_off_mark_at = $3, sign_off_mark_entry = $4 where token = $1
-				and (sign_off_mark_row is null or sign_off_mark_row < $2)
-			returning sign_off_mark_row, sign_off_mark_at, sign_off_mark_entry)
-		select coalesce(sign_off_mark_row, 0), sign_off_mark_at, coalesce(sign_off_mark_entry, 0) from marked
-		union all
-		select coalesce(sign_off_mark_row, 0), sign_off_mark_at, coalesce(sign_off_mark_entry, 0) from claims
-			where token = $1 and not exists (select 1 from marked)`,
+	err := tx.QueryRow(ctx, `update claims set sign_off_mark_row = $2, sign_off_mark_at = $3, sign_off_mark_entry = $4
+		where token = $1 and (sign_off_mark_row is null or sign_off_mark_row < $2)
+		returning sign_off_mark_row, sign_off_mark_at, sign_off_mark_entry`,
 		string(token), row, at, entry).Scan(&mark.Row, &markAt, &mark.Entry)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `select coalesce(sign_off_mark_row, 0), sign_off_mark_at, coalesce(sign_off_mark_entry, 0)
+			from claims where token = $1`, string(token)).Scan(&mark.Row, &markAt, &mark.Entry)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.SignOffMarked{}, nil
 	}
@@ -618,6 +639,25 @@ func (s *Store) OpenPodResume(ctx context.Context, project, issue string, token 
 	})
 	return id, pause, found, err
 }
+
+// WokenClaim is whether a wake brought token's claim back: the claim has a resume no close ended,
+// whether a first turn stamped it or not (pod_resumes_woken_claim). A close ends a resume only
+// while no first turn has stamped it, as a later release or a pause's stop closes it, so a resume
+// a first turn stamped stands for the claim from then on.
+func (s *Store) WokenClaim(ctx context.Context, project, issue string, token claim.Token) (bool, error) {
+	var found bool
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, wokenClaimQuery, project, issue, string(token)).Scan(&found)
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether a wake brought back %s's claim %s: %w", issue, token, err)
+	}
+	return found, nil
+}
+
+// wokenClaimQuery is WokenClaim's read, of project, issue and claim.
+const wokenClaimQuery = `select exists (select 1 from pod_resumes
+	where project = $1 and issue = $2 and claim = $3 and closed_at is null)`
 
 // openPodResume reads the selected claim's resume, regardless of its current role.
 func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (id, pause int64, found bool, err error) {

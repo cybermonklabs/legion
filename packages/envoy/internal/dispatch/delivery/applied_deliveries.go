@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,23 @@ const (
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
 // days of deliveries the redelivery sweep asks GitHub for (redeliver/index.go keeps 72 hours).
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
+
+// PullRequestEventsArrive reports whether the delivery intake applied a GitHub pull_request
+// delivery's head (applied_deliveries, effect pull_request_head) within the last
+// CommitPullHeldMost, by the database's clock. Only the intake records an applied delivery, so
+// Dispatch's own read-throughs cannot make the evidence.
+func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
+	var arrive bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select 1 from applied_deliveries
+			where effect = $1 and applied_at > now() - $2::interval
+		)
+	`, effectPullRequestHead, CommitPullHeldMost).Scan(&arrive); err != nil {
+		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
+	}
+	return arrive, nil
+}
 
 type deliveryIDKey struct{}
 
@@ -75,6 +93,20 @@ func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// effectClaimed reports whether the delivery ctx carries recorded effect before: false for a ctx
+// with no delivery. A claim commits with its effect's write (claimEffect), so true says the write
+// landed.
+func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {
+	delivery := deliveryIDOf(ctx)
+	if delivery == "" {
+		return false, nil
+	}
+	var claimed bool
+	err := q.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2)`,
+		delivery, effect).Scan(&claimed)
+	return claimed, err
 }
 
 // appliedOnce runs write as effect of the delivery ctx carries, once: in one transaction with the

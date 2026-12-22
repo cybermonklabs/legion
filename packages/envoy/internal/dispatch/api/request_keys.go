@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // One keyed path for every write (INFRA-258). A caller names the intent behind a write with an
@@ -220,9 +221,7 @@ type keyedRoute struct {
 // can read; and the status change, whose steps a repeat finishes.
 // Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
 func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayKeptOrRecovered(s, s.replayUpload(func(_ context.Context, _ *http.Request, a model.Artifact, v model.Version) (any, error) {
-		return uploadBodyV1(a, v), nil
-	}))
+	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
@@ -356,11 +355,10 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 
 // keyedMethod reports whether register keys route. A route declared with NoRequestKey is never
 // keyed, whatever its method or version. Of the rest, register keys every write method of a route
-// the rules of /api/v2 bind (dispatch://INFRA-4071/spec R8), a POST, a PATCH, a PUT and a DELETE,
-// and a POST or a PATCH of every other route. On /api/v1 a PUT and a DELETE are idempotent already
-// and stay unkeyed, so no /api/v1 answer changes (R3); so do a test hook's and a row of the
-// INFRA-979 tree's at either version, which no rule of /api/v2 binds (apiRoute.v2Bound). A GET
-// writes nothing.
+// the rules of /api/v2 bind, a POST, a PATCH, a PUT and a DELETE, and a POST or a PATCH of every
+// other route. On /api/v1 a PUT and a DELETE are idempotent already and stay unkeyed, so no /api/v1
+// answer changes; so do a test hook's and a row marked OfINFRA979 at either version, which no rule
+// of /api/v2 binds (apiRoute.v2Bound). A GET writes nothing.
 //
 // The idempotency fingerprint holds the route's whole pattern (writeRequestFields), so one key sent
 // to a /api/v1 route and then to its /api/v2 route is two requests under one key, 422 KEY_REUSED.
@@ -695,7 +693,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 // fails is logged and tried again at the next tick: the lease lapses only once renewals have
 // failed for all of it.
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -748,6 +746,8 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
+	case actor.Credential != nil && actor.Credential.Delegated:
+		return "delegation:" + strconv.Quote(actor.Credential.Session) + ":" + strconv.Quote(actor.Credential.ActingSession)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
 		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
 	case actor.Owner != nil:
@@ -1719,10 +1719,11 @@ func storedStatus(status int, keepsFailure bool) bool {
 
 // storedAnswer reports whether the answer of status whose kept body is body is a key's answer:
 // each storedStatus keeps, including a 5xx when keepsFailure is set, and 503 CHECK_STATES_UNSETTLED,
-// a test handoff whose wait ran out (awaitCheckStatesSettled). That verdict is kept so a repeat
-// under the key, which a client sends after its attempt fell silent, is answered the refusal
-// again and never writes the handoff once the states settle later. The caller writes it again
-// under a new key. Other 503s release the key unless the run kept its failure.
+// a test handoff whose wait ran out in a release whose test handoff waits for its issue's check
+// states. That verdict is kept so a repeat under the key, which a client sends after its attempt
+// fell silent, is answered the refusal again and never writes the handoff once the states settle
+// later. The caller writes it again under a new key. Other 503s release the key unless the run kept
+// its failure.
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 	if storedStatus(status, keepsFailure) {
 		return true
@@ -1823,7 +1824,7 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 //
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
-// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks holds every POST and PATCH route to.
+// the code-rule analyzer keyedwrite (internal/lint/keyedwrite) holds every keyed route to.
 func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.BeforeCommit {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		if !running.Load() {
@@ -1886,7 +1887,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 // the point finished in the transaction that ends it, with the comment on the named issue where it
 // owes one (statusChangeRun.finish, markStatusChangeFinished).
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | uploadRecovery | definitionRecovery | outageRecovery
 }
 
 // recoveryPointRead is a request_keys row's recovery point as every reader of it reads it: the

@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/merge-window-replay",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/logging",
     ],
@@ -31,7 +32,6 @@ go_test(
         "sample_bound_test.go",
     ],
     embed = [":merge-window-replay_lib"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",

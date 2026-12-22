@@ -159,11 +159,11 @@ var scopedRowsSQL = strings.NewReplacer(
 
 // removableDocument is, for the artifacts row a, whether a build's removal can have taken a row
 // away at its address: a document of an issue that is not its spec, plays no role and is a
-// document, the only rows the removal of an untouched document took in the releases before this
-// one, whose delete keeps a document's row and marks it. This build removes no row, but the store
-// holds the addresses of the documents those releases removed, and while a release rolls the
-// build before it still removes such documents, so the rule stays that removal's. Only such a
-// row gives up an address a later row takes again, so only its node can stand for a row before
+// document, the only rows the removal of an untouched document takes, in this build and in the
+// releases before the marked delete; a build of the marked delete kept a document's row and marked
+// it. The store holds the addresses of the documents those removals took, so the rule stays that
+// removal's. Only such a row gives up an address a later row takes again, so only its node can
+// stand for a row before
 // it, and only its node is read by its row's own create event (ownLiveStatement). Every other
 // document - an issue's spec, a plan or a verification document, an image, a file, a project's
 // document, a conversation's file - keeps its address for as long as the store holds it, so a node
@@ -203,11 +203,11 @@ const (
 
 // orphanKindList is the kinds the census reads the state and the node side of too, as a SQL list:
 // the kinds the backfill writes a node for from their rows (objectKinds) - an issue, a document,
-// an ask and a message - whose rows only their own creates write and only the removal of a
-// document by a build before the deleted mark deletes. A node of one of them stands while its row
-// does: this build deletes no such row, since its delete of a document keeps the row and marks it,
-// and a build from document nodes until the mark states the node gone as its removal deletes the
-// row. A build before document nodes writes no node, so during a roll or after a rollback it can
+// an ask and a message - whose rows only their own creates write and only the removal of an
+// untouched document deletes. A node of one of them stands while its row does: a build from
+// document nodes on, this one among them, states the node gone as its removal deletes the row, and
+// a build of the marked delete deleted no such row, since it kept a document's row and marked it.
+// A build before document nodes writes no node, so during a roll or after a rollback it can
 // create a row at an address whose node a later build stated gone (gone), or remove a row whose
 // node this build wrote (orphaned). The store census reads both directions for a comment and a
 // block already (projections), so the project census reads them for these alone. A kind added to
@@ -373,7 +373,7 @@ func ProjectCensus(ctx context.Context, q store.Queryer) ([]ProjectKindReport, e
 }
 
 // writeProjectCensus prints two lines per kind, in the form the operator's runbook reads
-// (cmd/dispatch/README.md, "The node and tuple store census"): its rows and classes, and its rows
+// (docs/site/src/content/docs/dispatch/server/store-census.md): its rows and classes, and its rows
 // whose address is past the store's bound, on a line of its own so a reader of the first finds it
 // unchanged.
 func writeProjectCensus(w io.Writer, kinds []ProjectKindReport) {

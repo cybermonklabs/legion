@@ -24,7 +24,9 @@ const (
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
-	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes;
+	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes, and, before the first
+	//     such insert of a process at a version whose partition of text_trees the boot did not make,
+	//     that partition (store.InsertTextTrees);
 	//   - the upsert of a stale route_roster;
 	//   - the event horizon's observer persisting event_horizon;
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
@@ -240,8 +242,14 @@ const asOfNoHistoryWriteDescription = "This route keeps no history and answers t
 
 // asOfSearchAtACut is what both search rows answer at a cut (search.go, the past-time legs).
 const asOfSearchAtACut = "At a cut the search reads the text that each item had at the cut: the keyword legs read the keyword table of past text, " +
-	"and the document leg reads each document's newest version at the cut. " +
-	"The meaning legs use the window of an item only when the item did not change after the cut, and the window was embedded by then with the query's model. " +
+	"and the document keyword leg reads each document's newest version at the cut. " +
+	"A search at a past time finds comments and documents by their words alone. " +
+	"Their hits have no own-window meaning score and no block_id. " +
+	"A search at a cut of only comments, documents or both takes no meaning slot and makes no embedding call. " +
+	"Its keyword answer has no degraded marker, even with no configured embedder. " +
+	"Issues, asks and messages still match by words and meaning. " +
+	"Their meaning legs use an item's window only when the item did not change after the cut. " +
+	"The window must have been embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +
 	"Its keyword legs match what websearch_to_tsquery matches, so a keyword hit holds each plain word of a query that writes no OR, and its meaning legs hold their hits to none of the query's words; total counts every match, with no cap and no total_capped. " +
 	"Until the fill of the keyword table reaches the cut, a search at the cut is 409 " + contracts.DispatchAsOfSearchNotFilled + ". " +

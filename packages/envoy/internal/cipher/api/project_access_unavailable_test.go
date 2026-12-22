@@ -58,7 +58,9 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		local := memory.New(tagged("PRIV_KEY", "PRIV"), tagged("PUB_KEY", "PUB"))
 		loader := policytest.Loader(local)
-		loader.ProjectChecks = true
+		loader.Configuration.ProjectChecks = true
+		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, policytest.ProfilesFile()))
+		loader = policytest.Bind(loader, d.Machine.Store)
 		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
 			t.Fatalf("policy.NewCurrent: %v", err)
