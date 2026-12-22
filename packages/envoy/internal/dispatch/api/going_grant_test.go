@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
@@ -77,5 +78,40 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	var ended goingGrantEnded
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `update agent_tokens set expires_at = statement_timestamp() + interval '1 hour' where id = $1`, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `select id from agent_tokens where id = $1 for update`, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		waiter, err := db.Pool.Begin(ctx)
+		if err != nil {
+			done <- err
+			return
+		}
+		defer waiter.Rollback(ctx)
+		_, err = served.goingGrantCallerOn(ctx, waiter, run, budgetEnds, true)
+		done <- err
+	}()
+	waitForDatabaseLocks(t, holder, 1)
+	if _, err := holder.Exec(ctx, `update agent_tokens set expires_at = statement_timestamp() where id = $1`, token.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = testwait.Receive(t, "the token grant after the row lock", done)
+	var afterLock goingGrantEnded
+	if !errors.As(err, &afterLock) || afterLock.Reason != "TOKEN_EXPIRED" {
+		t.Fatalf("token grant after lock wait: got %v, want TOKEN_EXPIRED", err)
 	}
 }
