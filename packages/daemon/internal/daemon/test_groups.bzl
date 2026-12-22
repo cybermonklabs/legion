@@ -2907,5 +2907,6 @@ STEP_MODELS_CHAIN = [
     "TestAStandInSettlesOnlyOnceEverySubagentHasReported",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
+    "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]
