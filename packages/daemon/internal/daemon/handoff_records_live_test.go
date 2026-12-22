@@ -111,8 +111,9 @@ type handoffRecordsLive struct {
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
 // completion last.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
@@ -270,7 +271,7 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 			if s.pr != 0 {
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: claim.IssueBranch(s.key), HeadSHA: s.head, Failing: []string{},
-				}); err != nil {
+				}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

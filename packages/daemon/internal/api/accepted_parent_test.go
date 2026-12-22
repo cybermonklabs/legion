@@ -132,9 +132,11 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	}
 	movedBack := func(t *testing.T, h *harness, role claim.Role, grant string) {
 		t.Helper()
-		if recorder := moveBack(t, h, grant, ""); recorder.Code != http.StatusOK {
-			t.Fatalf("the %s's move of %s back = %d %s, want 200", role, statusRoot, recorder.Code, recorder.Body)
-		}
+		withNoFactScopeRetry(t, "BackwardMove", func() {
+			if recorder := moveBack(t, h, grant, ""); recorder.Code != http.StatusOK {
+				t.Fatalf("the %s's move of %s back = %d %s, want 200", role, statusRoot, recorder.Code, recorder.Body)
+			}
+		})
 		if got := planTasksOf(t, h, statusRoot)["a"]; got.Place != implementing {
 			t.Fatalf("task a of %s after the %s's move back = %+v, want it at its implementing step", statusRoot, role, got)
 		}

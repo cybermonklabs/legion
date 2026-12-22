@@ -1079,8 +1079,9 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 // repository is read here, and a failed read is retried rather than applied without it. The fact
 // the preparation returns is the one applied: a retained event's missing repository is filled
 // there.
+//
+//nolint:paralleltest // its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
-	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -2087,12 +2088,8 @@ func migratedPool(t *testing.T) *pgxpool.Pool {
 
 type lockedBuffer = testlog.Buffer
 
-// Facts apply one at a time: the handlers read and rewrite whole records (an issue, the admission
-// slots that span trees), so a second fact running beside the first would act on what the first is
-// about to change and overwrite it. The second fact waits for the first to commit. The two facts
-// run on two daemons' pools of one project, each with its own fact gate, so they meet only at the
-// project barrier in PostgreSQL (testpg.ForProject answers one pool for each raw pool, as one
-// daemon runs one).
+// Two facts of the same tree, or two exclusive facts, cannot apply concurrently.
+// This exercises the exclusive case with two daemon connection pools.
 func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -2124,13 +2121,13 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	defer letFirstFinish()
 	first := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(ctx, firstPool, "test", "first", DispatchIssue{Key: "LEGION-208"}, increment(read, release))
+		_, err := ApplyFact(ctx, firstPool, "test", "first", ControllerTick{}, increment(read, release))
 		first <- err
 	}()
 	<-read
 	second := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(ctx, secondPool, "test", "second", DispatchIssue{Key: "LEGION-209"}, increment(nil, nil))
+		_, err := ApplyFact(ctx, secondPool, "test", "second", ControllerTick{}, increment(nil, nil))
 		second <- err
 	}()
 	testwait.Eventually(t, "the second fact to wait for the first", func() bool {

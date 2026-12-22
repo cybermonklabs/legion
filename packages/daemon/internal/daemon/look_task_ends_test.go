@@ -709,7 +709,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: lookEndsChild, Repo: "acme/widgets",
 				Number: 44, Branch: "legion/" + lookEndsChild, Base: "main", HeadSHA: "head-44", Failing: []string{},
-			})
+			}, record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("seed merging child PR: %v", err)
 		}

@@ -69,7 +69,7 @@ func TestAClearKeepsAPullRequestItsIssueLeftWhoseEndWasWrittenAlone(t *testing.T
 						} else {
 							seedAt(t, tx, issue, phase.Admitted)
 						}
-						must(t, records.PutPullRequest(ctx, tx, left))
+						must(t, records.PutPullRequest(ctx, tx, left, PullRequestWritePut))
 						if marked {
 							must(t, records.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number))
 						}

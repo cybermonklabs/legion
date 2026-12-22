@@ -1,0 +1,23 @@
+kind: Changed
+body: >-
+  Facts on different issue trees can apply at the same time. A shared fact locks the trees it
+  names and takes a shared barrier for its own project and each project whose trees it resolves.
+  Admission passes and writes or reads that need a wider scope run exclusively. The store migration
+  20261222045321_tree_scope_heads lets a scope name a pull request's head branch, and
+  20261222045352_tree_locks adds cross-project barriers, keys for unrecorded issues, and checks that
+  exclusive writes hold the barriers of the projects they change. The migration keeps the previous
+  release's one-argument lock function: a daemon that still calls it takes the barriers of every
+  project with a recorded tree, blocking shared facts there until the write commits. Daemons older
+  than the release that introduced the project barrier do not take it. Upgrade or stop those
+  daemons before you enable shared facts on that database. Run only one release for each project.
+  A first workflow-core apply can initialize its project point row under the subject's current
+  tree key. Migrations 20261222072933 and 20261222073043 index spent point identifiers and
+  restore missing project rows above the old identifiers without rewriting an existing row.
+  Stop the daemons before applying a way back, and run the migration headers in reverse order.
+  The way back keeps restored point identifiers. To turn off concurrent facts without rolling back,
+  set fact_scope to serial and restart. Writes that need another project's barrier still retry in
+  serial mode. The daemon logs `trees: facts in flight over the last minute` once a minute and
+  combines duplicate merge-state reads of the same pull request within a transaction.
+time: 2026-12-12T19:58:01Z
+custom:
+    Issue: INFRA-9065

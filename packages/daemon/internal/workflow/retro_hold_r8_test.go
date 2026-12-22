@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // heldParentNeverReleased is a Dispatch child of LEGION-208 its architect filed and never
@@ -251,6 +252,37 @@ func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
 		t.Fatalf("the end of R's wait wrote %d starts of P's retro, want one", len(starts))
 	}
+}
+
+func TestRestEndedSettleRequiresAncestorTree(t *testing.T) {
+	t.Parallel()
+	pool, engine := heldForARestingRoot(t)
+	seedGate(t, pool, record.EndPendingBasis(gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]))
+
+	engine.store = restReadControl{Store: engine.store, beforeIssue: func(ctx context.Context, key string) {
+		if _, shared := treelock.HeldTrees(ctx); shared && key == basisAncestor {
+			t.Error("settle read the ancestor before checking its tree was held")
+		}
+	}}
+	checkRestingScope(t, pool, treelock.ForIssues(gatedRoot), []bool{true, false}, func(ctx context.Context, tx pgx.Tx) error {
+		ctx = engine.OpenFact(ctx)
+		engine.restEnded(ctx, basisAncestor)
+		return engine.SettleFact(ctx, tx)
+	})
+	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the end of the wait wrote %d starts of the ancestor's retro, want one", len(starts))
+	}
+}
+
+type restReadControl struct {
+	record.Store
+	beforeIssue func(context.Context, string)
+}
+
+func (s restReadControl) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	s.beforeIssue(ctx, key)
+	return s.Store.Issue(ctx, tx, key)
 }
 
 // A parent whose plan has no acceptance step passes its last step while a Dispatch child of it

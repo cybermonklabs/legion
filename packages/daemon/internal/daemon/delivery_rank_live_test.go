@@ -58,8 +58,9 @@ type rankStep struct {
 }
 
 // TestDeliveryRankLive runs each selected step with a fresh line, and stops at the first failure.
+//
+//nolint:paralleltest // it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 func TestDeliveryRankLive(t *testing.T) {
-	// Not parallel: it is a live proof on the one NATS server LEGION_E2E_NATS_URL names, and each selected step owns its daemons until that step's cleanup completes.
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
 		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
@@ -527,7 +528,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		if err != nil {
 			return err
 		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: liveRepo, Number: number, Branch: "legion/" + issue.Key, HeadSHA: admissionIssuesHead, CheckedHead: admissionIssuesHead, CheckRuns: []record.AttemptRun{{Name: admissionIssuesCheck, ID: 1}}}); err != nil {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: liveRepo, Number: number, Branch: "legion/" + issue.Key, HeadSHA: admissionIssuesHead, CheckedHead: admissionIssuesHead, CheckRuns: []record.AttemptRun{{Name: admissionIssuesCheck, ID: 1}}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "seeded-implementer", HandoffCommit: "implement-1"}); err != nil {

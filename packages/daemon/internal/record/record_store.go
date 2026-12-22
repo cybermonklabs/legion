@@ -435,7 +435,7 @@ type Store interface {
 	// once, so it was read before the merge. A merged record written onto a row that merged keeps
 	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
 	// made, which loads none of that memory (PullRequest.SettledHeads).
-	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
+	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
 	// time or none and retaining the recorded clock where at is zero. Where the flag changes, it
 	// stamps DraftChangedAt with recordedAt, the daemon's clock. It reports a changed flag; an
@@ -455,11 +455,6 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-	// state and repository, and keeps each one's clock as a clear does (clearPullRequests); a branch
-	// the record holds no row on deletes nothing. It removes the pull requests of a task a later
-	// version of the plan removed.
-	DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
 	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
 	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
@@ -842,7 +837,12 @@ type Store interface {
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
+	// generation, which the re-admission beside it raised. It keeps the own pull request of each
+	// member that stands at its merge, whatever its state: the member keeps its generation and its
+	// place, and that row is the merge it waits for (Postgres.keptAtMerge). It also empties each
+	// phases row's completion (completed_at back to the zero time, as a step's next start clears
+	// it), so a worker the return starts again is owed its turn; a clear of one issue and a next
+	// change's clear keep the completion.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
@@ -1045,6 +1045,7 @@ type Store interface {
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
+	WaitingRunsInScope(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 	// LatestRun is the latest run of place on issue, whatever its mark, and true; false where the
@@ -1205,6 +1206,11 @@ type Store interface {
 	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
 	// no such version: what register_plan answers once the fact of a give of it is taken.
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// TasksAdded is, for each task id a version of the plan of issue at generation added, the
+	// highest such version (Postgres.TasksAdded).
+	TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error)
+	// EarlierPlanTasks holds the task rows needed to attribute work before generation.
+	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
@@ -1271,10 +1277,6 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
-	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
-	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
-	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
@@ -1315,10 +1317,10 @@ type Store interface {
 	// GatesForBasisArtifact is every gate whose basis names artifactID as the ancestor's document,
 	// in issue and then step order: the steps it stands open on and the steps pending on a request
 	// of it, of every tree. A step whose basis has ended is not among them.
-	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error)
+	GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error)
 	// GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, in
 	// issue and then step order, of every tree.
-	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error)
+	GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error)
 	// GatesOnBasisOfOtherProjects is every gate of an issue of project that Dispatch does not show
 	// done whose basis, standing or pending, is an issue of another project (the text of its key
 	// before the first "-"), in issue and then step order: the steps whose ancestor's events the
@@ -1454,6 +1456,8 @@ type Store interface {
 	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
 	// carries nothing, and its own first draw answers for it.
 	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
+	// MarkOwnerPlanSelected records a first-step owner-plan choice for a default draw.
+	MarkOwnerPlanSelected(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.
@@ -1463,6 +1467,7 @@ type Store interface {
 	// every recorded issue of its own daemon's project its own.
 	Assignments(ctx context.Context, tx pgx.Tx, project string) (map[string][]Assignment, error)
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
+	HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
 	// MarkSlotWait records whether issue's slot holder waits on another issue while it keeps the
@@ -1724,6 +1729,7 @@ type Store interface {
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
 	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
+	PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, issue string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.

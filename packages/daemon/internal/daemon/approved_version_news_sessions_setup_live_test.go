@@ -289,7 +289,7 @@ func (r *sessionsRun) seed() {
 					State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: int(number), Branch: "legion/" + member.key,
 					HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
 				}
-				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
+				if err := r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 					return err
 				}
 				if reviewerLaunchedFrom(member.phase) {

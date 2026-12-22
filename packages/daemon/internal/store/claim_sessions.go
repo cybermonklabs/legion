@@ -330,9 +330,6 @@ const conflictHoldersQuery = `select r.kind, r.name, h.claim
 func (s *Store) SessionConflicts(ctx context.Context, project, dispatchProject string, now time.Time) ([]SessionConflict, error) {
 	var conflicts []SessionConflict
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return err
-		}
 		current, abandoned, unholdable, err := recordedNames(ctx, tx, project, dispatchProject, now)
 		if err != nil {
 			return err

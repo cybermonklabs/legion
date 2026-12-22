@@ -174,7 +174,7 @@ func TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository(t *testin
 			records := record.NewStore()
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-1", Repo: tc.prRepo, Number: 7, Branch: "legion/LEGION-1",
-					HeadSHA: "head", State: record.PullRequestOpen})
+					HeadSHA: "head", State: record.PullRequestOpen}, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatal(err)
 			}

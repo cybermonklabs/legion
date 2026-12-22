@@ -49,6 +49,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -76,6 +77,7 @@ go_test(
         "awaiting_gate_test.go",
         "awaiting_person_test.go",
         "background_stretch_test.go",
+        "barrier_order_test.go",
         "basis_carry_test.go",
         "blocked_test.go",
         "boot_child_test.go",
@@ -140,6 +142,7 @@ go_test(
         "open_change_orphan_test.go",
         "operation_race_test.go",
         "operator_tree_test.go",
+        "owed_grant_scope_test.go",
         "owed_pass_outcome_test.go",
         "owed_pass_test.go",
         "owed_start_test.go",
@@ -155,6 +158,7 @@ go_test(
         "parent_waits_retry_entry_test.go",
         "parked_decision_test.go",
         "parked_owed_start_test.go",
+        "pass_reads_test.go",
         "pass_record_test.go",
         "pause_test.go",
         "pending_basis_awaiting_test.go",
@@ -209,6 +213,7 @@ go_test(
         "stopped_worker_test.go",
         "tick_slots_test.go",
         "todo_wake_test.go",
+        "tree_clear_merge_test.go",
         "tree_lifecycle_test.go",
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
@@ -274,6 +279,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testrank",
         "//packages/daemon/internal/testtypes",
@@ -282,7 +288,6 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -337,17 +342,4 @@ go_test_part(
 go_srcs(
     name = "record_go_srcs",
     deps = ["//packages/daemon/internal/record"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "admit.go",
-        "awaiting_person_test.go",
-        "hold_test.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
 )

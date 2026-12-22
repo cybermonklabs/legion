@@ -110,8 +110,9 @@ type rhrRun struct {
 
 // TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
 // and one real Dispatch.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRHRRun(t)
 	switch r.mode {
@@ -389,7 +390,7 @@ func (r *rhrRun) seed() {
 			if s.pr != 0 {
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: "legion/" + s.key, HeadSHA: headCommit(s.key, "test round"), Failing: []string{},
-				}); err != nil {
+				}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

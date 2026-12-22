@@ -249,7 +249,7 @@ func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
 					return
 				}
 				must(t, records.PutPullRequest(ctx, tx, PullRequest{State: PullRequestOpen, Issue: other.Key, Repo: "ACME/widgets", Number: tc.number,
-					Branch: "legion/" + other.Key, HeadSHA: strings.Repeat("c", 40), Failing: []string{}, Generation: int64(other.Generation)}))
+					Branch: "legion/" + other.Key, HeadSHA: strings.Repeat("c", 40), Failing: []string{}, Generation: int64(other.Generation)}, PullRequestWritePut))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				got := readReviewAssignment(t, records, tx, issue.Key)

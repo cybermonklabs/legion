@@ -80,7 +80,7 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 				t.Fatal(err)
 			}
 			pr.Run = &record.HeadRun{Anchor: record.Judgement{HeadSHA: pr.HeadSHA}}
-			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+			if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 				t.Fatal(err)
 			}
 		}

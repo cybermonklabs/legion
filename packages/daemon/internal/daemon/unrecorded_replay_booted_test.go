@@ -1056,6 +1056,8 @@ type replayPull struct {
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
 	// of a link), answered from published.
 	armed bool
+	// readRelease holds responses to GET /pulls/{number} while set.
+	readRelease <-chan struct{}
 	// readSinceBoot is whether, since boot last called booting (bootUnwaited does not), any reader
 	// asked GitHub for the open pull requests of the pull request's repository, on any branch, or
 	// for the pull request by its number, whatever GitHub answered (startRead).
@@ -1126,6 +1128,21 @@ func (p *replayPull) arm() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.armed = true
+}
+
+// holdPullReads holds further reads of this pull request by number, but not its reviews or
+// any other pull request. The caller releases the reads after checking the recorded facts.
+func (p *replayPull) holdPullReads() (resume func()) {
+	p.gh.mu.Lock()
+	release := make(chan struct{})
+	p.readRelease = release
+	p.gh.mu.Unlock()
+	return sync.OnceFunc(func() {
+		p.gh.mu.Lock()
+		p.readRelease = nil
+		close(release)
+		p.gh.mu.Unlock()
+	})
 }
 
 // failPermission sets the status each read of a review author's permission on the pull request's
@@ -1338,6 +1355,17 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 			g.miss(w, req)
 			return
 		}
+		if release := p.readRelease; len(tail) == 2 && release != nil {
+			g.mu.Unlock()
+			select {
+			case <-release:
+			case <-req.Context().Done():
+			}
+			g.mu.Lock()
+			if req.Context().Err() != nil {
+				return
+			}
+		}
 		p.asked = time.Now()
 		switch {
 		case len(tail) == 2:
@@ -1500,7 +1528,8 @@ func (r *replayRow) seedOther() {
 	if err := store.Transact(context.Background(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: r.key, Repo: r.repo, Number: r.other,
 			Branch: r.branch, Base: "main", HeadSHA: r.head, HeadUpdatedAt: time.Now().Add(-time.Hour), Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
+
 	}); err != nil {
 		r.t().Fatalf("record %s's pull request #%d: %v", r.key, r.other, err)
 	}

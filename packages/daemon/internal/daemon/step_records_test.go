@@ -921,7 +921,7 @@ func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 			HandoffCommit: stepRecordsHead, HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"}); err != nil {
 			return err
 		}
-		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number))
+		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(created.Key, number), record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", created.Key, err)
 	}

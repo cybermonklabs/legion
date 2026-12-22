@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 var errPointReader = errors.New("point reader failed")
@@ -47,7 +48,7 @@ func pointPool(t *testing.T) *pgxpool.Pool {
 
 // tallyPoint is point id of issue: the work point, due at the epoch, of the obligation issue/a.
 func tallyPoint(issue string, id core.EffectID) corerun.Point {
-	return corerun.Point{Project: "P", Issue: issue, ID: id, Due: ms(epoch), Kind: "step", Subject: issue + "/a", Episode: 1, Point: "work"}
+	return corerun.Point{Project: testpg.Project, Issue: issue, ID: id, Due: ms(epoch), Kind: "step", Subject: issue + "/a", Episode: 1, Point: "work"}
 }
 
 // openObligation opens the obligation of p in the tally core's own table.

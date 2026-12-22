@@ -837,7 +837,7 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	a.statuses.documents = map[string]string{memberDoc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 1}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer"))
+	a.statuses.givePlan(memberDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	siblingBefore := a.record(sibling)
 
 	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
@@ -928,11 +928,12 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 			return err
 		}
 		if err := a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: member, Repo: merge.Repo, Number: mergedPR,
-			Branch: claim.IssueBranch(member), Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, Failing: []string{}}); err != nil {
+			Branch: claim.IssueBranch(member), Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: open, Repo: "acme/widgets", Number: openPR,
-			Branch: claim.IssueBranch(open), Base: "main", HeadSHA: strings.Repeat("4", 40), Failing: []string{}})
+			Branch: claim.IssueBranch(open), Base: "main", HeadSHA: strings.Repeat("4", 40), Failing: []string{}}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("seed the merged and the open pull request: %v", err)
 	}
@@ -1072,7 +1073,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
 	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
-		Parent: record.ParentOf(parked), Phase: phase.Planning, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
+		Parent: record.ParentOf(parked), Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
 	project, err := claim.ProjectToken(testDispatchProject)
 	if err != nil {
 		t.Fatal(err)
@@ -1081,7 +1082,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The member's own architect gave version 1 in the parked tree, and its planner ran it there.
+	// The member's own architect gave version 1 in the parked tree. The record stands at its planner step.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
 			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
@@ -1146,7 +1147,8 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 			Parent: record.ParentOf(parked), Phase: phase.Merging, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B4", LastDispatchSeq: 1})
 		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: mergedMember, Repo: "acme/widgets",
-				Number: 77, Branch: claim.IssueBranch(mergedMember), HeadSHA: strings.Repeat("7", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1})
+				Number: 77, Branch: claim.IssueBranch(mergedMember), HeadSHA: strings.Repeat("7", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1}, record.PullRequestWritePut)
+
 		}); err != nil {
 			t.Fatalf("merge the pull request of %s: %v", mergedMember, err)
 		}
@@ -1308,6 +1310,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 	t.Run("an earlier owner's version at generation 0 is set aside, and the first step runs the release's plan", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)
 		parkedTree(t, a, phase.Planning, 2, "in_progress", "in_progress")
+		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
 		parkedArchitect, err := claim.NewToken(project, parked, claim.RoleArchitect)
 		if err != nil {
 			t.Fatal(err)

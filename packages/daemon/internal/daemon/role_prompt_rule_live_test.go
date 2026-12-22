@@ -191,8 +191,9 @@ const (
 // for its role guidance and address, and prints its composed size. A workflow role's
 // model request must carry its address. The child architect's address names the architect of the
 // root.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRolePromptRuleLive(t)
 	r.step("step1-every-role-of-the-tree-runs-a-pane-whose-own-argv-carries-a-system-prompt", r.everyPaneIsReady)
@@ -390,7 +391,7 @@ func (r *rolePromptRuleLive) seed() {
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: seeded.issue, Repo: liveRepo, Number: ruleReviewPull, Branch: "legion/" + seeded.issue,
 					HeadSHA: ruleReviewHead, Base: "main", Failing: []string{},
-				}); err != nil {
+				}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

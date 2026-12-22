@@ -211,9 +211,9 @@ type lookIDLive struct {
 // TestProductionCheckLookIDLive drives the proof's steps, each on a daemon of its own, in the
 // order of the Verification document. `id hidden` stays last, since it searches every look id the
 // steps before it saw.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 func TestProductionCheckLookIDLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the
-	// file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
 	}
@@ -577,7 +577,7 @@ func (f *lookIDFixture) seedImplementing() {
 		return f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
-		})
+		}, record.PullRequestWritePut)
 	})
 	f.openLifecycle()
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
@@ -619,7 +619,7 @@ func (f *lookIDFixture) seedTwinRoot(twin string, number int) {
 		if err := f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: twin, Repo: liveRepo, Number: number, Branch: claim.IssueBranch(twin),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return f.admit(ctx, tx, twin)
@@ -1616,7 +1616,7 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 		if err := f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestMerged, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, MergeSHA: lookIDMerge, Base: lookIDBranch, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := f.records.PutProductionCheck(ctx, tx, check); err != nil {

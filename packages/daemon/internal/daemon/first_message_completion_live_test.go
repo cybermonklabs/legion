@@ -21,8 +21,9 @@ import (
 )
 
 // TestAFutureRoleCannotCompleteTheCurrentPhase drives both roles through their real Legion tool.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-completion.sh", "First-message completion proof", nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
 	issue := firstMessageIssue(t, r, "Completion proof", false)
@@ -52,7 +53,8 @@ func TestAFutureRoleCannotCompleteTheCurrentPhase(t *testing.T) {
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: liveRepo,
 			Number: completion.number, Branch: "legion/" + issue, HeadSHA: completion.head, Base: "main", Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatal(err)
 	}

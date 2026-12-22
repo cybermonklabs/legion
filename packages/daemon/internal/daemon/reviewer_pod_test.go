@@ -382,7 +382,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		if _, err := runner.records.AssignTaskBranch(ctx, tx, taskID); err != nil {
 			return err
 		}
-		if err := runner.records.PutPullRequest(ctx, tx, pr); err != nil {
+		if err := runner.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		at := time.Now().UTC()

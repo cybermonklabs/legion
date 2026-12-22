@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -233,21 +232,26 @@ func preReleaseStore(t *testing.T) *store.Store {
 	return st
 }
 
-// treeFenceMigration is the write fence, which gives a trigger to every table of tree state, so it
-// names every table a migration before it creates (dispatchValueSequencesMigration's
-// dispatch_issue_refills among them), and issueTablesFenceMigration gives the issues' obligation
-// tables the fence trigger, which calls the tree fence's function. storeWithholding withholds both
-// beside any version it withholds, and Store.Migrate applies them after them, in version order.
+// treeFenceMigration installs the write fence on tables of tree state, including
+// dispatch_issue_refills from dispatchValueSequencesMigration. issueTablesFenceMigration
+// installs the trigger on the issues' obligation tables using the same fence function.
 const (
 	treeFenceMigration        = 20261222035058
-	issueTablesFenceMigration = 20261222072656
+	issueTablesFenceMigration = 20261222114141
+)
+
+// treeScopeHeadsMigration extends the scope function's signature. treeLocksMigration uses that
+// signature, replaces the fence function and production_checks trigger, and drops the
+// listener_reports trigger.
+const (
+	treeScopeHeadsMigration = 20261222045321
+	treeLocksMigration      = 20261222045352
 )
 
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
-// migration but versions, and but the fences (treeFenceMigration, issueTablesFenceMigration) where
-// it withholds any, each applied as Store.Migrate applies it (applyMigrationsByHand), so a later
-// Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
-// answers the store, for the test's seeds and reads, and its URL, for a daemon's configuration.
+// migration except versions. When it withholds any, it also withholds the tree fence, the
+// scope and lock migrations, and the issue-table fence, so Store.Migrate can apply them in
+// version order. It answers the store for the test's seeds and reads, and its URL for a daemon.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -261,7 +265,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, issueTablesFenceMigration)
+		versions = append(slices.Clone(versions), treeFenceMigration, treeScopeHeadsMigration, treeLocksMigration, issueTablesFenceMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)
@@ -355,14 +359,17 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 				return err
 			}
 		}
+		// The lifecycles of the three trees, as the pre-release daemon opened them: this release's
+		// OpenTreeLifecycle takes the tree locks of treeLocksMigration, which this store does not
+		// hold until the boot's Migrate.
+		for _, root := range []string{spec, running, lingering} {
+			if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, project, root); err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
-	}
-	for _, root := range []string{spec, running, lingering} {
-		if _, err := st.OpenTreeLifecycle(ctx, project, root, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", root, err)
-		}
 	}
 
 	if _, err := st.Migrate(ctx); err != nil {

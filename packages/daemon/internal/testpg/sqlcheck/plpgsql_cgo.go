@@ -8,18 +8,21 @@ import (
 	"regexp"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+
+	"github.com/sjawhar/legion/daemon/internal/libpgquery"
 )
 
 // plpgsqlQueries is the queries of one PL/pgSQL function's body and the variables the body writes,
-// read from PostgreSQL's PL/pgSQL parse tree (ParsePlPgSqlToJSON) under parseMu. Definition is the
+// read from the parse tree PostgreSQL's own PL/pgSQL parser gives (ParsePlPgSqlToJSON), one call
+// of libpg_query at a time with every other package's (libpgquery.Lock). definition is the
 // function's whole definition (pg_get_functiondef), so the parser knows its arguments, its result
 // and whether it returns a set, as the database does. Each query is a statement PostgreSQL's
 // statement parser reads (statement); an argument the body writes holds what the body put there,
 // not what the caller bound (written).
 func plpgsqlQueries(definition string) (queries, writes []string, err error) {
-	parseMu.Lock()
+	libpgquery.Lock.Lock()
 	tree, err := pg_query.ParsePlPgSqlToJSON(definition)
-	parseMu.Unlock()
+	libpgquery.Lock.Unlock()
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the body with PostgreSQL's PL/pgSQL parser: %w", err)
 	}

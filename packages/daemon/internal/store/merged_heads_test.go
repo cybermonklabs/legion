@@ -55,7 +55,7 @@ func (r mergedHeadsRecord) pullRequest(key, branch string, number int, head stri
 	r.t.Helper()
 	r.write("record pull request #"+branch, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: state, Issue: key, Repo: "acme/widgets", Number: number,
-			Branch: branch, HeadSHA: head, Failing: []string{}})
+			Branch: branch, HeadSHA: head, Failing: []string{}}, record.PullRequestWritePut)
 	})
 }
 

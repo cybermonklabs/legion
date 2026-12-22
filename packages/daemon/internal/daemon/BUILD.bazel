@@ -147,6 +147,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
+    "//packages/daemon/internal/intake:all_files",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
@@ -318,7 +319,6 @@ go_test(
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -327,7 +327,6 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
@@ -671,17 +670,6 @@ harness_test(
     name = "step_models_chain_run_test",
     src = "step-models-chain-run.test.sh",
     data = ["step-models-chain-run.sh"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "awaiting_catchup.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
 )
 
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads

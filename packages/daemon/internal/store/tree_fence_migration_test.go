@@ -19,15 +19,16 @@ import (
 // fence's function, so a test that withholds the tree fence withholds it too.
 const (
 	treeFenceVersion        = 20261222035058
-	issueTablesFenceVersion = 20261222072656
+	issueTablesFenceVersion = 20261222114141
 	treeFenceLockBudget     = 15 * time.Second
-	treeFenceTriggers       = 83
+	treeFenceTriggers       = 84 // One per table listed in the tree fence migration itself.
 )
 
-// fenceWriterStore is a store of a database of its own, migrated through every migration but the
-// tree fence and the fence of the issues' obligation tables, answering the tree fence, and another
-// session's transaction that holds a row lock on listener_reports, the last table the fence locks:
-// another project's writer on a shared database.
+// fenceWriterStore is a store of a database of its own, migrated through every migration before
+// the tree fence. It answers the fence migration and another session's transaction that holds a
+// row lock on listener_reports, the last table the fence locks. Later migrations stay pending:
+// tree_locks changes the fence triggers, and core_issue_tables_fence adds its own.
+// The test measures only the locks and triggers of the original fence migration.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -48,7 +49,7 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 			fence = migration
 			continue
 		}
-		if migration.Version == issueTablesFenceVersion {
+		if migration.Version > treeFenceVersion {
 			continue
 		}
 		if _, err := st.apply(ctx, migration); err != nil {

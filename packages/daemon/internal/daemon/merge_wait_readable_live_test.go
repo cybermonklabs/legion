@@ -145,10 +145,9 @@ type mergeWaitReviewer struct {
 // moves nothing but the stamp, a read that changes the answer, a push that moves the head and the
 // approval that follows it, the two issues the same state carries no wait for at all, and the
 // answer that ends the wait.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newMergeWaitReadableLive(t)
 	r.step("merge-wait-appears", r.mergeWaitAppears)
 	r.step("a-confirming-read-moves-the-stamp", r.aConfirmingReadMovesTheStamp)
@@ -229,7 +228,7 @@ func (r *mergeWaitReadableLive) seed() {
 				State: seeded.state, Issue: seeded.key, Repo: liveRepo, Number: seeded.number,
 				Branch: claim.IssueBranch(seeded.key), HeadSHA: seeded.head, Base: mergeWaitBase,
 				HeadUpdatedAt: r.openedAt, Failing: []string{},
-			}); err != nil {
+			}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 			task := fmt.Sprintf("Review pull request #%d at %s.", seeded.number, seeded.head) + reviewround.RoundSentence("")

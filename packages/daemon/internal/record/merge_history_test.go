@@ -42,13 +42,13 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 		_, err := records.PutMergeSnapshot(ctx, tx, "ACME-1", Merge{Number: 11, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at})
 		must(t, err)
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-2", Repo: "acme/widgets", Number: 12, Branch: "legion/ACME-2", Base: "main",
-			HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}))
+			HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}, PullRequestWritePut))
 		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: "ACME-3", Project: "ACME", Tree: "ACME-3", Repo: "acme/widgets", Number: 13,
 			MergeSHA: sha, OpenedAt: at, BoundAt: at.Add(time.Hour), ClosedAt: &closed, Outcome: CheckRecorded}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-4", Repo: "acme/widgets", Number: 14, Branch: "legion/ACME-4", Base: "main",
-			HeadSHA: head, State: PullRequestOpen}))
+			HeadSHA: head, State: PullRequestOpen}, PullRequestWritePut))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-5", Repo: "acme/widgets", Number: 15, Branch: "legion/ACME-5", Base: "main",
-			HeadSHA: head, HeadUpdatedAt: at, State: PullRequestClosed}))
+			HeadSHA: head, HeadUpdatedAt: at, State: PullRequestClosed}, PullRequestWritePut))
 		_, err = records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-5", 2), forgetNothing)
 		must(t, err)
 		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: "ACME-6", Project: "ACME", Tree: "ACME-6", Repo: "acme/widgets",
@@ -170,7 +170,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6"} {
 			seedAt(t, tx, closedIssueFixture(key, 2), phase.Done)
-			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, i%2 == 0)))
+			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, i%2 == 0), PullRequestWritePut))
 		}
 		for _, key := range []string{"ACME-3", "ACME-4"} {
 			_, err := records.ClearGeneration(ctx, tx, closedIssueFixture(key, 2), forgetNothing)
@@ -178,7 +178,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 		}
 		for i, key := range []string{"ACME-5", "ACME-6"} {
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: "acme/widgets", Number: 25 + i, Branch: "legion/" + key,
-				Base: "main", HeadSHA: head, State: PullRequestOpen}))
+				Base: "main", HeadSHA: head, State: PullRequestOpen}, PullRequestWritePut))
 		}
 	})
 
@@ -253,11 +253,11 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 		}
 		carrier := merged("ACME-9", 30, "main")
 		carrier.MergeSHA = carried
-		must(t, records.PutPullRequest(ctx, tx, carrier))
+		must(t, records.PutPullRequest(ctx, tx, carrier, PullRequestWritePut))
 		for i, key := range []string{"ACME-1", "ACME-2", "ACME-3"} {
-			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, "legion/ACME-9")))
+			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, "legion/ACME-9"), PullRequestWritePut))
 		}
-		must(t, records.PutPullRequest(ctx, tx, merged("ACME-4", 14, "main")))
+		must(t, records.PutPullRequest(ctx, tx, merged("ACME-4", 14, "main"), PullRequestWritePut))
 		_, err := records.ClearGeneration(ctx, tx, closedIssueFixture("ACME-2", 2), forgetNothing)
 		must(t, err)
 		_, err = tx.Exec(ctx, `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
@@ -336,7 +336,7 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 			issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = seed.key, nil, seed.repo, seed.repo
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
-				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
+				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}, PullRequestWritePut))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 			must(t, err)
 			// The clear stamps its row with its transaction's moment; the seed places each clear
@@ -382,11 +382,11 @@ func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3955, Branch: "legion/ACME-10",
-			Base: "legion/ACME-10-ci-base", HeadSHA: head, State: PullRequestOpen}))
+			Base: "legion/ACME-10-ci-base", HeadSHA: head, State: PullRequestOpen}, PullRequestWritePut))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3654, Branch: "legion/ACME-10",
-			Base: "main", HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}))
+			Base: "main", HeadSHA: head, MergeSHA: sha, State: PullRequestMerged}, PullRequestWritePut))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/gadgets", Number: 7, Branch: "legion/ACME-10",
-			Base: "main", HeadSHA: head, State: PullRequestOpen}))
+			Base: "main", HeadSHA: head, State: PullRequestOpen}, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := records.MergeHistoryRows(ctx, tx, "ACME", nil)

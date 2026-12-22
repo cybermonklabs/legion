@@ -29,7 +29,7 @@ const legacyAgentWaitsMigration = 20261218200127
 // it: every embedded migration below that version applied, each as Store.Migrate applies it
 // (storeWithholding), and the deploy's migrations, that one and each above it, in version order,
 // which the test applies once it seeded the waits (applyMigrationsByHand). The migrations above it
-// change what it wrote: 20261222034841_core_issue_tables splits the project table it opens each
+// change what it wrote: 20261222113925_core_issue_tables splits the project table it opens each
 // held start in into the tables of the issues.
 func legacyWaitsDeploy(t *testing.T) (*store.Store, []migrations.Migration) {
 	t.Helper()
@@ -143,7 +143,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}
@@ -271,7 +271,7 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 54 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+				Number: 54 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

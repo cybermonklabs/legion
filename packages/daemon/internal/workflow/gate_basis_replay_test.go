@@ -320,7 +320,7 @@ func TestEachSeedsReadDecidesOnlyItsOwnStepsWait(t *testing.T) {
 				t.Errorf("basis-ended notices of %s = %#v, want none", later, got)
 			}
 			want := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: laterDoc, BasisArtifactID: basisDoc, BasisVersion: 4, Ask: tc.ask,
-				Generation: 1, RegisteredAt: waiting.RegisteredAt}
+				Generation: 1, RegisteredAt: waiting.RegisteredAt, Ancestor: basisAncestor}
 			if seeds := pendingSeeds(t, pool, later); len(seeds) != 1 || seeds[0] != want {
 				t.Errorf("pending-basis seeds of %s = %#v, want its own, %#v", later, seeds, want)
 			}

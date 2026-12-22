@@ -63,34 +63,42 @@ type IssueTable struct {
 	LastEffect core.EffectID
 }
 
-// LockComposition takes the project barrier and then the obligation table of subject, an issue,
-// before the runner locks the subject, and answers the runner time of the table's last apply. The
-// barrier is the fact's own where the apply runs in a fact or in the runner's own transaction
-// (treelock.Ensure); a transaction store.TransactScoped did not open is refused
-// (treelock.ErrNotRunner), so no apply of the core skips the pool's fact gate. A project with no
-// outage row gets the empty row; an issue with no table gets an empty one whose counter starts at
-// the outage row's, which store migration 20261222034841_core_issue_tables started at the project
-// table's LastEffect, so the issue's effects take ids above every id the project table minted
-// before the split.
+// LockComposition locks the issue's obligation table after the runner covers its tree and
+// before it locks the subject. It returns the runner time of the table's last apply.
+// First use creates the empty project outage row only under the issue's verified current tree
+// or the exclusive barrier. A new issue table starts at the outage row's effect counter, so it
+// mints above the ids of the old project table that the migration preserved.
 //
-// The outage row is the last lock an apply takes (ComposedStep), and SELECT ... FOR NO KEY
-// UPDATE, so the foreign keys of an issue table's and a live obligation's insert, which hold the
-// row FOR KEY SHARE, never wait on it.
+// When a step needs the outage row, ComposedStep takes that lock last, FOR NO KEY UPDATE.
+// Inserts into the issue tables and live obligations can still take their foreign-key lock.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
-	if err := treelock.Ensure(ctx, tx); err != nil {
-		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
-	}
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
 		return 0, err
 	}
-	empty, err := json.Marshal(composed.OutageRow{})
-	if err != nil {
-		return 0, fmt.Errorf("encode the empty outage row: %w", err)
+	var exists bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = $2)`,
+		Name, project).Scan(&exists); err != nil {
+		return 0, fmt.Errorf("read the outage row of %s: %w", project, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $2, $3)
-		on conflict (core, project) do nothing`, Name, project, empty); err != nil {
-		return 0, fmt.Errorf("create the outage row of %s: %w", project, err)
+	if !exists {
+		if _, shared := treelock.HeldTrees(ctx); shared {
+			covered, err := treelock.HasCurrentIssueTree(ctx, tx, subject)
+			if err != nil {
+				return 0, fmt.Errorf("check the subject's tree before creating the outage row: %w", err)
+			}
+			if !covered {
+				return 0, fmt.Errorf("create the outage row without the subject's current tree: %w", treelock.ErrNeedsExclusive)
+			}
+		}
+		empty, err := json.Marshal(composed.OutageRow{})
+		if err != nil {
+			return 0, fmt.Errorf("encode the empty outage row: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $2, $3)
+			on conflict (core, project) do nothing`, Name, project, empty); err != nil {
+			return 0, fmt.Errorf("create the outage row of %s: %w", project, err)
+		}
 	}
 	var now core.Time
 	lock := func() error {
@@ -451,6 +459,11 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if err := tx.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2 and item = $3`,
 			Name, project, effect.Item).Scan(&issue); err != nil {
 			return fmt.Errorf("read the outage's origin: %w", err)
+		}
+		if issue != subject {
+			if err := treelock.RequireIssues(ctx, tx, issue); err != nil {
+				return fmt.Errorf("require the outage origin's tree: %w", err)
+			}
 		}
 		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)})
 	case composed.RefuseOpen, composed.RefuseEnd, composed.RefuseMoot:

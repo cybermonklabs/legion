@@ -772,7 +772,9 @@ func seedPR(t *testing.T, pool *pgxpool.Pool, pr record.PullRequest) {
 	if pr.MergeState == record.MergeStateUnread {
 		pr.MergeState = record.MergeStateClean
 	}
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(t.Context(), tx, pr, record.PullRequestWritePut)
+	})
 }
 
 func seedRecord(t *testing.T, pool *pgxpool.Pool, put func(pgx.Tx) error) {

@@ -27,9 +27,11 @@ import (
 const obligationsVersion = 20261217084904
 
 // issueTablesVersion is the migration that splits the project's obligation table into the tables of
-// its issues (20261222034841_core_issue_tables), whose way back joins them into the project table
+// its issues (20261222113925_core_issue_tables), whose way back joins them into the project table
 // again. It stands above obligationsVersion, so a rollback runs its way back first.
-const issueTablesVersion = 20261222034841
+const issueTablesVersion = 20261222113925
+
+const issueTablesFenceVersion = 20261222114141
 
 // errPointNotFired is what the check of TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade
 // answers where the work point of the obligation owed after the way back does not fire.
@@ -111,7 +113,7 @@ func workPointAfterTheWayBack(r *rig, report workflow.Report, spend bool) error 
 		r.t.Fatalf("the implementer's work point at the delivery bound: Sweep = %d, %v; want 1, nil", n, err)
 	}
 
-	r.rollBackAndUpgrade(issueTablesVersion, obligationsVersion)
+	r.rollBackAndUpgrade(issueTablesFenceVersion, issueTablesVersion, obligationsVersion)
 	if n := r.count(`select count(*) from core_events where key like 'point:LEGION:%'`); n == 0 {
 		r.t.Fatal("no point key is spent after the way back: the case is not reached")
 	}
@@ -178,7 +180,7 @@ func TestAnOpenObligationKeepsItsPointsAcrossTheSplitsWayBackAndASecondUpgrade(t
 	id, _ := opened(r, report)
 	want := r.table()
 	want.Outage.LastEffect = max(want.LastEffect, want.Outage.LastEffect)
-	r.rollBackAndUpgrade(issueTablesVersion)
+	r.rollBackAndUpgrade(issueTablesFenceVersion, issueTablesVersion)
 	if after := r.table(); !reflect.DeepEqual(after, want) {
 		t.Fatalf("the issue's table after the way back and a second upgrade is %+v; want %+v", after, want)
 	}

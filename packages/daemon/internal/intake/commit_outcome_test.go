@@ -22,9 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factCommitMatch is the SQL every fact's transaction sends (the barrier's exclusive take), which each fault is
-// armed on.
-const factCommitMatch = "legion_take_exclusive"
+// factCommitMatch is the SQL every fact's transaction sends (the barrier's take, exclusive or with
+// tree keys), which each fault is armed on. The rows' fact, an update of an issue without the legion
+// label, takes that issue's key (intake.ScopeOf).
+const factCommitMatch = "legion_take_"
 
 // factFaultRig is one cloned database reached two ways: direct, which observes what committed,
 // and faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both pools
@@ -146,8 +147,8 @@ func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 	}
 }
 
+//nolint:paralleltest // its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 func TestAFactWhoseCommitReplyComesAfterTheCancelIsAppliedAndRunsItsHooks(t *testing.T) {
-	// Not parallel: its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 	lostReplyAfterTheCancel(t, "event-reply-after-the-cancel", 300*time.Millisecond)
 }
 

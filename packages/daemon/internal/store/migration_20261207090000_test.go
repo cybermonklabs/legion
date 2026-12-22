@@ -59,7 +59,9 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
 		t.Helper()
 		for _, migration := range all {
-			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion || migration.Version == issueTablesFenceVersion {
+			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
+				migration.Version == treeScopeHeadsVersion || migration.Version == projectBarriersVersion ||
+				migration.Version == issueTablesFenceVersion {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -135,9 +137,10 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		// A release rollback removes the fences before dropping the table they protect, newest first.
-		execAll(t, store, wayBackOf(t, issueTablesFenceVersion, "the issues' obligation tables' write fence"),
-			wayBackOf(t, treeFenceVersion, "the tree write fence"))
+		// Undo the fence migrations newest first, before dropping the table the tree fence protects.
+		execAll(t, store, wayBackOf(t, issueTablesFenceVersion, "the issues' obligation tables' write fence"))
+		rollBackC3TreeLocks(t, store)
+		execAll(t, store, wayBackOf(t, treeFenceVersion, "the tree write fence"))
 		notice := func(kind, noticeKind string) string {
 			return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('` + kind + `', 'ACME-1', '{"kind": "` + noticeKind + `"}', 0, now(), '')`

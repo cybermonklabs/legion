@@ -37,7 +37,7 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 		t.Helper()
 		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 		must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: keys[1], Repo: "sjawhar/legion", Number: 1302, Branch: "legion/" + keys[1],
-			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
+			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}, PullRequestWritePut))
 		must(t, store.PutHandover(ctx, tx, Handover{Issue: keys[2], Tree: keys[2], Generation: 1}))
 		must(t, store.DeleteHandover(ctx, tx, keys[3]))
 		must(t, store.DeleteHandoverAt(ctx, tx, keys[4], keys[4], 1))
@@ -166,7 +166,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
 		// (clearPullRequests), and the snapshot's writer names the issue.
 		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutPullRequest(ctx, tx, merged))
+			must(t, store.PutPullRequest(ctx, tx, merged, PullRequestWritePut))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}, marks: true, issue: true},
@@ -268,7 +268,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}, marks: true},
 		{name: "a pull request", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: "acme/widgets", Number: 1310, Branch: "legion/" + key,
-				HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
+				HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}, PullRequestWritePut))
 		}, marks: true, issue: true},
 		{name: "a hand-over fence", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutHandover(ctx, tx, Handover{Issue: key, Tree: key, Generation: 1}))

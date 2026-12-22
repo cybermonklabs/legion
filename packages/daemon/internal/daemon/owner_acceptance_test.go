@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -664,6 +665,11 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
+// add to step_starts (20261221115720_experiment_owner_plan_selections), so it applies only after
+// the step runs.
+const ownerPlanSelectionMigration = 20261221115720
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -686,13 +692,15 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	// Boot must create step_sign_offs before installing its tree fence trigger, and the issues'
-	// obligation tables' fence calls the tree fence's function.
+	// Boot creates the sign-off and selection tables before installing their fence, then applies
+	// the scope and lock migrations and the issue-table fence that calls the fence function.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == treeFenceMigration || migration.Version == issueTablesFenceMigration
+			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration ||
+			migration.Version == treeScopeHeadsMigration || migration.Version == treeLocksMigration ||
+			migration.Version == issueTablesFenceMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
@@ -718,6 +726,11 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("boot on this release: %v", err)
+	}
+	// This fixture did not clone the migrated test template. Read the installed fences
+	// before the post-boot facts send queries through the SQL audit.
+	if err := sqlcheck.Load(ctx, pool); err != nil {
+		t.Fatalf("load the upgraded database's SQL audit: %v", err)
 	}
 	owner := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
 	putOwnerClaim(t, st, owner, "LEGION-208", "LEGION-208", supervise.StateIdle, "", "ses-owner")

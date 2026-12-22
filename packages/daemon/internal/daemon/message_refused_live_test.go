@@ -105,8 +105,9 @@ const (
 // `outbox row failed` line of it; and that the small role message reaches the merger's session.
 // Its control is a copy of the head in which permanentRefusal does not call messageRefused, which
 // fails at 413-once, row-left and refusal-line (the file header says how).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	p := &refusalProof{}
 	r := startRig(t, rigOptions{script: "scripts/e2e/message-refused-rig.sh", model: rigModelStandin, supervising: p.supervising})
 	p.rig = r
@@ -285,10 +286,10 @@ func (p *refusalProof) setUp() {
 	}
 	ctx := context.Background()
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := p.records.PutPullRequest(ctx, tx, removed); err != nil {
+		if err := p.records.PutPullRequest(ctx, tx, removed, record.PullRequestWritePut); err != nil {
 			return err
 		}
-		return p.records.PutPullRequest(ctx, tx, conflicting)
+		return p.records.PutPullRequest(ctx, tx, conflicting, record.PullRequestWritePut)
 	}); err != nil {
 		p.fails("pull-requests", "record pull requests 86 and 87 of %s: %v", p.key, err)
 	}

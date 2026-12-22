@@ -384,7 +384,7 @@ func (h heldParent) mergeForwardLeft(t *testing.T, ask *record.MergeForward, run
 			asked := *ask
 			pr.MergeForward = &asked
 		}
-		if err := h.r.engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
+		if err := h.r.engine.store.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut); err != nil {
 			return nil, err
 		}
 		mark := lastOutboxID(t, tx)
@@ -623,7 +623,7 @@ func heldParentReaders() []heldParentReader {
 					return fmt.Errorf("read #42: %+v, %w", pr, err)
 				}
 				pr.Base = basePushOntoMain.Branch
-				return p.r.engine.store.PutPullRequest(t.Context(), tx, *pr)
+				return p.r.engine.store.PutPullRequest(t.Context(), tx, *pr, record.PullRequestWritePut)
 			})
 			var batch []BaseRead
 			p.r.engine.cfg.ReadBaseMergeStates = func(_, _ string, reads []BaseRead) { batch = append(batch, reads...) }
@@ -808,7 +808,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil || pr == nil {
 						return nil, fmt.Errorf("read #42: %+v, %w", pr, err)
 					}
-					if err := h.r.engine.store.PutPullRequest(ctx, tx, withAsk(*pr, ask)); err != nil {
+					if err := h.r.engine.store.PutPullRequest(ctx, tx, withAsk(*pr, ask), record.PullRequestWritePut); err != nil {
 						return nil, err
 					}
 					mark := lastOutboxID(t, tx)
@@ -951,7 +951,7 @@ func heldParentReaders() []heldParentReader {
 					}
 					closed := withAsk(*pr, ask)
 					closed.State = record.PullRequestClosed
-					return intake.Result{}, h.r.engine.store.PutPullRequest(ctx, tx, closed)
+					return intake.Result{}, h.r.engine.store.PutPullRequest(ctx, tx, closed, record.PullRequestWritePut)
 				}
 				reopen := intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + key, Base: "main", HeadSHA: headOne,
 					UpdatedAt: h.r.engine.now().Add(time.Hour), Reopened: true}

@@ -115,7 +115,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 					return err
 				}
 				if err := r.records.PutPullRequest(r.ctx, tx, record.PullRequest{Issue: reconcileRoot, Repo: "acme/widgets", Number: 42,
-					Branch: claim.IssueBranch(reconcileRoot), HeadSHA: roundNewsHead, State: record.PullRequestOpen}); err != nil {
+					Branch: claim.IssueBranch(reconcileRoot), HeadSHA: roundNewsHead, State: record.PullRequestOpen}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 				if tc.submitted {

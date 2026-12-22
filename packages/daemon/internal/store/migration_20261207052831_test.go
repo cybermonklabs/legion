@@ -35,13 +35,14 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
-// adds a column to step_sign_offs, a table this one makes; and 20261217084908_no_round_count, which
+// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; the tree fence, which protects step_sign_offs; and the fence of the issues' obligation
-// tables, which calls the tree fence's function. A test of main's order migrates every other
-// embedded migration first, and the upgrade then applies these.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, treeFenceVersion,
-	issueTablesFenceVersion}
+// either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
+// plan version the step runs add; the tree fence, which protects sign-offs and selections; the
+// scope and lock migrations; and the issue-table fence, which calls the fence function. A test
+// of main's order applies every other migration before these.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
+	ownerPlanSelectionVersion, treeFenceVersion, treeScopeHeadsVersion, projectBarriersVersion, issueTablesFenceVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
@@ -511,7 +512,7 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 					{Issue: "LEGION-220", Repo: "acme/widgets", Number: 45, Branch: "legion/LEGION-220", Base: "main", HeadSHA: "h45",
 						State: record.PullRequestOpen, Failing: []string{}},
 				} {
-					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 						return err
 					}
 				}

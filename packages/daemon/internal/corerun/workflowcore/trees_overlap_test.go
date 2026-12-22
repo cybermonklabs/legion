@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The issues of the rig's project these tests add beside the rig's issue (issueKey, the root of
@@ -78,7 +80,7 @@ func TestComposedAppliesOfDifferentTreesInOneProjectOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("the outage row held as an outage step holds it holds back an outage join and no report", func(t *testing.T) {
+	t.Run("the held outage row blocks an outage join but not a report", func(t *testing.T) {
 		t.Parallel()
 		r, first, other := treesRig(t)
 		r.applyTo(issueKey, first.Key, workflow.NewReport(0, first))
@@ -169,6 +171,25 @@ func TestComposedAppliesOfDifferentIssuesInOneTreeSerialize(t *testing.T) {
 		if err := r.committed(a, 3); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSameTreeComposedAppliesOverlapWithoutTheTreeKey(t *testing.T) {
+	t.Parallel()
+	r, first, _ := treesRig(t)
+	child := r.plannedAs(sameTree, issueKey, "child-plan", first)
+	second := reportApply(sameTree, child)
+	second.apply = func(ctx context.Context, runner *workflowRunner) error {
+		// Keep the shared barrier and both applies' real writes. Omit the caller's tree
+		// key and waive the fences that would otherwise turn this into an exclusive retry.
+		return store.TransactScoped(ctx, r.facts, "apply the child report without its tree key", treelock.SharedUnfencedForTests(),
+			func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.ApplyIn(ctx, tx, sameTree, child.Key, workflowcore.Event(sameTree, workflow.NewReport(0, child)))
+				return err
+			})
+	}
+	if err := r.overlap(reportApply(issueKey, first), second, nil); err != nil {
+		t.Fatalf("without the tree key the child must commit before its parent is released: %v", err)
 	}
 }
 

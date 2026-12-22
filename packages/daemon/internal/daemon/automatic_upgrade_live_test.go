@@ -122,8 +122,9 @@ var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 const upgradePlanDocument = "5d0f3c8e-2b7a-4c91-8e46-a13f9b0d7c25"
 
 // TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newUpgradeRun(t)
 	defer r.writeReport()
@@ -556,7 +557,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: r.issue, Repo: upgradeRepository.String(), Number: 1, Branch: claim.IssueBranch(r.issue),
 			HeadSHA: head, Base: r.origin.branch, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, r.issue); err != nil {

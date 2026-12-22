@@ -997,7 +997,7 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 	put := func(tx pgx.Tx, branch string, number int) {
 		t.Helper()
 		if err := store.PutPullRequest(t.Context(), tx, PullRequest{Issue: "LEGION-1", Repo: "sjawhar/legion", Number: number, Branch: branch,
-			HeadSHA: "head", State: PullRequestOpen, MergeState: MergeStateClean, Failing: []string{}}); err != nil {
+			HeadSHA: "head", State: PullRequestOpen, MergeState: MergeStateClean, Failing: []string{}}, PullRequestWritePut); err != nil {
 			t.Fatalf("put the pull request on %s: %v", branch, err)
 		}
 	}
@@ -1364,7 +1364,7 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 		check("open run naming none", tx, task, place, true, 0)
 		end(t, tx, unnamed.Ref)
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41,
-			Branch: branch, Base: issue.DefaultBranch, State: PullRequestOpen, HeadSHA: "head-41", Failing: []string{}}))
+			Branch: branch, Base: issue.DefaultBranch, State: PullRequestOpen, HeadSHA: "head-41", Failing: []string{}}, PullRequestWritePut))
 		check("ended unnamed run does not take a later row", tx, task, place, true, 0)
 		named, err := records.StartRun(ctx, tx, task, place, start)
 		must(t, err)
