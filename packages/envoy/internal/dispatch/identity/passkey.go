@@ -69,6 +69,7 @@ func (c PasskeyCeremony) used() store.UsedCeremony {
 // served origin has its own relying party; no credential is accepted at another served address.
 type Passkeys struct {
 	relyingParties map[string]passkeyRelyingParty
+	pool           *store.Pool
 	store          *store.PgPasskeys
 	signIns        PasskeySignIns
 	Cache          *Cache
@@ -87,7 +88,7 @@ type passkeyRelyingParty struct {
 // and the invited-member settlement. The sign-in rule identifies Workspace addresses only.
 // With no configured origin, each call builds an RP for the router's request-resolved origin.
 // It caches no request host, and the signed ceremony still binds its finish to that exact origin.
-func NewPasskeys(origins []string, passkeys *store.PgPasskeys, signIns PasskeySignIns, rule SignInRule) (*Passkeys, error) {
+func NewPasskeys(origins []string, pool *store.Pool, signIns PasskeySignIns, rule SignInRule) (*Passkeys, error) {
 	parties := make(map[string]passkeyRelyingParty, len(origins))
 	for _, origin := range origins {
 		if origin == "" {
@@ -99,7 +100,7 @@ func NewPasskeys(origins []string, passkeys *store.PgPasskeys, signIns PasskeySi
 		}
 		parties[origin] = passkeyRelyingParty{party: party, refusal: err}
 	}
-	return &Passkeys{relyingParties: parties, store: passkeys, signIns: signIns, rule: rule, invited: access.Listed}, nil
+	return &Passkeys{relyingParties: parties, pool: pool, store: store.NewPgPasskeys(pool), signIns: signIns, rule: rule, invited: access.Listed}, nil
 }
 
 func newRelyingParty(origin string) (*webauthn.WebAuthn, error) {
@@ -139,9 +140,10 @@ func (p *Passkeys) relyingParty(origin string) (*webauthn.WebAuthn, error) {
 	return party.party, party.refusal
 }
 
-// Store is the ceremonies' system store. The router checks a finished ceremony's session on it
-// (SessionStands) before it signs the session's cookie.
-func (p *Passkeys) Store() *store.PgPasskeys { return p.store }
+// SessionStands reports whether the finished ceremony's session can still be issued.
+func (p *Passkeys) SessionStands(ctx context.Context, email string, generation int64) (bool, error) {
+	return p.store.SessionStands(ctx, email, generation)
+}
 
 // WorkspaceAddress reports whether the domain rule admits email only through Workspace Google
 // sign-in. Under any other rule no address is the Workspace's.
@@ -215,17 +217,12 @@ func (p *Passkeys) BeginEnrollment(ctx context.Context, origin, token string) (E
 	if p.WorkspaceAddress(link.Email) {
 		return EnrollmentOptions{}, PasskeyCeremony{}, ErrWorkspaceAddress
 	}
-	if err := pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
-		admitted, err := p.admitted(ctx, tx, link.Email)
-		if err != nil {
-			return err
-		}
-		if !admitted {
-			return ErrNotInvited
-		}
-		return nil
-	}); err != nil {
+	listed, err := p.readListing(ctx, p.pool, link.Email)
+	if err != nil {
 		return EnrollmentOptions{}, PasskeyCeremony{}, err
+	}
+	if !listed {
+		return EnrollmentOptions{}, PasskeyCeremony{}, ErrNotInvited
 	}
 	account, err := p.store.Account(ctx, link.Email)
 	if err != nil {

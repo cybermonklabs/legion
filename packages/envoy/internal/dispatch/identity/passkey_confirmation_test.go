@@ -72,11 +72,38 @@ func passkeyState(t *testing.T, pool *store.Pool, email string) string {
 
 func confirmationPasskeys(t *testing.T, pool *store.Pool) *Passkeys {
 	t.Helper()
-	passkeys, err := NewPasskeys([]string{"http://localhost"}, store.NewPgPasskeys(pool), nil, DomainRule{Domain: "workspace.example"})
+	passkeys, err := NewPasskeys([]string{"http://localhost"}, pool, nil, DomainRule{Domain: "workspace.example"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return passkeys
+}
+
+func TestPasskeyEnrollmentReadsTheListingOnTheSystemPool(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const email = "invited@outside.example"
+	token, hash, err := NewLinkToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, _, err := store.MakeLinkTx(t.Context(), tx, hash, email, "admin@workspace.example")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := confirmationPasskeys(t, pool)
+	listingErr := errors.New("listing unavailable")
+	p.invited = func(_ context.Context, q store.Queryer, login string) (bool, error) {
+		if q != pool || login != email {
+			t.Fatalf("enrollment read %q through %T, want %q through the system pool", login, q, email)
+		}
+		return false, listingErr
+	}
+	if _, _, err := p.BeginEnrollment(t.Context(), "http://localhost", token); !errors.Is(err, ErrInvitationsUnreadable) || !errors.Is(err, listingErr) {
+		t.Fatalf("begin enrollment error = %v, want a listing read failure", err)
+	}
 }
 
 func TestPasskeyConfirmationRenewsOrEndsInTheListingTransaction(t *testing.T) {
@@ -444,7 +471,7 @@ func TestFinishEnrollmentFailsClosedOnCeremonyConsumeError(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			signInCalls := 0
-			p, err := NewPasskeys([]string{origin}, store.NewPgPasskeys(database.Pool), passkeySignInsFunc(func(context.Context, string, func(pgx.Tx) error) error {
+			p, err := NewPasskeys([]string{origin}, database.Pool, passkeySignInsFunc(func(context.Context, string, func(pgx.Tx) error) error {
 				signInCalls++
 				return errors.New("SignInPasskey must not be called after a UseCeremony error")
 			}), nil)

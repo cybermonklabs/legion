@@ -48,7 +48,11 @@ func (p *Passkeys) admitted(ctx context.Context, tx pgx.Tx, email string) (bool,
 	if p.WorkspaceAddress(email) {
 		return false, nil
 	}
-	invited, err := p.invited(ctx, tx, email)
+	return p.readListing(ctx, tx, email)
+}
+
+func (p *Passkeys) readListing(ctx context.Context, q store.Queryer, email string) (bool, error) {
+	invited, err := p.invited(ctx, q, email)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrInvitationsUnreadable, err)
 	}

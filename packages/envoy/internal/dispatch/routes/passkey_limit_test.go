@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -25,7 +24,7 @@ const passkeyLimitOrigin = "http://dispatch.test"
 func TestPasskeyBeginsAnswer429PastTheirBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	passkeys, err := identity.NewPasskeys([]string{passkeyLimitOrigin}, store.NewPgPasskeys(database.Pool), nil, nil)
+	passkeys, err := identity.NewPasskeys([]string{passkeyLimitOrigin}, database.Pool, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

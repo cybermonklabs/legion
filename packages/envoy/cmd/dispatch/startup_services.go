@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -69,7 +68,7 @@ func (startup *startupState) prepareServices() {
 	if browser, ok := requestIdentity.(identity.CookieIdentity); ok {
 		origins, err := routes.PasskeyOrigins(serverURL, boot.ServedOrigins)
 		if err == nil {
-			passkeys, err = identity.NewPasskeys(origins, store.NewPgPasskeys(database.Pool),
+			passkeys, err = identity.NewPasskeys(origins, database.Pool,
 				app.Invitations{Pool: database.Pool}, signInRule(boot))
 		}
 		if err != nil {

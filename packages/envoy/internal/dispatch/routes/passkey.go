@@ -143,7 +143,7 @@ func (r *router) passkeyLoginFinish(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *router) passkeySignedIn(w http.ResponseWriter, req *http.Request, email string, generation int64) {
-	stands, err := r.ctx.Passkeys.Store().SessionStands(req.Context(), email, generation)
+	stands, err := r.ctx.Passkeys.SessionStands(req.Context(), email, generation)
 	if err != nil {
 		slog.Error("dispatch: read the passkey session's confirmation failed", "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "read the passkey session's confirmation", codeSessionFailed)
