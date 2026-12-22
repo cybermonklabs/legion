@@ -27,8 +27,7 @@ const rmOpenChild = "LEGION-310"
 // the pass that finds the tree running once its design gate opened first, or the root's promotion
 // — with no start of any role of it, nothing that stops or wakes one, and no start of its step.
 // That holds for the implementing member, whose phase worker the return starts, and for the member
-// in accepting, whose role is an architect that no phase start brings back (workflow's
-// StopPromotedWorker). The control row is the same tree with no open child: its implementing
+// in accepting, whose architect gets no phase task. The control row is the same tree with no open child: its implementing
 // member gets its phase start back, waiting for a slot, and its member in accepting gets back each
 // role of it that ran, with no task, and the start of its step. The other members come back as
 // #5303 brings them back either way.

@@ -159,6 +159,9 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
+	// A non-nil receipt restricts a parked transfer to its merger and records
+	// whether the merger's work actually reaches the outbox.
+	mergerReceipt *bool
 	// resend marks work of the entry the run already names: a held phase's retry or
 	// a level-entry resume. The latter uses that entry to fence its start row and queues its
 	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
@@ -287,7 +290,13 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	start := startRequest(s, role, worker, task, entry, marks)
 	start.StartAt = startAtOf(s)
-	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
+	if err := startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan); err != nil {
+		return err
+	}
+	if marks.mergerReceipt != nil {
+		*marks.mergerReceipt = true
+	}
+	return nil
 }
 
 // readmissionKey is the context key of the re-admission withReadmission names.

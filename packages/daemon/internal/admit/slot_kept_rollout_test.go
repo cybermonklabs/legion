@@ -76,7 +76,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 		if err != nil {
 			return fmt.Errorf("scope the accepting start: %w", err)
 		}
-		held, err := old.engine.StartPromotedWorker(ctx, tx, s, claim.RoleArchitect, false, nil)
+		held, err := old.engine.StartPromotedWorker(ctx, tx, s, claim.RoleArchitect, false, nil, nil)
 		if err != nil || held {
 			return fmt.Errorf("queue the accepting start: held %t, error %v", held, err)
 		}

@@ -1268,30 +1268,34 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	var handed []record.Issue
 	for _, member := range members {
-		keep, err := e.workSurvivesLinger(ctx, tx, root, member)
+		work, _, err := e.lingerWorkOf(ctx, tx, root, member)
 		if err != nil {
 			return nil, err
 		}
-		if keep {
+		if work != lingerMoveNone {
 			handed = append(handed, member)
 		}
 	}
 	return handed, nil
 }
 
-// workSurvivesLinger decides which unfinished members would be handed over at close or resume
-// at their owed destination. A stopped root keeps only the merger of work that can still land.
-func (e *Engine) workSurvivesLinger(ctx context.Context, tx pgx.Tx, root, member record.Issue) (bool, error) {
+// lingerWorkOf classifies the work at the close, or at the deadline if the close has not run.
+// Only an open pull request lets a parked source restart a merger at its destination.
+func (e *Engine) lingerWorkOf(ctx context.Context, tx pgx.Tx, root, member record.Issue) (work lingerMoveWork, mergerOpen bool, err error) {
 	if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
-		return false, nil
+		return lingerMoveNone, false, nil
 	}
 	if root.Status == record.DoneStatus {
-		return true, nil
+		return lingerMoveAll, false, nil
 	}
 	if member.Phase != phase.Merging {
-		return false, nil
+		return lingerMoveNone, false, nil
 	}
-	return e.mergeToLand(ctx, tx, member)
+	state, err := e.lingerMergeState(ctx, tx, member)
+	if err != nil || state == "" {
+		return lingerMoveNone, false, err
+	}
+	return lingerMoveMerger, state == record.PullRequestOpen, nil
 }
 
 // mergeToLand says whether member, which awaits its merge, is left with a merge the close of its
@@ -1299,18 +1303,26 @@ func (e *Engine) workSurvivesLinger(ctx context.Context, tx pgx.Tx, root, member
 // or not, and before any run the one the record ranks (record.Store.MergeRunPullRequestRow), is
 // open, or merged while a link of its set holds the close.
 func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
+	state, err := e.lingerMergeState(ctx, tx, member)
+	return state != "", err
+}
+
+func (e *Engine) lingerMergeState(ctx context.Context, tx pgx.Tx, member record.Issue) (record.PullRequestState, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, member.Key)
 	if err != nil || pr == nil {
-		return false, err
+		return "", err
 	}
 	switch pr.State {
 	case record.PullRequestOpen:
-		return true, nil
+		return pr.State, nil
 	case record.PullRequestMerged:
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, member.Key)
-		return len(holds) > 0, err
+		if err != nil || len(holds) == 0 {
+			return "", err
+		}
+		return pr.State, nil
 	}
-	return false, nil
+	return "", nil
 }
 
 // handOver writes the durable fence before queuing the one Dispatch PATCH that sets the child todo
@@ -1418,6 +1430,18 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if len(owing) > 0 {
+		for _, member := range members {
+			if !owing[member.Key] {
+				continue
+			}
+			work, _, err := e.lingerWorkOf(ctx, tx, *issue, member)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if err := e.markLingerMoveDisposition(ctx, tx, *issue, member, work); err != nil {
+				return intake.Result{}, err
+			}
+		}
 		if _, err := e.store.MarkProcessed(ctx, tx, memberMoveClosedLinger, moveLingerID(*issue)); err != nil {
 			return intake.Result{}, err
 		}

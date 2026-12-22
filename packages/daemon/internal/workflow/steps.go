@@ -682,7 +682,7 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // under the agent that step names (startAgent), the one place that decides who runs a start no
 // phase worker's entry names: a move into accepting, whose role is the architect, for which start
 // starts no worker, and admission's promotion of a member whose worker it does not start
-// (StartStepRecord). Such a start raised no entry, so its run keeps none (record.RunEntry). A move
+// (startUnopenedSteps). Such a start raised no entry, so its run keeps none (record.RunEntry). A move
 // into a merge GitHub has already made starts no run, since nobody runs it: its close ends the
 // issue's work (transition), and the record of the merge is written whole here, after the end of
 // each run of the issue that is over (settleStart), as a start's is, so the end of the run the move
@@ -915,54 +915,18 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 	return headOf(pr), nil
 }
 
-// StartStepRecord writes the start of the step each task of issue stands in on its walk
-// (standingStep), under the agent that step names (startNamedStep): admission's promotion of a
-// member whose phase worker it does not start (admit's startMidPhaseMembers), whose step starts
-// again all the same. A step whose open run is of the issue's own generation goes on, and nothing
-// is written: a role the promotion found already started for this run (workflow.StartFor), or a
-// member held from merging whose tree is admitted again, whose merge step the linger left open
-// (beginLinger) and whose retry goes on with it. A second start there would open a second run of
-// the place while the one before it has no end, which the store refuses. A
-// run still open at an earlier generation is another run's: a member held from merging and then
-// handed over at the linger's close stands at the generation its readmit raised, while the settle
-// that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
-// (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
-// step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. The step at
-// the place of a task whose start the fact holds for the workflow core (a promotion's start of its
-// phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
-// through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
-// ended as over by the settle before that start and leave the start two runs (the copy's
-// HandOffUnopened). The core's start opens the step at the task's place alone, so a later
-// step of a join the task stands at still starts here, as the run of a step no core start opens.
-// Each task is read on its own scope (scopes). A task that stands at a join starts each step of it
-// that has no open run (standingSteps), each later one on its own view (TaskScope.of) with that
-// step's run.
-func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	scopes, err := e.scopes(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
+// startUnopenedSteps counts the run of each task's standing step, including later
+// steps of a join and an owner's acceptance. A handed-off step gets its run from
+// the workflow core; a waiting, held or already-open step gets no new run here.
+func (e *Engine) startUnopenedSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, open []record.Run) error {
 	handed, _ := ctx.Value(factRunsKey{}).(*factRuns)
-	var runs []record.Run
-	read := false
-	for _, s := range scopes {
+	for _, s := range scopesOn(issue, stored) {
 		for _, step := range standingSteps(s) {
 			view := s.of(claim.Role(step.role))
 			if handed != nil && handed.handsOffAt(issue.Key, s.walk.Task, view.walk.Place) {
 				continue
 			}
-			if view.walk.Place != s.walk.Place {
-				// A later step of the join runs a run of its own at its own place, which the
-				// scope of the task (scopes) does not hold: read it for the view.
-				if !read {
-					if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
-						return err
-					}
-					read = true
-				}
-				view.attachRun(runs)
-			}
+			view.attachRun(open)
 			if view.run.Kind() != "" {
 				continue
 			}

@@ -639,10 +639,9 @@ func Lingering(issue Issue, now time.Time) bool {
 	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
 }
 
-// ParkedPastLinger is the common boundary for the held list's tree_parked reason and for
-// moving a parked member into a live tree. It uses the daemon's recorded status, not the
-// Dispatch status, because a visible status need not have taken effect in the workflow yet.
-// ParkedTree is broader: its decision relay also serves finished trees and trees still lingering.
+// ParkedPastLinger distinguishes a backlog or icebox root in admission's held list. It uses the
+// daemon's recorded status because the visible Dispatch status may not have taken effect yet.
+// The workflow's close disposition also covers other out-of-workflow statuses.
 func ParkedPastLinger(root Issue, now time.Time) bool {
 	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
 }

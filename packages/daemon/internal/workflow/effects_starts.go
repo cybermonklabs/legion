@@ -137,8 +137,10 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if s.walk.Wait == record.StepWaitJoin {
 		return e.waitForJoin(ctx, tx, s, role, begun)
 	}
-	if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
-		return err
+	if marks.mergerReceipt == nil {
+		if err := e.reviveArchitect(ctx, tx, s.issue, s.workPhase()); err != nil {
+			return err
+		}
 	}
 	if role == claim.RoleArchitect {
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
@@ -395,7 +397,7 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 // carriedSlot is k12's exemption whole (HoldPromotedStart): a root that came to the promotion in
 // implementing, holding a slot and the hand-over mark record.QueuedRoot reads.
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
-	readmission *record.Readmission) (held bool, err error) {
+	readmission *record.Readmission, mergerReceipt *bool) (held bool, err error) {
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return false, err
@@ -408,12 +410,8 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 		return held, err
 	}
 	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
-	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
+	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission, mergerReceipt: mergerReceipt}
 	if role == claim.RoleArchitect {
-		// The member's own architect at accepting is no step's worker the core starts: the core
-		// hands no architect's start back, and the promotion brings that architect back with the
-		// member's claims (CHECK's S2 promotion note). The engine makes a promotion of it: its
-		// resume task on the entry it raises (enter, started).
 		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
 		if err != nil {
 			return false, err

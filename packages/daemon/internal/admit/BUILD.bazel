@@ -133,6 +133,7 @@ go_test(
         "lost_kept_decisions_test.go",
         "main_test.go",
         "member_claims_test.go",
+        "member_restart_test.go",
         "memory_test.go",
         "merge_read_held_word_test.go",
         "merged_new_work_test.go",

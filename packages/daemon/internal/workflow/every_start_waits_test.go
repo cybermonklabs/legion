@@ -100,7 +100,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				firstStep(t, pool, engine, root.Key)
 				onTask(t, pool, engine, root.Key, "y", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-					held, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil)
+					held, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil, nil)
 					if err == nil && held {
 						t.Fatal("promotion held the member for children instead of waiting for its agent")
 					}

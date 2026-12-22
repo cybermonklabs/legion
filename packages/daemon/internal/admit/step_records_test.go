@@ -276,7 +276,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 	})
 	// The member is held from merging when the linger closes: the hand-over raises its generation
 	// and the promotion starts no worker of a held member, so the promotion's own start
-	// (workflow.Engine.StartStepRecord) opens the new generation's merge, after it ends the run of
+	// opens the new generation's merge, after it ends the run of
 	// the generation before, which the linger left open. Its merge then ends that new run passed.
 	t.Run("a hand-over of a member held from merging", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
@@ -319,7 +319,7 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // same place, another record. A member whose phase worker the promotion starts gets it from that
 // start (workflow.Engine.StartPromotedWorker); a member in accepting, whose role is an architect,
 // and one held from testing, whose hold starts no worker, get it from the promotion's own start
-// (workflow.Engine.StartStepRecord).
+// (the unopened-step recorder).
 //
 // The member in accepting is the work of its own architect, the owner of its acceptance
 // (record.OwnerClaim), which held its role when the run began and which the tree's close then

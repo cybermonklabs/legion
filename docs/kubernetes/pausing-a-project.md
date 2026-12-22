@@ -38,19 +38,24 @@ Four gates hold the project's work:
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
-The pause never stops the controller, and it holds none of the controller's tasks, notices or ticks: the controller is the session that resumes the project and answers people meanwhile.
+The pause never stops the controller, and it holds none of the controller's tasks, notices or ticks:
+the controller is the session that resumes the project and answers people meanwhile.
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
-Every outbox row outside the list above runs as before: a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
-The reconcile of a tree's news of its approved design (`design_changes`) is such a row: it reads Dispatch and records what changed, and it tells a role only by a news-only start, a `start` row that waits with the other held rows.
+Every outbox row outside the list above runs as before:
+a stop (a `supervise` row of any other op, `issue_suspend`, `issue_release`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
+The reconcile of a tree's news of its approved design (`design_changes`) is such a row:
+it reads Dispatch and records what changed, and it tells a role only by a news-only start, a `start` row that waits with the other held rows.
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
 The operator's `legion claims suspend` and `legion claims stop` still work.
-The controller's `stop` and `suspend` also still work. The daemon serves those operations to no other agent.
+The controller's `stop` and `suspend` also still work.
+The daemon serves those operations to no other agent.
 A pause does not prevent Dispatch status updates.
 For example, to move an issue to the backlog, read its `last_seq` with `dispatch api --path /api/v1/issues/<KEY>`.
 Run `dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>` with your Dispatch credential.
-A suspension of the controller's or the operator's and the pause's stop each keep their own source: the pause stops no agent such a suspension already holds, an agent the pause stopped that such a suspension then takes over stays suspended by it after the resume, and the resume brings back only what the pause stopped.
+A suspension of the controller's or the operator's and the pause's stop each keep their own source:
+the pause stops no agent such a suspension already holds, an agent the pause stopped that such a suspension then takes over stays suspended by it after the resume, and the resume brings back only what the pause stopped.
 
 **How each role stops.**
 The pause's transaction asks for the stop of each live role of the project but the controller: one stop record (`project_pause_stops`) and one `pause_stop` row in the outbox for each.

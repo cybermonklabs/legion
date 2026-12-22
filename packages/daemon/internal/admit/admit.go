@@ -773,11 +773,11 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
-	if observation.TodoSourceUnread && a.held(observation.Key) {
-		// A listing held the child after preparation. Its release can record the child, so
-		// this observation needs the todo's author before it can replace the held summary.
+	if observation.TodoSourceUnread && a.HeldTodoHistoryViaParent(observation.Key, observation.Parent) {
+		// A listing that can record this child through its parent appeared after preparation.
+		// Read the todo's author before the observation replaces the held summary.
 		return nil, &intake.RetryLater{Waiting: true, Err: fmt.Errorf(
-			"prepare %s's todo again: a listing held the child after its status history was skipped", observation.Key)}
+			"prepare %s's todo again: a listing held it under %s after its status history was skipped", observation.Key, observation.Parent)}
 	}
 	if observation.UnprovenChildTodo() {
 		a.refreshHeldSummary(observation)
@@ -1894,7 +1894,8 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
-		if summary.Status != "todo" {
+		// An unread todo cannot first record the child, even if release has now recorded its parent.
+		if summary.Status != "todo" || summary.TodoSourceUnread {
 			return nil
 		}
 		if summary.UnprovenChildTodo() {
@@ -4317,6 +4318,15 @@ func (a *Admission) HoldsIssue(key string) bool {
 	return held
 }
 
+// HeldTodoHistoryViaParent reports whether the held listing can record the child through the
+// parent the event observes. The child's own label is taken from that observation, not the hold.
+func (a *Admission) HeldTodoHistoryViaParent(key, parent string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	hold, held := a.pending[key]
+	return held && hold.summary.Parent == parent && hold.summary.ListedTodoHistoryViaParent
+}
+
 // Target is the notification stream position Held's hold is waiting for: the highest target any
 // currently deferred key was captured against. Zero while nothing is held. A boot-owned watchdog
 // reads it to name what a long-lived hold is still waiting to reach.
@@ -4370,8 +4380,8 @@ func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, targe
 // The summary keeps who wrote the status the event shows, the input of the rule that drops a
 // session's todo Dispatch did not authorize (intake.DispatchIssue.UnprovenChildTodo), so release
 // judges that todo as the event's own path did. A summary is a listing's fact, so the event's own
-// status change is its source at the event's sequence, as a listing's preparation takes one
-// (intake.DispatchIssue.TakeStatusSource).
+// status change is its source at the event's sequence. If preparation skipped history, the
+// summary keeps that instead of an author. The listing's chain decision stays with its parent.
 func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -4383,8 +4393,12 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 		Key: observation.Key, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
 		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
+		TodoSourceUnread:           observation.TodoSourceUnread,
+		ListedTodoHistoryViaParent: observation.Parent == hold.summary.Parent && hold.summary.ListedTodoHistoryViaParent,
 	}
-	summary.TakeObservedStatusSource(&observation)
+	if !summary.TodoSourceUnread {
+		summary.TakeObservedStatusSource(&observation)
+	}
 	a.stamps++
 	a.pending[observation.Key] = heldSummary{summary: summary, stamp: a.stamps}
 }
@@ -4682,10 +4696,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
 // that finds the tree running first, and judges each member before any role of it comes back. The
-// return holds the phase worker's start where it makes that start (workflow's
-// StartPromotedWorker), and judges every other member through workflow's StopPromotedWorker, which
-// moves only a member that stands in a phase R9 holds (record.OpenChildHolds). A member R9 holds
-// moves to awaiting_children, brings no other role back and starts no step. The promotion alone
+// shared restart holds the issue's work and kept claims when an open child holds its phase.
+// The promotion alone
 // exempts k12's "a root handed over from another tree carrying its slot in `implementing`
 // (`record.QueuedRoot`)": carriedSlot is that exemption whole, as the promotion read it of root,
 // and false on every other return. The next pass stops that root as any started parent with an
@@ -4697,10 +4709,6 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root record.Issue, issues []record.Issue,
 	owedRows []record.OwedStart, carriedSlot bool, now time.Time,
 ) error {
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return err
-	}
 	if root.Phase == phase.Held && root.Hold != nil {
 		notice, err := workflow.HeldNotice(ctx, a.store, tx, root)
 		if err != nil {
@@ -4711,10 +4719,8 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 	}
 	type midPhaseMember struct {
-		issue record.Issue
-		// Each owner starts its own task. Other claims only regain their sessions.
-		owners []workflow.OpenStepWorker
-		roles  []record.IssueClaim
+		issue   record.Issue
+		restart workflow.MemberRestart
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
 		carriedSlot bool
@@ -4729,11 +4735,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	var stepIssues []record.Issue
 	for _, member := range issues {
 		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&
-			len(workflow.OpenStepsOf(member)) > 0 {
+			member.Phase != phase.Admitted && member.Phase != phase.AwaitingChildren {
 			stepIssues = append(stepIssues, member)
 		}
 	}
-	if !record.OutOfWorkflow(root.Status) && len(workflow.OpenStepsOf(root)) > 0 {
+	if !record.OutOfWorkflow(root.Status) && root.Phase != phase.Admitted && root.Phase != phase.AwaitingChildren {
 		stepIssues = append(stepIssues, root)
 	}
 	steps, err := a.readSteps(ctx, tx, stepIssues)
@@ -4770,42 +4776,12 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			members = append(members, midPhaseMember{issue: member})
 			return nil
 		}
-		// Accepting's architect comes back with the member's other claims, not with the workers
-		// of steps that take work. Nor is a phase its terminating fact already met started again:
-		// a root whose pull request merged into another issue's branch can still stand in merging
-		// (record.PullRequest.MergedIntoIssueBase), but its merger has no work left.
-		var owners []workflow.OpenStepWorker
-		if len(workflow.OpenStepsOf(member)) > 0 {
-			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
-			if err != nil {
-				return err
-			}
-			if !finished {
-				owners, err = workflow.OpenStepWorkers(member, steps.plans[member.Key], steps.rows[member.Key], steps.runs)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
-		ownerClaims := make(map[claim.Token]bool, len(owners))
-		for _, owner := range owners {
-			ownerClaims[owner.Token] = true
-			keys = append(keys, record.RunKey(owner.Token, member, owner.Step.Role))
-		}
-		stored, err := a.store.IssueClaims(ctx, tx, project, member.Key)
+		restart, err := a.engine.PrepareMemberRestart(ctx, tx, member, steps.plans[member.Key], steps.rows[member.Key], steps.runs)
 		if err != nil {
 			return err
 		}
-		for _, c := range stored {
-			if ownerClaims[c.Token] || claim.IsTreeArchitect(c.Role, member.Key, member.Tree) {
-				continue
-			}
-			standing.roles = append(standing.roles, c)
-			keys = append(keys, record.RunKey(c.Token, member, c.Role))
-		}
-		workflow.SortKeptClaims(standing.roles)
-		members = append(members, standing)
+		keys = restart.RoleRunKeys(keys, member)
+		members = append(members, midPhaseMember{issue: member, restart: restart, carriedSlot: carried})
 		return nil
 	}
 	for _, member := range issues {
@@ -4837,70 +4813,8 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 		}
-		// Start each step on its own canonical task scope before other claims resume.
-		var held, started bool
-		var err error
-		for _, owner := range standing.owners {
-			if held || !workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase) {
-				continue
-			}
-			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, root.Readmitted()); err != nil {
-				return err
-			}
-		}
-		if !started {
-			held, err = a.engine.StopPromotedWorker(ctx, tx, member, owed[member.Key])
-		}
-		if err != nil {
-			return err
-		}
-		if held {
-			continue
-		}
-		// The member's step starts again with the tree, whatever the promotion starts of it: a
-		// phase worker's start above is handed to the workflow core, whose entry opens its run at
-		// the fact's settle (StartPromotedWorker), so no run of that task is begun here;
-		// accepting's (whose agent is the owner of the member's acceptance, its own
-		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
-		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
-		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run
-		// still open goes on and gets no second start — the merge step of a member held from
-		// merging, which the linger left open and the hold's retry goes on with. No step starts for
-		// a member R9 moved to awaiting_children above, which never reaches here, nor there for a
-		// member its plan holds, a stopped task or a parent held for its children.
-		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
-			return err
-		}
-		// The member's open runs, read once the step's start above wrote its run and only for a
-		// member with a stored claim to bring back.
-		var open []record.Run
-		readOpen := false
-		for _, other := range standing.roles {
-			// No claim row, so the claim has never run: there is no session to bring back and no
-			// task this start could carry, and the one it would make could only ever be woken by a
-			// message. The phase worker's own claim comes back through StartPromotedWorker above.
-			// Each start is the re-admission's, which a person's or the controller's todo made, so
-			// it names the root's re-admission and starts the hour of the claim's failed launches
-			// over once (record.SuperviseRequest.Readmission). It carries no work of a step.
-			run := runs[other.Token]
-			if run.Claim == nil {
-				continue
-			}
-			if !readOpen {
-				if open, err = a.store.OpenRuns(ctx, tx, []string{member.Key}); err != nil {
-					return err
-				}
-				readOpen = true
-			}
-			start, wanted, err := workflow.KeptClaimStart(project, member, root, other, run, open, root.Readmitted())
-			if err != nil {
-				return err
-			}
-			if !wanted {
-				continue
-			}
-			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
+		if member.Phase != phase.AwaitingChildren {
+			if err := a.engine.RestartPromotedMember(ctx, tx, member, root, standing.restart, runs, owed[member.Key], standing.carriedSlot); err != nil {
 				return err
 			}
 		}

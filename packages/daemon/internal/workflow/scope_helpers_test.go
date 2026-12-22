@@ -34,7 +34,7 @@ func (e *Engine) startPromotedOn(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	_, err = e.StartPromotedWorker(ctx, tx, s, role, false, nil)
+	_, err = e.StartPromotedWorker(ctx, tx, s, role, false, nil, nil)
 	return err
 }
 

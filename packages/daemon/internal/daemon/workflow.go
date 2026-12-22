@@ -929,6 +929,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	reconcile := watch != nil
 	for i, summary := range scope {
 		fact := intake.ListedIssue(summary)
+		if histories != nil {
+			fact.ListedTodoHistoryViaParent = histories[i].viaParent
+		}
 		// The links of the row the issue reconcile read for this key ride on the fact, where the
 		// read is the summary itself: admission takes them where it applies the summary, at once
 		// or at the release of a held one, as a Dispatch event of the issue takes its links past

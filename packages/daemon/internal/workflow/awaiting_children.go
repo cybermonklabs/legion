@@ -738,15 +738,8 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	return true, e.awaitChildren(ctx, tx, s, stands, hold)
 }
 
-// StopPromotedWorker moves issue to awaiting_children through the admission pass's stop
-// (StopForChildren), owed being its owed starts, where open Dispatch children hold the phase it
-// stands in (childrenHoldingStart, on the plan of its run), and otherwise changes nothing. It
-// answers whether it moved the issue.
-func (e *Engine) StopPromotedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, owed []record.OwedStart) (bool, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return false, err
-	}
+// stopPromotedWorker applies the child gate when no phase worker is due to start.
+func (e *Engine) stopPromotedWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, owed []record.OwedStart) (bool, error) {
 	open, err := e.childrenHoldingStart(ctx, tx, issue, stored, issue.Phase, nil)
 	if err != nil {
 		return false, err

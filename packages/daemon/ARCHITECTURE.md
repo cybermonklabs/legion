@@ -74,14 +74,30 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The daemon keeps its own status writes at the completion of work.
 
 - Dispatch decides who may set a child's lifecycle status (`status_rights` on the event).
-  A managing architect can set its own unstarted, unpaused child to `todo`; a person or the project's controller can park, resume a paused child, or close it by hand.
-  The daemon applies the authorized Dispatch event rather than writing a status for the caller; the routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
-  The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy), on its stored phase: a first start only while the child stands admitted, its run kept for the managing architect's signal seen again on a started child, and a new run for a person's or the controller's `todo`. So a replayed, relisted or redelivered `todo` starts no second worker.
+  A managing architect can set its own unstarted, unpaused child to `todo`;
+  a person or the project's controller can park, resume a paused child, or close it by hand.
+  The daemon applies the authorized Dispatch event rather than writing a status for the caller;
+  the routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
+  The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy), on its stored phase:
+  a first start only while the child stands admitted, its run kept for the managing architect's signal seen again on a started child, and a new run for a person's or the controller's `todo`.
+  So a replayed, relisted or redelivered `todo` starts no second worker.
   This needs Dispatch to judge the project's child status writes: a session's `todo` on a child that Dispatch did not mark authorized starts nothing.
-  A held child takes the author of its latest `todo` from Dispatch, not the listing's earlier author. If a listing holds the child after the daemon skipped reading its history, the event waits for fresh preparation.
-  A committed parent link moves a member of another tree, with the records beneath it, into its parent's tree, each at its own generation, without resuming paused work or replacing their records: a member out of the workflow at its link, and a member at work once no run of the move is open in its old tree and no issue of it holds a slot.
-  Only a change to the member's own link starts a move of its subtree. The daemon owes a move it cannot make and decides it again at the end of each later fact. A move waits for the old tree's linger, a parent with no record, a destination tree that is not live, a slot or an open run. It also waits for Dispatch summaries awaiting workflow application on either the moving subtree or the destination's parent chain. A mirror read alone does not hold it. The linger's close does not hand a member with an owed move over as a root.
-  After the linger deadline, a moved member resumes only the work that close would have handed over, with its existing plan, generation and any open next change. Its kept architect resumes if the work needs that claim. A parked source keeps its ordinary work paused; only a merger with a pull request left to land can resume. If the source closes but the move is later cancelled, the daemon applies the original hand-over rule to any eligible work still in the source.
+  A held child that a listing can record takes the author of its latest `todo` from Dispatch, not the listing's earlier author.
+  If the listing acquires that hold after the daemon skipped reading the child's history, the event waits for fresh preparation.
+  An unrelated child's unread history does not delay the listing's release.
+  A committed parent link moves a member of another tree, with the records beneath it, into its parent's tree, each at its own generation, without resuming paused work or replacing their records:
+  a member out of the workflow at its link, and a member at work once no run of the move is open in its old tree and no issue of it holds a slot.
+  Only a change to the member's own link starts a move of its subtree.
+  The daemon owes a move it cannot make and decides it again at the end of each later fact.
+  A move waits for the old tree's linger, a parent with no record, a destination tree that is not live, a slot or an open run.
+  It also waits for Dispatch summaries awaiting workflow application on either the moving subtree or the destination's parent chain.
+  A mirror read alone does not hold it.
+  At the linger's close, the daemon records the work it would have handed over for each member it withholds, including descendants.
+  The member's placement and the source's generation bound this record, so a later status edit of the source does not change the disposition.
+  A move after the linger deadline keeps the member's plan, generation and any open next change.
+  When the source closed as done, the receiving tree resumes the member's runnable steps and wakes its kept claims, including its architect.
+  When the source closed as paused, only a merger with a pull request left to land restarts; other claims and a merger waiting on a link stay paused.
+  If the move is cancelled after close, eligible work still in the source follows the recorded hand-over disposition unless another owed move still covers it.
 
 - A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.
 

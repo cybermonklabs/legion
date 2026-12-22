@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -276,23 +275,22 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		if err != nil || !owed {
 			return false, err
 		}
-		moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, nil, nil, true)
+		moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, nil, nil)
 		return len(moved) > 0, err
 	}
 	// A new viable link replaces the old obligation. Only a final drop restores hand-over.
-	owed, err := e.forgetOwedMoves(ctx, tx, *member)
-	if err != nil {
+	if err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
 		return false, err
 	}
 	if fact.Parent == "" || fact.Parent == member.Tree {
-		return false, deferMoveHandOver(ctx, *member, owed)
+		return false, deferMoveHandOver(ctx, *member)
 	}
-	moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, &fact, nil, owed)
+	moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, &fact, nil)
 	return len(moved) > 0, err
 }
 
-// memberMoveClosedLinger marks a close that kept members for their owed moves. A move that later
-// loses its destination falls back to the hand-over this close did not queue.
+// memberMoveClosedLinger records that the held next changes of this close can move. A hand-over
+// still needs its own member's disposition; the root marker alone cannot authorize it.
 const memberMoveClosedLinger = "member-move-closed-linger"
 
 // moveLingerID identifies the close by its root and generation, not the member's generation.
@@ -322,19 +320,18 @@ func owedMember(id string) string {
 	return key
 }
 
-// forgetOwedMoves clears this member's old move marks and reports whether its current link owed one.
-func (e *Engine) forgetOwedMoves(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
+// forgetOwedMoves clears this member's old move marks, not its close disposition.
+func (e *Engine) forgetOwedMoves(ctx context.Context, tx pgx.Tx, member record.Issue) error {
 	ids, err := record.ProcessedUnder(ctx, tx, memberMoveOwed, member.Key+":")
 	if err != nil {
-		return false, err
+		return err
 	}
-	owed := member.Parent != nil && slices.Contains(ids, owedMoveID(member, *member.Parent))
 	for _, id := range ids {
 		if err := e.store.ForgetProcessed(ctx, tx, memberMoveOwed, id); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return owed, nil
+	return nil
 }
 
 // StageDispatchSummaries records which summaries will reach the workflow, before the listing
@@ -416,7 +413,7 @@ func (e *Engine) followOwedMoves(ctx context.Context, tx pgx.Tx) ([]string, erro
 		if member.Parent == nil || owedMoveID(member, *member.Parent) != id {
 			continue
 		}
-		took, err := e.adoptMember(ctx, tx, &member, *member.Parent, 0, nil, &slots, true)
+		took, err := e.adoptMember(ctx, tx, &member, *member.Parent, 0, nil, &slots)
 		if err != nil {
 			return moved, err
 		}
@@ -455,7 +452,7 @@ func (s *moveSlots) read(ctx context.Context, tx pgx.Tx, store record.Store) ([]
 // for member, or zero during settlement. A blocked move remains owed, and a link that cannot
 // take the member into another tree owes nothing. At linger close, owing keeps the member for
 // that move instead of handing it over as a root.
-func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, through int64, fact *intake.DispatchIssue, slotRead *moveSlots, owed bool) ([]string, error) {
+func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, through int64, fact *intake.DispatchIssue, slotRead *moveSlots) ([]string, error) {
 	hold := func() ([]string, error) {
 		if fact == nil {
 			return nil, nil
@@ -465,11 +462,14 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	}
 	drop := func() ([]string, error) {
 		if fact == nil {
-			if _, err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
+			if err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
 				return nil, err
 			}
 		}
-		return nil, deferMoveHandOver(ctx, *member, owed)
+		return nil, deferMoveHandOver(ctx, *member)
+	}
+	if e.ofAnotherProject(parentKey) {
+		return drop()
 	}
 	parent, err := e.store.Issue(ctx, tx, parentKey)
 	if err != nil {
@@ -546,10 +546,12 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if ahead {
 		return hold()
 	}
-	parked := record.ParkedPastLinger(*source, now) ||
-		(source.Lingers() && !closedTree && record.OutOfWorkflow(source.Status))
+	var deadlinePause string
+	if source.Lingers() || record.ParkedPastLinger(*source, now) {
+		deadlinePause = lingerPauseStatus(source.Status)
+	}
 	moving[0].Parent = record.ParentOf(parentKey)
-	starts, err := e.carriedLingerWork(ctx, tx, moving, *source, parked)
+	starts, marks, parked, err := e.carriedLingerWork(ctx, tx, moving, *source, afterClose, deadlinePause)
 	if err != nil {
 		return nil, err
 	}
@@ -570,13 +572,27 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		return hold()
 	}
 	if fact == nil {
-		if _, err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
+		if err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
 			return nil, err
 		}
 	}
+	for _, mark := range marks {
+		if err := e.store.ForgetProcessed(ctx, tx, mark.source, mark.event); err != nil {
+			return nil, err
+		}
+	}
+	closedTree = closedTree || afterClose
 	*member = moving[0]
-	for _, i := range starts {
-		if err := e.resumeMovedMember(ctx, tx, moving[i], *root, closedTree); err != nil {
+	var queued []bool
+	if parked && len(starts) > 0 {
+		queued = make([]bool, len(starts))
+	}
+	for i, start := range starts {
+		var receipt *bool
+		if queued != nil && !start.keepClaims {
+			receipt = &queued[i]
+		}
+		if err := e.resumeMovedMember(ctx, tx, moving[start.index], *root, start.keepClaims, receipt); err != nil {
 			return nil, err
 		}
 	}
@@ -597,65 +613,55 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if !parked {
 		return keys, nil
 	}
-	reason := notice.Reason + "." + moverOf(fact)
-	if len(starts) == 0 {
-		reason += " No paused work started."
-	} else {
-		restarted := make([]string, len(starts))
-		for i, index := range starts {
-			restarted[i] = moving[index].Key
-		}
-		reason += " Restarted merger work for " + strings.Join(restarted, ", ") + "."
-	}
-	reason += " Other paused work stays paused; set only paused issues to todo to resume them."
-	return keys, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
-}
-
-// carriedLingerWork uses the close's work rule once the deadline has passed. A run still open in
-// the old tree still holds the move (JoinTree), even after that deadline.
-func (e *Engine) carriedLingerWork(ctx context.Context, tx pgx.Tx, moving []record.Issue, source record.Issue, parked bool) ([]int, error) {
-	var starts []int
-	for i := range moving {
-		issue := &moving[i]
-		if record.OutOfWorkflow(issue.Status) {
-			continue
-		}
-		var resume bool
-		if source.Lingers() {
-			var err error
-			resume, err = e.workSurvivesLinger(ctx, tx, source, *issue)
-			if err != nil {
-				return nil, err
+	key, reason := member.Key, notice.Reason+"."+moverOf(fact)
+	send := func(ctx context.Context, tx pgx.Tx) error {
+		var restarted []string
+		for i, started := range queued {
+			if started {
+				restarted = append(restarted, moving[starts[i].index].Key)
 			}
 		}
-		switch {
-		case resume:
-			if issue.Phase != phase.Admitted && issue.Phase != phase.AwaitingChildren {
-				starts = append(starts, i)
-			}
-		case parked:
-			issue.Status = source.Status
+		if len(restarted) == 0 {
+			reason += " No merger restart was queued."
+		} else {
+			reason += " Restarted merger work for " + strings.Join(restarted, ", ") + " (start queued)."
+		}
+		reason += " Other paused work stays paused; set only paused issues to todo to resume them."
+		return e.enqueue(ctx, tx, key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
+	}
+	pending := 0
+	after := func(ctx context.Context, tx pgx.Tx) error {
+		pending--
+		if pending == 0 {
+			return send(ctx, tx)
+		}
+		return nil
+	}
+	for _, start := range starts {
+		if !start.keepClaims && afterStarts(ctx, moving[start.index].Key, after) {
+			pending++
 		}
 	}
-	return starts, nil
+	if pending > 0 {
+		return keys, nil
+	}
+	return keys, send(ctx, tx)
 }
 
 type moveHandOver struct {
-	key, tree string
-	placement int64
+	key, tree  string
+	generation uint64
+	placement  int64
 }
 
-// deferMoveHandOver waits until the fact has applied its other changes, including a status move
-// on the same issue. A close that has not actually withheld hand-over owns its usual disposition.
-func deferMoveHandOver(ctx context.Context, member record.Issue, owed bool) error {
-	if !owed {
-		return nil
-	}
+// deferMoveHandOver lets link and status observations settle before a final drop is resolved.
+// A descendant may have been withheld by the close without owing a link of its own.
+func deferMoveHandOver(ctx context.Context, member record.Issue) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
 	}
-	runs.moveHandOvers = append(runs.moveHandOvers, moveHandOver{member.Key, member.Tree, member.DesignNewsPlacement})
+	runs.moveHandOvers = append(runs.moveHandOvers, moveHandOver{member.Key, member.Tree, member.Generation, member.DesignNewsPlacement})
 	return nil
 }
 
@@ -668,7 +674,7 @@ func (e *Engine) restoreMoveHandOvers(ctx context.Context, tx pgx.Tx, dropped []
 		if err != nil {
 			return nil, err
 		}
-		if member == nil || member.Tree != move.tree || member.DesignNewsPlacement != move.placement {
+		if member == nil || member.Tree != move.tree || member.Generation != move.generation || member.DesignNewsPlacement != move.placement {
 			continue
 		}
 		root, err := e.store.Issue(ctx, tx, move.tree)
@@ -697,11 +703,17 @@ func (e *Engine) restoreMoveHandOvers(ctx context.Context, tx pgx.Tx, dropped []
 			if owing[child.Key] {
 				continue
 			}
-			keep, err := e.workSurvivesLinger(ctx, tx, *root, child)
+			disposition, mark, err := readLingerMoveDisposition(ctx, tx, *root, child)
 			if err != nil {
 				return nil, err
 			}
-			if !keep {
+			if mark.source == "" {
+				continue
+			}
+			if err := e.store.ForgetProcessed(ctx, tx, mark.source, mark.event); err != nil {
+				return nil, err
+			}
+			if disposition.work == lingerMoveNone || record.OutOfWorkflow(child.Status) {
 				continue
 			}
 			current, err := e.store.Handover(ctx, tx, child.Key)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // While the listing waits for the consumer, the child has no recorded parent. The same
@@ -145,6 +147,201 @@ func TestHeldChildTodoUsesLatestStatusSource(t *testing.T) {
 	t.Run("RecoveryHoldsBetweenPrepareAndApply", testRecoveryHoldsTodoAfterPreparation)
 }
 
+// A listing holds work outside Legion as well as children it can record. A failed history
+// read of the former must not pin the Dispatch consumer's floor and delay the latter.
+func TestBootHoldSkipsUnrelatedChildTodoHistory(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w, client, _ := writeBoard(t, noIdentity, "", "testing", 1, nil, nil)
+	w.handlers = append([]intake.Handler{blockers.NewMirror(w.records, w.dispatchProject)}, w.handlers...)
+
+	triage := shownUnder(strayTodo, "triage", strayParent, false)
+	todo := triage
+	todo.Status, todo.LastSeq = "todo", 2
+	commented := todo
+	commented.LastSeq = 3
+	delivered := heldTodoSourceIssueEvent(t, todo, "issue.updated", "user", "todo-writer", "status")
+	client.listed = append(client.listed[:2],
+		childTodoSummary(architectTodo, writeRoot, "A1", false),
+		dispatch.IssueSummary{Key: strayParent, ResolvedRepo: "acme/widgets", Title: strayParent, Status: "backlog", Rank: "D", LastSeq: 1},
+		dispatch.IssueSummary{Key: triage.Key, ResolvedRepo: triage.ResolvedRepo, Title: triage.Title, Status: triage.Status,
+			Rank: triage.Rank, Parent: triage.Parent, LastSeq: triage.LastSeq},
+	)
+	client.issues = map[string]dispatch.Issue{strayTodo: triage, strayParent: shownUnder(strayParent, "backlog", "", false)}
+	client.logs[architectTodo] = childTodoLog(architectTodo, "ses_architect", true)
+	client.logs[strayTodo] = []json.RawMessage{
+		heldTodoSourceIssueEvent(t, triage, "issue.created", "user", "creator", ""),
+		delivered,
+		json.RawMessage(fmt.Sprintf(`{"id":3,"issue_key":%q,"seq":3,"type":"comment.created",`+
+			`"actor":{"kind":"user","id":"commenter"},"notify":true,"payload":{"body":"A later comment"}}`, strayTodo)),
+	}
+	client.logErrs[strayTodo] = &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "HTTP 500 from the unrelated child's event log"}
+
+	// The notification's stored event still reads back successfully. Only the separate
+	// request for the issue's history fails.
+	var events shelvedEvents
+	js := openHeldTodoSourceStream(t, w, intake.ConsumerSpec{
+		Project: w.dispatchProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+		AckWait: hangGuardAckWait(t), Logger: w.log, PrepareRepository: w.prepareRepository,
+		ReadDispatchEvent: events.Read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "held unrelated todo"),
+	})
+	subject := dispatchSubject(strayTodo, "issue.updated")
+	wire, err := json.Marshal(dispatchEnvelope(subject, todo.LastSeq, delivered))
+	if err != nil {
+		t.Fatalf("encode the pending Dispatch notification: %v", err)
+	}
+	ack, err := js.Publish(ctx, subject, events.shelve(t, wire))
+	if err != nil {
+		t.Fatalf("publish the pending Dispatch notification: %v", err)
+	}
+	target := int64(ack.Sequence)
+	if err := w.reconcile(ctx); err != nil {
+		t.Fatalf("boot listing: %v", err)
+	}
+	if eligible, unrelated := w.admission.HoldsIssue(architectTodo), w.admission.HoldsIssue(strayTodo); !eligible || !unrelated || w.admission.Target() != target {
+		t.Fatalf("boot holds %s: %t, %s: %t, target: %d; want both held behind %d",
+			architectTodo, eligible, strayTodo, unrelated, w.admission.Target(), target)
+	}
+	assertHeldTodoSourceUnrecorded(t, w, architectTodo)
+	assertHeldTodoSourceUnrecorded(t, w, strayTodo)
+	if reads := client.logReads[architectTodo]; reads != 1 {
+		t.Fatalf("the boot listing read %s's eligible todo history %d times, want once", architectTodo, reads)
+	}
+
+	client.issues[strayTodo] = commented
+	w.holdPollInterval = 20 * time.Millisecond
+	run, cancel := context.WithCancel(ctx)
+	consumed, polled := make(chan error, 1), make(chan struct{})
+	go func() { consumed <- w.consumers.Run(run, w.handlers...) }()
+	go func() { w.pollHoldRelease(run); close(polled) }()
+	t.Cleanup(func() {
+		cancel()
+		<-polled
+		if err := <-consumed; err != nil {
+			t.Errorf("run consumers: %v", err)
+		}
+	})
+
+	testwait.Eventually(t, "the unrelated todo applies and the boot hold releases", func() bool {
+		var failure string
+		if err := w.pool.QueryRow(ctx, `select coalesce((select last_error from intake_failures
+			where project = $1 and subject = $2 and stream_seq = $3), '')`, w.dispatchProject, subject, target).Scan(&failure); err != nil {
+			t.Fatalf("read the pending delivery's failure: %v", err)
+		}
+		if failure != "" {
+			position, err := w.consumers.DispatchPosition(ctx)
+			t.Fatalf("deliver %s's todo: %s; consumer position %+v (%v), target %d, listing held %t",
+				strayTodo, failure, position, err, target, w.admission.Held())
+		}
+		return !w.admission.Held()
+	})
+	if position, err := w.consumers.DispatchPosition(ctx); err != nil || position.AckFloorStream < target {
+		t.Fatalf("released at consumer position %+v, %v; want the ack floor at or past %d", position, err, target)
+	}
+	if seq := appliedSeqIn(t, w.pool, strayTodo); seq != 3 {
+		t.Fatalf("applied view for %s at sequence %d, want todo with its later comment at 3", strayTodo, seq)
+	}
+	if got := readIssue(t, w.pool, architectTodo); got == nil || got.Tree != writeRoot ||
+		intake.ParentKey(got.Parent) != writeRoot || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {
+		t.Fatalf("released eligible child = %+v; want %s in %s at todo sequence 2", got, architectTodo, writeRoot)
+	}
+	assertHeldTodoSourceUnrecorded(t, w, strayTodo)
+	client.readMu.Lock()
+	reads := client.logReads[strayTodo]
+	client.readMu.Unlock()
+	if reads != 0 {
+		t.Fatalf("read %s's unrelated todo history %d times, want no requests", strayTodo, reads)
+	}
+}
+
+func TestHeldTodoHistoryFollowsTheObservedParentAndLabel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, listedParent, shownParent string
+		listedLabel, readHistory        bool
+	}{
+		{name: "SameManagedParentAfterRefresh", listedParent: architectTodo, shownParent: architectTodo, listedLabel: true, readHistory: true},
+		{name: "MovedToUnmanagedParent", listedParent: architectTodo, shownParent: strayParent},
+		{name: "RemovedOwnLabel", listedParent: strayParent, shownParent: strayParent, listedLabel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			w, client, _ := writeBoard(t, noIdentity, "", "testing", 1, nil, nil)
+			w.handlers = append([]intake.Handler{blockers.NewMirror(w.records, w.dispatchProject)}, w.handlers...)
+			target := holdTodoSourceStream(t, w)
+			triage := shownUnder(strayTodo, "triage", tc.listedParent, tc.listedLabel)
+			listing := childTodoSummary(strayTodo, tc.listedParent, triage.Rank, tc.listedLabel)
+			listing.Status, listing.LastSeq = triage.Status, triage.LastSeq
+			humanParent := shownUnder(strayParent, "backlog", "", false)
+			client.listed = append(client.listed[:2], childTodoSummary(architectTodo, writeRoot, "A1", false),
+				dispatch.IssueSummary{Key: humanParent.Key, ResolvedRepo: humanParent.ResolvedRepo, Title: humanParent.Title,
+					Status: humanParent.Status, Rank: humanParent.Rank, LastSeq: humanParent.LastSeq}, listing)
+			client.issues = map[string]dispatch.Issue{strayParent: humanParent}
+			client.logs[architectTodo] = childTodoLog(architectTodo, "ses_architect", true)
+			if err := w.reconcile(ctx); err != nil {
+				t.Fatalf("boot listing: %v", err)
+			}
+			assertHeldTodoSourceListing(t, w, architectTodo, strayTodo, target)
+
+			edited := triage
+			edited.Title, edited.LastSeq = "Edited in triage", 2
+			edit := heldTodoSourceIssueEvent(t, edited, "issue.updated", "user", "editor", "title")
+			applyHeldTodoSourceFact(t, w, "triage-edit", decodeHeldTodoSourceIssue(t, w.dispatchProject, strayTodo, edit))
+
+			todo := edited
+			todo.Status, todo.LastSeq = "todo", 3
+			moved := heldTodoSourceIssueEvent(t, todo, "issue.updated", "user", "todo-writer", "status")
+			view := shownUnder(strayTodo, "todo", tc.shownParent, false)
+			view.Title, view.LastSeq = edited.Title, 4
+			changed := "labels"
+			if tc.shownParent != tc.listedParent {
+				changed = "parent"
+			}
+			client.issues[strayTodo] = view
+			client.logs[strayTodo] = []json.RawMessage{
+				heldTodoSourceIssueEvent(t, triage, "issue.created", "user", "creator", ""), edit, moved,
+				heldTodoSourceIssueEvent(t, view, "issue.updated", "user", "editor", changed),
+			}
+			wantReads := 1
+			if !tc.readHistory {
+				wantReads = 0
+				client.logErrs[strayTodo] = &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "unrelated child history must not be read"}
+			}
+			event := decodeHeldTodoSourceIssue(t, w.dispatchProject, strayTodo, moved)
+			prepared, err := w.prepareRepository(ctx, event)
+			if err != nil || !prepared.Observed || prepared.HandedOver || prepared.Parent != tc.shownParent || prepared.Seq != 4 ||
+				client.logReads[strayTodo] != wantReads || prepared.TodoSourceUnread != !tc.readHistory {
+				t.Fatalf("prepare %s as last shown: %+v, %v; want %d history reads and unread %t, got %d reads",
+					strayTodo, prepared, err, wantReads, !tc.readHistory, client.logReads[strayTodo])
+			}
+			if tc.readHistory && (!prepared.StatusSourced || prepared.StatusSourceSeq != 3 || prepared.PersonActor != "todo-writer") {
+				t.Fatalf("status source after the held triage refresh: %+v; want the person's todo at 3", prepared)
+			}
+			applyHeldTodoSourceFact(t, w, "child-todo", prepared)
+			assertHeldTodoSourceListing(t, w, architectTodo, strayTodo, target)
+
+			if !tc.readHistory {
+				// The new parent joins the live tree after the child's unread summary has
+				// already refreshed. Release must not turn that summary into a known-empty history.
+				parent := shownUnder(strayParent, "todo", writeRoot, false)
+				parent.LastSeq = 2
+				direct := heldTodoSourceIssueEvent(t, parent, "issue.updated", "user", "parent-writer", "status")
+				applyHeldTodoSourceFact(t, w, "parent-joins", decodeHeldTodoSourceIssue(t, w.dispatchProject, strayParent, direct))
+				if got := readIssue(t, w.pool, strayParent); got == nil || got.Tree != writeRoot {
+					t.Fatalf("parent joining after the unread refresh = %+v, want %s in %s", got, strayParent, writeRoot)
+				}
+			}
+			releaseHeldTodoSourceListing(t, w, writeRoot, architectTodo, strayTodo, target)
+			if !tc.readHistory {
+				assertHeldTodoSourceUnrecorded(t, w, strayTodo)
+			} else if got := readIssue(t, w.pool, strayTodo); got == nil || got.Tree != writeRoot ||
+				intake.ParentKey(got.Parent) != architectTodo || got.LastDispatchSeq != 4 {
+				t.Fatalf("released child = %+v, want %s under %s in %s at sequence 4", got, strayTodo, architectTodo, writeRoot)
+			}
+		})
+	}
+}
+
 // ListIssues has already captured the old listing when the event prepares from the newer
 // row. Recovery then gets that listing and can hold both issues before the event applies.
 type heldTodoSourceRecoveryDispatch struct {
@@ -243,6 +440,9 @@ func heldTodoSourceIssueEvent(t *testing.T, row dispatch.Issue, typ, kind, actor
 	t.Helper()
 	payload := map[string]any{"key": row.Key, "status": row.Status, "title": row.Title, "parent": row.Parent,
 		"rank": row.Rank, "resolved_repo": row.ResolvedRepo, "labels": []string{}, "external_links": []any{}}
+	if row.HandedOver {
+		payload["labels"] = []string{dispatch.LegionLabel}
+	}
 	if changed != "" {
 		payload["changed"] = []string{changed}
 	}
@@ -266,7 +466,24 @@ func decodeHeldTodoSourceIssue(t *testing.T, project, key string, raw json.RawMe
 
 func holdTodoSourceStream(t *testing.T, w *workflowRuntime) int64 {
 	t.Helper()
-	ctx := t.Context()
+	js := openHeldTodoSourceStream(t, w, intake.ConsumerSpec{
+		Project: w.dispatchProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
+		AckWait: time.Second, NakDelay: time.Millisecond, Logger: w.log,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "held todo source"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "held todo source"),
+	})
+	// The durable is open but not consuming. One matching pending notification makes the
+	// real listing reconcile hold rows; the test later delivers the consumer's position fact.
+	ack, err := js.Publish(t.Context(), "notifications.dispatch.issue."+w.dispatchProject+"-999.issue.updated",
+		[]byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`))
+	if err != nil {
+		t.Fatalf("publish the pending Dispatch notification: %v", err)
+	}
+	return int64(ack.Sequence)
+}
+
+func openHeldTodoSourceStream(t *testing.T, w *workflowRuntime, spec intake.ConsumerSpec) jetstream.JetStream {
+	t.Helper()
 	// writeBoard's consumers are on a pooled server whose publishing handle it does not
 	// expose. Use a private stream rather than taking a second server from the pool.
 	_, url := testnats.StartInProcess(t)
@@ -275,23 +492,11 @@ func holdTodoSourceStream(t *testing.T, w *workflowRuntime) int64 {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
-		Project: w.dispatchProject, Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-		AckWait: time.Second, NakDelay: time.Millisecond, Logger: w.log,
-		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "held todo source"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "held todo source"),
-	})
+	w.consumers, err = intake.OpenConsumers(t.Context(), js, w.pool, spec)
 	if err != nil {
 		t.Fatalf("open consumers: %v", err)
 	}
-	// The durable is open but not consuming. One matching pending notification makes the
-	// real listing reconcile hold rows; the test later delivers the consumer's position fact.
-	ack, err := js.Publish(ctx, "notifications.dispatch.issue."+w.dispatchProject+"-999.issue.updated",
-		[]byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`))
-	if err != nil {
-		t.Fatalf("publish the pending Dispatch notification: %v", err)
-	}
-	return int64(ack.Sequence)
+	return js
 }
 
 func applyHeldTodoSourceFact(t *testing.T, w *workflowRuntime, eventID string, fact intake.Fact) {

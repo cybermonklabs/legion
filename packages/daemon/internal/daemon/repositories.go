@@ -2797,15 +2797,15 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 // takeChildTodoSource gives fact, an unrecorded todo child as Dispatch shows it at sequence at, the
 // author of that todo: event's own, where event, the delivered event, is that change, or else the
 // newest status change in the child's log at or below at. Read the log only for a labelled child,
-// one whose parent is recorded, or one held by a listing whose release can record its parent.
-// A hold that appears after preparation makes apply ask for fresh preparation. An unread log is
-// not a read that found no author, such as a log for a child created at todo.
+// one whose parent is recorded, or one whose held listing can record it through the observed parent.
+// An eligible hold that appears after preparation makes apply ask for fresh preparation. An
+// unread log is not a read that found no author, such as a log for a child created at todo.
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
 	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
 		fact.TakeObservedStatusSource(event)
 		return nil
 	}
-	if !fact.HandedOver && (w.admission == nil || !w.admission.HoldsIssue(fact.Key)) {
+	if !fact.HandedOver && (w.admission == nil || !w.admission.HeldTodoHistoryViaParent(fact.Key, fact.Parent)) {
 		parent, err := w.recordOf(ctx, fact.Parent)
 		if err != nil {
 			return fmt.Errorf("read the record of %s, the parent of the todo child %s: %w", fact.Parent, fact.Key, err)
@@ -2828,34 +2828,43 @@ type childTodoHistory struct {
 	read   bool
 }
 
-// prefetchListedChildTodoHistories reads, beside each other, the event log of each unrecorded todo
-// child of scope that a pass of admission over this listing can record: one labelled for Legion,
-// which the pass can record as a root of its own, and one whose chain reaches Legion (legionChain).
-// Each read stands at its summary's place in scope; nil where it reads none. A listing holds every
-// person's subtask, and the log of no other todo child is read, since nothing the listing applies
-// records one.
+type listedChildTodo struct {
+	childTodoHistory
+	viaParent bool
+}
+
+// prefetchListedChildTodoHistories reads the histories of unrecorded todo children that the
+// listing could record: those handed to Legion and those whose parent chains reach Legion.
+// It also saves the chain decision for non-todo children, since a held child can become todo
+// before release. A child's own label is not that chain decision: an event may remove it.
 func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, records map[string]*record.Issue, walk ancestry,
-	issues, scope []dispatch.IssueSummary) []childTodoHistory {
-	var histories []childTodoHistory
+	issues, scope []dispatch.IssueSummary) []listedChildTodo {
+	var histories []listedChildTodo
 	var labelled map[string]bool
 	var group errgroup.Group
 	for i, summary := range scope {
-		if records[summary.Key] != nil || summary.Status != "todo" || intake.ParentKey(summary.Parent) == "" {
+		if records[summary.Key] != nil || intake.ParentKey(summary.Parent) == "" {
 			continue
 		}
 		if labelled == nil {
 			labelled = labelledKeys(issues)
 		}
-		if !summary.HandedOver && !legionChain(records, walk, labelled, summary.Key) {
+		viaParent := legionChain(records, walk, labelled, summary.Key)
+		read := summary.Status == "todo" && (summary.HandedOver || viaParent)
+		if !viaParent && !read {
 			continue
 		}
 		if histories == nil {
-			histories = make([]childTodoHistory, len(scope))
+			histories = make([]listedChildTodo, len(scope))
 			group.SetLimit(repositoryReads)
 		}
 		history := &histories[i]
+		history.viaParent = viaParent
+		if !read {
+			continue
+		}
 		group.Go(func() error {
-			*history = w.readChildTodoHistory(ctx, summary.Key, summary.LastSeq)
+			history.childTodoHistory = w.readChildTodoHistory(ctx, summary.Key, summary.LastSeq)
 			return nil
 		})
 	}
@@ -2863,9 +2872,8 @@ func (w *workflowRuntime) prefetchListedChildTodoHistories(ctx context.Context, 
 	return histories
 }
 
-// sourceRead says whether the listing read the log of the summary at place i of its scope; histories
-// is nil where it read none.
-func sourceRead(histories []childTodoHistory, i int) bool {
+// sourceRead says whether the listing read the log for the summary at place i of its scope.
+func sourceRead(histories []listedChildTodo, i int) bool {
 	return histories != nil && histories[i].read
 }
 

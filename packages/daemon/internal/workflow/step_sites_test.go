@@ -153,7 +153,7 @@ func releaseBeforeEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim
 }
 
 // entryOnOpenRun writes entry on the open run of place on key, which a start of this release that
-// raised none opened (the boot's OpenUncountedRuns, the promotion's StartStepRecord), as the start
+// raised none opened (the boot's OpenUncountedRuns or the promotion's unopened-step recorder), as the start
 // whose entry the role's worker stands on writes it on the run it opens (record.RunStart.Entry):
 // the run keeps its count, and so the id of its record.
 func entryOnOpenRun(t *testing.T, pool *pgxpool.Pool, key string, place record.StepPlace, entry record.RunEntry) {
@@ -417,7 +417,7 @@ func TestAConflictEndsNoStep(t *testing.T) {
 // One run of a step gets one end, however many writes end it: a second end of the same run, in
 // the same transaction or a later one, finds the first end's mark in the store and queues nothing,
 // and so does a second end of a step that started under the release before. The promotion's start
-// of a step whose run is open writes nothing either (StartStepRecord), since that run goes on; a
+// of a step whose run is open writes nothing either, since that run goes on; a
 // start once the run ended opens the next run, whose end is queued again.
 func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 	t.Parallel()
@@ -465,10 +465,10 @@ func TestTwoEndsOfOneRunQueueOneRow(t *testing.T) {
 		t.Fatalf("four ends of a run no start counted wrote starts %+v and ends %+v, want one end at the count 0", starts, ends)
 	}
 	startTwice := func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		if err := engine.StartStepRecord(ctx, tx, issue); err != nil {
+		if err := countUnopenedSteps(ctx, tx, engine, issue); err != nil {
 			return err
 		}
-		return engine.StartStepRecord(ctx, tx, issue)
+		return countUnopenedSteps(ctx, tx, engine, issue)
 	}
 	onStored(t, pool, engine, "LEGION-208", startTwice)
 	onStored(t, pool, engine, "LEGION-208", endTwice)
@@ -509,11 +509,13 @@ func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
 				t.Fatalf("name the joined agents: %v", err)
 			}
 			// Promotion precedes the boot pass: this run must get a counted start, not an
-			// uncounted upgrade row that StartStepRecord correctly leaves open.
+			// uncounted upgrade row that the restart correctly leaves open.
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.StartStepRecord(ctx, tx, root)
+				return countUnopenedSteps(ctx, tx, engine, root)
 			})
-			onStored(t, pool, engine, root.Key, engine.StartStepRecord)
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				return countUnopenedSteps(ctx, tx, engine, issue)
+			})
 			writes := stepWrites(t, pool, root.Key)
 			if len(writes) != 2 {
 				t.Fatalf("two promotions wrote %+v, want one start of each joined step", writes)
@@ -685,7 +687,7 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						return engine.StartStepRecord(ctx, tx, *issue)
+						return countUnopenedSteps(ctx, tx, engine, *issue)
 					})
 					starts = 1
 				} else {
@@ -1056,7 +1058,7 @@ func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 		if err := engine.endStep(ctx, tx, record.Run{}, root, w, standingIn(record.StandsAt(root)), stepStopped); err != nil {
 			return err
 		}
-		return engine.StartStepRecord(ctx, tx, root)
+		return countUnopenedSteps(ctx, tx, engine, root)
 	})
 	if writes := stepWrites(t, pool, root.Key); len(writes) != 0 {
 		t.Fatalf("an end and a start at admitted wrote %+v, want nothing", writes)
@@ -1066,4 +1068,16 @@ func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	if len(writes) != 1 || !isStart(writes[0]) || writes[0].Kind != "step" || writes[0].Step != 1 || writes[0].Role != "planner" {
 		t.Fatalf("the move out of admitted wrote %+v, want the start of step 1 alone", writes)
 	}
+}
+
+func countUnopenedSteps(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue) error {
+	stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	open, err := engine.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	return engine.startUnopenedSteps(ctx, tx, issue, stored, open)
 }
