@@ -55,7 +55,7 @@ theorem starts_takeMerge_le (i : String) (st : Stepping) (t : Task) (step : Line
     (ended : Notice) : starts i (takeMerge st t step claim ended) ≤ starts i st := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite, count_ite', count_emit, count_mk,
-    count_tellEnded]
+    count_tellEnded, count_forget]
   kinds
   repeat' split
   all_goals omega
@@ -253,17 +253,16 @@ theorem starts_enterGroup_exact (i : String) (st : Stepping) (t : Task) (mb : Bo
     (ended : Notice) (hs : isStepPlace t t.«at» = true) :
     starts i (enterGroup st t mb c reason ended) =
       starts i st + (if t.id = i then activeMembers t (groupOf t) else 0) := by
-  have hm : ∀ q ∈ groupOf { t with groupTaken := [], groupReturnTo := 0 },
-      (stepAt { t with groupTaken := [], groupReturnTo := 0 } q).1.phase ≠ Merging := fun q hq =>
-    (isStepPlace_eq_true (mem_groupOf_isStepPlace (t := { t with groupTaken := [], groupReturnTo := 0 }) hs hq)).2.2
-  have hg : groupOf { t with groupTaken := [], groupReturnTo := 0 } = groupOf t := groupOf_congr rfl rfl
-  have ha : activeMembers { t with groupTaken := [], groupReturnTo := 0 } (groupOf t) = activeMembers t (groupOf t) := by
+  let U := { t with groupTaken := [], groupReturnTo := 0 }
+  have hm : ∀ q ∈ groupOf t, (stepAt U q).1.phase ≠ Merging := fun q hq =>
+    (isStepPlace_eq_true (mem_groupOf_isStepPlace (t := t) hs hq)).2.2
+  have ha : activeMembers U (groupOf t) = activeMembers t (groupOf t) := by
     unfold activeMembers
-    simp only [Workflow.stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl]
+    simp only [Workflow.stepAt_congr (u := U) (t := t) rfl]
   unfold enterGroup
   dsimp only
-  rw [starts_enterMembers_exact i _ mb c reason _ _ ended hm, starts_mootAgentTask, hg, ha]
-  rfl
+  rw [starts_enterMembers_exact i U mb c reason _ _ ended hm, starts_mootAgentTask, ha]
+  exact congrArg (fun n => n + _) (starts_endGroupEntryRuns i st t _)
 
 /-- Each member after a group's first stands at another place: the chain after the task's place starts one place on
 (`groupAfter`), at a step place, so it does not wrap round to the least `Int64`. -/
@@ -405,7 +404,7 @@ theorem wrong_owe (sp : StartSpec) (st : Stepping) (kind : EffectKind) (o : Owe)
 theorem wrong_takeMerge (sp : StartSpec) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (ended : Notice) : count (wrongStart sp) (takeMerge st t step claim ended) = count (wrongStart sp) st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, count_forget]
   wrong_kinds
 
 theorem wrong_waitAgent (sp : StartSpec) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
@@ -768,6 +767,10 @@ theorem opensAfter_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens
+  unfold forgetRunningAgent
+  split
+  · exact h
+  · split <;> exact h
 
 theorem opensAfter_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensAfter st.effects) : OpensAfter (awaitChildren st ti t mb c reason ended).effects := by
@@ -820,11 +823,33 @@ theorem opensAfter_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : S
     exact opensAfter_enterMembers t mb c reason ps _ default
       (opensAfter_enterMember st t p mb c reason told false default h)
 
+private theorem opensAfter_endGroupEntryRuns (st : Stepping) (t : Task) (last : Int64) (h : OpensAfter st.effects) :
+    OpensAfter (endGroupEntryRuns st t last).effects := by
+  have one (x : Stepping) (r : OpenRun) (hx : OpensAfter x.effects) :
+      OpensAfter (endUnnamedGroupRun st.effects.length x r).effects := by
+    unfold endUnnamedGroupRun
+    split
+    · exact hx
+    · unfold endRunStopped
+      dsimp only
+      split
+      · exact opensAfter_emit _ _ (by simp [EffectEndStep, EffectOweTask, EffectAwaitAgent])
+          (opensAfter_mootOwed _ _ _ hx)
+      · exact opensAfter_emit _ _ (by simp [EffectEndStep, EffectOweTask, EffectAwaitAgent]) hx
+  have walk : ∀ (rs : List OpenRun) (x : Stepping), OpensAfter x.effects →
+      OpensAfter (rs.foldl (endUnnamedGroupRun st.effects.length) x).effects := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ h => h
+    | cons r rs ih => exact fun _ h => ih _ (one _ r h)
+  exact walk _ _ h
+
 theorem opensAfter_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensAfter st.effects) : OpensAfter (enterGroup st t mb c reason ended).effects := by
   unfold enterGroup
   dsimp only
-  exact opensAfter_enterMembers _ mb c reason _ _ _ (opensAfter_mootAgentTask _ _ _ h)
+  exact opensAfter_enterMembers _ mb c reason _ _ _
+    (opensAfter_mootAgentTask _ _ _ (opensAfter_endGroupEntryRuns st t _ h))
 
 /-- Entering a task keeps every `owe_task` and `await_agent` followed at once by the `open` of its
 obligation. -/
