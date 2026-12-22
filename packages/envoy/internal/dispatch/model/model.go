@@ -1509,6 +1509,7 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
+// Blockers describes those issues in key order, or [] when there are none.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
@@ -1518,7 +1519,15 @@ type IssueChild struct {
 	ActiveAt      time.Time      `json:"active_at"`
 	ExternalLinks []ExternalLink `json:"external_links"`
 	Needs         []string       `json:"needs,omitempty"`
+	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
 	Claim         *IssueClaim    `json:"claim,omitempty"`
+}
+
+// IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
+type IssueBlocker struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
@@ -3272,6 +3281,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	}
 	*a = AskAnswer(value)
 	return nil
+}
+
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
 }
 
 // OpenAskOwner identifies the issue or standalone project document holding an ask.

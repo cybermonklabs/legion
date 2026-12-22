@@ -3113,7 +3113,7 @@ run_setting() {
   loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
 
   setting_bin="$work/envoy-dispatch"
-  (cd -- "$dispatch_dir/../envoy" && go build -o "$setting_bin" ./cmd/dispatch) >"$work/go-build" 2>&1 ||
+  (cd -- "$dispatch_dir/../envoy" && go build -tags testhooks -o "$setting_bin" ./cmd/dispatch) >"$work/go-build" 2>&1 ||
     fixture_fail "build envoy-dispatch in ${dispatch_dir}/../envoy" "$(tail -c 600 "$work/go-build")"
   setting_app_pem="$(openssl genrsa 2048 2>/dev/null)" || fixture_fail "make the GitHub App key" "openssl genrsa failed"
   boot_setting boot-on on
