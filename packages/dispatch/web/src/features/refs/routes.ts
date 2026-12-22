@@ -19,7 +19,7 @@ import type { DOMOutputSpec } from "@legion/proof-editor/display";
 
 import type { ArtifactOwner } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
-import type { Artifact } from "../../api/types";
+import type { Artifact, InboxThreadType } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { artifactSlugPattern } from "./artifact-slug";
@@ -124,6 +124,16 @@ export const NO_FILTER_VALUE = "none";
 export const INBOX_PRIORITY_VALUES = ["P0", "P1", "P2", "P3", NO_FILTER_VALUE] as const;
 export const INBOX_URGENCY_VALUES = [...ASK_URGENCIES, NO_FILTER_VALUE] as const;
 
+/** A type an Inbox row is drawn as: a thread type of the routes, but `message`. */
+export type InboxRowType = Exclude<InboxThreadType, "message">;
+
+/** The types an Inbox row is drawn as, in the order the Type control lists them. Every message is
+ *  a comment with its id, so a message thread is a Comment row, as a server of the build before,
+ *  which still answers one as a message, is read (`features/inbox/list-row.ts`, `threadType`). */
+export const INBOX_ROW_TYPES = INBOX_THREAD_TYPES.filter(
+  (type): type is InboxRowType => type !== "message"
+);
+
 /** Each filter field's vocabulary, the one table both the address and the Filter panel read:
  *  the words the address keeps for the field (`features/inbox/inbox-route.ts` drops any other,
  *  which would match no row), and the values the field's control lists, in that order. `project`
@@ -134,7 +144,7 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_THREAD_TYPES,
+  type: INBOX_ROW_TYPES,
   urgency: INBOX_URGENCY_VALUES,
 };
 

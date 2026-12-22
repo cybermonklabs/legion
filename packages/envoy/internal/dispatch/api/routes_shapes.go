@@ -597,8 +597,12 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
-	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	// CommandOutcomes includes failed accepted commands only for readers that can mark commands.
 	CommandOutcomes bool `query:"command_outcomes"`
+	// After is the cursor of an earlier read of the present (model.SessionAnswersResponse.Cursor):
+	// the read answers what changed since it (model.SessionAnswersChanges), and takes no Since and
+	// no MaxChars.
+	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
 	// 400 INVALID_QUERY, and one after the cut answers no items.
@@ -733,8 +737,9 @@ type issueCommentsQuery struct {
 	Before string `query:"before"`
 	// Author keeps threads the login or session ID wrote in.
 	Author string `query:"author"`
-	// Person, `in`, keeps threads involving a person or on text.
-	Person string `query:"person" enum:"in"`
+	// Person, `in`, keeps threads involving a person or on text. `none` keeps the others, the
+	// agents' threads, but those whose root the issue project's Legion daemon wrote.
+	Person string `query:"person" enum:"in,none"`
 	// AsOf is the cut the route answers as of (asOfQuery). With Order it is 400
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`

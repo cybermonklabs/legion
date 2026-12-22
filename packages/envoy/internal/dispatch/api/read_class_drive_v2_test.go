@@ -42,7 +42,7 @@ func init() {
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
-	// The body read sends the blocks read's one statement (itemBlockRowsQueries), which joins
+	// The body read sends the blocks read's one statement (itemBlockRowsQuery), which joins
 	// comment_block_state.
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
@@ -177,6 +177,11 @@ func init() {
 	readRowDrives["GET /api/v2/access/projects/{key}/repositories"] = rowDrive{
 		target:     "/api/v2/access/projects/$project/repositories",
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		status:     http.StatusForbidden,
+	}
+	readRowDrives["GET /api/v2/projects/{key}/exclusion-roster"] = rowDrive{
+		target:     "/api/v2/projects/$project/exclusion-roster",
+		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
 		status:     http.StatusForbidden,
 	}
 }

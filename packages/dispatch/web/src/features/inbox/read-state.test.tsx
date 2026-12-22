@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { agentRow } from "../../__tests__/comment-fixture";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -374,18 +375,21 @@ test("an Agent thread is read by reply id, and moves no session read mark", asyn
     spyOn(api, "listAgents").mockResolvedValue([session]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
   );
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          created_at: NEWEST,
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+  spy(
+    "listAgentComments",
+    [
+      {
+        message: message("message-1", "Have a look at the build"),
+        replies: [
+          message("reply-1", "Looked at it.", {
+            author: { id: "planner", kind: "session" },
+            created_at: NEWEST,
+            in_reply_to: "message-1",
+          }),
+        ],
+      } satisfies MessageRead,
+    ].map(agentRow)
+  );
   const client = seeded([]);
   // The server still counts a reply of this session's unread, so the mark is wanted.
   client.setQueryData(userAgentStateQuery().queryKey, {

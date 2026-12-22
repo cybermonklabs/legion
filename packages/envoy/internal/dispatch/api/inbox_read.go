@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,10 +37,13 @@ import (
 // myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
 // the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
 // null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
-// for every one) and the thread types ($8, null for every one) the request names: only the routes
-// by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
-// message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
-// list draws the row as. It answers each thread's id, the owner this transaction locks before it
+// for every one), the thread types ($8, null for every one), and the credential ($9) whose
+// visibility is resolved in this statement after the marks lock. Only the routes by type name any
+// (parseInboxTypedScope). A thread's type is comment for a comment thread, and for a row the
+// release before this one keyed as a message thread too, which the list draws as the comment
+// thread it is (myRepliesPageRows, api/replies.go), and its ask's type for an ask's
+// (askThreadTypeOf, api/replies.go): the type the list draws the row as. So a request's type
+// message names no row. It answers each thread's id, the owner this transaction locks before it
 // writes - its issue or its document - and the row's own version (user_threads.version,
 // migration 20261105093500), which is what a filtered dismissal holds the row to, the server
 // standing in for the page there (inboxDismissMarkThreads, api/inbox_dismiss.go); the mark-all
@@ -71,7 +75,8 @@ import (
 // (`owned`), so the walk's `subjects` and the answer read them once.
 func inboxReplyMatchQuery(source, mark string) string {
 	return `
-	with recursive matched as materialized (
+	with recursive reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$9") + ` as arg),
+	matched as materialized (
 		select u.thread_id, u.` + mark + `
 		` + source + `
 	), owned as materialized (
@@ -84,9 +89,11 @@ func inboxReplyMatchQuery(source, mark string) string {
 			offset 0
 		) owner on true
 		where m.` + mark + ` <= least($4::text::timestamptz, now())
+		  and ` + access.ProjectClause("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
 			when 'ask' then (select ` + askThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'message' then 'comment'
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -102,8 +109,8 @@ func inboxReplyMatchQuery(source, mark string) string {
 }
 
 // inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
-// (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
-// mark.
+// whose newest reply is at or before the read mark. The selector uses user_threads_unread_covering
+// or the narrower user_threads_unread while both indexes are kept.
 var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
 
 // inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each
@@ -188,9 +195,9 @@ const inboxReadMarkAgentReplies = `
 	select $1, wanted.session_id, wanted.reply_id
 	from unnest($2::text[], $3::uuid[]) with ordinality as wanted(session_id, reply_id, position)
 	where not exists (
-		select 1 from messages
+		select 1 from comments
 		join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = wanted.session_id
-		where messages.id = wanted.reply_id and messages.created_at <= user_agent_read.read_through
+		where comments.id = wanted.reply_id and comments.created_at <= user_agent_read.read_through
 	)
 	order by wanted.position
 	on conflict do nothing
@@ -332,7 +339,7 @@ func (s *server) markInboxReadUnder(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *readThrough, scope)
+	marked, events, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -355,7 +362,7 @@ func (s *server) markInboxReadUnder(
 // project its events name.
 // Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (createStoredMessage, own_dismiss.go).
+// writes the individual reply read marks and no dismissal (writeComment, own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
@@ -363,14 +370,14 @@ func (s *server) markInboxReadUnder(
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
-//  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
+//  2. the root comment of every Agent thread a dismissal writes a mark for, `for update`, in
 //     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
-//  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
-//     message_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
+//  4. the caller's own user_agent_comment_thread_dismissed rows, `for no key update`, in ascending
+//     comment_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
 //     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other
@@ -379,14 +386,14 @@ func (s *server) markInboxReadUnder(
 //     before the first append.
 //
 // Step 2 comes before the caller's rows because that is the order a session's reply takes those
-// two in. Postgres fires a table's row triggers in name order, so on messages
-// user_agent_thread_dismissed_clear (migration 20261105093507) runs before user_threads_message
-// (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
-// one of the two that runs at all: that other trigger returns at once for a message with no
-// issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// two in. Postgres fires a table's row triggers in name order, so on comments
+// user_agent_comment_thread_dismissed_clear (migration 20261221163012) runs before
+// user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
+// the two that does anything at all: that other trigger records no row for a comment with no
+// issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
+// thread's root - the row the clear trigger locks before its delete - before any row of this
+// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock
@@ -532,8 +539,16 @@ func (s *server) markInboxReadUnder(
 // the last node row its transaction takes, then its own event, and then what that node states with
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *server) markInboxReadThreads(
-	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
+	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
+	ctx := r.Context()
+	if scope.wantsReplyThreads() {
+		credential, err := s.requestCredentialArgument(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		scope.replyCredential = credential
+	}
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -629,7 +644,7 @@ func readInboxReadThreads(
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
-			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
+			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
 			return read, err
 		}
 	}

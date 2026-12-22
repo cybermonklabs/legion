@@ -312,7 +312,7 @@ async function runCase(name: string, body: () => Promise<string | undefined>): P
 
 // --- setup -------------------------------------------------------------------------------------
 
-// The three sessions are live on the fake Envoy listener, so a message targeted at one of them is
+// The three sessions are live on the fake Envoy listener, so a mention of one of them is
 // delivered rather than refused for an unknown session. P and C advertise `steer`, the default
 // mode of a mention, so a mention of either resolves to that session with nothing refused before
 // the send; the mention cases then decide whether the send itself lands.
@@ -407,27 +407,27 @@ await runCase("case2-thread-reply", async () => {
   return topics.includes(topic(sessionP)) ? undefined : `expected ${topic(sessionP)} among them`;
 });
 
-await runCase("untargeted-message", async () => {
+await runCase("untargeted-comment", async () => {
   const after = await newestSeq(claimedKey);
-  const message = (await asPerson("POST", issuePath(claimedKey, "/messages"), {
+  const comment = (await asPerson("POST", issuePath(claimedKey, "/comments"), {
     body: "Ship it once the build is green.",
   })) as Json;
-  note(`the person posted untargeted message ${message.id} on ${claimedKey}`);
-  const event = await eventOf(claimedKey, after, "message.created", String(message.id));
+  note(`the person posted comment ${comment.id} on ${claimedKey}, mentioning nobody`);
+  const event = await eventOf(claimedKey, after, "comment.created", String(comment.id));
   const topics = await agentTopicsOf(event);
   note(topicsLine(event, topics));
   return topics.join(" ") === topic(sessionP) ? undefined : `expected exactly ${topic(sessionP)}`;
 });
 
-await runCase("targeted-message", async () => {
+await runCase("mention-other-session", async () => {
   const after = await newestSeq(claimedKey);
-  const message = (await asPerson("POST", issuePath(claimedKey, "/messages"), {
+  const comment = (await asPerson("POST", issuePath(claimedKey, "/comments"), {
     body: "Q, can you check the retry?",
     delivery: "aside",
-    target: `session:${sessionQ}`,
+    mentions: [{ target: `session:${sessionQ}` }],
   })) as Json;
-  note(`the person sent message ${message.id} targeted at session:${sessionQ} on ${claimedKey}`);
-  const event = await eventOf(claimedKey, after, "message.created", String(message.id));
+  note(`the person commented ${comment.id} on ${claimedKey} mentioning session:${sessionQ}`);
+  const event = await eventOf(claimedKey, after, "comment.created", String(comment.id));
   const topics = await agentTopicsOf(event);
   note(topicsLine(event, topics));
   return topics.includes(topic(sessionP)) ? `${topic(sessionP)} carried it` : undefined;

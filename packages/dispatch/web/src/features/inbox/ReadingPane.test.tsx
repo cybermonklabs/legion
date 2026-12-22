@@ -9,7 +9,10 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import {
+  agentRow as agentCommentRow,
+  commentDeliveryFields,
+} from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -2135,8 +2138,9 @@ test("an approval draws the ask card of a version answered with no reading", asy
 });
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
-// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
-// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// for a version that holds an ask block, by the server's test of a text (pmdoc.HoldsWaitingOpener,
+// which looks for the opener mark of each type that waits on a person): it holds `:ask{` under the
+// shipped manifest. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
 // block, so an approval of one starts neither read.
 test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
   await warmMarkdownRenderer();
@@ -3083,8 +3087,8 @@ test("a thread's subject line reads as deleted for a deleted root and marks an e
   }
 });
 
-test("an issue message conversation reads the issue's messages", async () => {
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+test("an issue message conversation reads the issue's comments, each message the comment with its id", async () => {
+  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const { view } = renderThread(
     threadRow({
       issue: { key: "CORE-1", title: "Fix the thing" },
@@ -3095,17 +3099,15 @@ test("an issue message conversation reads the issue's messages", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() =>
-      expect(listIssueMessages.mock.calls.map(([key]) => key)).toContain("CORE-1")
-    );
+    await waitFor(() => expect(listComments.mock.calls.map(([key]) => key)).toContain("CORE-1"));
   } finally {
     view.unmount();
-    listIssueMessages.mockRestore();
+    listComments.mockRestore();
   }
 });
 
-test("an Agent row shows the session's name and reads that session's messages", async () => {
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([]);
+test("an Agent row shows the session's name and reads that session's conversations", async () => {
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue([]);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const { view } = renderThread(plannerAgentRow());
   try {
@@ -3119,11 +3121,11 @@ test("an Agent row shows the session's name and reads that session's messages", 
       "/agents/planner/live"
     );
     await waitFor(() =>
-      expect(listAgentMessages.mock.calls.map(([id]) => id)).toContain("planner")
+      expect(listAgentComments.mock.calls.map(([id]) => id)).toContain("planner")
     );
   } finally {
     view.unmount();
-    listAgentMessages.mockRestore();
+    listAgentComments.mockRestore();
     listAgents.mockRestore();
   }
 });
@@ -3495,11 +3497,12 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
-    plannerExchange("message-1", "reply-1"),
-    plannerExchange("message-2", "reply-2"),
-  ]);
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue(
+    [plannerExchange("message-1", "reply-1"), plannerExchange("message-2", "reply-2")].map(
+      agentCommentRow
+    )
+  );
+  const createDirectPost = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     )
@@ -3531,11 +3534,11 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     await user.click(next);
     await user.paste("Reply for the second");
     await user.click(within(pane).getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(2));
     expect(
-      createAgentMessage.mock.calls.map(([sessionId, input]) => [
+      createDirectPost.mock.calls.map(([sessionId, input]) => [
         sessionId,
-        input.in_reply_to,
+        input.reply_to,
         input.body,
       ])
     ).toEqual([
@@ -3545,7 +3548,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   } finally {
     view.unmount();
     listAgentStates.mockRestore();
-    listAgentMessages.mockRestore();
-    createAgentMessage.mockRestore();
+    listAgentComments.mockRestore();
+    createDirectPost.mockRestore();
   }
 });

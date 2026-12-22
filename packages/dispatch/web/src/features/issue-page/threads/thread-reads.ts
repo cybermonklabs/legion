@@ -1,13 +1,14 @@
 /**
- * The reads of Threads (dispatch://INFRA-5704/spec#b-r-all to #b-r-row): the three pages of All and
- * Mine, Agents' page, and the events read the marks count from (R3 to R7).
+ * The reads of Threads (dispatch://INFRA-5704/spec#b-r-all to #b-r-row): the two pages of All and
+ * Mine, Agents' page, and the events read the marks count from (R3 to R7). Every message is a
+ * comment with the same id, so the comment pages hold every message thread too.
  *
  * Each read stands under a key whose prefix a rule of `api/event-refresh.ts` already refreshes,
  * so a comment, message, ask or issue event of the issue reads it again and neither that file nor
- * `api/queries.ts` changes (R14, R18): a comment event refreshes
- * `["comments", key]`, a message event `["issue-messages", key]`, an ask event `["asks", key]`, and
- * every issue event `["events", key]`. No key here meets the Conversation tab's
- * `["asks", key, "thread"]` or a document's `["comments", key, { artifact }]`.
+ * `api/queries.ts` changes (R14, R18): a comment or a message event refreshes
+ * `["comments", key]`, an ask event `["asks", key]`, and every issue event `["events", key]`. No
+ * key here meets the Conversation tab's `["asks", key, "thread"]` or a document's
+ * `["comments", key, { artifact }]`.
  *
  * The other two reads R6 and R7 name are the page's own and are read where they are defined: the
  * reader's state is `userStateQuery()` (`api/queries.ts`), and the reader's unread threads are
@@ -29,33 +30,16 @@ export const THREADS_PAGE = 20;
  *  (R7's newest 200). */
 export const EVENTS_PAGE = 200;
 
-/** The comment pages of All, or of Mine with `author` the reader's login (R3, R4): each page's
- *  parameter is the `before` of the page above it. */
-export const commentThreadsQuery = (key: string, author?: string) =>
+/** The comment pages of All and Mine (`person=in`), or Agents' one route (`person=none`, R5),
+ *  with `author` the reader's login for Mine (R3, R4): each page's parameter is the `before` of
+ *  the page above it. */
+export const commentThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["comments", key, "threads", { author, person: "in" }],
+    queryKey: ["comments", key, "threads", { author, person }],
     queryFn: ({ pageParam }) =>
       api.listCommentThreads(key, {
-        author,
-        before: pageParam ?? undefined,
-        limit: THREADS_PAGE,
-        person: "in",
-      }),
-    getNextPageParam: (page) => page.before ?? undefined,
-    retry: pageRetry,
-  });
-
-/** The message pages of All and Mine (`person=in`), or Agents' one route (`person=none`, R5),
- *  with `author` the reader's login for Mine (R3, R4). */
-export const messageThreadsQuery = (key: string, person: "in" | "none", author?: string) =>
-  infiniteQueryOptions({
-    ...EVENT_FRESH,
-    initialPageParam: null as string | null,
-    queryKey: ["issue-messages", key, "threads", { author, person }],
-    queryFn: ({ pageParam }) =>
-      api.listMessageThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,

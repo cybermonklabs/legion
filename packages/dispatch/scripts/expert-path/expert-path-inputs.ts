@@ -39,7 +39,21 @@ export const ROUTES = {
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
+  take: "/api/v1/comments/{id}/deliveries/{attempt}/state",
+  takeV2: "/api/v2/comments/{id}/deliveries/{attempt}/state",
 } as const;
+
+/** Each route a session takes a post as its turn by, with the request it logs: an older plugin's
+ *  accept of a message, and a release-1 plugin's take of a direct post, which the server logs
+ *  with the post's id in `message_id` (`NoteDeliveryAccept`). */
+const TAKE_ROUTES: Readonly<
+  Record<string, { method: "POST" | "PUT"; version: "v1" | "v2"; record: string; verb: string }>
+> = {
+  [ROUTES.accept]: { method: "POST", record: "messages", verb: "accept", version: "v1" },
+  [ROUTES.acceptV2]: { method: "PUT", record: "messages", verb: "state", version: "v2" },
+  [ROUTES.take]: { method: "PUT", record: "comments", verb: "state", version: "v1" },
+  [ROUTES.takeV2]: { method: "PUT", record: "comments", verb: "state", version: "v2" },
+};
 
 const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
 
@@ -327,8 +341,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         if (path !== route) return;
         break;
       case ROUTES.issue:
-      case ROUTES.issueComments:
-      case ROUTES.issueMessages: {
+      case ROUTES.issueComments: {
         const prefix = "/api/v1/issues/";
         const suffix = route.slice(`${prefix}{key}`.length);
         if (!path.startsWith(prefix) || !path.endsWith(suffix)) return;
@@ -340,7 +353,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         break;
       }
       case ROUTES.live:
-        if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/messages$/.exec(path)?.[1])) return;
+        if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/comments$/.exec(path)?.[1])) return;
         break;
       case ROUTES.ask:
         if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
@@ -369,11 +382,13 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       if (issue === undefined) return;
       kind = "write";
     } else if ((route === ROUTES.live || route === ROUTES.sendV2) && status === 201) {
-      const version = route === ROUTES.live ? "v1" : "v2";
-      const match = /^\/api\/(v[12])\/agents\/([^/]+)\/messages$/.exec(path);
+      // The live view posts to the session's comments; an older page's send went to v2's
+      // messages. The server logs the post's id in `message_id` on both (`NoteDirectMessage`).
+      const [version, record] = route === ROUTES.live ? ["v1", "comments"] : ["v2", "messages"];
+      const match = /^\/api\/(v[12])\/agents\/([^/]+)\/(comments|messages)$/.exec(path);
       const target = requestSession(match?.[2]);
       message = text(fields.message_id, uuidPattern);
-      if (match?.[1] !== version || target === undefined) return;
+      if (match?.[1] !== version || match[3] !== record || target === undefined) return;
       if (message === undefined && (route !== ROUTES.live || fields.message_id !== undefined))
         return;
       session = message === undefined ? undefined : target;
@@ -382,19 +397,22 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
   } else if (
     status === 200 &&
     fields.caller_kind === "session" &&
-    ((method === "POST" && route === ROUTES.accept) ||
-      (method === "PUT" && route === ROUTES.acceptV2))
+    TAKE_ROUTES[route]?.method === method
   ) {
-    const match = /^\/api\/(v[12])\/messages\/([^/]+)\/deliveries\/1\/(accept|state)$/.exec(path);
-    message = text(match?.[2], uuidPattern);
+    const take = TAKE_ROUTES[route];
+    const match = /^\/api\/(v[12])\/(messages|comments)\/([^/]+)\/deliveries\/1\/(accept|state)$/.exec(
+      path
+    );
+    message = text(match?.[3], uuidPattern);
     session = text(fields.caller, sessionPattern);
     if (
+      take === undefined ||
       message === undefined ||
       session === undefined ||
       (fields.message_id !== undefined && fields.message_id !== message) ||
-      (method === "POST"
-        ? match?.[1] !== "v1" || match[3] !== "accept"
-        : match?.[1] !== "v2" || match[3] !== "state")
+      match?.[1] !== take.version ||
+      match[2] !== take.record ||
+      match[4] !== take.verb
     )
       return;
     kind = "accept";

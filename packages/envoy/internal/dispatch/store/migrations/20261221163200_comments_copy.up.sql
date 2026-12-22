@@ -14,7 +14,7 @@
 -- on an issue has no owner session. A reply to a block names it as the parent's comment holds it,
 -- comment/<id>#<block>. comments.moved is set on every carried row, also on a comment the mirror
 -- inserted first, and a comment with no issue whose owner the mirror already moved keeps it.
--- Every mirror migration but the one of embeddings comes before this one, so a base write that
+-- Every mirror migration and the arm (20261221163136) come before this one, so a base write that
 -- commits after this copy reached its row reaches the comment through the mirror.
 --
 -- The copy goes by depth in each thread, one statement for each depth, roots first: reply_to and

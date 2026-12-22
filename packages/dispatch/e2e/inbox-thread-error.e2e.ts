@@ -37,8 +37,8 @@ import { expect, type Page, test } from "./test";
 const REFUSED_TEXT = "Could not load your replies.";
 
 /** The views of the Inbox read (`state=inbox`) whose rows include threads: the whole list, a
- *  saved address naming `type=reply`, which reads as Comment and Message, the Agent rows alone, and
- *  the old Replies address, which lands on Comment and Message (`/?type=comment%2Cmessage`). */
+ *  saved address naming `type=reply`, which reads as Comment, the Agent rows alone, and the old
+ *  Replies address, which lands on Comment (`/?type=comment`). */
 const VIEWS = ["/", "/?type=reply", "/?type=agent", "/replies"] as const;
 type View = (typeof VIEWS)[number];
 

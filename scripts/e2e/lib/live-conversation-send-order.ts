@@ -297,16 +297,16 @@ export function paneHolds(log: string, peerEvent: string, attempt: Fields): Pane
   };
 }
 
-/** The attempt of stored message `stored` to `session`, as Dispatch keeps it. */
+/** The attempt of stored post `stored` to `session`, as Dispatch keeps it. */
 async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise<Fields> {
-  const url = new URL(`/api/v1/messages/${encodeURIComponent(stored.id)}`, rig.url);
+  const url = new URL(`/api/v1/comments/${encodeURIComponent(stored.id)}`, rig.url);
   const answer = await fetch(url, {
     headers: { "X-Dispatch-User": rig.person },
     signal: AbortSignal.timeout(15000),
   });
-  if (!answer.ok) throw new Error(`GET message ${stored.id}: HTTP ${answer.status}`);
-  const message = fields(fields(await answer.json()).message);
-  return blocks(message.deliveries).find((attempt) => attempt.session_id === session) ?? {};
+  if (!answer.ok) throw new Error(`GET post ${stored.id}: HTTP ${answer.status}`);
+  const comment = fields(fields(await answer.json()).comment);
+  return blocks(comment.deliveries).find((attempt) => attempt.session_id === session) ?? {};
 }
 
 /** A Send pressed in the live view, and what its row did until the stored read drew its message:

@@ -109,21 +109,27 @@ func (direct *directPost) noted(ctx context.Context, comment model.Comment) {
 }
 
 // createDirectPost is POST /agents/{session_id}/comments at both versions: a person's direct post
-// to the session the path names, written as a comment that session owns (writeComment). The
-// person is recorded with the credential's act (actingPerson), so a post an agent's token writes
-// is a card, never the person's turn. A Send under a request key keeps the key beside the post
-// when the person acts as themselves (comment_send_request_keys).
+// to the session the path names (writeDirectPost).
 func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
+	s.writeDirectPost(w, r, actor, v2Body[directPostInput](r))
+}
+
+// writeDirectPost writes input, actor's direct post to the session the path's {session_id}
+// names, as a comment that session owns (writeComment): the work of POST
+// /agents/{session_id}/comments and of the agent message routes. The person is recorded with the
+// credential's act (actingPerson), so a post an agent's token writes is a card, never the
+// person's turn. A Send under a request key keeps the key beside the post when the person acts as
+// themselves (comment_send_request_keys).
+func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput) {
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	input := v2Body[directPostInput](r)
 	if input.Urgency != nil && !validMessageUrgency(*input.Urgency) {
 		writeError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
@@ -140,10 +146,11 @@ func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
 	s.writeComment(w, r, sessionOwner(session), comment, direct)
 }
 
-// awaitDirectPostAttempts waits up to a second for the relay's outcome of the attempt a direct
-// post's create opened (awaitRelayOutcome), and leaves it in comment as the relay settled it, or
-// pending, as a direct message's create answers its attempt.
-func (s *server) awaitDirectPostAttempts(ctx context.Context, comment *model.Comment, intents []string) {
+// awaitOneAttemptSettled waits up to a second for the relay's outcome of the one attempt a post's
+// create opened (awaitRelayOutcome) - a direct post's, or an issue message's at its message route -
+// and leaves it in comment as the relay settled it, or pending, as a message's create answered its
+// attempt.
+func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comment, intents []string) {
 	if len(comment.Deliveries) != 1 {
 		return
 	}
@@ -245,25 +252,33 @@ func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, s
 }
 
 // admitsDirectPostRead holds a read by id of a post of a direct conversation to the session rule
-// a direct message's read keeps (readableThreadAs): a credential with the person scope reads it,
-// and every other is read as the session it proves, or else the one its session parameter names:
-// none at all is 400 SESSION_REQUIRED, and a session outside the conversation - not its session,
-// not a session that wrote in it, and not one the listener confirms as its session's successor -
-// is 403 THREAD_FORBIDDEN. A carried post to a role that no session owns is read by the person
-// scope alone. A comment an issue or a document owns, and an id no comment holds, are the route's
-// to answer. It reports whether the read may go on, once it has written the refusal where not.
+// a direct message's read kept: a credential with the person scope reads it, and every other is
+// read as the session it proves, or else the one its session parameter names: none at all is 400
+// SESSION_REQUIRED, and a session outside the conversation - not its session, not a session that
+// wrote in it, and not one the listener confirms as its session's successor - is 403
+// THREAD_FORBIDDEN. A carried post to a role that no session owns is read by the person scope
+// alone. A comment an issue or a document owns, and an id no comment holds, are the route's to
+// answer. It reports whether the read may go on, once it has written the refusal where not.
 func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := s.admitsDirectPostReadAs(w, r)
+	return ok
+}
+
+// admitsDirectPostReadAs is admitsDirectPostRead, with the session of the conversation where the
+// listener's confirmation of its successor is what admitted the read, which a message route's
+// read names in replaced_session; "" where anything else admitted it.
+func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) (string, bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
-		return true
+		return "", true
 	}
 	direct, owner, head, found, err := s.directPostOwner(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return false
+		return "", false
 	}
 	if !found || !direct || caller.Credential.Holds(model.ScopePerson) {
-		return true
+		return "", true
 	}
 	proven := ""
 	if caller.Credential != nil {
@@ -273,38 +288,41 @@ func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bo
 	if proven != "" && session != "" && session != proven {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-		return false
+		return "", false
 	}
 	if session == "" {
 		session = proven
 	}
 	if session == "" {
 		writeError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
-		return false
+		return "", false
 	}
-	in, err := s.inDirectConversation(r, owner, head, session)
+	in, successor, err := s.inDirectConversation(r, owner, head, session)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return false
+		return "", false
 	}
 	if !in {
 		writeError(w, r, apicode.ThreadForbidden,
 			"session "+session+" is not in this direct conversation and did not replace its session")
-		return false
+		return "", false
 	}
-	return true
+	if successor {
+		return *owner, true
+	}
+	return "", true
 }
 
 // inDirectConversation reports whether session is in the direct conversation of owner whose head
 // is head: it is owner, it wrote a post of the conversation, or the listener confirms it as
-// owner's successor, under the caller rule a reply's successor is held to (lookUpRoleHolderReply).
-// A conversation no session owns has none of them.
-func (s *server) inDirectConversation(r *http.Request, owner *string, head, session string) (bool, error) {
+// owner's successor, under the caller rule a reply's successor is held to (lookUpRoleHolderReply),
+// which successor reports. A conversation no session owns has none of them.
+func (s *server) inDirectConversation(r *http.Request, owner *string, head, session string) (in, successor bool, err error) {
 	if owner == nil {
-		return false, nil
+		return false, false, nil
 	}
 	if *owner == session {
-		return true, nil
+		return true, false, nil
 	}
 	var wrote bool
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
@@ -312,25 +330,26 @@ func (s *server) inDirectConversation(r *http.Request, owner *string, head, sess
 			select 1 from comments
 			where (id = $1 or reply_to = $1) and author->>'kind' = 'session' and author->>'id' = $2
 		)`, head, session).Scan(&wrote); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if wrote {
-		return true, nil
+		return true, false, nil
 	}
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
-		return false, nil
+		return false, false, nil
 	}
 	actor.Kind, actor.ID = "session", session
 	route := "session:" + *owner
 	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, owner, actor, s.callerPrincipal(r))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return resolution.allows(route), nil
+	allowed := resolution.allows(route)
+	return allowed, allowed, nil
 }
 
 // refusedDirectPostWrite answers a write of a post of a direct conversation through a comment
@@ -538,51 +557,19 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = requestWithViewer(r, caller)
-	viewer, err := s.requestViewer(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	login := ""
 	if person {
 		login = who.ID
 	}
 	query := v2Query[agentCommentsQuery](r)
-	args := []any{model.CanonicalLogin(login), login, session, access.VisibilityArgument(viewer), person, proven, query.Unread}
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentCommentRoots+`
-		select count(*) from roots where not $7::boolean or unread`, args...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), agentCommentRoots+`
+	args := []any{model.CanonicalLogin(login), login, session, nil, person, proven, query.Unread}
+	items, total, err := s.agentCommentReads(r.Context(), who, caller, args, agentCommentRoots+`
+		select count(*) from roots where not $7::boolean or unread`, agentCommentRoots+`
 		select `+commentColumns+`, unread
 		from comments join roots using (id)
 		where not $7::boolean or unread
 		order by last_moved desc, id desc
-		limit $8 offset $9`, append(args, query.Limit, query.Offset)...)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var roots []model.Comment
-	var unread []bool
-	for rows.Next() {
-		var held bool
-		root, err := scanComment(rows, &held)
-		if err != nil {
-			rows.Close()
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		roots, unread = append(roots, root), append(unread, held)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	items, err := s.agentCommentRows(r.Context(), who, roots, unread, wantsDisplayTrees(r))
+		limit $8 offset $9`, []any{query.Limit, query.Offset}, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -590,10 +577,67 @@ func (s *server) listAgentComments(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
-// agentCommentRows hydrates roots and their replies, oldest first, in one batch and shapes each
-// as an agent list's row for who, with the request key of each post of who's own Send
-// (comment_send_request_keys).
-func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []model.Comment, unread []bool, trees bool) ([]agentCommentRow, error) {
+// agentCommentReads reads one session's conversations for who in one read-only snapshot: the
+// projects caller reads, bound at args' $4 (agentCommentRootsCTE), then, where count is given, the
+// conversations it counts, and the roots the statement roots reads with more after args, each
+// with its unread verdict, as agent list rows (agentCommentRows). An access change can race the
+// read, so the snapshot that read a grant reads no row written after the grant ended, a reply to
+// an old root among them.
+func (s *server) agentCommentReads(
+	ctx context.Context, who, caller model.Actor, args []any, count, roots string, more []any, trees bool,
+) ([]agentCommentRow, int, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	viewer, err := access.Resolve(ctx, tx, caller)
+	if err != nil {
+		return nil, 0, err
+	}
+	args[3] = access.VisibilityArgument(viewer)
+	var total int
+	if count != "" {
+		if err := tx.QueryRow(ctx, count, args...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
+		}
+	}
+	rows, err := tx.Query(ctx, roots, append(args, more...)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var read []model.Comment
+	var unread []bool
+	for rows.Next() {
+		var held bool
+		root, err := scanComment(rows, &held)
+		if err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		read, unread = append(read, root), append(unread, held)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	items, err := s.agentCommentRows(ctx, tx, who, read, unread, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, err
+	}
+	// The trees are keyed by the texts the snapshot read, not by their rows.
+	reader.resolve()
+	return items, total, nil
+}
+
+// agentCommentRows hydrates roots and their replies through q, oldest first, in one batch and
+// shapes each in reader as an agent list's row for who, with the request key of each post of
+// who's own Send (comment_send_request_keys).
+func (s *server) agentCommentRows(ctx context.Context, q queryer, who model.Actor, roots []model.Comment, unread []bool, reader *displayTreeReader) ([]agentCommentRow, error) {
 	if len(roots) == 0 {
 		return []agentCommentRow{}, nil
 	}
@@ -601,8 +645,7 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 	for index, root := range roots {
 		ids[index] = root.ID
 	}
-	pool := s.deps.Store.Pool
-	rows, err := pool.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	rows, err := q.Query(ctx, `select `+commentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -610,7 +653,7 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 	if err != nil {
 		return nil, err
 	}
-	every, err := s.hydrateCommentSideTables(ctx, pool, who, append(append([]model.Comment{}, roots...), replies...))
+	every, err := s.hydrateCommentSideTables(ctx, q, who, append(append([]model.Comment{}, roots...), replies...))
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +664,7 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 			owned = append(owned, post.ID)
 		}
 	}
-	keys, err := s.commentSendRequestKeys(ctx, owned)
+	keys, err := commentSendRequestKeys(ctx, q, owned)
 	if err != nil {
 		return nil, err
 	}
@@ -637,7 +680,6 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 		byRoot[*reply.ReplyTo] = append(byRoot[*reply.ReplyTo], keyed(reply))
 	}
 	items := make([]agentCommentRow, len(roots))
-	reader := s.readDisplayTrees(ctx, trees)
 	for index, root := range roots {
 		item := &items[index]
 		item.agentComment, item.Unread = keyed(root), unread[index]
@@ -652,18 +694,17 @@ func (s *server) agentCommentRows(ctx context.Context, who model.Actor, roots []
 			item.Replies[reply].shapedComment.shape(reader)
 		}
 	}
-	reader.resolve()
 	return items, nil
 }
 
 // commentSendRequestKeys is the request key of each post of ids that has one, by the post's id
-// (comment_send_request_keys). It sends no query for no id.
-func (s *server) commentSendRequestKeys(ctx context.Context, ids []string) (map[string]*string, error) {
+// (comment_send_request_keys), read through q. It sends no query for no id.
+func commentSendRequestKeys(ctx context.Context, q queryer, ids []string) (map[string]*string, error) {
 	keys := map[string]*string{}
 	if len(ids) == 0 {
 		return keys, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select comment_id::text, send_request_key from comment_send_request_keys where comment_id = any($1::uuid[])`, ids)
 	if err != nil {
 		return nil, err

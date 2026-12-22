@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import type { Server, SQL } from "bun";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
@@ -60,6 +61,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const argv = ["comment", "--issue", issue, "--body", body, "--mention", mention];
       const child = Bun.spawn([process.execPath, ENTRY, ...argv], {
         env: {
+          ...bunCacheOff,
           PATH: SHELL_PATH,
           HOME: directories.state,
           DISPATCH_STATE_DIR: directories.state,

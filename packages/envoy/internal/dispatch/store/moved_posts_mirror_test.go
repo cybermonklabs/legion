@@ -12,13 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// mirrorTriggersMigration is the newest mirror trigger migration of this release: a database migrated
-// through it holds every mirror trigger and no copy, as a deployment does while its boot runs the
-// copy migrations after them. A restamp moves it with the migration.
-const mirrorTriggersMigration = 20261221163133
+// mirrorTriggersMigration is the arm of this release's mirror (mirror_carry_arm): a database
+// migrated through it holds every mirror trigger, armed, and no copy, as a deployment does while its
+// boot runs the copy migrations after it. A restamp moves it with the migration.
+const mirrorTriggersMigration = 20261221163136
 
-// mirrorPairsOfTheWindows are the pairs whose mirror the windows' own migration makes after the
-// comments copy (the embeddings pair and its window states); their writes are the window tests'.
+// mirrorPairsOfTheWindows are the windows pairs, embeddings and its window states, which the window
+// tests write and compare and the step tables here leave out: a carry of a message whole writes no
+// window, and a windows mirror writes a twin only under an owner whose moved comment stands, so a
+// window fixture first gives its owner that comment, by a base write once armed or by the copy.
 var mirrorPairsOfTheWindows = []string{"embeddings", "embedding_window_states"}
 
 // mirrorPairKey names a pair of storetest.MovedPairs by its two tables, which no two pairs share.

@@ -1,39 +1,37 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { nextFrame } from "../../__tests__/frames";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { KEY_REPORTS } from "./page-structure";
-import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
+import { PRESET_NAMES } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
-import ask404Body from "./threads/fixtures/ask-404.json";
 import comment404Body from "./threads/fixtures/comment-404.json";
 import messagesBareBody from "./threads/fixtures/messages-bare.json";
-import messagesNoneBody from "./threads/fixtures/messages-none.json";
 import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
 
 /**
- * Where `/issues/<KEY>/messages/<id>` opens on the new page (`useAddressFallback`,
- * dispatch://INFRA-5704/spec#b-r-addresses, R12, decision 501 (7)), over the server's answers
- * captured at the stack base (`threads/fixtures/README.md`): a message of a thread between agents
- * or of an agent's note opens in Threads with its record open and the message focused, and a
- * message of a thread a person wrote in, or of one the Legion daemon began, lands in the outline
- * as on `main`. The page's stage is drawn as the page's root draws it, with the outline's reads
- * the issue's conversation and Threads' reads Threads' own.
+ * Where `/issues/<KEY>/messages/<id>` opens on the new page (`useAddressFallback`), over the
+ * server's answers captured at the stack base (`threads/fixtures/README.md`). Every message is the
+ * comment with its id, so a message's address opens as that comment's does: a message of a thread
+ * the Legion daemon began, or of a thread no person wrote in, is a turn of the history and lands
+ * as one (`agents-only`), and a message of a thread a person wrote in lands on its row in the
+ * outline. Nothing opens it in Threads. The page's stage is drawn as the page's root draws it,
+ * with the outline's reads the issue's comments and Threads' reads Threads' own.
  */
 
-/** The issue's conversation as the outline reads it: every root with its replies. */
+/** The issue's conversation as the base's message read answered it: every root with its replies.
+ *  The comments read answers the same threads as comments with the same ids (`movedThreads`). */
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];
 
 function threadOf(test: (thread: MessageRead) => boolean, what: string): MessageRead {
@@ -57,7 +55,7 @@ const NOTE = threadOf(
   "agent's note"
 );
 /** The thread the Legion daemon began, less the reader's reply in it, so only agents wrote in
- *  it, as the outline leaves out. */
+ *  it. */
 const DAEMON_ALONE = ((daemon: MessageRead): MessageRead => ({
   ...daemon,
   replies: (daemon.replies ?? []).filter((reply) => reply.author.kind !== "user"),
@@ -98,31 +96,19 @@ function Page({ held }: { readonly held: Held }): ReactNode {
   );
 }
 
-/**
- * The stage at `/messages/<id>` at 1440 px, the outline read from `conversation`, every read of
- * Threads answered, and R12's lookups answered: the message route with the thread between agents,
- * the other two with their `404`.
- */
+/** The stage at `/messages/<id>` at 1440 px, the outline read from `conversation`'s threads as
+ *  the issue's comments, and every read of Threads answered. */
 function drawMessage(
   id: string,
-  conversation: readonly MessageRead[] | Promise<readonly MessageRead[]> = CONVERSATION
+  conversation: readonly MessageRead[] = CONVERSATION
 ): DrawnMessage {
   const window = stubWindow(1440);
   const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
-  (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockImplementation(async () => [
-    ...(await conversation),
-  ]);
+  const comments = movedThreads(conversation);
+  (api.listComments as Mock<typeof api.listComments>).mockResolvedValue(comments);
   answerThreads();
-  const agents = messagesNoneBody as unknown as MessageThreadPage;
   answerRequests(
-    http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
-    http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 })),
-    http.get("/api/v1/messages/:id", () =>
-      Response.json({ message: BETWEEN_AGENTS.message, replies: BETWEEN_AGENTS.replies })
-    ),
-    http.get("/api/v1/issues/:key/messages", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
-    )
+    http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 }))
   );
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -145,10 +131,6 @@ function drawMessage(
 
 const threadsView = () =>
   document.querySelector(`section[aria-label="${PRESET_NAMES.threads}"]`) ?? undefined;
-const pressed = (name: string) =>
-  [...document.querySelectorAll("[data-thread-choices] button")].find(
-    (button) => button.textContent === name
-  );
 
 let drawn: DrawnMessage | undefined;
 
@@ -161,112 +143,42 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-describe("a message no view draws opens in Threads, its record open and the message focused", () => {
-  test("a reply of a thread between agents opens its thread's record under Agents", async () => {
-    const reply = BETWEEN_AGENTS.replies?.[0]?.id ?? "";
-    drawn = drawMessage(reply);
-    const at = drawn.held;
-    await waitFor(() =>
-      expect(at.pathname).toBe(
-        buildIssuePath({ key: KEY, kind: "threads", record: BETWEEN_AGENTS.message.id })
-      )
-    );
-    await waitFor(() =>
-      expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
-        "data-thread-record",
-        BETWEEN_AGENTS.message.id
-      )
-    );
-    expect(threadsView(), "the record opened outside Threads").toBeDefined();
-    expect(pressed(THREADS_WORDS.choices.agents)).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() =>
-      expect(document.activeElement, "the message is not focused").toBe(
-        document.querySelector(`[data-thread-entry="${reply}"]`)
-      )
-    );
-  });
-
-  test("an agent's note opens its own record under All", async () => {
-    drawn = drawMessage(NOTE.message.id);
-    const at = drawn.held;
-    await waitFor(() =>
-      expect(at.pathname).toBe(
-        buildIssuePath({ key: KEY, kind: "threads", record: NOTE.message.id })
-      )
-    );
-    await waitFor(() =>
-      expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
-        "data-thread-record",
-        NOTE.message.id
-      )
-    );
-    expect(pressed(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
-    await waitFor(() =>
-      expect(document.activeElement, "the note is not focused").toBe(
-        document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)
-      )
-    );
-  });
+describe("a message of a thread only agents wrote in lands as a turn of the history", () => {
+  for (const [name, id, conversation] of [
+    ["a reply of a thread between agents", BETWEEN_AGENTS.replies?.[0]?.id ?? "", CONVERSATION],
+    ["an agent's note", NOTE.message.id, CONVERSATION],
+    [
+      "the root of a thread the Legion daemon began",
+      DAEMON_ALONE.message.id,
+      [
+        ...CONVERSATION.filter(({ message }) => message.id !== DAEMON_ALONE.message.id),
+        DAEMON_ALONE,
+      ],
+    ],
+  ] as const) {
+    test(name, async () => {
+      drawn = drawMessage(id, conversation);
+      await waitFor(() =>
+        expect(
+          document.querySelector("[data-row-report]"),
+          "the outline says nowhere that the thread is the agents' alone"
+        ).toHaveTextContent(KEY_REPORTS.agents_thread)
+      );
+      expect(drawn.held.pathname).toBe(buildIssuePath({ id, key: KEY, kind: "message" }));
+      expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    });
+  }
 });
 
-for (const removed of [false, true]) {
-  test(`a message address keeps its reader acts across the late Threads redirect with their control ${removed ? "removed by a live update" : "still focused"}`, async () => {
-    const messages = Promise.withResolvers<readonly MessageRead[]>();
-    drawn = drawMessage(NOTE.message.id, messages.promise);
-    await waitFor(() => expect(api.listIssueMessages).toHaveBeenCalled());
-    expect(threadsView()).toBeUndefined();
-    const control = document.createElement("button");
-    document.body.append(control);
-    try {
-      act(() => {
-        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
-        control.focus();
-      });
-      expect(control).toHaveFocus();
-      if (removed) act(() => control.remove());
-      await act(async () => messages.resolve(CONVERSATION));
-      await waitFor(() =>
-        expect(document.querySelector("[data-thread-record]")).toHaveAttribute(
-          "data-thread-record",
-          NOTE.message.id
-        )
-      );
-      expect(document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)).not.toBeNull();
-      await act(nextFrame);
-      expect(document.activeElement).toBe(removed ? document.body : control);
-    } finally {
-      control.remove();
-    }
-  });
-}
-
-describe("every other message opens as on main", () => {
-  test("a message of a thread the reader wrote in lands on its row in the outline", async () => {
-    const reply = PERSON.replies?.[0]?.id ?? "";
-    drawn = drawMessage(reply);
-    await waitFor(() =>
-      expect(
-        document.querySelector(`[data-node-id="${reply}"]`),
-        "the outline drew no row of it"
-      ).not.toBeNull()
-    );
-    expect(drawn.held.pathname).toBe(buildIssuePath({ id: reply, key: KEY, kind: "message" }));
-    expect(threadsView(), "the message opened in Threads").toBeUndefined();
-  });
-
-  test("a message of a thread the Legion daemon began that only agents wrote in lands as main lands it", async () => {
-    const id = DAEMON_ALONE.message.id;
-    drawn = drawMessage(id, [
-      ...CONVERSATION.filter(({ message }) => message.id !== id),
-      DAEMON_ALONE,
-    ]);
-    await waitFor(() =>
-      expect(
-        document.querySelector("[data-row-report]"),
-        "the outline says nowhere that the thread is the agents' alone"
-      ).toHaveTextContent(KEY_REPORTS.agents_thread)
-    );
-    expect(drawn.held.pathname).toBe(buildIssuePath({ id, key: KEY, kind: "message" }));
-    expect(threadsView(), "the message opened in Threads").toBeUndefined();
-  });
+test("a message of a thread the reader wrote in lands on its row in the outline", async () => {
+  const reply = PERSON.replies?.[0]?.id ?? "";
+  drawn = drawMessage(reply);
+  await waitFor(() =>
+    expect(
+      document.querySelector(`[data-node-id="${reply}"]`),
+      "the outline drew no row of it"
+    ).not.toBeNull()
+  );
+  expect(drawn.held.pathname).toBe(buildIssuePath({ id: reply, key: KEY, kind: "message" }));
+  expect(threadsView(), "the message opened in Threads").toBeUndefined();
 });

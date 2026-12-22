@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// search_items (migration 20261201082431) holds one row for every item the five keyword arms
+// search_items (migration 20261201082431) holds one row for every item the four keyword arms
 // search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
 // bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
 // only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
@@ -117,7 +117,7 @@ type searchItemSource struct {
 	// so that the keyset is the order the primary key's index holds.
 	key, keyType string
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
-	// of a comment, an ask and a message.
+	// of a comment and an ask.
 	nameParts func(first, second string) string
 
 	// byIDsQuery reads the items of the kind whose key is one of $1, for the worker. firstQuery
@@ -130,17 +130,22 @@ type searchItemSource struct {
 	byIDsQuery, firstQuery, afterQuery string
 }
 
-// searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
+// searchItemSources are the four kinds in the order the fill walks them. Each one's from and where
 // are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
 // the functions that make the kind's search column today, and each vector the vector today's arm
-// of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
+// of the kind matches, copied as it stands: an issue's, a comment's and an ask's is the item's own
+// search column, and a document's is its document_search vector, the whole vector of its latest
+// version's markdown. A document's name and slug are in its text and its name, and not in its
+// vector, as they are not in the vector today's arm matches: a vector of the two beside the
+// markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and search_vector
+// would then keep only the markdown's first half. A strict function is never handed a null: a
+// null spec is the empty spec, a null markdown the empty markdown, and a null vector the empty
+// vector.
+//
+// Every stored message is a comment with the same id, so the comment source reads it, and no
+// source reads kind message: a queue row of that kind, which a build before this one's write of a
+// message queues, deletes the item's row of that kind (DrainSearchItemsQueue). A comment of no
+// issue and no document, a direct post owned by a session or by nobody yet, is no item.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -180,7 +185,8 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-		key: "c.id", keyType: "uuid",
+		filter: `(c.issue_key is not null or c.artifact_id is not null)`,
+		key:    "c.id", keyType: "uuid",
 	},
 	{
 		kind: "ask",
@@ -194,18 +200,6 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
 		key: "k.id", keyType: "uuid",
-	},
-	{
-		kind: "message",
-		selected: `
-		select m.id::text, i.project_key, m.issue_key, m.author::text,
-		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
-		       '', '',
-		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
-		  from messages m
-		  join issues i on i.key = m.issue_key`,
-		key: "m.id", keyType: "uuid",
 	},
 })
 
@@ -382,8 +376,8 @@ const drainSearchItemsQueueQuery = `
 	returning kind, item_id`
 
 // deleteSearchItemsQuery deletes the rows of the items a batch claimed and no source read:
-// items deleted, and items no longer searched (a document turned image, a message whose issue
-// went).
+// items deleted, items no longer searched (a document turned image, a comment that left its
+// issue), and a message's row of kind message, which no source reads.
 const deleteSearchItemsQuery = `
 	delete from search_items s
 	 using unnest($1::text[], $2::text[]) as gone (kind, id)
@@ -666,8 +660,10 @@ type searchItemsFillBatchResult struct {
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
 // source: the very read the worker makes, by keyset rather than by id. It writes them and moves
 // the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
-// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
-// records the pass done and when.
+// end, and moves the cursor to the next kind, at its start; after the ask kind, the last, it
+// records the pass done and when. A cursor at the message kind (searchItemsFillMessageKind) has
+// read every kind before it, each a kind this build reads, so the batch reads nothing and records
+// the pass done.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
@@ -687,18 +683,20 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if done {
 		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
 	}
-	source, at, err := searchItemSourceOf(kind)
-	if err != nil {
-		return searchItemsFillBatchResult{}, err
-	}
 	var items []searchItem
-	if id == "" {
-		items, err = readSearchItems(ctx, tx, source, source.firstQuery, limit)
-	} else {
-		items, err = readSearchItems(ctx, tx, source, source.afterQuery, id, limit)
-	}
-	if err != nil {
-		return searchItemsFillBatchResult{}, err
+	source, at := searchItemSource{kind: kind}, len(searchItemSources)
+	if kind != searchItemsFillMessageKind {
+		if source, at, err = searchItemSourceOf(kind); err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
+		if id == "" {
+			items, err = readSearchItems(ctx, tx, source, source.firstQuery, limit)
+		} else {
+			items, err = readSearchItems(ctx, tx, source, source.afterQuery, id, limit)
+		}
+		if err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
 	}
 	written, err := upsertSearchItems(ctx, tx, items)
 	if err != nil {
@@ -724,3 +722,7 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }
+
+// searchItemsFillMessageKind is the kind a fill of a build before this one walks last, after every
+// kind of searchItemSources, and which no source of this build reads.
+const searchItemsFillMessageKind = "message"

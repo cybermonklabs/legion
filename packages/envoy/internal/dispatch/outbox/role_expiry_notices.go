@@ -277,10 +277,13 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 
 // keptDeliveryAttempts is what settleKeptDelivery needs of one post whose delivery to a role the
 // listener kept: the owner its receipts are appended on, the type of those receipts, and the
-// update that settles the post's attempts to the role, which differs between a comment's
-// (comment_deliveries) and a message's (message_deliveries).
+// update that settles the post's attempts to the role (comment_deliveries). unowned is that the
+// post is a carried post to a role that no session owns yet - no issue, no document and no owner
+// session - which has no owner to lock or to append a receipt on: its attempts are settled with no
+// receipt, as release 1's relay settles one (settledAttempt.unowned in internal/dispatch/api).
 type keptDeliveryAttempts struct {
 	owner       model.Event
+	unowned     bool
 	receiptType string
 	// fail settles failed, with failure and no envelope, every attempt of the post to the role
 	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
@@ -297,34 +300,34 @@ type settledAttempt struct {
 
 // keptDeliveryAttemptsOf reads, in tx, the post's attempts to target, "role:" and the role a
 // notice names, and reports false when the store holds no delivery of the post to that target: no
-// such post, a comment none of whose attempts name the target, or a message whose own target is
-// another. That is the check a notice's role is held to, which is what keeps a notice stored for
-// one role from settling, or recording an end for, the attempts of a post to another role - a
-// comment may mention several, and a person on any issue may mention any role. post.Kind is one of
-// the two bus.ParseDispatchPostEventID answers.
+// such post, or a post none of whose attempts name the target. That is the check a notice's role
+// is held to, which is what keeps a notice stored for one role from settling, or recording an end
+// for, the attempts of a post to another role - a comment may mention several, and a person on any
+// issue may mention any role. post.Kind is one of the two bus.ParseDispatchPostEventID answers,
+// and either names a comment: a message of the release before is the comment with its id, whose
+// attempts the relay records (commentRelay in internal/dispatch/api). The receipts are owned as
+// the API's are (commentDeliveryReceipt in internal/dispatch/api): by the comment's issue or
+// document, and for a post of a direct conversation, which a message to a role carried to the
+// session that first took it is, by that session.
 func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
-	if post.Kind == listenerwire.DispatchPostComment {
-		return keptCommentAttempts(ctx, tx, post, target)
-	}
-	return keptMessageAttempts(ctx, tx, post, target)
-}
-
-// keptCommentAttempts is keptDeliveryAttemptsOf for a comment, which a mention to target delivers.
-func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	var owner model.Event
-	var askID *string
+	var askID, directSessionID *string
 	err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, ask_id::text from comments
+		select issue_key, artifact_id::text, ask_id::text, direct_session_id from comments
 		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
-	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID)
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &directSessionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
 	if err != nil {
 		return keptDeliveryAttempts{}, false, err
 	}
+	if directSessionID != nil {
+		owner.Payload = model.CommentDeliveryEventPayload{DirectSessionID: directSessionID}
+	}
 	return keptDeliveryAttempts{
 		owner:       owner,
+		unowned:     owner.IssueKey == nil && owner.ArtifactID == nil && directSessionID == nil,
 		receiptType: "comment.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
@@ -338,47 +341,7 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.CommentDeliveryEventPayload{
 					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
-				}
-				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
-			})
-		},
-	}, true, nil
-}
-
-// keptMessageAttempts is keptDeliveryAttemptsOf for a message, whose own target is the role's
-// ("role:" and the role): every attempt of a message is to its target.
-func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
-	var issueKey *string
-	err := tx.QueryRow(ctx, `select issue_key from messages where id = $1 and target = $2`, post.ID, target).Scan(&issueKey)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return keptDeliveryAttempts{}, false, nil
-	}
-	if err != nil {
-		return keptDeliveryAttempts{}, false, err
-	}
-	// A message on an issue is that issue's, and one on no issue is its target session's, as the
-	// API's receipt of it is (messageEvent in internal/dispatch/api); a message to a role is
-	// always on an issue, since its own creation appends nothing ownerless for a role.
-	owner := model.Event{IssueKey: issueKey}
-	if issueKey == nil {
-		owner.Payload = model.MessageDeliveryEventPayload{Target: target}
-	}
-	return keptDeliveryAttempts{
-		owner:       owner,
-		receiptType: "message.delivery",
-		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
-			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'failed', error = $3, envelope_id = null
-				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, envelopeID, failure)
-			if err != nil {
-				return nil, err
-			}
-			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
-				payload := model.MessageDeliveryEventPayload{
-					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+					DirectSessionID: directSessionID,
 				}
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
 				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
@@ -396,7 +359,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // settled, nor recorded as ended, by a notice stored for this one. The post's owner is locked
 // first (events.Broker.LockOwners), then the end is recorded and the attempts are updated, the
 // order every writer of these rows that appends a receipt takes (settleAbandoned in mentions.go,
-// settleDeliveryAttempt in internal/dispatch/api).
+// settleDeliveryAttempt in internal/dispatch/api); a post with no owner locks nothing.
 //
 // An attempt the copy carried records the copy's envelope, notice.EventID, which publishForRole
 // recorded on it - a second attempt that repeated the first's key records the same copy's id - so
@@ -407,7 +370,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // the dashboard offers no Retry for (rowAnsweredWithError in packages/dispatch/web/src/features/
 // conversation/delivery.ts). An attempt a holder answered (sent, or queued with a session pinned),
 // one already failed, and one under another envelope are left as they are, so a repeated notice
-// settles nothing twice. Each settled attempt gets the comment.delivery or message.delivery
+// settles nothing twice. Each settled attempt of a post with an owner gets the comment.delivery
 // receipt the API writes for a failed attempt, appended in tx and published by the caller once it
 // has committed. Its actor is the outbox's own system actor (graphWriter), as the
 // role.undelivered record's is (appendUndelivered): the settlement is this process's finding at
@@ -427,8 +390,10 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
-		return nil, false, err
+	if !attempts.unowned {
+		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+			return nil, false, err
+		}
 	}
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
 	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
@@ -440,6 +405,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	}
 	var receipts []model.Event
 	for _, one := range settled {
+		if attempts.unowned {
+			continue
+		}
 		receipt := attempts.owner
 		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
 		appended, err := deps.Broker.Append(ctx, tx, receipt)
@@ -450,7 +418,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(receipts))
+		"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed, "settled", len(settled), "receipts", len(receipts))
 	return receipts, true, nil
 }
 

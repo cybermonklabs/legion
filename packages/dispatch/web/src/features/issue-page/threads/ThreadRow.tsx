@@ -12,7 +12,6 @@ import { Timestamp } from "../../refs/Timestamp";
 import { textSourceOf } from "../../refs/text-references";
 import { useNodeLine } from "../node-line";
 import { authorText, pageChrome } from "../page-structure";
-import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 import type { RowText } from "./thread-row";
 
@@ -65,8 +64,8 @@ function FirstLine({
  * 2. The record's first line, which wraps inside its own line and breaks a long word anywhere.
  * 3. Who is in it, each name a whole element, which wrap as names.
  *
- * Every word of the row is the page's (`THREADS_WORDS`), and every value - the agent a message
- * targets, the first line, a name, the count - stands inside `data-author-text`.
+ * Every word of the row is the page's (`THREADS_WORDS`), and every value - the first line, a
+ * name, the count - stands inside `data-author-text`.
  */
 export function ThreadRow({
   href,
@@ -96,7 +95,7 @@ export function ThreadRow({
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
             <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
-              <KindWords text={text} />
+              {text.kind}
             </span>
             {/* The row's contract names the `time` inside `[data-thread-activity]`, which
                 `Timestamp` draws itself with `datetime` set to the record's last activity, so
@@ -130,18 +129,5 @@ export function ThreadRow({
         </span>
       </Link>
     </li>
-  );
-}
-
-/** The words of a record's kind (R7), with the agent a message targets as a value of the page
- *  (`data-author-text`) after them, as a row and an opened record name it. */
-export function KindWords({ text }: { readonly text: RowText }): ReactNode {
-  return text.agent === undefined ? (
-    text.kind
-  ) : (
-    <>
-      {`${THREADS_WORDS.kinds.message_to} `}
-      <span {...authorText}>{text.agent}</span>
-    </>
   );
 }

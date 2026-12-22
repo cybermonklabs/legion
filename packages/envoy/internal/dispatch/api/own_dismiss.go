@@ -72,20 +72,37 @@ func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thr
 	})
 }
 
+// ownAgentReplyLogin is the login whose Agent row a direct post marks read (ownAgentReplyMarksRead):
+// the person who writes it, acting for themselves, in reply to the conversation they began, root
+// being the head of its thread. It is "" for every other write, which marks nothing: a comment
+// that is no direct post, a conversation's first post, a post an agent writes for the person.
+func ownAgentReplyLogin(direct *directPost, actor model.Actor, root *model.Comment) string {
+	if direct == nil || root == nil || root.Author.Kind != "user" {
+		return ""
+	}
+	login := directPersonLogin(actor)
+	if login == "" || login != model.CanonicalLogin(root.Author.ID) {
+		return ""
+	}
+	return login
+}
+
 // ownAgentReplyLockRoot takes the root of the Agent thread a person replies under, `for update`,
-// in the reply's write phase (createStoredMessage), before ownAgentReplyMarksRead reads it.
-const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
+// in the reply's write phase before its row (writeComment), so a session's reply that took the
+// root first - the `for key share` of migration 20261221163012's trigger - is in the snapshot of
+// ownAgentReplyMarksRead, which runs after the row, and a later one waits and stays unread.
+const ownAgentReplyLockRoot = `select 1 from comments where id = $1 for update`
 
 // ownAgentReplyMarksRead marks read, by id, the session's unread replies under the Agent thread
 // root ($4) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
 // read; it dismisses nothing. Run in its own statement after the root lock, with a fresh
 // snapshot: a session reply that held the root first is visible here and is marked read, and a
-// later one stays unread. The Inbox's own root filter and row facts require a one-off thread with
+// later one stays unread. The Inbox's own root filter and row facts require a direct thread with
 // a session reply and supply its unread replies, so no session-wide read mark needs to move.
 var ownAgentReplyMarksRead = myAgentMarks + `
 	roots as (
-		select m.id as root_id from messages m
-		where m.id = $4 and ` + myAgentRootFilter("m") + `
+		select c.id as root_id from comments c
+		where c.id = $4 and ` + myAgentRootFilter("c") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + myAgentRootsWithFacts + `
 	)

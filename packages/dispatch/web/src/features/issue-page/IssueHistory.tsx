@@ -188,11 +188,6 @@ export function IssueHistory({
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const messages = useQuery({
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
   const asks = useQuery({
     queryFn: () => api.listIssueAsks(issueKey, "all"),
     queryKey: ["asks", issueKey],
@@ -266,7 +261,6 @@ export function IssueHistory({
       lastReadSeq: visitMark,
       ...(kept === undefined ? {} : { addressed: kept }),
       ...(loadedFrom === undefined ? {} : { loadedFrom }),
-      messages: messages.data,
       runs: runs.data,
       today,
       ...(unreadFrom === undefined ? {} : { unreadFrom }),
@@ -282,7 +276,6 @@ export function IssueHistory({
     issueKey,
     kept,
     loadedFrom,
-    messages.data,
     refusesCheck,
     results.data,
     runs.data,
@@ -313,7 +306,6 @@ export function IssueHistory({
   const settled =
     log.data !== undefined &&
     comments.status !== "pending" &&
-    messages.status !== "pending" &&
     asks.status !== "pending" &&
     timelineAnswered;
   // Whether a press of the control, or of the next page's Retry in its place, waits for the next
@@ -429,7 +421,7 @@ export function IssueHistory({
   // the log is read on, one page at a time, until that thread is in or the log has ended; the
   // history is then drawn down to that thread, where the landing below marks the address's turn
   // and brings it on screen, and the writer's lands on the reader's new turn
-  // (`useHistoryLanding`). It waits for the comments and messages the threads are drawn from,
+  // (`useHistoryLanding`). It waits for the comments the threads are drawn from,
   // before which no thread is drawn at all, and for every read in flight, so each page is one
   // request. A read that failed stops it: a failed next page says so with its Retry until a next
   // page lands, whatever a refetch of the log does after it (`pageFailure`), and a refetch that
@@ -438,7 +430,6 @@ export function IssueHistory({
   const seeksThread =
     ((item !== undefined && itemPlace === undefined) || landingUnread) &&
     comments.data !== undefined &&
-    messages.data !== undefined &&
     log.hasNextPage &&
     !log.isFetching &&
     !readFailed;

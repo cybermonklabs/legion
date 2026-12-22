@@ -287,16 +287,9 @@ func (c *deliveryCommits) read(ctx context.Context, tx pgx.Tx, write deliveryWri
 			held.events[*intent.EventID] = event
 		}
 		var claimed *time.Time
-		if intent.PostKind == model.IntentPostComment {
-			err = tx.QueryRow(ctx, `
-				select claimed_at from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
-			`, intent.PostID, intent.Target, intent.Attempt).Scan(&claimed)
-		} else {
-			err = tx.QueryRow(ctx, `
-				select claimed_at from message_deliveries where message_id = $1 and attempt = $2
-			`, intent.PostID, intent.Attempt).Scan(&claimed)
-		}
-		if err != nil {
+		if err = tx.QueryRow(ctx, `
+			select claimed_at from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
+		`, intent.PostID, intent.Target, intent.Attempt).Scan(&claimed); err != nil {
 			held.err = fmt.Errorf("read the attempt row of intent %s (%s %s attempt %d) through the write's transaction: %w",
 				intent.ID, intent.PostID, intent.Target, intent.Attempt, err)
 			return held
@@ -369,17 +362,6 @@ func mentionIntent(comment, target string, attempt int, eventType, owner string)
 		addressee: addresseeOf(target), reason: model.IntentReasonMention,
 		dedupeID:  model.CommentMentionIdempotencyKey(comment, target, "steer"),
 		eventType: eventType, eventPost: comment, eventOwner: owner,
-	}
-}
-
-// messageIntent is the intent of message's attempt attempt to target in mode steer, for reason,
-// a destination of the message's message.created on owner; kind is a message's or a broadcast
-// copy's.
-func messageIntent(kind, message, target string, attempt int, reason, owner string) wantIntent {
-	return wantIntent{
-		postKind: kind, postID: message, target: target, attempt: attempt,
-		addressee: addresseeOf(target), reason: reason, dedupeID: message + ":steer",
-		eventType: "message.created", eventPost: message, eventOwner: owner,
 	}
 }
 
@@ -511,8 +493,8 @@ func (rig *inventoryRig) commentEdit(version string) func(*testing.T) inventoryW
 	}
 }
 
-// agentMessage sends a message to s-alpha on the agents route: an ownerless message, ordered on
-// the session's own lane.
+// agentMessage sends a message to s-alpha on the agents route: a direct post, whose one mention's
+// intent names its comment.created on the session's own lane.
 func (rig *inventoryRig) agentMessage(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory message to a session")
@@ -523,15 +505,16 @@ func (rig *inventoryRig) agentMessage(version string) func(*testing.T) inventory
 			},
 			expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
 				message := writtenPostID(t, "the message's create", response, http.StatusCreated)
-				return inventoryExpectation{postKind: model.IntentPostMessage, postID: message, intents: []wantIntent{
-					messageIntent(model.IntentPostMessage, message, "session:s-alpha", 1, model.IntentReasonDirect, "agent:s-alpha"),
+				return inventoryExpectation{postKind: model.IntentPostComment, postID: message, intents: []wantIntent{
+					mentionIntent(message, "session:s-alpha", 1, "comment.created", "agent:s-alpha"),
 				}}
 			},
 		}
 	}
 }
 
-// roleMessage posts a message on the rig's issue to the role r-alpha.
+// roleMessage posts a message on the rig's issue to the role r-alpha: an issue comment whose one
+// mention is the role.
 func (rig *inventoryRig) roleMessage(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		body := inventoryBody("An inventory message to a role")
@@ -542,8 +525,8 @@ func (rig *inventoryRig) roleMessage(version string) func(*testing.T) inventoryW
 			},
 			expect: func(t *testing.T, response *httptest.ResponseRecorder) inventoryExpectation {
 				message := writtenPostID(t, "the message's create", response, http.StatusCreated)
-				return inventoryExpectation{postKind: model.IntentPostMessage, postID: message, intents: []wantIntent{
-					messageIntent(model.IntentPostMessage, message, "role:r-alpha", 1, model.IntentReasonDirect, "issue:"+rig.issue),
+				return inventoryExpectation{postKind: model.IntentPostComment, postID: message, intents: []wantIntent{
+					mentionIntent(message, "role:r-alpha", 1, "comment.created", "issue:"+rig.issue),
 				}}
 			},
 		}
@@ -613,8 +596,8 @@ func (rig *inventoryRig) mentionRetry(version string) func(*testing.T) inventory
 	}
 }
 
-// messageRetry retries a message to s-alpha: the Retry's attempt, of the message's key in its
-// mode, a destination of the message's message.created.
+// messageRetry retries a message to s-alpha: the Retry's attempt of the direct post's one mention,
+// of the mention's own key, a destination of the post's comment.created.
 func (rig *inventoryRig) messageRetry(version string) func(*testing.T) inventoryWrite {
 	return func(t *testing.T) inventoryWrite {
 		message := writtenPostID(t, "set up the message to retry", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/s-alpha/messages",
@@ -629,8 +612,8 @@ func (rig *inventoryRig) messageRetry(version string) func(*testing.T) inventory
 					t.Fatalf("the message's Retry: status=%d body=%s, want 201", response.Code, response.Body.String())
 				}
 				attempt := decodeBody[model.MessageDelivery](t, response).Attempt
-				return inventoryExpectation{postKind: model.IntentPostMessage, postID: message, intents: []wantIntent{
-					messageIntent(model.IntentPostMessage, message, "session:s-alpha", attempt, model.IntentReasonDirect, "agent:s-alpha"),
+				return inventoryExpectation{postKind: model.IntentPostComment, postID: message, intents: []wantIntent{
+					mentionIntent(message, "session:s-alpha", attempt, "comment.created", "agent:s-alpha"),
 				}}
 			},
 		}
@@ -761,17 +744,9 @@ func requireRolledBack(t *testing.T, database *store.Store, held heldDeliveryWri
 	}
 	for _, intent := range held.intents {
 		var attempts int
-		var err error
-		if intent.PostKind == model.IntentPostComment {
-			err = database.Pool.QueryRow(context.Background(), `
-				select count(*) from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
-			`, intent.PostID, intent.Target, intent.Attempt).Scan(&attempts)
-		} else {
-			err = database.Pool.QueryRow(context.Background(), `
-				select count(*) from message_deliveries where message_id = $1 and attempt = $2
-			`, intent.PostID, intent.Attempt).Scan(&attempts)
-		}
-		if err != nil {
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*) from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
+		`, intent.PostID, intent.Target, intent.Attempt).Scan(&attempts); err != nil {
 			t.Fatalf("read the attempt row of the rolled-back intent %s: %v", intent.ID, err)
 		}
 		if attempts != 0 {
@@ -865,16 +840,12 @@ func (rig *inventoryRig) checkRepeat(t *testing.T, row keyedRepeatRow) {
 	}
 }
 
-// attemptRowsOf is every attempt row of the posts, a comment's or a message's, as
-// "<post> <target> <attempt> <state>", in order.
+// attemptRowsOf is every attempt row of the posts as "<post> <target> <attempt> <state>", in order.
 func attemptRowsOf(t *testing.T, database *store.Store, posts []string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select comment_id::text || ' ' || target || ' ' || attempt || ' ' || state from comment_deliveries
 		where comment_id = any($1::uuid[])
-		union all
-		select message_id::text || ' ' || attempt || ' ' || state from message_deliveries
-		where message_id = any($1::uuid[])
 		order by 1
 	`, posts)
 	if err != nil {

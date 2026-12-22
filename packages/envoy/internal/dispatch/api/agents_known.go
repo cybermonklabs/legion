@@ -35,10 +35,11 @@ type knownSessions struct {
 //     once.
 //   - agent activity: an event a session wrote (events_session_actor_created_at_idx, 0026), which
 //     is every ask, comment, reply, claim, document version and handoff a session made.
-//   - the conversation's roots: a message targeted at the session (messages_session_roots, 0051).
-//   - message deliveries: an attempt to deliver a message to the session, a broadcast copy among
-//     them (message_deliveries_session, 0051).
-//   - comment deliveries: a mention delivered to the session (comment_deliveries_session, 0146).
+//   - the conversation's posts: a post of a direct conversation with the session, a broadcast
+//     copy and a moved direct message among them (comments_direct_session_created,
+//     20261221163006).
+//   - comment deliveries: an attempt to deliver a post to the session, a moved message's
+//     among them (comment_deliveries_session, 0146).
 //   - the conversation's files and images (artifacts_session_id, 0071).
 //   - ask followers: an ask the session follows, whose answers Dispatch delivers to it
 //     (ask_followers_session_id).
@@ -72,10 +73,8 @@ const knownSessionsStatement = `
 	where listed.id is not null
 	   or exists (select 1 from events e
 	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
-	   or exists (select 1 from messages m
-	              where m.in_reply_to is null and m.target = 'session:' || asked.id)
-	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
-	   or exists (select 1 from comment_deliveries c where c.session_id = asked.id)
+	   or exists (select 1 from comments c where c.direct_session_id = asked.id)
+	   or exists (select 1 from comment_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
 	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
 	order by asked.position`

@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -31,9 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// applicationDSN is dsn with the application name the kill selects the daemon's backends by, and
-// nothing else changed: the daemon keeps its whole pool, and only a backend waiting on the lock
-// the test holds is ended (terminateWaitingBackends).
+// applicationDSN names the daemon's backends without changing its pool configuration.
 func applicationDSN(t *testing.T, dsn, application string) string {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
@@ -45,28 +44,6 @@ func applicationDSN(t *testing.T, dsn, application string) string {
 	query.Set("application_name", application)
 	parsed.RawQuery = query.Encode()
 	return parsed.String()
-}
-
-// terminateWaitingBackends ends every backend of application that waits on a lock, on the test's
-// own connection, and answers how many it ended.
-func terminateWaitingBackends(t *testing.T, pool *store.Pool, application string) int {
-	t.Helper()
-	rows, err := pool.Query(context.Background(),
-		"select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1 and "+lockwaittest.Waiting, application)
-	if err != nil {
-		t.Fatalf("end the waiting backends of %s: %v", application, err)
-	}
-	ended, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-	if err != nil {
-		t.Fatalf("read what ending the backends of %s answered: %v", application, err)
-	}
-	count := 0
-	for _, terminated := range ended {
-		if terminated {
-			count++
-		}
-	}
-	return count
 }
 
 // A row of the boot's scan for a marked Sandbox of a key with no record takes the label and the
@@ -166,22 +143,34 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			}
 			defer func() { _ = holder.Rollback(context.Background()) }()
 			var row int64
-			var leaseUntil time.Time
-			if err := holder.QueryRow(context.Background(), `select id, lease_until from outbox where kind = $1 and issue = $2 for update`,
-				string(record.OutboxKindGatewayClass), key).Scan(&row, &leaseUntil); err != nil {
+			if err := holder.QueryRow(context.Background(), `select id from outbox where kind = $1 and issue = $2 for update`,
+				string(record.OutboxKindGatewayClass), key).Scan(&row); err != nil {
 				t.Fatalf("hold the boot's row of %s: %v", key, err)
 			}
 			answerHeld()
-			testwait.Eventually(t, "the row's finish to wait on the test's lock", func() bool {
-				return daemonBackends(t, pool, application, lockwaittest.Waiting) >= 1
+			// Other daemon transactions can be waiting on locks at the same time. End only
+			// the outbox delete waiting on the row this test holds, before releasing the row.
+			blocker := int32(holder.Conn().PgConn().PID())
+			testwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the blocked outbox delete's backend to end", func() bool {
+				var ended bool
+				err := pool.QueryRow(t.Context(), `select pg_terminate_backend(pid, 1000)
+					from pg_stat_activity
+					where application_name = $1 and datname = current_database()
+					  and query like 'delete from outbox where id = %'
+					  and $2::int = any(pg_blocking_pids(pid)) and `+lockwaittest.Waiting,
+					application, blocker).Scan(&ended)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return false
+				}
+				if err != nil || !ended {
+					t.Fatalf("end the gateway row's blocked backend: ended=%t, %v", ended, err)
+				}
+				return true
 			})
-			if ended := terminateWaitingBackends(t, pool, application); ended < 1 {
-				t.Fatalf("ended %d backends of %s, want the one under the row's finish", ended, application)
-			}
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Eventually(t, "the row's finish to fail on its ended connection", func() bool {
+			testwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the row's finish to fail on its ended connection", func() bool {
 				for _, line := range loggedMessages(t, logs.String(), "outbox row finish not recorded; it runs again when its lease expires") {
 					if line["row"] == float64(row) {
 						return true
@@ -198,6 +187,16 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			}
 			if tc.after != nil {
 				commit(*tc.after)
+			}
+
+			// The failed finish left a live lease. Shorten that lease without releasing it,
+			// so the running daemon's sweep must still wait for it and reclaim the same row.
+			var leaseUntil time.Time
+			if err := pool.QueryRow(t.Context(), `update outbox
+				set lease_until = least(lease_until, statement_timestamp() + interval '2 seconds')
+				where id = $1 and lease_token <> '' and lease_until > statement_timestamp()
+				returning lease_until`, row).Scan(&leaseUntil); err != nil {
+				t.Fatalf("shorten the live lease of row %d: %v", row, err)
 			}
 
 			testwait.Eventually(t, "every gateway_class row to end, the boot's after its lease lapsed", func() bool {

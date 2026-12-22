@@ -7,7 +7,7 @@
 -- holds is deleted. The windows themselves are copied by the vector copy of this release, and the
 -- pending ones were twinned by 20261221163201.
 --
--- It runs under the mirroring guard, so the stamps' mirror and key triggers (20261221163202) do
+-- It runs under the mirroring guard, so the stamps' mirror and key triggers (20261221163135) do
 -- nothing and the copy takes no key per moved owner; it reads its source rows `for share` and
 -- writes a stamp that stands only where it differs, as the copy of messages does (20261221163200,
 -- whose header says why). The statements take ROW EXCLUSIVE on embedding_window_states and each

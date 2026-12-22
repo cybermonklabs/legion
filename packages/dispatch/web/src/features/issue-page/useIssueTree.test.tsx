@@ -170,15 +170,7 @@ const comment: Comment = {
 };
 
 /** A read the tree is built from, by what it reads: each is one the batched name read waits on. */
-type TreeRead =
-  | "asks"
-  | "blocks"
-  | "comments"
-  | "coverage"
-  | "decisions"
-  | "login"
-  | "messages"
-  | "results";
+type TreeRead = "asks" | "blocks" | "comments" | "coverage" | "decisions" | "login" | "results";
 
 /** Every read the hook makes, answered empty but for the plan's one task block, the reader's
  *  login and `comments`. The `held` read stays out until its `until` settles, and then answers
@@ -225,10 +217,6 @@ function stubTreeReads(
     spyOn(api, "listComments").mockImplementation(async () => {
       await answered("comments");
       return [...comments];
-    }),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => {
-      await answered("messages");
-      return [];
     }),
     spyOn(api, "getArtifactBlocks").mockImplementation(async () => {
       await answered("blocks");
@@ -462,14 +450,13 @@ const TREE_READS: readonly TreeRead[] = [
   "asks",
   "coverage",
   "decisions",
-  "messages",
   "results",
   "blocks",
   "login",
 ];
 
 // The names come last and all at once. While any one read of the tree is still
-// out - the comments, the asks, the coverage, the decisions, the messages, the results, the
+// out - the comments, the asks, the coverage, the decisions, the results, the
 // plan's blocks or the reader's login - the addresses known so far are not read; once it
 // answers, every address the tree holds - a block's own, and one a comment's words cite - is
 // read in one request, and the page publishes the answer to every surface beside it

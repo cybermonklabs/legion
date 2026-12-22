@@ -581,9 +581,20 @@ func backlinkExclusionCases(toKind string) [][]string {
 	return cases
 }
 
+// releaseOneView is graph_edges as this build reads it (releaseOneEdge): no edge that starts at a
+// message or at one of its blocks, which the comment with the same id and its blocks hold, and an
+// end at a message, or at one of its blocks, read as that comment or its block. The base's rows of
+// the fixture are carried to the comment side by the mirror.
+var releaseOneView = `(select g.kind, g.from_kind, g.from_id,
+		case g.to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else g.to_kind end as to_kind,
+		case g.to_kind when 'message_block' then 'comment/' || substr(g.to_id, 9) else g.to_id end as to_id
+	from graph_edges g where g.from_kind not in ('message', 'message_block'))`
+
 // A count read arm by arm is the view's count. For every node kind this build resolves, under no
 // exclusion and under each exclusion the kind's arms carry, BacklinkCounts answers exactly what
-// the whole view answers over the same addresses (refstest.ViewBacklinkCountSQL over graph_edges).
+// the whole view answers over the same addresses (refstest.ViewBacklinkCountSQL), read as this
+// build reads it (releaseOneView); a message's count is its comment's, and a message block's its
+// comment's block's.
 //
 // The fixture's rows make the comparison able to fail rather than merely agree: one node is
 // pointed at through several arms, so a dropped arm shows as a lower count; the issue cited
@@ -637,7 +648,18 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				want := refstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				viewKind, _ := movedPostTarget(toKind, "")
+				viewIDs := make([]string, len(ids))
+				for index, id := range ids {
+					_, viewIDs[index] = movedPostTarget(toKind, id)
+				}
+				want := map[string]int{}
+				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+					if toKind == ItemMessage.BlockKind() {
+						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+					}
+					want[id] = count
+				}
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
@@ -921,9 +943,10 @@ var graphViewArms = []graphViewArm{
 // The view cannot gain an arm the count does not know. graph_edges' own text is parsed back into
 // one descriptor per arm and held to graphViewArms, and graphViewArms is held to the count's
 // declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm to one
-// of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
-// nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
-// exact.
+// of the tables mentionBacklinkArms reads, and every literal source kind to a kind nodeRegistry
+// resolves, which is what makes BacklinkCounts' source filter on the refs arm alone exact. An arm
+// whose source is a message or a block of one is none of the count's (releaseOneEdge): the view
+// keeps it for the build before this one, and the comment with the same id holds its edges.
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -965,6 +988,9 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		mentionTables[match[1]] = false
 	}
 	for _, arm := range got {
+		if arm.fromKind == string(ItemMessage) || arm.fromKind == ItemMessage.BlockKind() {
+			continue
+		}
 		if arm.toKind != "" {
 			viewed = append(viewed, arm.toKind+"/"+arm.kind)
 		} else if _, ok := mentionTables[arm.table]; !ok {

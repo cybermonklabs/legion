@@ -89,20 +89,33 @@ const (
 	batchItems     = 250
 )
 
+// startDraw lays out the rows and starts the text stream, the same for a write (do) and a search
+// plan (planSearch): the run's random source, the Legion history, the plan, and for the
+// expert-press profile its deliveries and the events they leave room for.
+func (r *seedRun) startDraw() {
+	r.bands = map[string]int{}
+	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
+}
+
 // do writes the whole data set and reports it. It creates projects and their meaning-vector
 // partitions first, before the rows they own and their embeddings. It then writes architecture
 // and issues, then the priorities the issues of every project advance, then the documents they
-// own, then asks, comments and messages over both, the events and deliveries to agent sessions,
-// whose ids follow every event's and whose seqs follow their owners', then the Legion
-// history of the big project, and last the state a server would otherwise have to settle for
+// own, then asks, comments and the posts of issue threads over both, the events and deliveries to
+// agent sessions, whose ids follow every event's and whose seqs follow their owners', then the
+// Legion history of the big project, and last the state a server would otherwise have to settle for
 // itself. The priorities answer to no foreign key — a priority belongs to no project — and are
 // written after the issues because the relations they take are stated on issue keys. The Legion
 // history's sessions write their events in the filler log (writeEvents), and its own tables follow
 // the log, whose filing events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
-	r.bands = map[string]int{}
-	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
 	var err error
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
@@ -118,15 +131,8 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.legion = newLegionPlan(r.sizes)
-	r.plan = newPlan(r.sizes, r.legion)
-	if r.sizes.expertPress {
-		r.expertPressDeliveries = r.planDeliveries()
-		required := len(r.plan.asks) + len(r.expertPressDeliveries)
-		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
-		r.sizes.Events = r.sizes.TotalEvents - required
-	}
-	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
+	r.startDraw()
+	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d posts of issue threads in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
@@ -148,7 +154,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"documents", r.writeDocuments},
 		{"asks", r.writeAsks},
 		{"comments", r.writeComments},
-		{"messages", r.writeMessages},
+		{"issue threads", r.writeMessages},
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
 		{"legion", r.writeLegion},

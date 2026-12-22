@@ -64,25 +64,24 @@ const HOLD_MS = 200;
 /** The reading column stands beside the list from 1280 px: the expert's desktop. */
 const VIEWPORT = { height: 950, width: 1440 };
 
-/** The Inbox's views: the Inbox, each type's filter but Message, a saved address that still names
- *  `reply`, which reads as Comment and Message, and the old Replies address, which goes to
- *  `/?type=comment,message`. Each one lands on the Inbox's own address, `/`, with `query` as its
- *  `type` - the reading column rebuilds the address from the parsed filter as it picks the first
- *  row (`buildInboxPath`), so `reply` lands as `comment,message` - or with no type for `/`, and
- *  draws rows of `types` alone. */
+/** The Inbox's views: the Inbox, each type's filter, a saved address that still names `reply`,
+ *  which reads as Comment, and the old Replies address, which goes to `/?type=comment`. Each one
+ *  lands on the Inbox's own address, `/`, with `query` as its `type` - the reading column rebuilds
+ *  the address from the parsed filter as it picks the first row (`buildInboxPath`), so `reply`
+ *  lands as `comment` - or with no type for `/`, and draws rows of `types` alone. */
 const VIEWS: readonly {
   path: string;
   query: string | null;
   types: readonly InboxThreadType[] | undefined;
 }[] = [
   { path: "/", query: null, types: undefined },
-  { path: "/?type=reply", query: "comment,message", types: ["comment", "message"] },
+  { path: "/?type=reply", query: "comment", types: ["comment"] },
   { path: "/?type=question", query: "question", types: ["question"] },
   { path: "/?type=decision", query: "decision", types: ["decision"] },
   { path: "/?type=approval", query: "approval", types: ["approval"] },
   { path: "/?type=comment", query: "comment", types: ["comment"] },
   { path: "/?type=agent", query: "agent", types: ["agent"] },
-  { path: "/replies", query: "comment,message", types: ["comment", "message"] },
+  { path: "/replies", query: "comment", types: ["comment"] },
 ];
 
 /** What the recorder keeps of one marked element. */

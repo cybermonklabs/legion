@@ -10,7 +10,6 @@ import type {
   DisplayTree,
   HandoffSummary,
   IssueSteps,
-  MessageRead,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
@@ -38,10 +37,11 @@ import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
  * tied to no text that no person wrote in - each thread with its text, its replies and their
  * reply controls, and the issue's one timeline of work: each run of its steps, which holds the
  * handoff it reports, and each handoff no run reports (`runsOf`). A handoff's event is no line.
- * It holds no event that writes a post: a thread it holds is drawn from its comments and
- * messages, and every other thread is the outline's. It leaves out each event of a row the
- * outline draws - an ask asked, answered, resolved, edited or handed on, what happened to a
- * comment or a message the outline draws, a result recorded against a check, a decision kept, a
+ * It holds no event that writes a post: a thread it holds is drawn from its comments - every
+ * message is a comment with the same id - and every other thread is the outline's. It leaves out
+ * each event of a row the outline draws - an ask asked, answered, resolved, edited or handed on,
+ * what happened to a comment the outline draws, a result recorded against a check, a decision
+ * kept, a
  * child's status move - and a new version of a document, which is a version and no upload: a
  * document's versions are in its own toolbar. The upload of any other file or picture, its first
  * version or a later one, is an upload, and a run of uploads is one entry that opens each: one
@@ -69,7 +69,7 @@ export interface HistoryTurn {
   readonly deleted: PostDeletion | null;
   readonly editedAt: string | null;
   readonly id: string;
-  readonly kind: "comment" | "message";
+  readonly kind: "comment";
 }
 
 export type HistoryEntry =
@@ -193,7 +193,6 @@ export interface HistoryInput {
    *  event the log read never holds (`HISTORY_EXCLUDED_TYPES`), is new where that turn was made at
    *  that time or later, as the Conversation tab says a post is new (`conversation-model.ts`). */
   readonly unreadFrom?: string;
-  readonly messages: readonly MessageRead[] | undefined;
   /** Local YYYY-MM-DD. */
   readonly today: string;
   /** The runs of the issue's steps (`GET /issues/{key}/steps`), or undefined while that read
@@ -265,10 +264,10 @@ export function historyBlocks(
   return blocks;
 }
 
-/** The event types that write a post of a comment or message thread: its creation, an edit, a
- *  delete, an answer, and a message taken as an agent's turn. None is a line of the history,
- *  whichever thread it is of: a thread the history holds is drawn from its comments and
- *  messages, each turn whole with its marks, and the outline draws every other thread. */
+/** The event types that write a post of a comment thread, or of a message thread a base process
+ *  stored: its creation, an edit, a delete, an answer, and a post taken as an agent's turn. None
+ *  is a line of the history, whichever thread it is of: a thread the history holds is drawn from
+ *  its comments, each turn whole with its marks, and the outline draws every other thread. */
 const POST_WRITE_TYPES = [
   "comment.answered",
   "comment.created",
@@ -281,9 +280,15 @@ const POST_WRITE_TYPES = [
   "message.edited",
 ] as const;
 
-// Older Dispatch builds refuse an unknown exclude_types value. Suppress the new receipt
-// locally rather than asking those builds to filter it.
-const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
+// Older Dispatch builds refuse an unknown exclude_types value. Suppress the newer receipts locally
+// rather than asking those builds to filter them: a stop's withdrawal and a take, of a message or
+// of a comment alike.
+const POST_WRITES: ReadonlySet<string> = new Set([
+  ...POST_WRITE_TYPES,
+  "comment.accepted",
+  "comment.withdrawn",
+  "message.withdrawn",
+]);
 
 /** The event types the history's read of the log leaves out (`exclude_types`): the post writes,
  *  so a page of the log holds 200 events the history can draw, and a log of thousands of
@@ -334,7 +339,7 @@ type HistoryLine = Pick<Extract<Dated, { kind: "event" }>, "block" | "descriptio
 /** The issue's history by day, newest first (`HistoryDay`). */
 export function buildHistory(input: HistoryInput): HistoryDay[] {
   const artifacts = new Map(input.artifacts.map((artifact) => [artifact.id, artifact]));
-  const history = historyIds(input.comments, input.messages, input.asks);
+  const history = historyIds(input.comments, input.asks);
   const approvals = new Set(input.asks.flatMap((ask) => (ask.kind === "approval" ? [ask.id] : [])));
   const entries: Dated[] = [];
   let previousStatus: string | undefined;
@@ -609,10 +614,6 @@ function threadsOf(input: HistoryInput, ids: ReadonlySet<string>): Dated[] {
     );
     threads.push(threadEntry(commentTurn(root), replies.map(commentTurn)));
   }
-  for (const thread of input.messages ?? []) {
-    if (!ids.has(thread.message.id)) continue;
-    threads.push(threadEntry(messageTurn(thread.message), (thread.replies ?? []).map(messageTurn)));
-  }
   // A thread stands at its first turn's time (`threadEntry`), so one whose first turn is older
   // than every event read so far is left out whole, its replies too however recent, until the
   // page that reaches back to that turn is read: drawn before, it would stand among entries the
@@ -823,19 +824,6 @@ function commentTurn(comment: Comment & Pick<CommentWithTrees, "body_tree">): Hi
     editedAt: comment.edited_at,
     id: comment.id,
     kind: "comment",
-  };
-}
-
-function messageTurn(message: MessageRead["message"]): HistoryTurn {
-  return {
-    at: message.created_at,
-    author: message.author,
-    body: message.body,
-    ...(message.body_tree === undefined ? {} : { bodyTree: message.body_tree }),
-    deleted: postDeletion(message),
-    editedAt: message.edited_at,
-    id: message.id,
-    kind: "message",
   };
 }
 

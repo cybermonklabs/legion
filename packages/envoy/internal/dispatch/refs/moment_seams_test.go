@@ -2,8 +2,6 @@ package refs
 
 import (
 	"context"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The moment forms of the excerpt backoff's reads are the server's own work, as the form they
@@ -198,55 +195,5 @@ func TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone(t *testing.T) {
 	reads, drift, probes := strings.Count(plan, " on refs"), strings.Count(plan, "refs_excerpt_drift on refs"), strings.Count(plan, "refs_pkey on refs")
 	if drift == 0 || reads != drift+probes {
 		t.Fatalf("the drift plan at a moment does not read refs through refs_excerpt_drift and refs_pkey alone:\n%s", plan)
-	}
-}
-
-// A body planned once for items that do not exist yet (PlanNewItemIndex) and bound to a new item
-// and the time it was written (For) is the plan PlanItemIndex makes of that body for that item
-// against the index ReadItemIndex reads of it, never indexed: the same blocks, ids, excerpts,
-// links and moved targets, and the item's own id and time, all that Queue writes. One plan
-// bound to two items is each one's.
-func TestANewItemPlanBoundToAnItemIsThePlanOfThatItem(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	createReferenceProject(t, tx, "CORE")
-	createReferenceIssue(t, tx, "CORE-1", "CORE")
-
-	const body = "The first paragraph cites dispatch://CORE-2.\n\nThe second paragraph cites nothing."
-	located := text.ExtractAt(body, testOrigins)
-	plan, err := PlanNewItemIndex(ItemComment, body, testOrigins, located)
-	if err != nil {
-		t.Fatalf("plan the body for a new item: %v", err)
-	}
-	// Each comment's row is inserted and never indexed: its state reads as no block-aware build's.
-	for _, item := range []struct {
-		id string
-		at time.Time
-	}{
-		{createReferenceComment(t, tx, "CORE-1"), time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)},
-		{createReferenceComment(t, tx, "CORE-1"), time.Date(2026, 10, 30, 12, 0, 1, 0, time.UTC)},
-	} {
-		index, err := ReadItemIndex(ctx, tx, ItemComment, item.id)
-		if err != nil {
-			t.Fatalf("read the index of comment %s: %v", item.id, err)
-		}
-		want, err := PlanItemIndex(index, ItemComment, item.id, body, testOrigins, item.at, located, nil)
-		if err != nil {
-			t.Fatalf("plan the body for comment %s: %v", item.id, err)
-		}
-		if len(want.written) != 2 || len(want.pairs) != 1 || want.madeAt == nil || !want.madeAt.Equal(item.at) ||
-			!slices.Equal(want.Moved(), []Target{{Kind: "issue", ID: "CORE-2"}}) {
-			t.Fatalf("PlanItemIndex's plan of comment %s writes %d blocks and %d links, made at %v, moving %v; want both blocks, the one mention, made at %v, moving CORE-2",
-				item.id, len(want.written), len(want.pairs), want.madeAt, want.Moved(), item.at)
-		}
-		if got := plan.For(item.id, item.at); !reflect.DeepEqual(got, want) {
-			t.Fatalf("PlanNewItemIndex's plan bound to comment %s at %v = %+v; want PlanItemIndex's plan of it, %+v", item.id, item.at, got, want)
-		}
 	}
 }

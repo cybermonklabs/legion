@@ -236,6 +236,7 @@ var MovedPairs = append([]MovedPair{
 			{"command_outcome", "command_outcome", Same},
 			{"command_outcome_at", "command_outcome_at", Same},
 			{"", "resolve_error", Excluded("why a mention found no session, which a message's attempt, sent to its own target, never records")},
+			{"", "queues_unknown_session", Excluded("a carried attempt queues an unknown session, but a comment-route reply carried back to messages keeps its unflagged attempt; neither side records which route wrote it")},
 		},
 		Defaults: map[string]string{"message_deliveries.session_id": "''"},
 	},

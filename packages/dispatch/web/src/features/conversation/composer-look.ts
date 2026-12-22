@@ -19,7 +19,7 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerKind, ComposerOwner } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
   COMPOSER_WORDS,
@@ -78,7 +78,7 @@ export function composerPillsDraft(compact: boolean, outlined: boolean, body: st
   return compact || outlined ? "" : body;
 }
 
-type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
+type DeliveryWords = Pick<ComposerWords["delivery"], "unsupported">;
 
 /** Why Send refuses and what it would deliver, in the host's words if supplied. */
 export function composerWords(
@@ -117,17 +117,17 @@ export function composerTitle(editing: boolean, kind: ComposerKind): string {
   return kind === "ask" ? "Ask" : "Send";
 }
 
-/** The write that selects the field's row in the writing list. */
+/** The write that selects the field's row in the writing list: a post to a session's own
+ *  conversation is a direct post, and every other send a comment, a reply in a message thread
+ *  an older page kept among them, since every message is a comment with the same id. */
 export function composerWrites(
   editing: boolean,
   kind: ComposerKind,
-  owner: ComposerOwner,
-  replyTo: Pick<ReplyTarget, "parentKind"> | null
+  owner: ComposerOwner
 ): DispatchWriting {
   if (editing) return "comment-edit";
   if (kind === "ask" || kind === "suggestion") return kind;
-  if (owner.kind === "session") return "agent-message";
-  return replyTo?.parentKind === "message" ? "message-reply" : "comment";
+  return owner.kind === "session" ? "direct-post" : "comment";
 }
 
 /** An issue picker offers its people and stopped roles. A project document has no issue. */

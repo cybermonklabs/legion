@@ -90,6 +90,7 @@ go_test(
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_answer_cases_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
@@ -141,6 +142,9 @@ go_test(
         "kept_counts_test.go",
         "kept_counts_worker_test.go",
         "moment_seams_test.go",
+        "moved_post_block_texts_test.go",
+        "moved_post_edges_test.go",
+        "moved_post_rebuild_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
@@ -178,6 +182,7 @@ go_test(
         anchored(MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # fence_cases_test.go reads the shared fence cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
@@ -201,6 +206,7 @@ go_test(
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
@@ -248,4 +254,11 @@ filegroup(
     name = "reads_contracts",
     srcs = ["testdata/github-repository-names.json"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/github-repository-names.json"],
+    visibility = ["//packages/envoy/internal/dispatch/githubapi:__pkg__"],
 )

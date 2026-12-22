@@ -11,11 +11,9 @@ import {
 } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
+import type { Actor, Comment, IssueDetails } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
-import { compareTimestamps } from "../../lib/timestamps";
-import type { ReplyTarget } from "../conversation/composer-model";
-import { deliveryMode } from "../conversation/delivery";
+import { agentThreadOf, type ReplyTarget } from "../conversation/composer-model";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
   type SentRequest,
@@ -35,7 +33,7 @@ import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { isStatement } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 /**
  * Where the reader writes on the issue page (R16): the one line at the foot
@@ -251,11 +249,11 @@ export interface AnswerTarget {
  *  message. Undefined for every other row, which takes no reply in today's model. */
 export function conversationItem(
   node: Pick<TreeNode, "reference" | "type">
-): { readonly id: string; readonly kind: "ask" | "comment" | "message" } | undefined {
-  if (node.type !== "ask" && node.type !== "comment" && node.type !== "message") return undefined;
+): { readonly id: string; readonly kind: "ask" | "comment" } | undefined {
+  if (node.type !== "ask" && node.type !== "comment") return undefined;
   const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
   if (route === undefined || !("id" in route)) return undefined;
-  return route.kind === "ask" || route.kind === "comment" || route.kind === "message"
+  return route.kind === "ask" || route.kind === "comment"
     ? { id: route.id, kind: route.kind }
     : undefined;
 }
@@ -322,7 +320,6 @@ export function OutlineWriterProvider({
   // own, and a window focus past the app's 30 s `staleTime` reads none of them again.
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   // Routes the landing by the reads both trees share and opens the phone's sheet where needed;
   // the module doc of `components/focus-place.ts` states the rule.
   const land = useCallback(
@@ -335,11 +332,10 @@ export function OutlineWriterProvider({
       }
       const { under } = asked;
       const everyAsk = issueAsks(openAsks, asks.data);
-      const heldNow =
-        under !== undefined && historyIds(comments.data, messages.data, everyAsk).has(under.id);
+      const heldNow = under !== undefined && historyIds(comments.data, everyAsk).has(under.id);
       const history =
         under !== undefined && asked.to === "newest"
-          ? historyHoldsReply(under, comments.data, messages.data, everyAsk)
+          ? historyHoldsReply(under, comments.data, everyAsk)
           : heldNow;
       const opensDetails =
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
@@ -356,7 +352,7 @@ export function OutlineWriterProvider({
       });
       if (opensDetails) drawer.setOpen(true, "reader");
     },
-    [asks.data, comments.data, drawer, messages.data, openAsks]
+    [asks.data, comments.data, drawer, openAsks]
   );
   // The animation frame `focus()` is waiting on, if any: a new `focus()` cancels the earlier one
   // before scheduling its own, and unmounting the provider cancels it so no frame of an unmounted
@@ -423,14 +419,14 @@ export function OutlineWriterProvider({
         focus();
         return;
       }
-      const target = replyTargetOf(item, issueKey, comments.data, messages.data, agentText);
+      const target = replyTargetOf(item, issueKey, comments.data, agentText);
       setAnswer(undefined);
       setEditing(undefined);
       setStatement(undefined);
       setReply(redirectedReplyTarget(store, sendKey, target));
       focus();
     },
-    [agentText, comments.data, focus, issueKey, messages.data, sendKey, setReply, store]
+    [agentText, comments.data, focus, issueKey, sendKey, setReply, store]
   );
   const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
     const item = conversationItem(node);
@@ -672,7 +668,7 @@ function keptOnTarget(
 export interface ReplyItem {
   readonly author: Actor;
   readonly id: string;
-  readonly kind: "ask" | "comment" | "message";
+  readonly kind: "ask" | "comment";
   /** Its words, which the line quotes. */
   readonly text: string;
 }
@@ -772,17 +768,19 @@ function slugOfBlockNodeId(nodeId: string): string | undefined {
 
 /**
  * What the line quotes when the reader replies to `item`: its author, its words and the address
- * of its row. A reply to an agent's comment starts with a mention of that agent, and a reply to
- * a person's comment with the mentions that comment made, so the reply reaches whoever the
- * comment did; a reply in a message thread aimed at a session keeps that thread's delivery. A
- * session it mentions is named as the page names an author (`AgentText.author`): by its title,
- * the one its write stamped where the registry holds none, and never by its id (part G's R7).
+ * of its row. A reply into an agent thread - one whose root comment mentions exactly one party
+ * (`agentThreadOf`) - names that party beside the draft (`ReplyTarget.thread`) and writes no
+ * mention in front of it, so a leading `/btw` stays the draft's first word and picks the mode.
+ * Any other reply to an agent's comment starts with a mention of that agent, and a reply to a
+ * person's comment with the mentions that comment made, so the reply reaches whoever the comment
+ * did. A session it mentions is named as the page names an author (`AgentText.author`): by its
+ * title, the one its write stamped where the registry holds none, and never by its id (part G's
+ * R7).
  */
 function replyTargetOf(
   item: ReplyItem,
   issueKey: string,
   comments: readonly Comment[] | undefined,
-  messages: readonly MessageRead[] | undefined,
   text: Pick<AgentText, "author">
 ): ReplyTarget {
   const base = {
@@ -792,19 +790,13 @@ function replyTargetOf(
     to: buildIssuePath({ id: item.id, key: issueKey, kind: item.kind }),
   };
   if (item.kind === "ask") return { ...base, parentKind: "ask" };
-  if (item.kind === "message") {
-    const thread = (messages ?? []).find(
-      (one) =>
-        one.message.id === item.id || (one.replies ?? []).some((reply) => reply.id === item.id)
-    );
-    const delivery = thread === undefined ? undefined : threadDelivery(thread);
-    return {
-      ...base,
-      parentKind: "message",
-      ...(delivery === undefined ? {} : { thread: delivery }),
-    };
-  }
   const comment = (comments ?? []).find((one) => one.id === item.id);
+  const head =
+    comment === undefined || comment.ask_id !== null
+      ? undefined
+      : (comments ?? []).find((one) => one.id === (comment.reply_to ?? comment.id));
+  const thread = head === undefined ? undefined : agentThreadOf(head);
+  if (thread !== undefined) return { ...base, parentKind: "comment", thread };
   const author = comment?.author ?? item.author;
   const targets =
     author.kind === "session"
@@ -822,21 +814,4 @@ function replyTargetOf(
     };
   });
   return { ...base, mentions, parentKind: "comment" };
-}
-
-/** The delivery a reply into a message thread inherits: the root's target, in the mode of the
- *  thread's most recent attempt, root or reply. A thread aimed at no session has none. */
-function threadDelivery(thread: MessageRead): ReplyTarget["thread"] | undefined {
-  if (thread.message.target === null) return undefined;
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(thread.message.deliveries ?? []),
-    ...(thread.replies ?? []).flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: thread.message.target };
 }

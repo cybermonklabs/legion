@@ -5274,7 +5274,6 @@ test("no field draws a count while the thread read is out or refused, the Type l
           "Decision",
           "Approval",
           "Comment",
-          "Message",
           "Agent message",
         ]);
         for (const label of ["Priority", "Assignee"]) {
@@ -5306,7 +5305,6 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Decision, 0 rows",
         "Approval, 0 rows",
         "Comment, 2 rows",
-        "Message, 0 rows",
         "Agent message, 0 rows",
       ]);
       for (const label of ["Priority", "Assignee"]) {
@@ -5405,10 +5403,9 @@ test.each([
               "Decision, 0 rows",
               "Approval, 0 rows",
               "Comment, 2 rows",
-              "Message, 0 rows",
               "Agent message, 0 rows",
             ]
-          : ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]
+          : ["Question", "Decision", "Approval", "Comment", "Agent message"]
       );
     } finally {
       unmount();

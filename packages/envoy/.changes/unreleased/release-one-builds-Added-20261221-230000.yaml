@@ -1,11 +1,10 @@
 kind: Added
 body: |-
-  Release 1's three earlier builds (`release-one-base`, `release-one-listener` and
-  `release-one-daemon`) are pinned in `dispatch-build-pins.txt` and prepared from git history by
-  `dispatch-build-prepare.sh` (the listener and the daemon by the new
-  `build-release-one-binary.sh`), which refuses such a pin outside main's history unless
-  `DISPATCH_RELEASE_ONE_INTERIM` is set; the two-build runner keeps a release-1 build the caller
-  names.
+  Release 1's two earlier builds (`release-one-base` and `release-one-listener`) are pinned in
+  `dispatch-build-pins.txt` and prepared from git history by `dispatch-build-prepare.sh` (the
+  listener by the new `build-release-one-binary.sh`), which refuses such a pin outside main's
+  history unless `DISPATCH_RELEASE_ONE_INTERIM` is set; the two-build runner keeps a release-1
+  build the caller names.
 time: 2026-12-21T23:00:00Z
 custom:
   Issue: INFRA-9373

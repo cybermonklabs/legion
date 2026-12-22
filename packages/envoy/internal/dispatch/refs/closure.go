@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -100,18 +101,22 @@ func movedTarget(toID string) string {
 				) moved on true`
 }
 
-// itemBlockHeld is the join that reduces a link row r whose target is a block of an ask, a
-// comment or a message to that item, while the block is one of the item's current ones
-// (itemBlockCurrent): item_block is the item's kind and uuid, null for any other target and for
+// itemBlockHeld is the join that reduces a link row r whose target is a block of an ask or a
+// comment to that item, while the block is one of the item's current ones (itemBlockCurrent), and
+// a block of a message to the comment with the same id, whose block of the same id it is
+// (movedPostBlockNode): item_block is the item's kind and uuid, null for any other target and for
 // a block its item has removed. Each arm reads its blocks table through its hash index on
 // node_id, and only for its own block kind, whose to_kind test is a one-time filter.
 var itemBlockHeld = func() string {
-	arms := make([]string, len(itemKinds))
-	for index, item := range itemKinds {
+	arms := make([]string, 0, len(itemKinds)+1)
+	for _, item := range itemKinds {
 		tables, _ := item.tables()
-		arms[index] = `select '` + string(item) + `', b.` + tables.item + `::text from ` + tables.blocks + ` b
-				where r.to_kind = '` + item.BlockKind() + `' and b.node_id = r.to_id and ` + itemBlockCurrent
+		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
+				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
 	}
+	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = 'comment/' || substr(r.to_id, `+strconv.Itoa(len(ItemMessage)+2)+`)
+				and `+itemBlockCurrent)
 	return `left join lateral (
 				` + strings.Join(arms, `
 				union all
@@ -122,8 +127,9 @@ var itemBlockHeld = func() string {
 
 // targetNode is the kind and the id of the node the target of a link row r counts as, beside
 // documentBlockHeld and itemBlockHeld: a document's block is its document, by the ref_key
-// documentOfTarget names, and a block of an item its item; any other target is itself.
-var targetNode = `coalesce(item_block.kind, case when r.to_kind = 'block' then 'artifact' else r.to_kind end),
+// documentOfTarget names, a block of an item its item, and a message the comment with the same id;
+// any other target is itself.
+var targetNode = `coalesce(item_block.kind, case r.to_kind when 'block' then 'artifact' when '` + string(ItemMessage) + `' then 'comment' else r.to_kind end),
 				       coalesce(item_block.id, ` + documentOfTarget + `)`
 
 // oneRowPerNode ends both statements of the read. far holds a row for each link of the out
@@ -209,11 +215,11 @@ func blockRefLinked(alias string) string {
 // linksOutQuery is the out statement of the references read of the issue whose key is $1: every
 // node the issue's own content links to, read from the links of that content by their source.
 // The issue's own content is its documents and its items, those of each item kind (itemKinds:
-// its comments, its messages and its asks), each read by the issue's key. Its links are each
-// one's own refs rows, read by refs' primary key (from_kind, from_id), and the links the blocks of
-// its documents and of each item whose own refs rows do not hold every mention its blocks hold
-// (ItemKind.refsHoldBlockLinks, an ask's parts) hold. A comment's or a message's own refs rows hold
-// every mention its blocks hold, so their block links need no read of their own. Each read is a
+// its comments, a moved message's among them, and its asks), each read by the issue's key. Its
+// links are each one's own refs rows, read by refs' primary key (from_kind, from_id), and the
+// links the blocks of its documents and of each item whose own refs rows do not hold every mention
+// its blocks hold (ItemKind.refsHoldBlockLinks, an ask's parts) hold. A comment's own refs rows
+// hold every mention its blocks hold, so their block links need no read of their own. Each read is a
 // lateral for one source, which `offset 0` keeps a nested loop keyed by that source: pulled up
 // into a join, it could be planned as a hash or a merge join over a whole read of its table. Each
 // item kind's items are read once by the issue's key (own_<its items table>), for its sources and
@@ -242,8 +248,10 @@ func blockRefLinked(alias string) string {
 //
 // The far end of a link is reduced to its node (targetNode): a document's block to its document
 // while a current version holds the block, or to the document of the block or the ask its moved_to
-// tuples reach (documentTarget), and a block of an ask, a comment or a message to its item while
-// the block is current (itemBlockHeld); a link to a block neither holds names nothing. A document
+// tuples reach (documentTarget), a block of an ask or a comment to its item while the block is
+// current, a block of a message to the comment with the same id while that comment's block of the
+// same id is current (itemBlockHeld), and a message to that comment; a link to a block neither
+// holds names nothing. A document
 // is named by its ref_key, which a link stores. The issue and its own content are left out (own):
 // the issue by its key, a document by its ref_key and every other source as sources names it. Its
 // rows are one for each node, with the kinds of its links and its lowest via: a document of the
@@ -354,9 +362,10 @@ var linksOutQuery = sync.OnceValue(func() string {
 // node that links to the issue or to its own content, read from the links into them by their
 // target. It reads the issue's own targets once (targets): the issue node by its key, its
 // documents by ref_key and their current blocks (document_blocks, by its primary key's document),
-// and its asks, comments and messages and their current blocks (itemBlockCurrent), each item
-// kind's items read once by the issue's key (own_<its items table>), as the out statement reads
-// them.
+// and its asks and comments and their current blocks (itemBlockCurrent), each item kind's items
+// read once by the issue's key (own_<its items table>), as the out statement reads them, and the
+// message each moved comment is, by the comment's id. No link that starts at a message is read
+// (releaseOneEdge): the comment with its id holds it.
 //
 // Then it reads each link table twice, each read a lateral that `offset 0` keeps a nested loop
 // keyed by its driver's row, as the out statement keeps its reads. The links into a target that is
@@ -383,8 +392,8 @@ var linksOutQuery = sync.OnceValue(func() string {
 // and an item's block's from its kind's block links table, counting while the block is one of the
 // item's current ones (itemBlockCurrent, over the item's blocks table joined to the link as
 // itemBlockLinks joins it, but left, so a link of a removed block is read too), each only while
-// the acting person may see the block that holds it. A document's, an ask's, a comment's or a
-// message's own mention (refs) of a target that one of its blocks holds a link to, listed or
+// the acting person may see the block that holds it. A document's, an ask's or a comment's own
+// mention (refs) of a target that one of its blocks holds a link to, listed or
 // current or not, is that block's link and is not counted again: heldByABlock's rule, which the
 // statement makes by an anti-join of the refs rows it read against block_links, which hold every
 // link a block holds into the same targets, in place of a probe of the block link tables for each
@@ -444,12 +453,13 @@ var linksInQuery = sync.OnceValue(func() string {
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
 	// byKeys reads the links of from, its link table aliased r, that end at a target of a kind
-	// keys lists, as the columns it selects, which names names; each row's via is its own target.
-	// byRange reads the links of from that end at a block of the issue's own content, one range of
-	// node ids for each document or item (ranges), and keeps those whose target is one of targets;
-	// each row's via is the document or the item that range is of.
+	// keys lists, as the columns it selects, which names names; each row's via is its own target,
+	// a message as the comment with its id. byRange reads the links of from that end at a block of
+	// the issue's own content, one range of node ids for each document or item (ranges), and keeps
+	// those whose target is one of targets; each row's via is the document or the item that range
+	// is of.
 	byKeys := func(columns, from, names string) string {
-		return `select r.*, r.to_kind, r.to_id
+		return `select r.*, case r.to_kind when '` + string(ItemMessage) + `' then '` + string(ItemComment) + `' else r.to_kind end, r.to_id
 			from keys k
 			cross join lateral (
 				select ` + columns + `
@@ -509,6 +519,21 @@ var linksInQuery = sync.OnceValue(func() string {
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
 		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
 	}
+	// A link written at the message a moved comment is, or at one of that message's blocks, which
+	// every stored message is with the same id, is a link into that comment or its block, with the
+	// comment as its via.
+	movedComments := `own_comments o join comments moved on moved.id = o.id and moved.moved`
+	targets = append(targets,
+		`select '`+string(ItemMessage)+`', o.id::text from `+movedComments,
+		`select '`+ItemMessage.BlockKind()+`', b.message_node
+			from `+movedComments+`
+			cross join lateral (
+				select b.node_id, `+messageBlockSpelling(`b.node_id`)+` from comment_blocks b
+				where b.comment_id = o.id and `+itemBlockCurrent+`
+				offset 0
+			) b (node_id, message_node)
+			where `+unhiddenKind(ItemComment.BlockKind(), `b.node_id`, closureSeen))
+	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from `+movedComments)
 	return `
 		with own_documents as (
 			select a.id, a.ref_key, ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + ` as visible
@@ -541,7 +566,7 @@ var linksInQuery = sync.OnceValue(func() string {
 				union all
 				` + byRange(refsColumns, `refs r`, refsNames) + `
 			) r (from_kind, from_id, kind, to_kind, to_id, via_kind, via_id)
-			where not exists (
+			where ` + releaseOneEdge("r") + ` and not exists (
 				select 1 from block_links h
 				where r.kind = 'mentions' and h.from_kind = r.from_kind and h.from_id = r.from_id
 				  and h.to_kind = r.to_kind and h.to_id = r.to_id

@@ -16,16 +16,12 @@ import type {
   CommentRead,
   CommentWithTrees,
   DisplayTree,
-  MessageRead,
-  MessageWithTrees,
   MyReplyRow,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { newestAttempt } from "../agents/exchange-delivery";
 import type { AskPalette } from "../ask-body/ask-text";
-import type { ReplyTarget } from "../conversation/composer-model";
-import { deliveryMode } from "../conversation/delivery";
+import { agentThreadOf } from "../conversation/composer-model";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
@@ -37,7 +33,7 @@ import { useAgentText } from "../refs/AgentName";
 import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { commentQuery, EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
@@ -66,7 +62,6 @@ function threadTexts(
 
 const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies);
 const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
-const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
 
 /** A thread's own read as `useQueries` takes it: `Read` under `Key`, selected into the thread's
  *  texts, its key tagged with what it holds as `queryOptions` tags one. */
@@ -86,20 +81,12 @@ type ThreadTextsRead<Read, Key extends QueryKey> = UseQueryOptions<
  *  query infers: the inferred type names a file inside TanStack Query's core, which this package
  *  does not depend on, so its declaration could not be written (TS2742). */
 export function threadQuery(
-  issueKey: string,
   row: Pick<MyReplyRow, "kind" | "thread_id">
-):
-  | ThreadTextsRead<AskRead, string[]>
-  | ThreadTextsRead<MessageRead, (string | undefined)[]>
-  | ThreadTextsRead<CommentRead, (string | undefined)[]> {
-  switch (row.kind) {
-    case "ask":
-      return { ...askThreadQuery(row.thread_id), select: askTexts };
-    case "message":
-      return { ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH, select: messageTexts };
-    default:
-      return { ...commentQuery(row.thread_id), ...EVENT_FRESH, select: commentTexts };
-  }
+): ThreadTextsRead<AskRead, string[]> | ThreadTextsRead<CommentRead, (string | undefined)[]> {
+  // Every message is a comment with the same id, so a row of either kind reads the comment.
+  return row.kind === "ask"
+    ? { ...askThreadQuery(row.thread_id), select: askTexts }
+    : { ...commentQuery(row.thread_id), ...EVENT_FRESH, select: commentTexts };
 }
 
 /** One write of a thread as the item draws it. */
@@ -175,42 +162,33 @@ export function replySendKey(threadId: string): readonly unknown[] {
 
 const noReturn = (): void => {};
 
-/** A comment's or a message's thread, from its own read (`CommentThread`, `MessageThread`): the
- *  root and each reply the reader has not read, the Inbox's reply control for the thread, in the
- *  palette of the page it is drawn on - or, where the root's author deleted it, the reply a draft
- *  kept for it - and the link to it. */
+/** A comment's thread, from its own read (`CommentThread`): the root and each reply the reader
+ *  has not read, the Inbox's reply control for the thread, in the palette of the page it is drawn
+ *  on - or, where the root's author deleted it, the reply a draft kept for it - and the link to
+ *  it. A reply into an agent thread names the one mention of its root (`agentThreadOf`). */
 function ReplyThread({
   closed,
   issueKey,
   palette,
-  parentKind,
-  readQuery,
   replies,
   root,
-  thread,
 }: {
   closed: boolean;
   issueKey: string;
   palette: AskPalette;
-  /** What the root is, which names each entry's source, the reply's parent and the address. */
-  parentKind: "comment" | "message";
-  /** The thread's own read (`commentQuery`, `messageQuery`), which a sent reply reads again. */
-  readQuery: { readonly queryKey: QueryKey };
   /** The replies the reader has not read. */
-  replies: readonly (CommentWithTrees | MessageWithTrees)[];
-  root: CommentWithTrees | MessageWithTrees;
-  /** How a reply into a targeted message's thread is delivered. */
-  thread?: ReplyTarget["thread"];
+  replies: readonly CommentWithTrees[];
+  root: CommentWithTrees;
 }): ReactNode {
   const queryClient = useQueryClient();
   // Quote reply (`threads/quote-reply.ts`): the thread's words go into its reply
   // box, while the root takes a reply and none of the box's is out.
   const { sending } = useSending(replySendKey(root.id));
-  const entry = (post: CommentWithTrees | MessageWithTrees) => (
+  const entry = (post: CommentWithTrees) => (
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
-      source={textSourceOf(parentKind, post.id, post.issue_key)}
+      source={textSourceOf("comment", post.id, post.issue_key)}
     />
   );
   return (
@@ -235,7 +213,7 @@ function ReplyThread({
           actor={root.author}
           agentNames="cache"
           mutationKey={replySendKey(root.id)}
-          parentKind={parentKind}
+          parentKind="comment"
         />
       ) : (
         <MentionComposer
@@ -246,7 +224,7 @@ function ReplyThread({
           mutationKey={replySendKey(root.id)}
           onClose={noReturn}
           onSent={() => {
-            void queryClient.invalidateQueries({ queryKey: readQuery.queryKey });
+            void queryClient.invalidateQueries({ queryKey: commentQuery(root.id).queryKey });
             void queryClient.invalidateQueries({ queryKey: myRepliesKey });
           }}
           owner={{ issueKey, kind: "issue" }}
@@ -256,13 +234,13 @@ function ReplyThread({
             actor: root.author,
             excerpt: "",
             id: root.id,
-            parentKind,
-            ...(thread === undefined ? {} : { thread }),
+            parentKind: "comment",
+            thread: agentThreadOf(root),
           }}
           standing
         />
       )}
-      <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: parentKind })} />
+      <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: "comment" })} />
     </div>
   );
 }
@@ -282,55 +260,13 @@ function CommentThread({
 }): ReactNode {
   const read = useQuery({ ...commentQuery(row.thread_id), ...EVENT_FRESH }).data;
   if (read === undefined) return null;
-  const root = read.comment;
   return (
     <ReplyThread
       closed={closed}
       issueKey={issueKey}
       palette={palette}
-      parentKind="comment"
-      readQuery={commentQuery(root.id)}
       replies={unreadEntries(row, read.replies ?? [], viewer)}
-      root={root}
-    />
-  );
-}
-
-function MessageThread({
-  closed,
-  issueKey,
-  palette,
-  row,
-  viewer,
-}: {
-  closed: boolean;
-  issueKey: string;
-  palette: AskPalette;
-  row: MyReplyRow;
-  viewer: string | undefined;
-}): ReactNode {
-  const read = useQuery({ ...messageQuery(issueKey, row.thread_id), ...EVENT_FRESH }).data;
-  if (read === undefined) return null;
-  const root = read.message;
-  const all = read.replies ?? [];
-  // A reply into a targeted thread is delivered as the thread's newest attempt was, which is how
-  // the Inbox's thread addresses one.
-  const last = newestAttempt([root, ...all]);
-  const target = root.target;
-  return (
-    <ReplyThread
-      closed={closed}
-      issueKey={issueKey}
-      palette={palette}
-      parentKind="message"
-      readQuery={messageQuery(issueKey, root.id)}
-      replies={unreadEntries(row, all, viewer)}
-      root={root}
-      thread={
-        target === null || target === undefined
-          ? undefined
-          : { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target }
-      }
+      root={read.comment}
     />
   );
 }
@@ -436,20 +372,12 @@ export function ThreadItem({
     case "ask":
       thread = <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
       break;
+    // Every message is a comment with the same id, so a row of either kind is the comment's
+    // thread.
     case "comment":
-      thread = (
-        <CommentThread
-          closed={closed}
-          issueKey={issueKey}
-          palette={palette}
-          row={row}
-          viewer={viewer}
-        />
-      );
-      break;
     case "message":
       thread = (
-        <MessageThread
+        <CommentThread
           closed={closed}
           issueKey={issueKey}
           palette={palette}

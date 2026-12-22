@@ -2,11 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
-import type { Message, MessageDeliveryMode } from "../../../api/types";
+import type { CommentWithTrees } from "../../../api/types";
 import { SearchBox } from "../../../components/SearchBox";
 import { pageFocusedRow, pageRowHoverBg } from "../../../theme/classes";
 import { focusVisibleRing, pageInkText, pageMutedText } from "../../../theme/shell-classes";
-import { plainDelivery } from "../../conversation/delivery";
 import { useCachedAgentText } from "../../refs/AgentName";
 import { useAgentRows } from "../../refs/agent-registry";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../../refs/party-options";
@@ -16,10 +15,9 @@ import { authorText, pageChrome } from "../page-structure";
 import { THREADS_WORDS } from "../page-words";
 import { MessageBox } from "./MessageBox";
 
-/** One party the chooser offers, and the mode a message to it goes in (R10). */
+/** One party the chooser offers (R10). */
 interface Party {
   readonly option: MentionOption;
-  readonly delivery: MessageDeliveryMode;
 }
 
 /**
@@ -31,20 +29,20 @@ interface Party {
  * and the issue's collaborators so unheld Legion roles are not omitted from the first drawing.
  *
  * The box is this part's own `MessageBox` (`threads-new-thread` in `DISPATCH_WRITING_BOXES`), so
- * `@` offers nothing and stores no mention (R11). It offers Send once an agent is chosen and it
- * holds words. Send writes a root message of the issue with the chosen party's target, in the mode
- * `plainDelivery` gives its live session's capabilities, or `aside` for a role no live session
- * holds, as `features/search/new-issue.ts` sends one. Where the chosen live party advertises no
- * delivery mode, the box says before the send that a send to it records a failed attempt, from the
- * registry the chooser read (`MessageBox`). `onSent` takes Dispatch's answer, which the view opens
- * the new thread from.
+ * `@` offers nothing (R11). It offers Send once an agent is chosen and it holds words. Send writes
+ * a root comment of the issue that mentions the chosen party, in the mode a leading `/btw` or
+ * `/aside` picks, else Send, whether a live session holds it or it is a role no session holds,
+ * as `features/search/new-issue.ts` sends one. Where the chosen live party advertises no delivery
+ * mode, or not the mode the words pick, the box says before the send what that send does, from
+ * the registry the chooser read (`MessageBox`). `onSent` takes Dispatch's answer, which the view
+ * opens the new thread from.
  */
 export function NewThread({
   issueKey,
   onSent,
 }: {
   readonly issueKey: string;
-  readonly onSent: (message: Message) => void;
+  readonly onSent: (comment: CommentWithTrees) => void;
 }): ReactNode {
   const text = useCachedAgentText();
   const live = useAgentRows();
@@ -59,11 +57,8 @@ export function NewThread({
       ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
       : [];
     return [
-      ...mentionOptions(live.agents, text).map((option) => ({
-        delivery: plainDelivery([option.capabilities]),
-        option,
-      })),
-      ...stopped.map((option) => ({ delivery: "aside" as const, option })),
+      ...mentionOptions(live.agents, text).map((option) => ({ option })),
+      ...stopped.map((option) => ({ option })),
     ];
   }, [collaborators.data, live.agents, live.current, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
@@ -131,10 +126,10 @@ export function NewThread({
       </div>
       <div data-thread-box="new">
         <MessageBox
-          address={
+          party={
             party === undefined
               ? undefined
-              : { thread: { delivery: party.delivery, target: party.option.target } }
+              : { target: party.option.target, title: party.option.title }
           }
           autoFocus
           issueKey={issueKey}

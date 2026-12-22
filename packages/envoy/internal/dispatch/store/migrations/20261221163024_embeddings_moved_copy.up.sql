@@ -77,14 +77,19 @@ create trigger embeddings_moved_copy_insert after insert on embeddings
   for each row when (new.kind = 'comment_block' and new.moved)
   execute function embeddings_moved_copy();
 
+-- The vector is compared by a plain `=`, which pg_dump writes as OPERATOR(public.=): an
+-- IS DISTINCT FROM over it is written without its schema, and pg_restore, whose search_path is
+-- empty, then finds no vector operator and fails to create the trigger.
 create trigger embeddings_moved_copy_update after update on embeddings
   for each row when (
     ((old.kind = 'comment_block' and old.moved) or (new.kind = 'comment_block' and new.moved))
-    and (old.embedding, old.covers, old.model, old.embedded_at, old.embedded_hash, old.content_hash,
-         old.moved, old.project_key)
-        is distinct from
-        (new.embedding, new.covers, new.model, new.embedded_at, new.embedded_hash, new.content_hash,
-         new.moved, new.project_key))
+    and ((old.covers, old.model, old.embedded_at, old.embedded_hash, old.content_hash, old.moved,
+          old.project_key)
+           is distinct from
+           (new.covers, new.model, new.embedded_at, new.embedded_hash, new.content_hash, new.moved,
+            new.project_key)
+         or (old.embedding is null) <> (new.embedding is null)
+         or not (old.embedding = new.embedding)))
   execute function embeddings_moved_copy();
 
 create trigger embeddings_moved_copy_delete after delete on embeddings

@@ -49,8 +49,7 @@ var reportTables = []string{
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
-	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
-	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
+	"comment_blocks", "comment_block_texts", "comment_block_state", "refs", "block_refs", "comment_block_refs",
 	"events", "embeddings", "search_term_stats", "search_term_totals",
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings",
@@ -137,8 +136,8 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
 		{"asks", s.Asks},
-		{"comments", s.Comments},
-		{"messages", s.Messages},
+		// Every post of an issue thread is an issue comment (writeMessages).
+		{"comments", s.Comments + s.Messages},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},
@@ -279,16 +278,18 @@ func (r *seedRun) distributionReadings() []reading {
 			' of ' || (select count(*) from asks) || ' on a table row=' ||
 			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(r.tableRow) + `)`},
 		{"open asks", `select count(*) || ' of ' || (select count(*) from asks) from asks where state = 'open'`},
-		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
+		// An issue's thread is its comments on no document, under no ask and anchored nowhere.
+		{"root comments of issue threads", `select count(*) filter (where reply_to is null) || ' of ' || count(*)
+			from comments where issue_key is not null and artifact_id is null and ask_id is null and anchor is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
 			count(distinct actor->>'id') || ' sessions' from events where actor->>'kind' = 'session'`},
 		{"person events with deliveries", `select e.type || '=' || count(*) from events e where ` + answerswindow.DeliveredPersonEvent + `
 			group by e.type order by e.type`},
 		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
 			from embeddings group by kind order by kind`},
-		// A document, an ask, a comment and a message are embedded in windows of their blocks, and
-		// the seed gives a vector to one window of every other one of them (embeddedRows), so the
-		// row counts above are windows and this is how many of their owners hold a vector.
+		// A document, an ask and a comment are embedded in windows of their blocks, and the seed
+		// gives a vector to one window of every other one of them (embeddedRows), so the row counts
+		// above are windows and this is how many of their owners hold a vector.
 		{"owners with an embedded window", `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where embedding is not null) ||
 			'/' || count(distinct split_part(id, '#', 1)) from embeddings where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},

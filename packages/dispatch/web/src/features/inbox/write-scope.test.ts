@@ -37,7 +37,7 @@ const narrowings: readonly Narrowing[] = [
   ["/?type=agent&priority=P0,none", true, { priority: ["P0", "none"], type: ["agent"] }],
   ["/?priority=P0", true, { priority: ["P0"] }],
   // The same for a project.
-  ["/?type=message&project=CORE", true, { project: ["CORE"], type: ["message"] }],
+  ["/?type=comment&project=CORE", true, { project: ["CORE"], type: ["comment"] }],
   ["/?type=agent&project=CORE", false, { project: ["CORE"], type: ["agent"] }],
   ["/?type=agent&project=none", true, { project: ["none"], type: ["agent"] }],
   ["/?project=CORE", true, { project: ["CORE"] }],
@@ -73,17 +73,19 @@ test.each(narrowings)(
 // The Type filter narrows a write by thread type, which only the routes by type take
 // (`POST /api/v1/me/inbox/read-by-type`, `/dismiss-by-type`): a build that serves neither answers
 // 404 rather than writing every thread of a kind. A list it does not narrow - nothing picked, or
-// every type picked - writes by kind, through the routes every build serves.
+// every type picked - writes by kind, through the routes every build serves. Comment names the
+// message threads too, which a server of the build before answers as messages: every message is
+// a comment with its id, so the Comment row it draws is the message thread.
 const writes: readonly (readonly [name: string, filters: InboxFilters, scope: InboxWriteScope])[] =
   [
     ["no Type filter", {}, { kind: ["reply", "agent"] }],
     [
       "every type",
-      { type: ["agent", "message", "comment", "approval", "decision", "question"] },
+      { type: ["agent", "comment", "approval", "decision", "question"] },
       { kind: ["reply", "agent"] },
     ],
     ["Question", { type: ["question"] }, { type: ["question"] }],
-    ["Comment and Message", { type: ["comment", "message"] }, { type: ["comment", "message"] }],
+    ["Comment", { type: ["comment"] }, { type: ["comment", "message"] }],
     ["Agent message", { type: ["agent"] }, { type: ["agent"] }],
     [
       "Approval at P1",
@@ -113,7 +115,7 @@ function written(filters: InboxFilters): string[] {
 
 test("a write narrowed by type takes the threads of those types and no other, as the server does", () => {
   expect(written({})).toEqual(["agent", "approval", "comment", "decision", "message", "question"]);
-  expect(written({ type: ["comment", "message"] })).toEqual(["comment", "message"]);
+  expect(written({ type: ["comment"] })).toEqual(["comment", "message"]);
   expect(written({ type: ["question"] })).toEqual(["question"]);
   expect(written({ type: ["approval", "agent"] })).toEqual(["agent", "approval"]);
   // An Agent row carries no priority, so a priority narrowing leaves it out.

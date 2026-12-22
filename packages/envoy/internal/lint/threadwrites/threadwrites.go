@@ -15,8 +15,8 @@
 // method's without its receiver), or "(package level)" outside any function; and the write. A
 // write is read as it is written: a string literal whose statement inserts into comments, messages
 // or asks ("insert comments") or sets an ask's answer ("set asks.answer"); a bare call of
-// queueCommentRow by that name; a call of the method closeAskTx or createStoredMessage, through a
-// selector ("s.closeAskTx"), so a bare call of a function of that name is not read; and a call of
+// queueCommentRow by that name; a call of the method closeAskTx, through a selector
+// ("s.closeAskTx"), so a bare call of a function of that name is not read; and a call of
 // Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts qualified by the name asks
 // ("asks.Answered").
 package threadwrites
@@ -45,7 +45,7 @@ var Analyzer = newAnalyzer(Sites)
 func newAnalyzer(sites []string) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "threadwrites",
-		Doc:  "reports a write into a thread in a non-test file under internal/dispatch or cmd/dispatch-seed (a comment, message or ask inserted, an ask's answer set, or a bare call of queueCommentRow, a call of the method closeAskTx or createStoredMessage, or of asks.Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts) at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
+		Doc:  "reports a write into a thread in a non-test file under internal/dispatch or cmd/dispatch-seed (a comment, message or ask inserted, an ask's answer set, or a bare call of queueCommentRow, a call of the method closeAskTx, or of asks.Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts) at a site threadwrites.Sites does not list, a second write at one site, and a listed site that makes none",
 		Run:  func(pass *analysis.Pass) (any, error) { return nil, run(pass, sites) },
 	}
 }
@@ -62,10 +62,6 @@ var Sites = []string{
 	"api/comment_create.go#writeComment queueCommentRow",
 	"api/comment_delivery.go#answerCommentDelivery insert comments",
 	"api/direct_posts.go#queueDirectPost queueCommentRow",
-	"api/message_delivery.go#insertSessionReply insert comments",
-	"api/messages.go#createStoredMessage insert messages",
-	"api/messages.go#postIssueMessage createStoredMessage",
-	"api/messages.go#sendAgentMessage createStoredMessage",
 	"api/reviews.go#openApprovalAsk insert asks",
 	"api/reviews.go#recordReview closeAskTx",
 	"asks/settle.go#Queue set asks.answer",
@@ -74,7 +70,7 @@ var Sites = []string{
 	"cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts",
 	"cmd/dispatch-seed/write_items.go#writeAsks insert asks",
 	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
-	"cmd/dispatch-seed/write_items.go#writeMessages insert messages",
+	"cmd/dispatch-seed/write_items.go#writeMessages insert comments",
 	"docs/approval_carry.go#answerApprovalAsk asks.Answered",
 	"docs/ask_blocks.go#createAskBlock insert asks",
 	"docs/ask_blocks.go#restoreRetractedAsk asks.Restored",
@@ -207,7 +203,7 @@ func writesAt(node ast.Node) []string {
 			}
 		case *ast.SelectorExpr:
 			switch name := called.Sel.Name; {
-			case name == "closeAskTx" || name == "createStoredMessage":
+			case name == "closeAskTx":
 				return []string{name}
 			case slices.Contains(askCalls, name):
 				if qualifier, ok := called.X.(*ast.Ident); ok && qualifier.Name == "asks" {

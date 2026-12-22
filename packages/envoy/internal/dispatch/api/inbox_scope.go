@@ -71,7 +71,8 @@ type inboxTypedThreadFilters struct {
 // the set, which is what decides whether an Agent row - no issue, no project, no urgency - can be
 // marked at all.
 type inboxReadScope struct {
-	reply, agent bool
+	reply, agent    bool
+	replyCredential []byte
 	// types are the Reply rows' types a request by type names (inboxThreadTypes less agent), nil
 	// for every one: a request by kind, and one by type that names every one of them, narrows the
 	// Reply rows by none.
@@ -88,9 +89,11 @@ type inboxReadScope struct {
 	artifact    *string
 }
 
-// inboxThreadTypes are the types the Inbox draws a thread row as, which a request's type names:
-// an ask's thread the type of its ask (askThreadTypeOf, api/replies.go), a comment thread and an
-// issue message thread by their kinds, and an Agent row. Every one but agent is a Reply row's.
+// inboxThreadTypes are the types a request's type names: an ask's thread the type of its ask
+// (askThreadTypeOf, api/replies.go), a comment thread comment, and an Agent row. message, which a
+// client of the release before this one names, is taken and names no row, since a thread stored
+// as a message thread is drawn as the comment thread it is (inboxReplyMatchQuery,
+// api/inbox_read.go). Every one but agent is a Reply row's.
 var inboxThreadTypes = []string{"question", "decision", "approval", "comment", "message", myReplyKindAgent}
 
 // parseThreadTypes reads a request's type: whether it names a Reply row's type, the Reply rows'

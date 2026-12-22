@@ -460,9 +460,10 @@ func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
 }
 
 // settleBoundItems indexes every item the triggers marked owed, with the server's own indexers -
-// refs.IndexItem for a comment's and a message's body, as cmd/dispatch-seed does, and for an ask
+// refs.IndexItem for a comment's body, as cmd/dispatch-seed does, and for an ask
 // refs.IndexItemIfOwed, the drain of its parts - in batches of one transaction each, walking the
-// ids upwards so every pass moves on.
+// ids upwards so every pass moves on. A message the seed wrote is a moved post, whose comment's
+// index the mirror carries to its message.
 func settleBoundItems(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -471,7 +472,6 @@ func settleBoundItems(t *testing.T, database *store.Store) {
 		table, state, item string
 	}{
 		{refs.ItemComment, "comments", "comment_block_state", "comment_id"},
-		{refs.ItemMessage, "messages", "message_block_state", "message_id"},
 		{refs.ItemAsk, "asks", "ask_block_state", "ask_id"},
 	} {
 		body := "i.body, coalesce(i.edited_at, i.created_at)"

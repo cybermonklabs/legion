@@ -103,6 +103,7 @@ func seededCallers() []seededCaller {
 // credential with no person sees public projects and the private ones it lists.
 func TestTheRuleOverTheSeededCallers(t *testing.T) {
 	database := seedAccess(t)
+	inline := "select " + ResolveArgumentSQL("$1") + " = $2::jsonb"
 	for _, caller := range seededCallers() {
 		got, err := Resolve(context.Background(), database.Pool, caller.actor)
 		if err != nil {
@@ -110,6 +111,14 @@ func TestTheRuleOverTheSeededCallers(t *testing.T) {
 		}
 		if !viewersEqual(got, caller.want) {
 			t.Errorf("%s: Resolve = %+v, want %+v", caller.name, got, caller.want)
+		}
+		credential, err := CredentialArgument(caller.actor)
+		if err != nil {
+			t.Fatalf("%s: bind credential: %v", caller.name, err)
+		}
+		var same bool
+		if err := database.Pool.QueryRow(context.Background(), inline, credential, VisibilityArgument(caller.want)).Scan(&same); err != nil || !same {
+			t.Errorf("%s: inline visibility matches the expected viewer: %t (error %v)", caller.name, same, err)
 		}
 	}
 }
@@ -242,7 +251,6 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"IssueProjectClause":         IssueProjectClause("i.key", "$1"),
 		"ItemOwnerClause":            ItemOwnerClause("c.issue_key", "c.artifact_id", "$1"),
 		"OwnedRowClause":             OwnedRowClause("p.key", "a.session_id", "$1"),
-		"MessageClause":              MessageClause("m", "$1"),
 		"BroadcastClause":            BroadcastClause("b.id", "$1"),
 		"PersonClause":               PersonClause("u.email", "$1"),
 		"SessionClause":              SessionClause("s.id", "$1"),
@@ -359,8 +367,8 @@ func passes(callers ...string) map[string]bool {
 // token that lists no project does not read her own conversation with ses_priv, nor bob his with
 // ses_pub. Carol's token that lists PRIV reads every row carol reads, and bob's token that lists
 // PRIV every row bob reads.
-// A conversation that names no party (null parties, an empty list, a direct message whose
-// node Dispatch does not hold) passes no viewer but the server's while a project is private.
+// A conversation that names no party (null parties, an empty list) passes no viewer but the
+// server's while a project is private.
 //
 // A conversation is its sessions' content, so every session party must pass SessionContentClause
 // too, the agent view's rule. ses_pub, tied to alice, who sees no private project, and ses_priv,
@@ -466,8 +474,6 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byCarol, byCarolPriv), openAnd()},
 		{"PartyClause of no stated parties", PartyClause("$2::text[]", "$1"), []string(nil), passes(), openAnd()},
 		{"PartyClause of an empty list of parties", PartyClause("$2::text[]", "$1"), []string{}, passes(), openAnd()},
-		{"PartyClause of a direct message whose node Dispatch does not hold", PartyClause(MessagePartiesSQL("$2::text"), "$1"),
-			"00000000-0000-4000-8000-0000000000d1", passes(), openAnd()},
 	}
 	read := func(who string, viewer model.Viewer, p probe) bool {
 		t.Helper()

@@ -268,7 +268,7 @@ function judgeA1(response: unknown): A1Judgement {
 
 /**
  * The 1-based position, within the first `A2_DEPTH` results, of the issue's own row: kind
- * `issue`, owned by the issue. A document, comment, ask or message the issue owns never counts.
+ * `issue`, owned by the issue. A document, comment or ask the issue owns never counts.
  */
 function searchPosition(response: unknown, key: string): number | null {
   const hits = z.array(SearchHit).parse(SearchAnswer.parse(response).results.slice(0, A2_DEPTH));

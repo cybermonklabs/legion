@@ -10,8 +10,8 @@
 #                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
 #                          <inner> [<argument>...]
 #
-# --build prepares <build> (previous, first-rollout, release-one-base, release-one-listener or
-#   release-one-daemon, as packages/envoy/scripts/dispatch-build-prepare.sh names them) into
+# --build prepares <build> (previous, first-rollout, release-one-base or release-one-listener, as
+#   packages/envoy/scripts/dispatch-build-prepare.sh names them) into
 #   $TEST_TMPDIR/dispatch-<build> and exports <VARIABLE> naming that directory:
 #   DISPATCH_PREVIOUS_BUILD and DISPATCH_FIRST_ROLLOUT_BUILD are what cmd/dispatch's twobuild tests
 #   read. A release-one build whose <VARIABLE> the caller set (a run of named rows on a build Job
@@ -55,7 +55,7 @@ test=
 while (($# > 0)); do
   case "$1" in
   --build)
-    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout|release-one-base|release-one-listener|release-one-daemon)$ ]] || usage
+    (($# >= 2)) && [[ "$2" =~ ^[A-Z_][A-Z0-9_]*=(previous|first-rollout|release-one-base|release-one-listener)$ ]] || usage
     builds+=("$2")
     shift 2
     ;;

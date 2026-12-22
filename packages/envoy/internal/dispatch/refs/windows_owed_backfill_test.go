@@ -39,10 +39,7 @@ func applyWindowMarkerBackfill(t *testing.T, database *store.Store, name string)
 // markedItemsOfKind is every item of kind whose state row carries the window arm's marker.
 func markedItemsOfKind(t *testing.T, database *store.Store, kind ItemKind) []string {
 	t.Helper()
-	tables, err := kind.tables()
-	if err != nil {
-		t.Fatalf("tables of %s: %v", kind, err)
-	}
+	tables := testTables(t, kind)
 	rows, err := database.Pool.Query(context.Background(),
 		`select `+tables.item+`::text from `+tables.state+` where windows_owed_at is not null order by 1`)
 	if err != nil {
@@ -200,8 +197,12 @@ func TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake(t *testing.T) {
 		if marked := markedItemsOfKind(t, fixture.database, kind); !slices.Equal(marked, want) {
 			t.Errorf("the backfills marked these %ss: %v, want %v:\n%s", kind, marked, want, fixture.describe(kind, marked))
 		}
-		// The marker is only worth what the arm does with it, so the arm is asked the same
-		// question over the same rows.
+		// This build's arm serves no message: a message is a moved post, and the comment's
+		// listing holds it (owedIDs). For the other kinds the marker is only worth what the
+		// arm does with it, so the arm is asked the same question over the same rows.
+		if kind == ItemMessage {
+			continue
+		}
 		listed, err := ItemsOwedWindows(ctx, fixture.database.Pool, kind, "", 1000)
 		if err != nil {
 			t.Fatalf("list the %ss owed windows: %v", kind, err)

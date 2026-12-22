@@ -9,7 +9,7 @@ import (
 // sizes is how many rows of each kind one run writes. Every figure is the parent spec's Decision
 // "Test database sizes" (ten times production) multiplied by Scale, except where the comment on
 // the field names another source. A figure never falls below one, so the shape survives the small
-// scale the CI test runs at: a data set with no message has no message arm of the graph.
+// scale the CI test runs at: a data set with no post of an issue thread has no reply in one.
 type sizes struct {
 	Scale float64
 
@@ -72,11 +72,11 @@ type sizes struct {
 	OldSessionWindowDeliveries int
 
 	// Mentions is the 100,000 rows of `refs`, and BlockMentions the 50,000 rows spread over
-	// `block_refs`, `comment_block_refs` and `message_block_refs`. Every mention a document, a
-	// comment or a message writes lies inside one of its blocks, so it writes a row of both
-	// tables, and that is what makes the first figure twice the second. An ask's question is a
-	// part of it, so an ask's mentions write a row of `ask_block_refs` too, a fourth table the
-	// spec's second figure does not count.
+	// `block_refs` and `comment_block_refs`. Every mention a document or a comment writes, a
+	// post of an issue thread among the comments (MessageMentions), lies inside one of its
+	// blocks, so it writes a row of both tables, and that is what makes the first figure twice the
+	// second. An ask's question is a part of it, so an ask's mentions write a row of
+	// `ask_block_refs` too, a third table the spec's second figure does not count.
 	DocumentMentions int
 	CommentMentions  int
 	MessageMentions  int
@@ -224,12 +224,12 @@ func newSizes(scale float64) sizes {
 	if most := s.Issues * min(s.Priorities, contracts.MaxIssueAdvances); s.Advances > most {
 		s.Advances = most
 	}
-	// The old session's first deliveries in the window take the five types in turn
+	// The old session's first deliveries in the window take the five turns in turn
 	// (planDeliveries), so its own read lists every kind of item at any scale, and the window
 	// holds them. The answers read's three subjects are three sessions: the old one and two of
 	// the others.
-	if s.OldSessionWindowDeliveries < len(deliveryTypes) {
-		s.OldSessionWindowDeliveries = len(deliveryTypes)
+	if s.OldSessionWindowDeliveries < len(deliveryTurns) {
+		s.OldSessionWindowDeliveries = len(deliveryTurns)
 	}
 	if s.WindowDeliveries < s.OldSessionWindowDeliveries {
 		s.WindowDeliveries = s.OldSessionWindowDeliveries

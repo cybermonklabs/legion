@@ -4,7 +4,6 @@ import type {
   GraphEdge,
   GraphReferences,
   IssueAskRow,
-  MessageWithTrees,
   ReferenceTarget,
 } from "../../../api/types";
 import { LINE_FEED } from "../../decision-card/stored-reading";
@@ -118,21 +117,16 @@ export interface ReferenceRow {
   readonly words: string;
 }
 
-/** The reads of an issue that hold its comments, messages and questions, as the outline reads
- *  them (`useIssueTree.ts`); each `undefined` while it has no answer. */
+/** The reads of an issue that hold its comments and questions, as the outline reads them
+ *  (`useIssueTree.ts`); each `undefined` while it has no answer. Every message is a comment with
+ *  the same id, so the comments hold every message. */
 export interface IssueItemReads {
   readonly asks: readonly Pick<IssueAskRow, "id" | "question_tree">[] | undefined;
   readonly comments: readonly Pick<CommentWithTrees, "body_tree" | "id">[] | undefined;
-  readonly messages:
-    | readonly {
-        readonly message: Pick<MessageWithTrees, "body_tree" | "id">;
-        readonly replies: readonly Pick<MessageWithTrees, "body_tree" | "id">[] | null;
-      }[]
-    | undefined;
 }
 
 /**
- * The words of each comment, message and question of an issue, by its id: the words of the
+ * The words of each comment and question of an issue, by its id: the words of the
  * server's reading of its text (`wordsOf`), which its row in the outline draws, so the list
  * names the item as the outline does and with none of the symbols its author typed. An item
  * whose read sent no reading has no words here and is named by its word, as any node the page
@@ -145,10 +139,6 @@ export function issueItemWords(reads: IssueItemReads): ReadonlyMap<string, strin
   };
   for (const ask of reads.asks ?? []) add(ask.id, ask.question_tree);
   for (const comment of reads.comments ?? []) add(comment.id, comment.body_tree);
-  for (const thread of reads.messages ?? []) {
-    add(thread.message.id, thread.message.body_tree);
-    for (const reply of thread.replies ?? []) add(reply.id, reply.body_tree);
-  }
   return words;
 }
 

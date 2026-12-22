@@ -136,8 +136,8 @@ func TestStatementTimings(t *testing.T) {
 	}
 	oneSide(t, "listIssueAsksQueryAll",
 		benchtime.Statement{SQL: listIssueAsksQueryAll, Args: []any{subjects.Issue}})
-	oneSide(t, "listIssueRootMessagesQuery",
-		benchtime.Statement{SQL: listIssueRootMessagesQuery, Args: []any{subjects.Issue}})
+	oneSide(t, "listIssueMessageRootsQuery",
+		benchtime.Statement{SQL: listIssueMessageRootsQuery, Args: []any{subjects.Issue}})
 	oneSide(t, "listArtifactAsksQueryOpen",
 		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}})
 

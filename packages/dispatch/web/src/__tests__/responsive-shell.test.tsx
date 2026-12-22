@@ -17,10 +17,11 @@ import { answerAgentStates } from "./send-answers";
 import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
-// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
-// route). A module's first compile is not what a wait is for, and a load a row starts and ends
-// before lands in a later row as React's report of a suspended resource outside `act`. These
-// modules are loaded here, with the test file, and no row starts or waits for that load.
+// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on the first
+// route where it draws). A module's first compile is not what a wait is for, and a load a row
+// starts and ends before lands in a later row as React's report of a suspended resource outside
+// `act`. These modules are loaded here, with the test file, and no row starts or waits for that
+// load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
@@ -106,7 +107,7 @@ const originalApi = {
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
-  listAgentMessages: api.listAgentMessages,
+  listAgentComments: api.listAgentComments,
   listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
@@ -419,7 +420,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   api.getMyAgentState = async () => ({
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
   });
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(
     390,
     0,

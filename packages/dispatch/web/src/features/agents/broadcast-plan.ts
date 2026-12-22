@@ -6,6 +6,7 @@ import {
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { MODE_LABELS } from "../conversation/delivery";
+import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import type { AgentPart } from "../refs/AgentName";
 import { ownWords } from "../threads/quote-reply";
 
@@ -39,7 +40,7 @@ export interface BroadcastPlan {
 
 /** The broadcast this page sends, as `POST /api/v1/broadcasts` takes it: the document leaves the
  *  mode a string and lets the recipients be `null`, and the composer sends neither - the mode is
- *  one the picker offers, and the recipients are always a list. */
+ *  one the body's command picks, and the recipients are always a list. */
 export interface BroadcastRequest {
   readonly body: string;
   readonly delivery: MessageDeliveryMode;
@@ -206,19 +207,20 @@ export interface RestoredBroadcast {
 /**
  * The composer's one restored-or-live decision. A restored request goes out word for word under
  * the key it was restored with, and is described as it is (`restoredBroadcastPlan`); otherwise
- * the live plan of the current composition names the sessions, under the composition's key.
+ * the live plan of the current composition names the sessions, under the composition's key, with
+ * the words and mode its draft gives (`compositionPlan`).
  */
 export function composedBroadcast(
   composition: {
+    readonly body: string;
     readonly delivery: MessageDeliveryMode;
-    readonly draft: string;
     readonly restored: RestoredBroadcast | null;
     readonly selected: ReadonlySet<string>;
     readonly sendKey: string;
   },
   roster: BroadcastRoster
 ): ComposedBroadcast {
-  const { delivery, draft, restored, selected, sendKey } = composition;
+  const { body, delivery, restored, selected, sendKey } = composition;
   if (restored !== null) {
     return {
       input: restored.input,
@@ -228,7 +230,7 @@ export function composedBroadcast(
   }
   const plan = broadcastPlan(selected, roster, delivery);
   return {
-    input: { body: draft, delivery, session_ids: [...plan.recipients] },
+    input: { body, delivery, session_ids: [...plan.recipients] },
     key: sendKey,
     plan,
   };
@@ -249,8 +251,8 @@ export function excludedParts(
 }
 
 /**
- * The Excluded line: every selected session the send leaves out, with its reason, and, when the
- * mode is why nobody is reached, the mode that would reach the most of them (`hint`).
+ * The Excluded line: every selected session the send leaves out, with its reason, and the command
+ * of the mode that would reach the most of them (`hint`).
  */
 function exclusionLine(
   excluded: readonly BroadcastExclusionPlan[],
@@ -285,6 +287,42 @@ function uncheckedLine(unchecked: readonly BroadcastUncheckedRecipient[]): Agent
   return parts;
 }
 
+/** How the draft picks `mode` instead of `delivery`, and how many of the excluded it reaches: the
+ *  command in front for BTW and Aside, and none for Send. */
+function modeHint(
+  delivery: MessageDeliveryMode,
+  mode: MessageDeliveryMode,
+  count: number,
+  excluded: number
+): string {
+  const reach = excluded === 1 ? "which would reach it" : `which would reach ${count} of them`;
+  if (mode !== "steer") {
+    return `Starting the message with ${DELIVERY_COMMANDS[mode]} sends it as ${MODE_LABELS[mode]}, ${reach}.`;
+  }
+  const command = delivery === "steer" ? "" : `${DELIVERY_COMMANDS[delivery]} `;
+  return `Without ${command}in front it goes as ${MODE_LABELS.steer}, ${reach}.`;
+}
+
+/** The mode other than `delivery` that the most of the `excluded` advertise, said as the command
+ *  that picks it (`modeHint`); null where no other mode reaches any of them. Only a session left
+ *  out for the mode counts: one left out for another reason (not in a refused send, not running)
+ *  takes `delivery`, and no other mode would reach it where this one does not. */
+function exclusionHint(
+  excluded: readonly BroadcastExclusionPlan[],
+  delivery: MessageDeliveryMode
+): string | null {
+  const lacking = excluded.flatMap(({ agent }) =>
+    agent === undefined || (agent.capabilities ?? []).includes(delivery) ? [] : [agent]
+  );
+  let best: { count: number; mode: MessageDeliveryMode } | undefined;
+  for (const mode of DELIVERY_CAPABILITIES) {
+    if (mode === delivery) continue;
+    const count = lacking.filter((agent) => (agent.capabilities ?? []).includes(mode)).length;
+    if (count > (best?.count ?? 0)) best = { count, mode };
+  }
+  return best === undefined ? null : modeHint(delivery, best.mode, best.count, excluded.length);
+}
+
 /**
  * What the composer says about the send, and where. The notice slot holds one line, highest
  * first: the recipient limit, then the Excluded line followed by the Not confirmed line, either
@@ -292,12 +330,11 @@ function uncheckedLine(unchecked: readonly BroadcastUncheckedRecipient[]): Agent
  * that line is why Send refuses; otherwise an Excluded line is context beside Send, and an empty
  * message is Send's own reason, with no line of its own. A button that only counts - `Send to 0`
  * - reads as a number, not a refusal, so a selection none of whom this mode reaches reads
- * `No recipient`. When the mode is what leaves everyone out, the Excluded line ends by naming the
- * mode that reaches the most of them - by what it would do, not by the control that picks it, so
- * it holds however the mode is chosen. The limit outranks an empty message, and the cause it
- * hides is the empty box, which the reader can see; the limit hiding the Excluded line hides no
- * name, since every excluded chip carries its reason. An empty selection has no composer, so it
- * is no case here.
+ * `No recipient`. The Excluded line ends by naming the command of the mode that reaches the most
+ * of the excluded (`exclusionHint`), since the draft's command is what picks the mode. The limit
+ * outranks an empty message, and the cause it hides is the empty box, which the reader can see;
+ * the limit hiding the Excluded line hides no name, since every excluded chip carries its reason.
+ * An empty selection has no composer, so it is no case here.
  */
 export function broadcastSendState(
   { excluded, recipients, unchecked }: BroadcastPlan,
@@ -309,9 +346,10 @@ export function broadcastSendState(
     const limit = `At most ${MAX_BROADCAST_RECIPIENTS} recipients per broadcast; this one would reach ${recipients.length}.`;
     return { label, notice: [limit], refusal: [limit], refusalOnNotice: true };
   }
+  const hint = exclusionHint(excluded, delivery);
   if (recipients.length > 0) {
     const lines = [
-      ...(excluded.length === 0 ? [] : [exclusionLine(excluded, null)]),
+      ...(excluded.length === 0 ? [] : [exclusionLine(excluded, hint)]),
       ...(unchecked.length === 0 ? [] : [uncheckedLine(unchecked)]),
     ];
     return {
@@ -327,19 +365,6 @@ export function broadcastSendState(
   }
   // No recipient means every selected session is excluded, and the composer mounts only with a
   // selection, so `excluded` is the whole selection here.
-  const lacking = excluded.flatMap((item) => (item.agent === undefined ? [] : [item.agent]));
-  let best: { count: number; mode: MessageDeliveryMode } | undefined;
-  for (const mode of DELIVERY_CAPABILITIES) {
-    if (mode === delivery) continue;
-    const count = lacking.filter((agent) => (agent.capabilities ?? []).includes(mode)).length;
-    if (count > (best?.count ?? 0)) best = { count, mode };
-  }
-  const hint =
-    best === undefined
-      ? null
-      : excluded.length === 1
-        ? `Sending as ${MODE_LABELS[best.mode]} would reach it.`
-        : `Sending as ${MODE_LABELS[best.mode]} would reach ${best.count} of them.`;
   const nobody = exclusionLine(excluded, hint);
   return { label: "No recipient", notice: nobody, refusal: nobody, refusalOnNotice: true };
 }

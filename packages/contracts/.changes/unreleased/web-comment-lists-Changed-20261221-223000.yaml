@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The web app's lists name no message write, read or timed route. `DISPATCH_TIMING_GET_ROUTES`
+  drops `issueMessages`, and the timed `live` write is `POST /api/v1/agents/{session_id}/comments`.
+  The writing boxes lose `threads-message`; the writes lose `message-reply` and `issue-message`,
+  and `agent-message` is now `direct-post`, which the Agents row and the live view write; New
+  thread writes a comment. The reading surfaces lose `conversation-reply`,
+  `conversation-message` and `conversation-targeted-message`, since a message is drawn as the
+  comment with its id.
+time: 2026-12-21T22:30:00Z
+custom:
+  Issue: INFRA-9373

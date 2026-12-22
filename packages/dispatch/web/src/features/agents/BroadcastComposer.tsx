@@ -1,12 +1,10 @@
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
-import type { Agent, MessageDeliveryMode } from "../../api/types";
+import type { Agent } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -14,13 +12,11 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { capabilityLabel, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { AgentName, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   type BroadcastPlan,
@@ -30,25 +26,26 @@ import {
 } from "./broadcast-plan";
 import type { BroadcastSend } from "./broadcast-queue";
 
-/** The composer's one notice slot: the recipient limit, the exclusions, or the mode the selection
- *  sends in, one at a time. In the compact grid it sits between the mode and Send on a narrow
- *  screen, three lines high, and is the third and last row on a short one, one line high; a
- *  longer notice scrolls up and down inside that height rather than being cut, so the composer
- *  keeps its height budget and a touch reader, who has no hover, reads every word of it: Send's
- *  refusal and its remedy among them. It wraps and never scrolls sideways. Every exclusion is
- *  also on the excluded agent's own chip, which says its reason in words. A refusal or an
- *  exclusion reads as a warning; the Not confirmed line alone, and the mode alone, do not. */
+/** The composer's one notice slot: the recipient limit or the exclusions, one at a time. In the
+ *  compact grid it sits beside Send on a narrow screen, three lines high, and is the third and
+ *  last row on a short one, one line high; a longer notice scrolls up and down inside that height
+ *  rather than being cut, so the composer keeps its height budget and a touch reader, who has no
+ *  hover, reads every word of it: Send's refusal and its remedy among them. It wraps and never
+ *  scrolls sideways. Every exclusion is also on the excluded agent's own chip, which says its
+ *  reason in words. A refusal or an exclusion reads as a warning; the Not confirmed line alone
+ *  does not. */
 const composerLineLayout =
-  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:text-xs narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-4 short:col-start-1 short:max-h-4";
+  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-1 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:text-xs narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-3 short:col-start-1 short:max-h-4";
 const COMPACT_RECIPIENTS_SHOWN = 1;
 
 /**
  * The broadcast a selection is waiting to become: one body, one mode, and one message per
- * recipient. Selection is what the human ticked, so a recipient that a later filter hides is
- * still listed here rather than silently dropped; every selected session is named, including
- * the ones this mode leaves out. It follows the list and sticks to the viewport's bottom, so
- * appearing costs no layout above the rows: the checkbox that summoned it stays under the
- * pointer. A long recipient list scrolls inside it rather than growing it past half the screen.
+ * recipient. The mode is the body's own: a leading `/btw` or `/aside` picks it, and a body with
+ * neither goes as Send. Selection is what the human ticked, so a recipient that a later filter
+ * hides is still listed here rather than silently dropped; every selected session is named,
+ * including the ones this mode leaves out. It follows the list and sticks to the viewport's
+ * bottom, so appearing costs no layout above the rows: the checkbox that summoned it stays under
+ * the pointer. A long recipient list scrolls inside it rather than growing it past half the screen.
  * Send hands the request to its host (`mode.onSend`) at the press: `composed`, which
  * `composedBroadcast` decides - the restored request word for word while one is kept, else the
  * live plan under the composition's key - with the plan the composer shows for it, so a session
@@ -57,15 +54,15 @@ const COMPACT_RECIPIENTS_SHOWN = 1;
  * not current) keeps its place in the send, and its chip says its state is unknown, not gone.
  *
  * Its groups, in this order: Heading ("Broadcast to N of M selected"), Recipients (the chosen
- * agents: ten, then "+N"), Mode (the delivery picker), Message, Notice (the one line: the limit,
+ * agents: ten, then "+N"), Message, Notice (the one line: the limit,
  * the Excluded line, the Not confirmed line) and Send. On a wide screen each is a line of its own.
  * On a narrow or short screen (`narrow-or-short`, styles.css) the composer is a compact grid, so
  * it takes about a third of a phone screen: the heading on one line, the recipients on one line
  * (the first chip, its name and reason on one line that ends in an ellipsis with the whole as its
  * title, then "+N" for the rest; the notice names every excluded and not confirmed recipient
- * whole), the message sized to its text (`field-sizing`) from two rows up to `max-h-32`, and Mode,
+ * whole), the message sized to its text (`field-sizing`) from two rows up to `max-h-32`, and
  * Notice and Send on one line. A short screen (a phone in landscape) folds that into three rows -
- * heading beside the recipients, then the message beside the mode and Send, then the Notice
+ * heading beside the recipients, then the message beside Send, then the Notice
  * alone, one line high - with the message held at two rows. `min-h-16` is important because
  * the unlayered 44 px floor in `styles.css` would otherwise override it below 1280 px when
  * any pointer is coarse and shrink the box on its first character. Elsewhere these classes
@@ -82,13 +79,11 @@ export function BroadcastComposer({
   agents,
   body,
   chosenOpen: pageChosenOpen,
-  delivery,
   fieldRef,
   held = false,
   issuePicker,
   mode,
   onBody,
-  onDelivery,
   onChosenOpen,
   pageFoot = false,
   selected,
@@ -98,12 +93,11 @@ export function BroadcastComposer({
   body: string;
   /** Whether the reader opened the recipients past their "+N"; the page holds it. */
   chosenOpen?: boolean;
-  delivery: MessageDeliveryMode;
   /** The host's handle on the message box (`BroadcastComposition.field`). */
   fieldRef?: Ref<MentionFieldHandle | null>;
   /** Holds Send by `aria-disabled` while the host's send is out, rather than disabling it, so the
-   *  button the reader pressed keeps the focus (`RefusableButton`'s `busy`); the message box, the
-   *  mode and the recipients' chips are held with it, so what is shown is what went out. */
+   *  button the reader pressed keeps the focus (`RefusableButton`'s `busy`); the message box and
+   *  the recipients' chips are held with it, so what is shown is what went out. */
   held?: boolean;
   /** The Inbox's optional issue picker; the Agents page does not show it. */
   issuePicker?: ReactNode;
@@ -111,8 +105,6 @@ export function BroadcastComposer({
     | {
         kind: "broadcast";
         composed: ComposedBroadcast;
-        /** Whether `delivery` is the selection's own mode rather than one the sender picked. */
-        defaulted: boolean;
         onSend: (send: BroadcastSend, plan: BroadcastPlan) => void;
       }
     | {
@@ -122,7 +114,6 @@ export function BroadcastComposer({
         onSend: () => void;
       };
   onBody: (body: string) => void;
-  onDelivery: (delivery: MessageDeliveryMode) => void;
   onDeselect: (sessionID: string) => void;
   onChosenOpen?: (open: boolean) => void;
   /** Registers this section in the foot's page layer (`useFootInset`), for the Agents page's narrow
@@ -134,30 +125,8 @@ export function BroadcastComposer({
   const isBroadcast = mode.kind === "broadcast";
   const plan = isBroadcast ? mode.composed.plan : undefined;
   const hasExclusions = plan !== undefined && plan.excluded.length > 0;
-  const [modeListOpen, setModeListOpen] = useState(false);
   const [ownChosenOpen, setOwnChosenOpen] = useState(false);
   const chosenOpen = pageChosenOpen ?? ownChosenOpen;
-  // The selection's own mode, named when it is not the broadcast's usual BTW, so the reader knows
-  // what their words become: an Aside, because a selected session takes Aside and not BTW.
-  const asideOnly =
-    isBroadcast && mode.defaulted && delivery === "aside"
-      ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
-          return (
-            selected.has(agent.session_id) &&
-            capabilities.includes("aside") &&
-            !capabilities.includes("btw")
-          );
-        })
-      : [];
-  const asideLine: AgentPart[] = [
-    "Sending as Aside: ",
-    ...asideOnly.flatMap((agent, index): AgentPart[] => [
-      ...(index === 0 ? [] : [" and "]),
-      { sessionId: agent.session_id, storedTitle: agent.title },
-    ]),
-    ` ${asideOnly.length > 1 ? "do" : "does"} not advertise BTW.`,
-  ];
   // Refusal parts name only excluded selections; every selected session is named below.
   const text = useAgentText(selected);
   // The server counts the `session_ids` it is sent - these recipients - against the shared limit
@@ -167,8 +136,8 @@ export function BroadcastComposer({
   const limitRefusal = isBroadcast ? null : mode.limitRefusal;
   const limitNotice = limitRefusal === null ? null : [limitRefusal];
   const sendState: BroadcastSendState =
-    plan !== undefined
-      ? broadcastSendState(plan, delivery, body)
+    plan !== undefined && mode.kind === "broadcast"
+      ? broadcastSendState(plan, mode.composed.input.delivery, mode.composed.input.body)
       : {
           label: `Send to ${selected.size}`,
           notice: limitNotice,
@@ -187,12 +156,7 @@ export function BroadcastComposer({
       mode.onSend();
     } else {
       mode.onSend(
-        {
-          input: mode.composed.input,
-          key: mode.composed.key,
-          picked: !mode.defaulted,
-          selected: [...selected],
-        },
+        { input: mode.composed.input, key: mode.composed.key, selected: [...selected] },
         mode.composed.plan
       );
     }
@@ -206,11 +170,8 @@ export function BroadcastComposer({
   useFootInset(sectionRef, pageFoot, "page");
   const compact = useMediaQuery(NARROW_OR_SHORT_VIEWPORT_QUERY);
   // The notice is a warning when it refuses Send or names an excluded agent; a notice that is
-  // only the Not confirmed line is context, as the mode's own line is.
+  // only the Not confirmed line is context.
   const noticeWarns = sendState.refusalOnNotice || hasExclusions;
-  // A notice that is only the Not confirmed line leaves room for why the selection goes as an
-  // Aside; the limit and the Excluded line take the slot themselves.
-  const noticeTakesAside = !sendState.refusalOnNotice && !hasExclusions && asideOnly.length > 0;
   // On a narrow or short screen the notice slot scrolls, and Firefox makes a box that scrolls a
   // Tab stop of its own, as every engine does for one that holds no control. A line that names an
   // agent takes no stop (-1): each agent it names is a link (`AgentName`), the Tab stop that
@@ -219,26 +180,12 @@ export function BroadcastComposer({
   // scrolls it, as a region named for what it holds. The name is on a box around the words and
   // never on the words `noticeId` names, which describe Send: named, they would be read as their
   // name in place of their words.
-  const noticeNamesAgent =
-    noticeTakesAside || sendState.notice?.some((part) => typeof part !== "string") === true;
+  const noticeNamesAgent = sendState.notice?.some((part) => typeof part !== "string") === true;
   const noticeClass = `${composerLineLayout} ${noticeWarns ? dangerText : textMutedOnSurface}`;
   const notice =
-    sendState.notice === null ? (
-      asideOnly.length > 0 ? (
-        // The Aside line names each agent it is about, a link each: no stop of its own (above).
-        <p className={`${composerLineLayout} ${textMutedOnSurface}`} tabIndex={-1}>
-          <AgentParts parts={asideLine} />
-        </p>
-      ) : null
-    ) : noticeNamesAgent ? (
+    sendState.notice === null ? null : noticeNamesAgent ? (
       <p className={noticeClass} id={noticeId} tabIndex={-1}>
         <AgentParts parts={sendState.notice} />
-        {noticeTakesAside ? (
-          <>
-            {" "}
-            <AgentParts parts={asideLine} />
-          </>
-        ) : null}
       </p>
     ) : (
       <section aria-label="Notice for this send" className={noticeClass}>
@@ -258,7 +205,7 @@ export function BroadcastComposer({
   return (
     <section
       aria-label={isBroadcast ? "Broadcast" : "Issue comment"}
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
+      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
       <h2
@@ -268,7 +215,7 @@ export function BroadcastComposer({
         {heading}
       </h2>
       <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
+        className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-2 [&>li]:min-w-0 [&>li]:max-w-full"
         label="agents"
         list="Selected agents"
         max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}
@@ -310,33 +257,6 @@ export function BroadcastComposer({
           );
         })}
       </CappedGroup>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
-        {/* The shared list's single pick of the modes, whose text box narrows them as the reader
-            types; its trigger shows the mode the broadcast sends in. While `held` it is held by
-            `aria-disabled`: it keeps the focus, opens on nothing, and a pick changes no mode. */}
-        <MultiSelect
-          ariaDisabled={held}
-          emptyMessage="No mode matches that."
-          label="Delivery mode"
-          mode="single"
-          onOpenChange={(next) => setModeListOpen(next && !held)}
-          onPick={(picked) => {
-            if (held) return;
-            const next = deliveryMode(picked);
-            // A pick of the mode the trigger shows changes nothing, as a select set to the value it
-            // holds fires nothing: a restored broadcast stays the one refused, and a mode the
-            // selection takes stays unpicked.
-            if (next !== undefined && next !== delivery) onDelivery(next);
-          }}
-          open={modeListOpen}
-          optionLabel={capabilityLabel}
-          options={DELIVERY_CAPABILITIES}
-          searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
-          value={delivery}
-        />
-      </div>
       {issuePicker === undefined ? null : (
         <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
       )}
@@ -364,7 +284,7 @@ export function BroadcastComposer({
       {notice}
       <RefusableButton
         busy={held ? "Sending…" : undefined}
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
+        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-3"
         describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
         onPress={send}
         refusal={refusal}

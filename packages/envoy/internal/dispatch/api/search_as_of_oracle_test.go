@@ -95,26 +95,10 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, 
 			project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningAskProjection
-	messageThen := cutMainRowThen(false, "messages", "present_message", "m", "id", cutMainMessageUnchangedAfter("present_message", cut),
-		"id", "issue_key", "author", "edited_at", "created_at")
-	message := `meaning_message_candidates as (
-  select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
-         w.kept->>'issue_status' as issue_status, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + cutMainWindows("message_block", cut, windowItemUUID, scope,
-		`jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)`, `
-                from public.messages present_message`+messageThen+`
-                join `+searchAsOfVersionThen("message", "m", cut)+` on true
-                join public.issues present_issue on present_issue.key = m.issue_key`+issueThen(false)+`, q
-               where present_message.id = `+windowItemUUID+`
-                 and present_message.deleted_at is null and v.body = present_message.body
-                 and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
-			project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
-),
-` + searchMeaningMessageProjection
 	arms := kinds | searchMeaningUnindexedKinds
 	// main's member meaning_projects stays, unread: only the removed arms read it.
 	return "meaning_projects as materialized (select p.key from projects p),\n" +
-		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
+		joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) +
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
@@ -165,11 +149,8 @@ func cutMainRowThen(optional bool, table, present, as, key, unchanged string, co
                 ) ` + as + on
 }
 
-// Frozen event lists keep the oracle's change tests independent of the head's asof package.
-const (
-	cutMainAskStateList     = `('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')`
-	cutMainMessageStateList = `('message.created', 'message.answered', 'message.edited', 'message.deleted')`
-)
+// A frozen event list keeps the oracle's change tests independent of the head's asof package.
+const cutMainAskStateList = `('ask.opened', 'ask.answered', 'ask.edited', 'ask.resolved', 'ask.handed_back', 'ask.asked_of', 'ask.anchor_refreshed')`
 
 // cutMainAskUnchangedAfter is main's test that the newest state event of the ask whose present
 // row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the ask has a
@@ -180,16 +161,6 @@ func cutMainAskUnchangedAfter(ask, cut string) string {
 	return `coalesce((select bool_and(e.created_at <= ` + cut + `)
 		from public.events e
 		where e.payload->>'id' = ` + ask + `.id::text and e.type in ` + cutMainAskStateList + ` and e.created_at > '-infinity'), false)`
-}
-
-// cutMainMessageUnchangedAfter is main's test that the message whose present row the alias
-// message names reads the same at the cut cut (a timestamptz literal) as the messages shadow reads
-// it then: its row was made at or before the cut, and no state event of it began after the cut. A
-// message with no state event passes.
-func cutMainMessageUnchangedAfter(message, cut string) string {
-	return `(` + message + `.created_at <= ` + cut + ` and coalesce((select bool_and(e.created_at <= ` + cut + `)
-		from public.events e
-		where e.payload->>'id' = ` + message + `.id::text and e.type in ` + cutMainMessageStateList + `), true))`
 }
 
 // TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each meaning arm of a search of

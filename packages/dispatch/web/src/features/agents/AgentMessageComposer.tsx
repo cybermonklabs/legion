@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentCommentsQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
@@ -21,7 +21,12 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
+import type {
+  ComposerOwner,
+  ListedReplies,
+  ReplyParent,
+  ReplyTarget,
+} from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
@@ -39,10 +44,10 @@ import {
   issueSearchOf,
 } from "./keyboard";
 
-/** A reply the agent composer answers: the quoted message and the conversation it belongs to
- *  (an issue, or none), which decides the route the reply is created through. */
+/** A reply the agent composer answers: the quoted post and where the reply is posted - the post's
+ *  issue or document, or the session's direct conversation (`replyOwnerOf`). */
 export interface AgentReply {
-  readonly issueKey: string | null;
+  readonly owner: ComposerOwner;
   readonly target: ReplyTarget;
 }
 
@@ -212,14 +217,15 @@ export function AgentMessageComposer({
     setCommits((count) => count + 1);
   };
 
-  // Replies retain their parent owner: issue-attached legacy messages stay on that issue's
-  // message route, while issue-less roots keep the S3-deferred direct session channel.
-  const replyIssueKey = replyTo?.issueKey;
-  const useDirectChannel =
-    replyIssueKey === null || (replyIssueKey === undefined && issueKey === "");
-  const composerOwner = useDirectChannel
-    ? { kind: "session" as const, sessionId: agent.session_id }
-    : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
+  // A reply is posted where the post it answers is: its issue or document, which reaches this
+  // session through the reply's one mention (`ReplyTarget.thread`), or the session's direct
+  // conversation. With no reply, the issue picked, or the direct conversation.
+  const composerOwner: ComposerOwner =
+    replyTo?.owner ??
+    (issueKey === ""
+      ? { kind: "session", sessionId: agent.session_id }
+      : { issueKey, kind: "issue" });
+  const useDirectChannel = composerOwner.kind === "session";
 
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>
@@ -245,11 +251,12 @@ export function AgentMessageComposer({
       >
         <MentionComposer
           box="agents-row-composer"
-          // The channel decides which mention the message needs - an issue comment reaches this
-          // agent by mentioning it, a direct message does not. The composer takes a changed seed
-          // into its live draft in place, so one instance holds the draft across every pick.
+          // The channel decides which mention the message needs - an issue comment picked here
+          // reaches this agent by mentioning it, and a reply by the mention beside its draft, so
+          // neither the direct conversation nor a reply seeds one. The composer takes a changed
+          // seed into its live draft in place, so one instance holds the draft across every pick.
           seedMentions={
-            useDirectChannel
+            useDirectChannel || replyTo !== null
               ? undefined
               : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }]
           }
@@ -271,7 +278,7 @@ export function AgentMessageComposer({
             // Direct sends are already refreshed by the held-send store.
             if (!useDirectChannel) {
               void queryClient.invalidateQueries({
-                queryKey: agentMessagesQuery(agent.session_id).queryKey,
+                queryKey: agentCommentsQuery(agent.session_id).queryKey,
               });
             }
             // Outside an Inbox thread, `refocusComposer` gives the field back a focus its own send

@@ -52,9 +52,9 @@ var hnswBuildSettings = []string{
 }
 
 // writeEmbeddings gives a vector to every row embeddedRows names: half the issues, and one window
-// of each of half the documents, asks, comments and messages. It drops every HNSW index of
-// embeddings first (hnswIndexes) and builds each again after: about 285,000 per-row insertions
-// into an HNSW index at scale 1 would dominate the run, where one build at the cluster's
+// of each of half the documents, asks, comments and posts of issue threads. It drops every HNSW
+// index of embeddings first (hnswIndexes) and builds each again after: about 285,000 per-row
+// insertions into an HNSW index at scale 1 would dominate the run, where one build at the cluster's
 // maintenance memory is a fraction of it (the plan's Decision "The seed drops and rebuilds the
 // HNSW index around its vector writes"). Each build is serial and bounded, for the reason
 // hnswBuildSettings gives.
@@ -272,12 +272,13 @@ const meaningVectorCopies = `
 	       owner_id = excluded.owner_id, author_kind = excluded.author_kind
 	 where (v.model, v.embedding) is distinct from (excluded.model, excluded.embedding)`
 
-// windowedKinds is each kind of row meaning search embeds in windows of its blocks rather than
-// whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a
-// message's. Each holds the embeddings kind of its windows, how many rows of the kind the plan
-// holds, and the owner key of the plan's row at an index, which each of that row's windows' ids
-// begins with (refs.writeWindows). refs.WindowKinds is the same kinds as a literal SQL list, the
-// list embeddings_window_owner's partial predicate names (migration 20261102233630).
+// windowedKinds is each kind of row meaning search embeds in windows of their blocks rather than
+// whole, in the order embeddedRows takes them: a document's, an ask's, a comment's and a post of
+// an issue thread's, which is a comment's too (writeMessages). Each holds the embeddings kind of
+// its windows, how many rows of the kind the plan holds, and the owner key of the plan's row at an
+// index, which each of that row's windows' ids begins with (refs.writeWindows). refs.WindowKinds is
+// the same kinds as a literal SQL list, the list embeddings_window_owner's partial predicate names
+// (migration 20261102233630).
 var windowedKinds = []struct {
 	kind  string
 	count func(plan *seedPlan) int
@@ -303,22 +304,22 @@ var windowedKinds = []struct {
 		},
 	},
 	{
-		refs.ItemMessage.WindowKind(),
+		refs.ItemComment.WindowKind(),
 		func(plan *seedPlan) int { return len(plan.messages) },
 		func(plan *seedPlan, index int) string {
-			return refs.ItemMessage.WindowOwnerKey(plan.messages[index].ID)
+			return refs.ItemComment.WindowOwnerKey(plan.messages[index].ID)
 		},
 	},
 }
 
 // embeddedRows is every (kind, id) that gets a vector, in the order the vectors are drawn: every
 // other issue in plan order, then the first window by id of every other document, ask, comment
-// and message in plan order. An issue is embedded whole, through its own row; the other four are
-// embedded in windows of their blocks, and since migrations 20261102233626 to 20261102233629 hold
-// no row of their own kind, so a vector on a row of the kind itself would be a vector on nothing
-// and every window arm of meaning search would read no row. One window for each owner keeps the
-// count of the rule before windows, one vector for half the rows of each kind (about 285,000 at
-// scale 1); an owner with no window gets none.
+// and post of an issue thread in plan order. An issue is embedded whole, through its own row; the
+// others are embedded in windows of their blocks, and since migrations 20261102233626 to
+// 20261102233629 hold no row of their own kind, so a vector on a row of the kind itself would be a
+// vector on nothing and every window arm of meaning search would read no row. One window for each
+// owner keeps the count of the rule before windows, one vector for half the rows of each kind
+// (about 285,000 at scale 1); an owner with no window gets none.
 //
 // The issues' rows are the triggers', queued when the seed wrote each issue, and the windows are
 // the ones refs.WriteDocumentWindows and refs.WriteItemWindows wrote in the steps before this

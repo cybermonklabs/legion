@@ -28,9 +28,18 @@ type cutItem struct {
 	deleted, sameText, changedText bool
 }
 
+// stored is the kind the item's windows and keyword versions are stored under: a message is the
+// comment with its id, so its blocks and versions are that comment's.
+func (item cutItem) stored() string {
+	if item.kind == "message" {
+		return "comment"
+	}
+	return item.kind
+}
+
 // windowKind is the kind of embeddings the item's windows are (searchMeaningArmKinds).
 func (item cutItem) windowKind() string {
-	return searchMeaningArmKinds[item.kind]
+	return searchMeaningArmKinds[item.stored()]
 }
 
 // owner is the owner key of the item's windows: an issue's key, a document's id, and a post's
@@ -39,7 +48,7 @@ func (item cutItem) owner() string {
 	if item.kind == "issue" || item.kind == "document" {
 		return item.id
 	}
-	return refs.ItemKind(item.kind).WindowOwnerKey(item.id)
+	return refs.ItemKind(item.stored()).WindowOwnerKey(item.id)
 }
 
 // Both paths need the same mutations: document/comment keyword hits retain historical names and
@@ -160,7 +169,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		if item.kind != "comment" && item.kind != "message" {
 			continue
 		}
-		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.kind+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
+		if err := w.database.Pool.QueryRow(t.Context(), `select edited_at from `+item.stored()+`s where id = $1`, item.id).Scan(&item.edited); err != nil {
 			t.Fatalf("read the edit time of %s at the cut: %v", item.name, err)
 		}
 	}
@@ -199,19 +208,17 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			with present as (
 			  select case $5
 			           when 'comment' then (select body from comments where id::text = $3)
-			           when 'message' then (select body from messages where id::text = $3)
 			           when 'ask' then (select question || ' ' || ask_search_suffix(options, answer) from asks where id::text = $3)
 			         end as body)
 			select coalesce(bool_or(e.embedded_at <= $2), false),
 			       coalesce((select edited_at > $2 from comments where id::text = $3), false)
-			        or coalesce((select edited_at > $2 from messages where id::text = $3), false)
 			        or coalesce((select edited_at > $2 from asks where id::text = $3), false),
 			       coalesce((select n.body = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 order by n.event_seq desc limit 1), false),
 			       coalesce((select n.body = present.body from search_text_versions n, present
 			         where n.kind = $5 and n.id = $3 and n.started_at <= $2 order by n.event_seq desc limit 1), true)
 			  from embeddings e where e.kind = $4 and split_part(e.id, '#', 1) = $1`,
-			item.owner(), cut.Time(), item.id, item.windowKind(), item.kind).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
+			item.owner(), cut.Time(), item.id, item.windowKind(), item.stored()).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
 			t.Fatalf("read the windows and the versions of %s: %v", item.name, err)
 		}
 		if !embedded && !item.deleted {

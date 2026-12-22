@@ -37,10 +37,38 @@ export interface DispatchStack {
   readonly url: string;
   /** The bearer token the server accepts for an agent, as `DISPATCH_TOKEN` takes it. */
   readonly token: string;
+  /** The file the stack's first server writes its log to. */
+  readonly log: string;
   /** Runs a read against this stack's database, then closes that connection. No DSN leaves here. */
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
-  /** Stops the server and drops its database. Its scratch directory is the caller's, and goes
-   *  with it. */
+  /**
+   * Starts another Dispatch server on this stack's database, with the stack's own settings and
+   * `env` beside the caller's, a home and a log of its own under the stack's directory, and
+   * resolves once it answers `GET /api/v1`. The stack's `stop` stops it before the database goes.
+   */
+  startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
+  /** Stops every server of the stack and drops its database. Its scratch directory is the
+   *  caller's, and goes with it. */
+  stop(): Promise<void>;
+}
+
+/** What a stack's second server runs. */
+export interface DispatchProcessOptions {
+  /** The Dispatch binary it runs. */
+  readonly binary: string;
+  /** Its identity mode; the stack's own when left out. */
+  readonly identity?: DispatchIdentity;
+  /** Settings it is given beside the stack's own `env`, under the same refusal. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/** A second server of a stack. */
+export interface DispatchProcess {
+  /** Its base URL, `http://127.0.0.1:<port>`. */
+  readonly url: string;
+  /** The file it writes its log to. */
+  readonly log: string;
+  /** Stops it and leaves the database to the stack. */
   stop(): Promise<void>;
 }
 
@@ -87,8 +115,18 @@ export interface DispatchStackOptions {
   readonly work: string;
   /** Header identity by default; cookie-dev-signin mints real cookies at the dev sign-in route. */
   readonly identity?: DispatchIdentity;
-  /** An existing Dispatch binary, for a negative control; absent, builds the selected checkout. */
+  /**
+   * An existing Dispatch binary the stack's first server runs in place of a build of the
+   * selected checkout: a negative control's other build, or a stack whose first process is the
+   * base release (`DISPATCH_BASE_BINARY`), which takes the outbox's publisher hold before the
+   * head starts beside it ({@link DispatchStack.startProcess}).
+   */
   readonly binary?: string;
+  /** The web build the stack serves: the selected checkout's `packages/dispatch/web/dist` when
+   *  left out, which no file of git holds; a Bazel run names `//packages/dispatch:web_dist`. */
+  readonly webDist?: string;
+  /** The NATS the stack's servers publish their events to; NATS is off when left out. */
+  readonly nats?: string;
   /** The source checkout to build and run. Left out, this helper's own checkout. */
   readonly checkout?: string;
   /**
@@ -197,13 +235,14 @@ function prebuiltServer(server: string): string {
  * build fails or cannot run, a prebuilt `server` is no executable file, or the server does not
  * come up.
  *
- * The server runs with NATS off and with trusted header identity (`X-Dispatch-User`) by default.
- * `identity: "cookie-dev-signin"` instead enables cookie identity, loopback-only dev sign-in and
- * insecure cookies for the stack's plain HTTP origin. Nothing of the caller's Dispatch, Envoy or
- * NATS environment reaches it: the child receives `dispatchServerEnvironment`'s result, built
- * with that identity choice, and `options.env`. It serves on a socket the stack holds from
- * the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
- * so no other program can take the port before it serves.
+ * The server runs with NATS off unless `options.nats` names one, and with trusted header identity
+ * (`X-Dispatch-User`) by default. `identity: "cookie-dev-signin"` instead enables cookie
+ * identity, loopback-only dev sign-in and insecure cookies for the stack's plain HTTP origin.
+ * Nothing of the caller's Dispatch, Envoy or NATS environment reaches it: the child receives
+ * `dispatchServerEnvironment`'s result, built with that identity choice, and `options.env`. It
+ * serves on a socket the stack holds from the choice of its port (`DISPATCH_LISTEN_FD`,
+ * {@link startOnHeldPort}), so no other program can take the port before it serves. Each server
+ * `startProcess` adds runs the same way, under a directory of its own beneath `options.work`.
  *
  * The stack works in `options.work`; `stop` leaves that directory for the caller to remove.
  * Tests use {@link useDispatchStackDirectory}'s fixture for that removal, and scripts remove
@@ -213,7 +252,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   const work = options.work;
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
   const module = path.join(root, "packages", "envoy");
-  const webDist = path.join(root, "packages", "dispatch", "web", "dist");
+  const webDist = options.webDist ?? path.join(root, "packages", "dispatch", "web", "dist");
   if (options.server !== undefined && options.buildEnv !== undefined) {
     throw new Error(
       "the Dispatch stack builds nothing when it is given a prebuilt server, so it takes no buildEnv"
@@ -233,36 +272,36 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     }
     throw error;
   }
-  let child: Subprocess | undefined;
+  const token = fixtureSecret("dsp");
+  // Every server the stack runs, the first one last: a later one stops before the server whose
+  // database it shares, and all of them before the database goes.
+  const children: Subprocess[] = [];
+  const stopChild = async (child: Subprocess): Promise<void> => {
+    const at = children.indexOf(child);
+    if (at === -1) return;
+    children.splice(at, 1);
+    // SIGINT is the stop the server takes: it closes its listener and its pool on it.
+    await stopProcess(child, "SIGINT");
+  };
   const stop = async (): Promise<void> => {
     try {
-      if (child !== undefined) {
-        const stopping = child;
-        child = undefined;
-        // SIGINT is the stop the server takes: it closes its listener and its pool on it.
-        await stopProcess(stopping, "SIGINT");
-      }
+      for (const child of [...children].reverse()) await stopChild(child);
     } finally {
       // Force-drop even when process teardown failed: a connection the run left behind must not
       // keep the database on the shared test server.
       await database.drop();
     }
   };
-  try {
-    const server =
-      prebuilt ??
-      options.binary ??
-      (await buildDispatchServer({
-        bin: path.join(work, "bin"),
-        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
-        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
-      }));
-    options.signal?.throwIfAborted();
-    const token = fixtureSecret("dsp");
-    const home = path.join(work, "home");
-    mkdirSync(home);
-    const log = path.join(work, "dispatch.log");
+  /** Starts `server` in `directory` (its home and its log) and resolves once it answers. */
+  const serve = async (
+    server: string,
+    directory: string,
+    identity: DispatchIdentity | undefined,
+    env: Readonly<Record<string, string>>
+  ): Promise<{ readonly child: Subprocess; readonly url: string; readonly log: string }> => {
+    const home = path.join(directory, "home");
+    mkdirSync(home, { recursive: true });
+    const log = path.join(directory, "dispatch.log");
     const started = await startOnHeldPort(
       "dispatch",
       "DISPATCH_LISTEN_FD",
@@ -275,9 +314,10 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           token,
           port,
           webDist,
-          identity: options.identity,
+          identity,
+          nats: options.nats,
         });
-        for (const [name, value] of Object.entries(options.env ?? {})) {
+        for (const [name, value] of Object.entries(env)) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(
               `the Dispatch stack sets ${name} itself; a caller's env may not replace it`
@@ -293,7 +333,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         };
       }
     );
-    child = started.child;
+    children.push(started.child);
     const url = `http://127.0.0.1:${started.port}`;
     await untilStopped(options.signal, () =>
       awaitReady("Dispatch", started.child, log, DISPATCH_READY, async (spent) => {
@@ -307,9 +347,25 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         return response.ok;
       })
     );
+    return { child: started.child, url, log };
+  };
+  try {
+    const server =
+      prebuilt ??
+      options.binary ??
+      (await buildDispatchServer({
+        bin: path.join(work, "bin"),
+        ...(options.checkout === undefined ? {} : { checkout: options.checkout }),
+        ...(options.buildEnv === undefined ? {} : { buildEnv: options.buildEnv }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }));
+    options.signal?.throwIfAborted();
+    const first = await serve(server, work, options.identity, options.env ?? {});
+    let processes = 0;
     return {
-      url,
+      url: first.url,
       token,
+      log: first.log,
       async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
         const connection = new SQL(database.url);
         try {
@@ -317,6 +373,16 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         } finally {
           await connection.close();
         }
+      },
+      async startProcess(added: DispatchProcessOptions): Promise<DispatchProcess> {
+        processes += 1;
+        const started = await serve(
+          prebuiltServer(added.binary),
+          path.join(work, `process-${processes}`),
+          added.identity ?? options.identity,
+          { ...options.env, ...added.env }
+        );
+        return { url: started.url, log: started.log, stop: () => stopChild(started.child) };
       },
       stop,
     };

@@ -260,9 +260,12 @@ starts. When the list leaves older items out, its last line says how many; `disp
 reads them all. The request waits at most 800 ms for the list and carries the last one read when
 Dispatch does not answer.
 
-The server holds every write to a size, refuses rather than truncates, and names what passed the
-bound; `dispatch limits` prints every bound the server you write to holds, and no command carries
-a bound of its own:
+`dispatch ask` limits the submitted question to 1,000 UTF-16 units, not counting options or
+references and images the command appends. When the question offers choices, give each choice
+its own `--option` so the reader can select it. A free-text question needs no options.
+
+The server applies separate size limits. It refuses rather than truncates and names the limit
+the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
@@ -283,7 +286,7 @@ To show a picture inline, pass its local path with `--image` on `dispatch commen
 `dispatch message` or `dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per
 picture. The command uploads it to the issue — to the project for a comment or ask on a project
 document, and to the direct conversation, `dispatch://agent/<session id>`, for a post in one — and
-appends one `![<file name>](dispatch://…@vN)` line per picture, which counts toward the caps above.
+appends one `![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
 `dispatch doc-read` and `dispatch read` write the pictures they return to files and print each
 one's path; `dispatch read` returns the pictures the messages, asks and comments it shows embed,
 newest first, at most eight and 10 MiB per read. A picture over 3,750,000 bytes (5 MB once
@@ -488,7 +491,9 @@ dispatch://PROJECT/artifact/<document>
 dispatch://PROJECT/artifact/<document>/comment/<id>#b-<block>[@v<N>]
 ```
 
-`dispatch read` on any of them shows what it is and everything that references it.
+`dispatch read` on any of them shows what it is and everything that references it. A message is
+the comment of the same id, so a `message` reference reads as that comment, and each of its blocks
+as the comment's block of the same id.
 
 Write each id whole. Where one reaches you short, Dispatch still resolves it: 8 or more of the
 characters an id starts with name the one ask, comment, message, document or block that carries
@@ -512,8 +517,9 @@ A comment or message is made of blocks, one per paragraph, list or other top-lev
 starts at the block that holds it. A comment block keeps its id when its author moves, rewords or
 splits it in the dashboard (a split block's id stays with the part holding its start), and
 `@v<N>` pins it to revision N of the comment, so `dispatch read` shows the text it had then and
-whether it has changed or been removed since. A message records no revisions, so its blocks take
-no pin.
+whether it has changed or been removed since. A block reference in the `message` form takes no
+pin: to pin a block of a message, write it in the `comment` form,
+`dispatch://KEY/comment/<id>#b-<block>@v<N>`.
 
 An ask is made of parts the same way: its question, each of its options and its answer.
 `#b-<part>` names one, and `@v<N>` pins it to a revision of the ask's parts. `dispatch read` of
@@ -599,13 +605,13 @@ Every Dispatch that carries `b1c42d1d7d` judges the key on its `POST` and `PATCH
 except read-only computations declared `NoRequestKey`, such as delivery rank.
 The command asks nothing before it repeats a keyed call.
 Dispatch makes the write once per key, so the command never makes a write twice.
-A repeat of a comment's or an issue message's create, a broadcast or a
-message to a session is answered with what the write made, read now; a repeat of a comment's edit,
-resolve, reopen, accept, reject or reply, or of an issue message's edit or reply, with that post as
-it stands now.
-Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
-answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
-a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
+A repeat of a comment's create, a direct post's among them, of an issue message's create, a
+broadcast or a message to a session is answered with what the write made, read now; a repeat of a
+comment's edit, resolve, reopen, accept, reject or reply, or of an issue message's edit or reply,
+with that post as it stands now.
+Any other repeat gets the first answer, or, where Dispatch gives no copy (a first answer over
+1 MiB, or a success holding a post deleted before the repeat or a document version a delete
+renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.

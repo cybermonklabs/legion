@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentConversationRead } from "@legion/contracts";
+import type { AgentCommentRow, AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -27,19 +27,19 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
+import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { type Commits, recordCommits } from "../../__tests__/commits";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { pickIn } from "../../__tests__/issue-picks";
-import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
-import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
+import { answerAgentStates, answerDirectPosts } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
@@ -55,6 +55,8 @@ import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client"
 import type {
   Agent,
   BroadcastCreated,
+  CommentDelivery,
+  CommentWithTrees,
   CreateBroadcastInput,
   IssueSummary,
   Message,
@@ -77,6 +79,7 @@ import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { documentItemPath } from "../refs/routes";
 import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
@@ -112,8 +115,8 @@ const keyedAttempt = expect.objectContaining({
 const markAttempt = keyedAttempt;
 
 /** The key each message to one agent went under, in order. */
-function messageKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
-  return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
+function messageKeys(createDirectPost: Mock<typeof api.createDirectPost>): string[] {
+  return createDirectPost.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
 /** Dispatch's refusal of a broadcast. A 4xx is the one failure a broadcast is not tried again
@@ -228,6 +231,12 @@ function message(body: string, overrides: Partial<Message> = {}): Message {
   };
 }
 
+/** The post Dispatch stores for a send to one agent or a reply on an issue: the message `message`
+ *  builds, as the comment with its id (`movedMessage`). */
+function post(body: string, overrides: Partial<Message> = {}): CommentWithTrees {
+  return movedMessage(message(body, overrides));
+}
+
 /** When Dispatch says it took a pin, in the answer the fake route gives. */
 const ANSWERED_PIN_AT = "2026-09-14T12:00:00Z";
 
@@ -251,6 +260,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
+  rows,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
@@ -264,6 +274,9 @@ function renderAgents({
   listedAgents?: Agent[];
   issues?: IssueSummary[];
   messages?: AgentConversationRead[];
+  /** The session's comment rows as `GET /agents/{id}/comments` answers them, where a case needs a
+   *  row no base message makes, such as a document's comment; else `messages`' rows. */
+  rows?: AgentCommentRow[];
   /** The query client the page reads through, a plain one unless the case needs the app's own. */
   queryClient?: QueryClient;
 } = {}) {
@@ -278,7 +291,9 @@ function renderAgents({
   // Answer states independently so calls to listAgents count only actual full-list reads.
   const registry = answerRegistry(listedAgents);
   const { listAgentStates, listAgents } = registry;
-  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(messages);
+  const listAgentComments = spyOn(api, "listAgentComments").mockResolvedValue(
+    rows ?? messages.map(agentRow)
+  );
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(issues);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
   // A box with no issue offers everyone who has signed in instead of an issue's people.
@@ -289,13 +304,12 @@ function renderAgents({
     issueCollaborators()
   );
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message(input.body)
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
+    async (session, input) => post(input.body, { target: `session:${session}` })
   );
-  const createMessage = spyOn(api, "createMessage").mockImplementation(async (issue, input) =>
-    message(input.body, { issue_key: issue, target: input.target ?? null })
+  const createComment = spyOn(api, "createComment").mockImplementation(async (issue, input) =>
+    post(input.body ?? "", { issue_key: issue, target: input.mentions?.[0]?.target ?? null })
   );
-  const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   /** Every broadcast made through this page, by the id its send answered with. */
   const broadcasts = new Map<string, BroadcastCreated>();
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(async (input) => {
@@ -329,17 +343,19 @@ function renderAgents({
         recipients: [],
       }
   );
-  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue({
-    ...messageDeliveryFields(),
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockResolvedValue({
     attempt: 2,
+    comment_id: "message-1",
     created_at: recentAttemptAt,
     delivery: "steer",
+    duplicate: false,
     envelope_id: "envelope-2",
     error: null,
-    message_id: "message-1",
     reply_id: null,
+    resolve_error: null,
     session_id: "planner-session",
     state: "sent",
+    target: "session:planner-session",
   });
   // Dispatch's store of the viewer's agent state: a read answers it as it stands, and a write
   // changes it, so a read asked after a write - the one a write's answer asks again for a read it
@@ -386,11 +402,10 @@ function renderAgents({
     </MemoryRouter>
   );
   return {
-    createAgentMessage,
+    createDirectPost,
     createComment,
     createBroadcast,
-    createMessageDelivery,
-    createMessage,
+    createCommentDelivery,
     getBroadcast,
     getSessionAskCounts,
     getMyAgentState,
@@ -406,7 +421,7 @@ function renderAgents({
           for (const answer of answers) answer();
         });
     },
-    listAgentMessages,
+    listAgentComments,
     listAgents,
     /** The listener lists `answer` from now on, as both registry reads answer it. */
     listen: (answer: ListenerAnswer) => {
@@ -424,16 +439,15 @@ function renderAgents({
       getBroadcast.mockRestore();
       getMyAgentState.mockRestore();
       createComment.mockRestore();
-      createMessage.mockRestore();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       createBroadcast.mockRestore();
-      createMessageDelivery.mockRestore();
+      createCommentDelivery.mockRestore();
       listProjects.mockRestore();
       getIssueCollaborators.mockRestore();
       getArchitecture.mockRestore();
       listUsers.mockRestore();
       listIssues.mockRestore();
-      listAgentMessages.mockRestore();
+      listAgentComments.mockRestore();
       listAgents.mockRestore();
       listAgentStates.mockRestore();
       getSessionAskCounts.mockRestore();
@@ -579,10 +593,11 @@ test("Agents lists an unresponsive session with its state, neither dropped nor d
   }
 });
 
-// A session that takes Aside but not Send: the card's plain message goes as an Aside and
-// says so, rather than warning that the Send it would have been records a failed attempt. A
-// session that advertises no mode at all says on its card that it takes no messages.
-test("an agent card sends a plain message in the mode the session takes", async () => {
+// A session that takes Aside but not Send: the card's plain message is a Send, so the card warns
+// that it records a failed attempt and names the command that picks Aside, and a message that
+// begins with it goes as an Aside, the command out of its words. A session that advertises no
+// mode at all says on its card that it takes no messages.
+test("an agent card warns that a plain message is a Send the session refuses, and /aside sends it as an Aside", async () => {
   const user = userEvent.setup();
   const deaf = { ...agents[1], capabilities: [], session_id: "deaf-session", title: "Deaf" };
   const page = renderAgents({ listedAgents: [...agents, deaf] });
@@ -593,13 +608,15 @@ test("an agent card sends a plain message in the mode the session takes", async 
     await expand(user, reviewer, "Reviewer");
     const review = within(reviewer).getByRole("textbox", { name: "Comment" });
     await type(user, review, "Is the review done?");
-    expect(
-      within(reviewer).getByText("Sending as Aside: Reviewer does not advertise Send.")
-    ).toBeTruthy();
+    expect(within(reviewer).getByText(/Reviewer does not advertise Send/).textContent).toBe(
+      "Reviewer does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead."
+    );
+    await type(user, review, "/aside Is the review done?");
+    expect(within(reviewer).queryByText(/does not advertise Send/)).toBeNull();
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "reviewer-session",
         { body: "Is the review done?", delivery: "aside" },
         keyedAttempt,
@@ -662,7 +679,7 @@ test("Agents collapses every card by default and expands each one independently"
     expect(
       within(region).queryByRole("textbox", { hidden: true, name: "Comment" })
     ).not.toBeInTheDocument();
-    expect(page.listAgentMessages).not.toHaveBeenCalled();
+    expect(page.listAgentComments).not.toHaveBeenCalled();
     const planner = card(region, "Planner");
     const toggle = within(planner).getByRole("button", { name: "Planner" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -670,7 +687,7 @@ test("Agents collapses every card by default and expands each one independently"
     await expand(user, planner, "Planner");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toBeTruthy();
-    await waitFor(() => expect(page.listAgentMessages).toHaveBeenCalledWith("planner-session"));
+    await waitFor(() => expect(page.listAgentComments).toHaveBeenCalledWith("planner-session"));
     const reviewer = card(region, "Reviewer");
     expect(
       within(reviewer).queryByRole("textbox", { hidden: true, name: "Comment" })
@@ -1122,8 +1139,10 @@ test("Agents draws four counted groups, the empty ones among them", async () => 
 test("an Agents row shows ten roles and a +N for the rest, and the composer ten recipients", async () => {
   const user = userEvent.setup();
   const roles = Array.from({ length: 14 }, (_, index) => `role-${index + 1}`);
+  // Each takes Send, the mode of a broadcast with no command, so no chip names a reason.
   const crowd: Agent[] = Array.from({ length: 12 }, (_, index) => ({
     ...agents[1],
+    capabilities: ["steer"],
     roles: index === 0 ? roles : [],
     session_id: `crowd-${index + 1}-session`,
     title: `Crowd ${index + 1}`,
@@ -1163,6 +1182,7 @@ test("the composer's opened recipients are still open after an empty agent list 
   const user = userEvent.setup();
   const crowd: Agent[] = Array.from({ length: 12 }, (_, index) => ({
     ...agents[1],
+    capabilities: ["steer"],
     roles: [],
     session_id: `crowd-${index + 1}-session`,
     title: `Crowd ${index + 1}`,
@@ -1516,7 +1536,7 @@ test("Agents sends without an issue through the agent message route", async () =
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "planner-session",
         { body: "Check the deployment", delivery: "btw" },
         keyedAttempt,
@@ -1610,7 +1630,7 @@ function issueList(agentCard: HTMLElement): HTMLElement {
   );
 }
 
-test("Agents keeps selected-issue sends on the issue message route", async () => {
+test("Agents sends a selected-issue message as a comment of that issue", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
 
@@ -1635,12 +1655,12 @@ test("Agents keeps selected-issue sends on the issue message route", async () =>
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      // Planner takes Aside and BTW but not Send, so the plain message is an Aside.
+      // A draft with no command is a Send, whatever the Planner advertises.
       expect(page.createComment).toHaveBeenCalledWith(
         "CORE-1",
         {
           body: "[@Planner](dispatch://agent/planner-session) Track this under Core",
-          delivery: "aside",
+          delivery: "steer",
         },
         keyedAttempt
       )
@@ -1665,7 +1685,7 @@ async function pickIssue(user: UserEvent, row: HTMLElement, issue: string): Prom
 test("a direct message refused on an Agents row goes with the issue pick, and its Retry comments there", async () => {
   const user = userEvent.setup();
   const page = renderAgents({ issues: [coreIssue] });
-  page.createAgentMessage.mockRejectedValueOnce(
+  page.createDirectPost.mockRejectedValueOnce(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
   );
 
@@ -1691,9 +1711,9 @@ test("a direct message refused on an Agents row goes with the issue pick, and it
     expect(page.createComment.mock.calls.map(([issue, input]) => [issue, input.body])).toEqual([
       ["CORE-1", "[@Planner](dispatch://agent/planner-session) Status please"],
     ]);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
     expect(page.createComment.mock.calls[0]?.[2].key).not.toBe(
-      page.createAgentMessage.mock.calls[0]?.[2].key
+      page.createDirectPost.mock.calls[0]?.[2].key
     );
   } finally {
     page.view.unmount();
@@ -1932,18 +1952,13 @@ test("Agents keeps an issue-attached legacy reply on its issue message route", a
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
 
     await waitFor(() =>
-      expect(page.createMessage).toHaveBeenCalledWith(
+      expect(page.createComment).toHaveBeenCalledWith(
         "CORE-1",
-        {
-          body: "Follow up",
-          delivery: "btw",
-          in_reply_to: "message-1",
-          target: "session:planner-session",
-        },
+        expect.objectContaining({ body: "Follow up", reply_to: "message-1" }),
         keyedAttempt
       )
     );
-    expect(page.createAgentMessage).not.toHaveBeenCalled();
+    expect(page.createDirectPost).not.toHaveBeenCalled();
   } finally {
     page.view.unmount();
     page.restore();
@@ -1995,13 +2010,23 @@ test("Agents retain targeted-message retries and attempt history", async () => {
     expect(sameMode).not.toHaveAttribute("disabled");
     await user.click(retry);
     await waitFor(() =>
-      expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "session:planner-session",
+        "steer",
+        keyedAttempt
+      )
     );
     // The same-mode Retry re-sends the attempt's own mode, the only retry that cannot deliver
     // the message twice.
     await user.click(sameMode);
     await waitFor(() =>
-      expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "btw", keyedAttempt)
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "session:planner-session",
+        "btw",
+        keyedAttempt
+      )
     );
   } finally {
     page.view.unmount();
@@ -2104,8 +2129,8 @@ test.each([
       queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
     });
     // The retry's answer, held until the case moves the clock, so what it sets off runs in `act`.
-    const delivered = Promise.withResolvers<MessageDelivery>();
-    page.createMessageDelivery.mockImplementation(() => delivered.promise);
+    const delivered = Promise.withResolvers<CommentDelivery>();
+    page.createCommentDelivery.mockImplementation(() => delivered.promise);
     const stopFocusFixup = emulateChromiumFocusFixup();
 
     try {
@@ -2117,7 +2142,7 @@ test.each([
         buttons: drawn.map((name) => `${name}: held`),
         focus: `button ${pressedName}`,
       };
-      const reads = page.listAgentMessages.mock.calls.length;
+      const reads = page.listAgentComments.mock.calls.length;
       jest.useFakeTimers();
       const onClock = userOnFakeClock();
       /** Presses the held button again, by key and by pointer, and lets what it set off run. */
@@ -2130,27 +2155,39 @@ test.each([
       act(() => pressed.focus());
       await onClock.keyboard("{Enter}");
       await tick(0);
-      expect(page.createMessageDelivery).toHaveBeenCalledWith(retried, mode, keyedAttempt);
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        retried,
+        "session:planner-session",
+        mode,
+        keyedAttempt
+      );
       // The retry is out: the row is held, and the pressed button keeps the focus.
       expect(row()).toEqual(held);
       await pressAgain();
-      expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
+      expect(page.createCommentDelivery).toHaveBeenCalledTimes(1);
 
       delivered.resolve({
-        ...failedAttempt(retried, mode),
         attempt: 2,
+        comment_id: retried,
+        created_at: recentAttemptAt,
+        delivery: mode,
+        duplicate: false,
         envelope_id: "envelope-2",
         error: null,
+        reply_id: null,
+        resolve_error: null,
+        session_id: "planner-session",
         state: "sent",
+        target: "session:planner-session",
       });
       await tick(1_000);
       expect(
-        page.queryClient.getQueryState(["agents", "planner-session", "messages"])?.fetchStatus
+        page.queryClient.getQueryState(["agents", "planner-session", "comments"])?.fetchStatus
       ).toBe("paused");
       // The retry landed and its read is paused: the row is still held, with the focus.
       expect(row()).toEqual(held);
       await pressAgain();
-      expect(page.createMessageDelivery).toHaveBeenCalledTimes(1);
+      expect(page.createCommentDelivery).toHaveBeenCalledTimes(1);
 
       // The retry landed within the second before, which is when the hold's timer started.
       await tick(REQUEST_DEADLINE_MS - 2_000);
@@ -2161,14 +2198,14 @@ test.each([
         buttons: drawn.map((name) => `${name}: free`),
         focus: `button ${pressedName}`,
       });
-      expect(page.listAgentMessages.mock.calls.length).toBe(reads);
+      expect(page.listAgentComments.mock.calls.length).toBe(reads);
       expect(within(planner).getByText(/^Could not load this conversation\./).textContent).toBe(
         "Could not load this conversation. Dispatch could not be reached."
       );
 
       act(() => onlineManager.setOnline(true));
       await tick(0);
-      expect(page.listAgentMessages.mock.calls.length).toBeGreaterThan(reads);
+      expect(page.listAgentComments.mock.calls.length).toBeGreaterThan(reads);
       expect(within(planner).queryByText(/^Could not load this conversation\./)).toBeNull();
     } finally {
       stopFocusFixup();
@@ -2818,9 +2855,10 @@ test("an exchange answered within the Clear's millisecond but after it stays vis
   }
 });
 
-// A session that takes Aside alone: a reply into an exchange whose last attempt was a
-// Send it refused goes as an Aside, not as a BTW it refuses too.
-test("a reply to an Aside-only agent after a refused Send goes as an Aside", async () => {
+// A session that takes Aside alone: a plain reply goes as a Send, never as the mode the exchange
+// last went in, and the composer names the command that picks Aside; a reply that begins with
+// `/aside` goes as an Aside, the command out of its words.
+test("a plain reply to an Aside-only agent goes as a Send and the composer names /aside, which a reply begins with to go as an Aside", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     deliveries: [
@@ -2847,16 +2885,37 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
     await within(reviewer).findByText("Can this ship?");
     await user.click(within(reviewer).getByRole("button", { name: "Reply" }));
     const comment = within(reviewer).getByRole("textbox", { name: "Comment" });
+    const form = within(reviewer).getByRole("form", { name: "Comment composer" });
     await type(user, comment, "Can this ship now?");
+    expect(form.textContent).toContain("/aside");
     // The composer's own form submit, which user-event has no form for.
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(page.createDirectPost).toHaveBeenCalledWith(
+        "reviewer-session",
+        {
+          body: "Can this ship now?",
+          delivery: "steer",
+          reply_to: "message-1",
+        },
+        keyedAttempt,
+        undefined
+      )
+    );
+    await user.click(within(reviewer).getByRole("button", { name: "Reply" }));
+    await type(
+      user,
+      within(reviewer).getByRole("textbox", { name: "Comment" }),
+      "/aside Can this ship now?"
+    );
     fireEvent.submit(within(reviewer).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenLastCalledWith(
         "reviewer-session",
         {
           body: "Can this ship now?",
           delivery: "aside",
-          in_reply_to: "message-1",
+          reply_to: "message-1",
         },
         keyedAttempt,
         undefined
@@ -2865,6 +2924,67 @@ test("a reply to an Aside-only agent after a refused Send goes as an Aside", asy
   } finally {
     page.view.unmount();
     page.restore();
+  }
+});
+
+// A post's owner is read from all three of its owner columns: a comment of a document that
+// mentions the session shows on its row with the document's link, and a reply to it is a comment
+// of that document, under the post, naming the row's session as its mention, as an issue
+// comment's reply does.
+test("a document comment on an agent's row names its document, and a reply to it is a comment of the document naming the session", async () => {
+  const user = userEvent.setup();
+  const artifact = {
+    id: "artifact-9",
+    issue_key: null,
+    kind: "doc",
+    name: "Plan",
+    primary: false,
+    project: "CORE",
+    session_id: null,
+    slug: "plan-md",
+  };
+  const root: AgentCommentRow = {
+    ...agentRow({ message: message("Check the plan.", { target: null }), replies: [] }),
+    artifact_id: artifact.id,
+    direct_session_id: null,
+    mentions: [
+      { delivery: "steer", session_id: "planner-session", target: "session:planner-session" },
+    ],
+  };
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact as never);
+  const createArtifactComment = spyOn(api, "createArtifactComment").mockReturnValue(
+    new Promise(() => {})
+  );
+  const page = renderAgents({ rows: [root] });
+  try {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    expect(await within(planner).findByRole("link", { name: "Plan" })).toHaveAttribute(
+      "href",
+      documentItemPath(artifact as never, { id: root.id, kind: "comment" })
+    );
+    await user.click(within(planner).getByRole("button", { name: "Reply" }));
+    await type(user, within(planner).getByRole("textbox", { name: "Comment" }), "Looks right.");
+    // The composer's own form submit, which user-event has no form for.
+    fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
+    await waitFor(() =>
+      expect(createArtifactComment).toHaveBeenCalledWith(
+        artifact.id,
+        {
+          body: "Looks right.",
+          delivery: "steer",
+          mentions: [{ target: "session:planner-session" }],
+          reply_to: root.id,
+        },
+        keyedAttempt
+      )
+    );
+    expect(page.createDirectPost).not.toHaveBeenCalled();
+  } finally {
+    page.view.unmount();
+    page.restore();
+    getArtifact.mockRestore();
+    createArtifactComment.mockRestore();
   }
 });
 
@@ -2925,13 +3045,14 @@ test("Agents replies to an issue-less exchange through the agent route, threaded
     await type(user, within(planner).getByRole("textbox", { name: "Comment" }), "Ship it.");
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(composer);
+    // A reply with no command is a Send, not the mode the exchange's attempt went in.
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "planner-session",
         {
           body: "Ship it.",
-          delivery: "btw",
-          in_reply_to: "message-2",
+          delivery: "steer",
+          reply_to: "message-2",
         },
         keyedAttempt,
         undefined
@@ -3036,7 +3157,7 @@ test("Agents marks read and clears through the newest reply even within one mill
   }
 });
 
-test("a reply inherits the mode of the exchange's newest attempt even within one millisecond", async () => {
+test("a plain reply takes no mode from the exchange's newest attempt: it goes as a Send", async () => {
   const user = userEvent.setup();
   const attempt = (
     delivery: MessageDeliveryMode,
@@ -3091,12 +3212,12 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     await waitFor(() =>
-      expect(page.createAgentMessage).toHaveBeenCalledWith(
+      expect(page.createDirectPost).toHaveBeenCalledWith(
         "planner-session",
         {
           body: "Ship it.",
-          delivery: "btw",
-          in_reply_to: "message-2",
+          delivery: "steer",
+          reply_to: "message-2",
         },
         keyedAttempt,
         undefined
@@ -3108,7 +3229,10 @@ test("a reply inherits the mode of the exchange's newest attempt even within one
   }
 });
 
-test("a root targeted-message retry on the Agents page checks the role's current holder after a handoff", async () => {
+// A session's row draws only the attempts that went to it: a role mention's attempt shows on the
+// row of the session that held the role, its same-mode Retry is judged by that session's modes,
+// and its retry in another mode names the attempt's own target, the role.
+test("a role mention's attempt on the row of the session it reached is retried by the role, as that session's modes allow", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     target: "role:reviewer",
@@ -3119,10 +3243,10 @@ test("a root targeted-message retry on the Agents page checks the role's current
         created_at: recentAttemptAt,
         delivery: "steer",
         envelope_id: null,
-        error: `${NO_LIVE_SESSION} old-reviewer-session`,
+        error: "session new-reviewer-session () does not advertise steer",
         message_id: "message-1",
         reply_id: null,
-        session_id: "old-reviewer-session",
+        session_id: "new-reviewer-session",
         state: "failed",
       },
     ],
@@ -3151,19 +3275,29 @@ test("a root targeted-message retry on the Agents page checks the role's current
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
+    // The holder takes no steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(
-      within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    const useBtw = within(reviewerCard).getByRole("button", { name: "Use BTW instead" });
+    expect(useBtw).not.toHaveAttribute("disabled");
+    // The retry names the attempt's own target, the role, which the retry route takes, and never
+    // the session that held it then.
+    await user.click(useBtw);
+    await waitFor(() =>
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "role:reviewer",
+        "btw",
+        keyedAttempt
+      )
+    );
   } finally {
     page.view.unmount();
     page.restore();
   }
 });
 
-test("a reply's targeted-message retry on the Agents page checks the thread's current role holder after a handoff", async () => {
+test("a reply's role mention attempt on the row of the session it reached offers the retry its modes allow", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     target: "role:reviewer",
@@ -3177,7 +3311,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
         error: null,
         message_id: "message-1",
         reply_id: null,
-        session_id: "old-reviewer-session",
+        session_id: "new-reviewer-session",
         state: "sent",
       },
     ],
@@ -3185,7 +3319,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
   // A session answer marks the root "answered," suppressing its own retry row so only the
   // reply's retry row is under test below.
   const sessionAnswer = message("Looking into it.", {
-    author: { id: "old-reviewer-session", kind: "session" },
+    author: { id: "new-reviewer-session", kind: "session" },
     id: "message-2",
     in_reply_to: root.id,
   });
@@ -3198,10 +3332,10 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
         created_at: recentAttemptAt,
         delivery: "steer",
         envelope_id: null,
-        error: `${NO_LIVE_SESSION} old-reviewer-session`,
+        error: "session new-reviewer-session () does not advertise steer",
         message_id: "message-3",
         reply_id: null,
-        session_id: "old-reviewer-session",
+        session_id: "new-reviewer-session",
         state: "failed",
       },
     ],
@@ -3232,7 +3366,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
+    // The holder takes no steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(
@@ -3244,7 +3378,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
   }
 });
 
-test("a broadcast leaves out a selected agent that does not advertise the chosen mode", async () => {
+test("a broadcast leaves out a selected agent that does not advertise the mode its leading /btw picks, and names the command that reaches it", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
 
@@ -3257,12 +3391,12 @@ test("a broadcast leaves out a selected agent that does not advertise the chosen
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
+    const body = within(broadcast).getByRole("textbox", { name: "Broadcast message" });
     // The Reviewer advertises `aside` only, so BTW reaches the Planner alone.
-    const mode = within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
-    await pickIn(user, () => mode, "BTW");
+    await type(user, body, "/btw Stand down and report status.");
     const excludedLine = within(broadcast).getByText(
       wholeText(
-        "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted."
+        "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Starting the message with /aside sends it as Aside, which would reach it."
       )
     );
     // The excluded agent is drawn by `AgentName`: its live link, inside the line.
@@ -3270,8 +3404,6 @@ test("a broadcast leaves out a selected agent that does not advertise the chosen
       "href",
       "/agents/reviewer-session/live"
     );
-    const body = within(broadcast).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "Stand down and report status.");
     await user.click(within(broadcast).getByRole("button", { name: "Send to 1" }));
     await waitFor(() =>
       expect(page.createBroadcast).toHaveBeenCalledWith(
@@ -3289,7 +3421,10 @@ test("a broadcast leaves out a selected agent that does not advertise the chosen
   }
 });
 
-test("a broadcast whose selection holds an Aside-only session goes as an Aside until the sender picks a mode, and says so", async () => {
+// The composer has no mode control: a broadcast with no leading command goes as Send, whatever the
+// selection takes, and the line names the command that reaches the sessions it leaves out. A
+// leading `/aside` that both take reaches both.
+test("a broadcast with no leading command goes as Send, and a leading /aside both take reaches both", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
 
@@ -3298,27 +3433,24 @@ test("a broadcast whose selection holds an Aside-only session goes as an Aside u
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
-    let broadcast = within(region).getByRole("region", { name: "Broadcast" });
-    const mode = () => within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The Planner takes BTW: the broadcast's usual default, named by nothing.
-    expect(mode()).toHaveAccessibleName("Delivery mode BTW");
-    expect(within(broadcast).queryByText(/Sending as Aside/)).not.toBeInTheDocument();
-    // The Reviewer advertises `aside` only, so the selection's mode becomes Aside and reaches both.
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
-    broadcast = within(region).getByRole("region", { name: "Broadcast" });
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    const asideLine = within(broadcast).getByText(
-      wholeText("Sending as Aside: Reviewer does not advertise BTW.")
-    );
-    expect(within(asideLine).getByRole("link", { name: "Reviewer" })).toHaveAttribute(
-      "href",
-      "/agents/reviewer-session/live"
-    );
-    expect(within(broadcast).queryByText(/Excluded:/)).not.toBeInTheDocument();
+    const broadcast = within(region).getByRole("region", { name: "Broadcast" });
+    expect(
+      within(broadcast).queryByRole("button", { name: pickNamed("Delivery mode") })
+    ).not.toBeInTheDocument();
     const body = within(broadcast).getByRole("textbox", { name: "Broadcast message" });
     await type(user, body, "Report status.");
+    expect(
+      within(broadcast).getByText(
+        wholeText(
+          "Excluded: Planner (does not advertise Send), Reviewer (does not advertise Send). Nothing is sent to them, and no other mode is substituted. Starting the message with /aside sends it as Aside, which would reach 2 of them."
+        )
+      )
+    ).toBeTruthy();
+    await type(user, body, "/aside Report status.");
+    expect(within(broadcast).queryByText(/Excluded:/)).not.toBeInTheDocument();
     await user.click(within(broadcast).getByRole("button", { name: "Send to 2" }));
     await waitFor(() =>
       expect(page.createBroadcast).toHaveBeenCalledWith(
@@ -3345,163 +3477,63 @@ test("a broadcast composer labels a mode-mismatched recipient", () => {
   expect(composer.excluded[0]?.reason).toBe("does not advertise BTW");
 });
 
-test("a mode both recipients advertise takes the excluded one back in", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents();
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
-    );
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
-    );
-    const broadcast = within(region).getByRole("region", { name: "Broadcast" });
-    const mode = within(broadcast).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The selection's own mode is Aside, which both take, so BTW is picked first: the Reviewer
-    // advertises Aside alone, and BTW leaves it out.
-    await pickIn(user, () => mode, "BTW");
-    expect(within(broadcast).getByRole("button", { name: "Send to 1" })).toBeTruthy();
-    expect(within(broadcast).queryByText(/Excluded:/)).toBeInTheDocument();
-    await pickIn(user, () => mode, "Aside");
-    expect(within(broadcast).queryByText(/Excluded:/)).not.toBeInTheDocument();
-    expect(within(broadcast).getByRole("button", { name: "Send to 2" })).toBeTruthy();
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// R3: every list of options a reader picks from holds a text box that narrows the options. The
-// broadcast composer's Delivery mode is the shared list's single pick of the modes: pressed, it
-// opens with one text box, a typed word leaves the modes it matches, and Enter on the one left
-// sends the broadcast in that mode.
-test("the broadcast's Delivery mode list opens with a text box, a typed word narrows the modes, and a pick sends in that mode", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents();
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
-    );
-    const broadcast = within(within(region).getByRole("region", { name: "Broadcast" }));
-    const mode = broadcast.getByRole("button", { name: pickNamed("Delivery mode") });
-    expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    const boxes = textBoxes().length;
-    await user.click(mode);
-    const panel = panelOf(mode);
-    expect(textBoxes().length).toBe(boxes + 1);
-    expect(within(panel).getByRole("combobox", { name: "Search delivery modes" })).toHaveFocus();
-    expect(rows(panel)).toEqual(["Aside", "✓BTW", "Send"]);
-    await user.keyboard("asi");
-    expect(rows(panel)).toEqual(["Aside"]);
-    await user.keyboard("{Enter}");
-    expect(mode).toHaveAccessibleName("Delivery mode Aside");
-    expect(mode).toHaveFocus();
-    await type(user, broadcast.getByRole("textbox", { name: "Broadcast message" }), "Report.");
-    await user.click(broadcast.getByRole("button", { name: "Send to 1" }));
-    await waitFor(() =>
-      expect(page.createBroadcast).toHaveBeenCalledWith(
-        { body: "Report.", delivery: "aside", session_ids: ["planner-session"] },
-        keyedAttempt
-      )
-    );
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the mode the broadcast shows, so Enter at once picks that mode. A mode the
-// selection takes stays unpicked by it: the composer still says why it sends as an Aside, and the
-// mode still follows the selection.
-test("a pick of the mode the broadcast shows leaves the selection's own mode unpicked", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents();
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    const broadcast = () => within(region).getByRole("region", { name: "Broadcast" });
-    const mode = () =>
-      within(broadcast()).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The Reviewer takes Aside alone, so the selection's own mode is Aside.
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
-    );
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    await user.click(mode());
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    expect(
-      within(broadcast()).getByText(wholeText("Sending as Aside: Reviewer does not advertise BTW."))
-    ).toBeTruthy();
-    // With only the Planner, which takes BTW, the selection's mode is BTW again.
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
-    );
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
-    );
-    expect(mode()).toHaveAccessibleName("Delivery mode BTW");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-// The same pick leaves a restored broadcast as Dispatch refused it. The Reviewer took no BTW when
-// the send was refused and takes it now, so the composer's own plan would reach it; the refused
-// request does not name it, and Send re-sends that request word for word.
-test("a pick of the mode a restored broadcast shows leaves it to be re-sent as refused", async () => {
+// Restore draft gives back the refused message with its mode's command in front, and the request
+// stays as Dispatch refused it until an edit: the Reviewer took no BTW when the send was refused
+// and takes it now, so the composer's own plan would reach it, but the re-send names the Planner
+// alone. An edit of the restored draft keeps the mode its command names.
+test("a restored broadcast is re-sent as refused, its draft holding its command, and an edit of it keeps that mode", async () => {
   const user = userEvent.setup();
   const [planner, reviewer] = agents;
   const page = renderAgents();
-  page.createBroadcast.mockImplementationOnce(refuseBroadcast);
+  page.createBroadcast
+    .mockImplementationOnce(refuseBroadcast)
+    .mockImplementationOnce(refuseBroadcast);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     const composer = () => within(region).getByRole("region", { name: "Broadcast" });
+    const message = () => within(composer()).getByRole("textbox", { name: "Broadcast message" });
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
-    await pickIn(
-      user,
-      () => within(composer()).getByRole("button", { name: pickNamed("Delivery mode") }),
-      "BTW"
-    );
-    await type(
-      user,
-      within(composer()).getByRole("textbox", { name: "Broadcast message" }),
-      "Still here?"
-    );
+    await type(user, message(), "/btw Still here?");
     await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     const first = posted(page, 0);
+    expect(first).toEqual({
+      body: "Still here?",
+      delivery: "btw",
+      session_ids: ["planner-session"],
+    });
 
     page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
     await refetchAgents(page.queryClient);
-    const sends = await screen.findByRole("region", { name: "Sends" });
-    await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
-    await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
-    // Send emptied the composer, and Restore draft drew it again with a trigger of its own.
-    const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
-    expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await user.click(mode);
-    await user.keyboard("{Enter}");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    const restoreDraft = async () => {
+      const sends = await screen.findByRole("region", { name: "Sends" });
+      await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
+      await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
+    };
+    await restoreDraft();
+    expect(message()).toHaveProperty("value", "/btw Still here?");
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 1 of 2 selected"
     );
     await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
     expect(posted(page, 1)).toEqual(first);
+
+    await restoreDraft();
+    await type(user, message(), "/btw Still here? Please.");
+    await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
+    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(3));
+    expect(posted(page, 2)).toEqual({
+      body: "Still here? Please.",
+      delivery: "btw",
+      session_ids: ["planner-session", "reviewer-session"],
+    });
   } finally {
     page.view.unmount();
     page.restore();
@@ -3523,7 +3555,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
         name: "Broadcast message",
       });
     await user.click(planner);
-    await type(user, message(), "Keep this.");
+    await type(user, message(), "/btw Keep this.");
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     const sends = await screen.findByRole("region", { name: "Sends" });
     await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
@@ -3556,7 +3588,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(restore.getAttribute("aria-disabled")).toBeNull();
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
     await user.click(restore);
-    expect(message()).toHaveProperty("value", "Keep this.");
+    expect(message()).toHaveProperty("value", "/btw Keep this.");
     expect(planner).toHaveProperty("checked", true);
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
   } finally {
@@ -3615,7 +3647,7 @@ test("Restore draft re-sends the refused request word for word, and the first ed
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
     );
-    await type(user, message(), "Keep this.");
+    await type(user, message(), "/btw Keep this.");
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     const first = posted(page, 0);
@@ -3629,89 +3661,12 @@ test("Restore draft re-sends the refused request word for word, and the first ed
     expect(postedKey(page, 1)).not.toBe(firstKey);
 
     await restoreDraft(1);
-    await type(user, message(), "Keep this!");
+    await type(user, message(), "/btw Keep this!");
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(3));
     expect(postedKey(page, 2)).not.toBe(firstKey);
     expect(postedKey(page, 2)).not.toBe(postedKey(page, 1));
     expect(posted(page, 2).body).toBe("Keep this!");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-test("Restore draft keeps a mode the sender did not pick unpicked, so it still follows the selection", async () => {
-  const user = userEvent.setup();
-  const page = renderAgents();
-  page.createBroadcast.mockImplementationOnce(refuseBroadcast);
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    const broadcast = () => within(region).getByRole("region", { name: "Broadcast" });
-    const mode = () =>
-      within(broadcast()).getByRole("button", { name: pickNamed("Delivery mode") });
-    // The Reviewer takes Aside alone, so the selection's own mode is Aside.
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
-    );
-    const body = within(broadcast()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "Report status.");
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    await user.click(screen.getByRole("button", { name: "Send to 1" }));
-    const sends = await screen.findByRole("region", { name: "Sends" });
-    await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
-    await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
-
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    expect(
-      within(broadcast()).getByText(wholeText("Sending as Aside: Reviewer does not advertise BTW."))
-    ).toBeTruthy();
-    // Still the selection's: with only the Planner, which takes BTW, it is BTW again.
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
-    );
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
-    );
-    expect(mode()).toHaveAccessibleName("Delivery mode BTW");
-  } finally {
-    page.view.unmount();
-    page.restore();
-  }
-});
-
-test("a restored broadcast shows the mode it re-sends, even after the selection's own mode changed", async () => {
-  const user = userEvent.setup();
-  const [planner, reviewer] = agents;
-  const page = renderAgents({ listedAgents: [planner, reviewer] });
-  page.createBroadcast.mockImplementationOnce(refuseBroadcast);
-
-  try {
-    const region = await screen.findByRole("region", { name: "Agents" });
-    const composer = () => within(region).getByRole("region", { name: "Broadcast" });
-    const mode = () => within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
-    await user.click(
-      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
-    );
-    const body = within(composer()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "Report status.");
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
-    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
-
-    // The Reviewer now takes BTW too, so the selection's own mode would be BTW.
-    page.listen([planner, { ...reviewer, capabilities: ["aside", "btw"] }]);
-    await refetchAgents(page.queryClient);
-    const sends = await screen.findByRole("region", { name: "Sends" });
-    await within(sends).findByText(`Could not send to 1 agent: ${BROADCAST_REFUSED}`);
-    await user.click(within(sends).getByRole("button", { name: "Restore draft" }));
-
-    // Held word for word, the request shows its own mode and goes in it.
-    expect(mode()).toHaveAccessibleName("Delivery mode Aside");
-    await user.click(within(composer()).getByRole("button", { name: "Send to 1" }));
-    await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(2));
-    expect(posted(page, 1)).toEqual(posted(page, 0));
   } finally {
     page.view.unmount();
     page.restore();
@@ -3734,10 +3689,8 @@ test("a selected agent that went away does not change what Restore draft re-send
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
     const composer = () => within(region).getByRole("region", { name: "Broadcast" });
-    const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
-    await pickIn(user, () => mode, "BTW");
     const body = within(composer()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "Still here?");
+    await type(user, body, "/btw Still here?");
     await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
@@ -3809,14 +3762,12 @@ test("a selected agent that came back is shown as not in the restored send, and 
     await user.click(
       within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
     );
-    const mode = within(composer()).getByRole("button", { name: pickNamed("Delivery mode") });
-    await pickIn(user, () => mode, "BTW");
     const body = within(composer()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, body, "Still here?");
+    await type(user, body, "/btw Still here?");
     expect(
       within(composer()).getByText(
         wholeText(
-          "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted."
+          "Excluded: Reviewer (does not advertise BTW). Nothing is sent to them, and no other mode is substituted. Starting the message with /aside sends it as Aside, which would reach it."
         )
       )
     ).toBeTruthy();
@@ -3871,8 +3822,8 @@ test("a restored send names a selected session it leaves out by the reason an ed
     key: "refused-key",
   };
   const composition = {
+    body: "Still here?",
     delivery: "btw",
-    draft: "Still here?",
     restored,
     selected: new Set(["planner-session", "reviewer-session"]),
     sendKey: "next-key",
@@ -3951,8 +3902,8 @@ test("a restored send claims no absence from an agent list that is not current",
     key: "refused-key",
   };
   const composition = {
+    body: "Still here?",
     delivery: "btw",
-    draft: "Still here?",
     restored,
     selected: new Set([planner.session_id, reviewer.session_id]),
     sendKey: "next-key",
@@ -4043,8 +3994,8 @@ test("a selected session listed without the mode on an agent list that is not cu
     key: "refused-key",
   };
   const composition = {
+    body: "Still here?",
     delivery: "btw",
-    draft: "Still here?",
     restored,
     selected,
     sendKey: "next-key",
@@ -4093,7 +4044,12 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
       within(within(composer()).getByRole("list", { name: "Selected agents" }))
         .getAllByRole("button")
         .map((chip) => chip.textContent);
-
+    // Both take Aside, so a message that begins with /aside leaves nobody out.
+    await type(
+      user,
+      within(composer()).getByRole("textbox", { name: "Broadcast message" }),
+      "/aside Status?"
+    );
     // A current read without the Planner keeps it a recipient, named by its id with no reason:
     // it may be stopped rather than ended, which the server decides (INFRA-626).
     page.listen([reviewer]);
@@ -4118,20 +4074,20 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     // A narrow screen ends the heading in an ellipsis, so its whole words are its title.
     expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
     expect(within(composer()).queryByText(/Excluded:/)).not.toBeInTheDocument();
-    // The Reviewer takes Aside and not BTW, so the selection goes as an Aside, and the notice says
-    // why beside the Not confirmed line. The agent's name is an element of its own inside the
-    // line, so the line is read whole.
+    // Nobody is refused or left out, so the Not confirmed line is context, in the muted tone, not
+    // a warning. The agent's name is an element of its own inside the line, so the line is read
+    // whole.
     const notice = within(composer()).getByText(/^Not confirmed:/);
-    expect(notice.textContent).toContain("Sending as Aside: Reviewer");
-    // Nobody is refused or left out, so the line is context, in the muted tone, not a warning.
     expect(notice.className.split(/\s+/)).toContain("text-ink-muted");
     expect(notice.className.split(/\s+/)).not.toContain("text-danger");
 
-    const field = within(composer()).getByRole("textbox", { name: "Broadcast message" });
-    await type(user, field, "Status?");
     await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
-    expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
+    expect(posted(page, 0)).toEqual({
+      body: "Status?",
+      delivery: "aside",
+      session_ids: ["planner-session", "reviewer-session"],
+    });
   } finally {
     page.view.unmount();
     page.restore();
@@ -4185,7 +4141,8 @@ test("each composed send carries a key of its own, even when it says the same th
         within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
       );
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
-      await type(user, field, "Status?");
+      // The Planner takes no Send, so each goes as an Aside.
+      await type(user, field, "/aside Status?");
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
       await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(count));
     }
@@ -4224,7 +4181,7 @@ test("a queued broadcast goes out as soon as the one ahead is answered, with the
     for (const body of ["First.", "Second."]) {
       await user.click(planner);
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
-      await type(user, field, body);
+      await type(user, field, `/aside ${body}`);
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
       await screen.findByTitle(body);
     }
@@ -4254,8 +4211,9 @@ const broadcastLate =
   "Still sending to 1 agent — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.";
 
 /**
- * Sends `body` to the Planner from the broadcast composer, then ticks the Planner again: a
- * broadcast begun since keeps the page on the strip once this one lands.
+ * Sends `body` to the Planner from the broadcast composer as an Aside, since the Planner takes no
+ * Send, then ticks the Planner again: a broadcast begun since keeps the page on the strip once
+ * this one lands.
  *
  * The two rows this serves hold the clock still and measure each retry's wait on it to the
  * millisecond from this press, and user-event waits between its own events, moving that clock by
@@ -4267,7 +4225,7 @@ async function broadcastToPlanner(region: HTMLElement, body: string): Promise<vo
   fireEvent.click(planner);
   // An edit that takes none of the held clock the row measures.
   fireEvent.change(within(region).getByRole("textbox", { name: "Broadcast message" }), {
-    target: { value: body },
+    target: { value: `/aside ${body}` },
   });
   // A press that takes none of the held clock the row measures.
   fireEvent.click(within(region).getByRole("button", { name: "Send to 1" }));
@@ -4400,12 +4358,13 @@ test("a broadcast out or refused when the page reloads is there again after it",
   let out: CreateBroadcastInput | undefined;
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
+    // The Planner takes no Send, so each goes as an Aside, and Restore draft puts the command back.
     for (const body of ["Refused.", "Out."]) {
       await user.click(
         within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
       );
       const field = within(region).getByRole("textbox", { name: "Broadcast message" });
-      await type(user, field, body);
+      await type(user, field, `/aside ${body}`);
       await user.click(within(region).getByRole("button", { name: "Send to 1" }));
       await screen.findByTitle(body);
     }
@@ -4429,7 +4388,7 @@ test("a broadcast out or refused when the page reloads is there again after it",
     const region = screen.getByRole("region", { name: "Agents" });
     expect(
       within(region).getByRole<HTMLTextAreaElement>("textbox", { name: "Broadcast message" }).value
-    ).toBe("Refused.");
+    ).toBe("/aside Refused.");
   } finally {
     after.view.unmount();
     after.restore();
@@ -4440,20 +4399,20 @@ test("a broadcast out or refused when the page reloads is there again after it",
 // was pressed with, and its live view shows it again as its own turn, Sending….
 test("a live-view send out when the page reloads is sent again under its key and shown again", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = api.createAgentMessage.bind(api);
-  const answer = Promise.withResolvers<Message>();
-  answerAgentMessages()
-    .mockReturnValueOnce(Promise.withResolvers<Message>().promise)
+  const createDirectPost = api.createDirectPost.bind(api);
+  const answer = Promise.withResolvers<CommentWithTrees>();
+  answerDirectPosts()
+    .mockReturnValueOnce(Promise.withResolvers<CommentWithTrees>().promise)
     .mockReturnValueOnce(answer.promise);
   const send = spyOn(api, "send");
   const before = await renderPlannerLiveView();
   // Let the client report the wire request to the store before the reply hangs.
-  before.createAgentMessage.mockImplementationOnce(createAgentMessage);
-  let pressed: (typeof before.createAgentMessage.mock.calls)[number] | undefined;
+  before.createDirectPost.mockImplementationOnce(createDirectPost);
+  let pressed: (typeof before.createDirectPost.mock.calls)[number] | undefined;
   try {
     await sendFromLiveView(user, "Status please");
-    expect(before.createAgentMessage).toHaveBeenCalledTimes(1);
-    pressed = before.createAgentMessage.mock.calls[0];
+    expect(before.createDirectPost).toHaveBeenCalledTimes(1);
+    pressed = before.createDirectPost.mock.calls[0];
     expect(pressed?.[3]).toBe(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE);
   } finally {
     before.view.unmount();
@@ -4468,7 +4427,7 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    const path = `/api/v1/agents/${pressed?.[0]}/messages`;
+    const path = `/api/v1/agents/${pressed?.[0]}/comments`;
     expect(send.mock.calls.filter(([request]) => request.path === path)).toEqual([
       [
         { body: pressed?.[1], messageSource: pressed?.[3], method: "POST", path },
@@ -4476,7 +4435,7 @@ test("a live-view send out when the page reloads is sent again under its key and
       ],
     ]);
 
-    await act(async () => answer.resolve(message("Status please")));
+    await act(async () => answer.resolve(post("Status please")));
     await waitFor(() => expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument());
     expect(window.sessionStorage.getItem(`dispatch.write:${pressed?.[2].key}`)).toBeNull();
   } finally {
@@ -4485,7 +4444,7 @@ test("a live-view send out when the page reloads is sent again under its key and
   }
 });
 
-test("Send says which of its reasons stops it, where that reason is shown, and the mode that would reach a selection this one reaches none of", () => {
+test("Send says which of its reasons stops it, where that reason is shown, and the command of the mode that would reach the sessions this one leaves out", () => {
   const [planner, reviewer] = agents;
   const deaf = { ...reviewer, capabilities: [], session_id: "deaf-session", title: "Deaf" };
   const state = (
@@ -4501,6 +4460,9 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
     );
   const both = [planner.session_id, reviewer.session_id];
   const tail = ". Nothing is sent to them, and no other mode is substituted.";
+  // The composer has no mode control, so the line names the command that picks the mode reaching
+  // the most of the sessions left out, whether or not the send reaches anyone.
+  const asideHint = `${tail} Starting the message with /aside sends it as Aside, which would reach it.`;
   // The line keeps each excluded session as an agent part, for `AgentName` to draw, by its
   // registry title.
   const listed = (agent: Agent) => ({ sessionId: agent.session_id, storedTitle: agent.title });
@@ -4523,25 +4485,23 @@ test("Send says which of its reasons stops it, where that reason is shown, and t
   // One gone, one without the mode: only the mode excludes, and the gone one is reached.
   expect(state(both, [reviewer], "btw")).toEqual({
     label: "Send to 1",
-    notice: ["Excluded: ", listed(reviewer), " (does not advertise BTW)", tail],
+    notice: ["Excluded: ", listed(reviewer), " (does not advertise BTW)", asideHint],
     refusal: null,
     refusalOnNotice: false,
   });
   // The hint picks the mode that reaches the most: Aside reaches both, BTW only the Planner.
   expect(state(both, agents, "steer").refusal?.at(-1)).toMatch(
-    / Sending as Aside would reach 2 of them\.$/
+    / Starting the message with \/aside sends it as Aside, which would reach 2 of them\.$/
   );
   // One session alone is "it"; a session advertising nothing gets no hint at all.
-  expect(state([reviewer.session_id], [reviewer], "btw").refusal?.at(-1)).toMatch(
-    / Sending as Aside would reach it\.$/
-  );
+  expect(state([reviewer.session_id], [reviewer], "btw").refusal?.at(-1)).toBe(asideHint);
   expect(state([deaf.session_id], [deaf], "btw")).toEqual(
     nobody(["Excluded: ", listed(deaf), " (does not advertise BTW)", tail])
   );
 
   // Someone reached: the label counts, and an Excluded line is context beside Send, never its
-  // reason, with no hint since the mode reaches someone.
-  const reviewerLeftOut = ["Excluded: ", listed(reviewer), " (does not advertise BTW)", tail];
+  // reason.
+  const reviewerLeftOut = ["Excluded: ", listed(reviewer), " (does not advertise BTW)", asideHint];
   expect(state(both, agents, "btw")).toEqual({
     label: "Send to 1",
     notice: reviewerLeftOut,
@@ -4599,12 +4559,14 @@ test("the header checkbox follows the filters and its count never hides a select
     // Everything, then narrow: the header counts the matching row and names the other one.
     await user.click(header);
     expect(within(region).getByText("2 of 2 matching selected")).toBeTruthy();
-    // Picked, so the Aside-only Reviewer is left out of the count below.
-    const mode = within(within(region).getByRole("region", { name: "Broadcast" })).getByRole(
-      "button",
-      { name: pickNamed("Delivery mode") }
+    // A leading /btw, so the Aside-only Reviewer is left out of the count below.
+    await type(
+      user,
+      within(within(region).getByRole("region", { name: "Broadcast" })).getByRole("textbox", {
+        name: "Broadcast message",
+      }),
+      "/btw Status?"
     );
-    await pickIn(user, () => mode, "BTW");
     await type(user, search, "PLANNER");
     await waitFor(() =>
       expect(
@@ -4703,11 +4665,16 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
 
 test("the header checkbox selects a row a collapsed group hides, and the group says how many", async () => {
   const user = userEvent.setup();
-  // Planner spoke a minute before this row runs, so it is Active, outside the group it folds.
-  const planner: Agent = { ...agents[0], last_activity: minutesAgo(1) };
+  // Planner spoke a minute before this row runs, so it is Active, outside the group it folds. Both
+  // take Send, the mode a draft with no command goes in, so neither chip names a reason.
+  const planner: Agent = {
+    ...agents[0],
+    capabilities: ["aside", "btw", "steer"],
+    last_activity: minutesAgo(1),
+  };
   // Seen half a minute ago and never heard from by Dispatch: Idle.
   const silent: Agent = {
-    ...agents[0],
+    ...planner,
     last_activity: null,
     open_asks: 0,
     session_id: "silent-session",
@@ -4758,7 +4725,7 @@ test("a refused send's row shows its message formatted on one line, with its who
       within(within(region).getByRole("region", { name: "Broadcast" })).getByRole("textbox", {
         name: "Broadcast message",
       }),
-      body
+      `/aside ${body}`
     );
     await user.click(screen.getByRole("button", { name: "Send to 1" }));
     const sends = await screen.findByRole("region", { name: "Sends" });
@@ -4813,15 +4780,17 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
       createdAt: "2026-09-14T01:05:00Z",
       unread: true,
     });
-    page.listAgentMessages.mockResolvedValue([
-      {
-        ...answered,
-        replies: (answered.replies ?? []).map((reply) => ({
-          ...reply,
-          author: { id: "stale-session", kind: "session" as const },
-        })),
-      },
-    ]);
+    page.listAgentComments.mockResolvedValue(
+      [
+        {
+          ...answered,
+          replies: (answered.replies ?? []).map((reply) => ({
+            ...reply,
+            author: { id: "stale-session", kind: "session" as const },
+          })),
+        },
+      ].map(agentRow)
+    );
     page.getMyAgentState.mockResolvedValue({ "stale-session": { unread_replies: 1 } });
     await act(async () => {
       await page.queryClient.invalidateQueries();
@@ -5050,7 +5019,7 @@ test("an issue list that answers after another send's turn took away the control
     expect(planner).toHaveFocus();
 
     act(() => stop.focus());
-    page.createAgentMessage.mockResolvedValue(message("Status please"));
+    page.createDirectPost.mockResolvedValue(post("Status please"));
     await jump(2_000);
     expect(other.isConnected).toBe(false);
     expect(document.activeElement).toBe(document.body);
@@ -5211,9 +5180,9 @@ test("before a first read of the agent list settles the page draws the loading s
 // its draft - until it lands, and then they are the reader's.
 test("a row back after its session left mid-send holds the send it left until it lands", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents({ issues: [coreIssue] });
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5260,14 +5229,14 @@ test("a row back after its session left mid-send holds the send it left until it
     expect(field().value).toBe("Status please");
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(choose().disabled).toBe(false));
     expect(held()).toBe(false);
     expect(field().value).toBe("");
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -5280,9 +5249,9 @@ test("a row back after its session left mid-send holds the send it left until it
 // rather than pulling the reader back into the box they sent from.
 test("a send that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5291,7 +5260,7 @@ test("a send that lands after a live update took away the control the reader mov
     const field = () => within(planner).getByRole("textbox", { name: "Comment" });
     await type(user, field(), "Status please");
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     expect(field()).toHaveFocus();
 
     const mark = within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" });
@@ -5302,7 +5271,7 @@ test("a send that lands after a live update took away the control the reader mov
     expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
@@ -5310,7 +5279,7 @@ test("a send that lands after a live update took away the control the reader mov
     expect(document.activeElement).toBe(document.body);
     expect(field()).not.toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -5325,9 +5294,9 @@ test("a send that lands after a live update took away the control the reader mov
 // into the box they sent from.
 test("a send that lands after a live update took away the control the reader moved to before the page drew the send out leaves the focus on the body", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5353,7 +5322,7 @@ test("a send that lands after a live update took away the control the reader mov
       expect(choose().disabled).toBe(false);
       mark.focus();
     });
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     // The page has drawn the send out, and the reader's move stands.
     expect(choose().disabled).toBe(true);
     expect(mark).toHaveFocus();
@@ -5364,7 +5333,7 @@ test("a send that lands after a live update took away the control the reader mov
     expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
@@ -5372,7 +5341,7 @@ test("a send that lands after a live update took away the control the reader mov
     expect(document.activeElement).toBe(document.body);
     expect(field()).not.toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -5385,9 +5354,9 @@ test("a send that lands after a live update took away the control the reader mov
 // reader goes on writing to the same agent.
 test("a send pressed with the focus off its field gives the focus back to the field as it lands", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5400,17 +5369,17 @@ test("a send pressed with the focus off its field gives the focus back to the fi
     expect(document.activeElement).toBe(document.body);
     // The composer's own form submit, which user-event has no form for.
     fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
     expect(field()).toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -5423,9 +5392,9 @@ test("a send pressed with the focus off its field gives the focus back to the fi
 // and whose `mousedown` focuses the row, as WebKit's walk does.
 test("a press of Send that puts the focus on the agent's row, as Safari's does, gives the focus back to the field as the send lands", async () => {
   const user = userEvent.setup();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   const page = renderAgents();
-  page.createAgentMessage.mockImplementationOnce(() => sent.promise);
+  page.createDirectPost.mockImplementationOnce(() => sent.promise);
 
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
@@ -5449,17 +5418,17 @@ test("a press of Send that puts the focus on the agent's row, as Safari's does, 
     });
     await user.click(send);
     expect(focusAtClick).toEqual([planner]);
-    await waitFor(() => expect(page.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(page.createDirectPost).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(planner);
 
     await act(async () => {
-      sent.resolve(message("Status please"));
+      sent.resolve(post("Status please"));
       await sent.promise;
     });
     await waitFor(() => expect(field()).toHaveValue(""));
     expect(field()).toHaveFocus();
   } finally {
-    sent.resolve(message("Status please"));
+    sent.resolve(post("Status please"));
     page.view.unmount();
     page.restore();
   }
@@ -5473,7 +5442,7 @@ test("a press of Send that puts the focus on the agent's row, as Safari's does, 
 // leaves the focus there rather than pulling the reader back into the field.
 test("a send that lands after another send's turn took away the control the reader moved to leaves the focus on the body", async () => {
   const page = await renderPlannerLiveView();
-  const sent = Promise.withResolvers<Message>();
+  const sent = Promise.withResolvers<CommentWithTrees>();
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -5495,12 +5464,12 @@ test("a send that lands after another send's turn took away the control the read
     expect(field()).toHaveFocus();
 
     act(() => stop.focus());
-    page.createAgentMessage.mockImplementation((_session, input) =>
-      input.body === "Ship it" ? sent.promise : Promise.resolve(message(input.body))
+    page.createDirectPost.mockImplementation((_session, input) =>
+      input.body === "Ship it" ? sent.promise : Promise.resolve(post(input.body))
     );
     await jump(2_000);
     expect(other.isConnected).toBe(false);
-    expect(page.createAgentMessage).toHaveBeenLastCalledWith(
+    expect(page.createDirectPost).toHaveBeenLastCalledWith(
       "planner-session",
       expect.objectContaining({ body: "Ship it" }),
       expect.anything(),
@@ -5509,14 +5478,14 @@ test("a send that lands after another send's turn took away the control the read
     expect(document.activeElement).toBe(document.body);
 
     await act(async () => {
-      sent.resolve(message("Ship it"));
+      sent.resolve(post("Ship it"));
       await sent.promise;
     });
     await jump(0);
     expect(field()).toHaveValue("");
     expect(document.activeElement).toBe(document.body);
   } finally {
-    sent.resolve(message("Ship it"));
+    sent.resolve(post("Ship it"));
     realClock();
     page.view.unmount();
     page.restore();
@@ -6001,7 +5970,7 @@ async function backToAgents(user: UserEvent): Promise<void> {
  *  sessions, Planner among them. */
 async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   const page = renderAgents({ listedAgents });
-  page.createAgentMessage.mockRejectedValue(
+  page.createDirectPost.mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   await screen.findByRole("region", { name: "Agents" });
@@ -6030,9 +5999,9 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
 
   try {
     await sendFromLiveView(user, "Status please");
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
     await jump(1_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(2);
 
     // Planner can linger while Reviewer is visible, but its pending send is not Reviewer's.
     const planner = screen.getByRole("region", { name: "Left pane" });
@@ -6049,7 +6018,7 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
       within(reviewer.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     ).toHaveAttribute("title", "Type a message first.");
     await jump(2_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(3);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(3);
 
     // Back on Planner: the same send, still out.
     await backToAgents(user);
@@ -6060,7 +6029,7 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
     await jump(4_000);
     await jump(8_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     await jump(15_000);
     expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
 
@@ -6068,15 +6037,15 @@ test("a live-view send that keeps failing outlives the view, under one key, unti
     await tick(0);
     expect(screen.getByTestId("agent-send-error").textContent).toBe(keyedStopped);
     await jump(30 * 60_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     expect(
       new Set(
-        page.createAgentMessage.mock.calls.map(
+        page.createDirectPost.mock.calls.map(
           ([session, input, bounds]) => `${session} ${input.body} ${bounds.key}`
         )
       ).size
     ).toBe(1);
-    expect(page.createAgentMessage.mock.calls[0]?.[0]).toBe("planner-session");
+    expect(page.createDirectPost.mock.calls[0]?.[0]).toBe("planner-session");
 
     await user.click(within(held).getByRole("button", { name: "Discard" }));
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
@@ -6100,7 +6069,7 @@ test("the session's Agents row shows a live-view send as its own turn and can st
   try {
     await sendFromLiveView(user, "Status please");
     await jump(1_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(2);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(2);
 
     await backToAgents(user);
     const region = screen.getByRole("region", { name: "Agents" });
@@ -6115,24 +6084,24 @@ test("the session's Agents row shows a live-view send as its own turn and can st
     expect(field.closest("fieldset")?.disabled).toBe(false);
 
     for (const wait of [2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
     await user.click(within(held).getByRole("button", { name: "Stop trying" }));
     await tick(0);
     expect(within(planner).getByTestId("agent-send-error").textContent).toBe(keyedStopped);
     await jump(30 * 60_000);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
 
     // Retry from the row is the same message, so it goes under the same key, and lands.
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    page.createDirectPost.mockResolvedValueOnce(post("Status please"));
     await user.click(
       within(within(planner).getByTestId("agent-send-held")).getByRole("button", {
         name: "Retry",
       })
     );
     await tick(0);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(new Set(messageKeys(page.createAgentMessage)).size).toBe(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(6);
+    expect(new Set(messageKeys(page.createDirectPost)).size).toBe(1);
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
     realClock();
@@ -6159,27 +6128,27 @@ test("the Agents row's Retry of a live-view send re-sends it as it was", async (
   try {
     await sendFromLiveView(user, "Status please");
     for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) await jump(wait);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(5);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(5);
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    const pressed = page.createAgentMessage.mock.calls[0]?.[1];
-    const pressedKey = page.createAgentMessage.mock.calls[0]?.[2].key;
+    const pressed = page.createDirectPost.mock.calls[0]?.[1];
+    const pressedKey = page.createDirectPost.mock.calls[0]?.[2].key;
     expect(pressed).toEqual({ body: "Status please", delivery: "aside" });
 
     await backToAgents(user);
     const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    page.createDirectPost.mockResolvedValueOnce(post("Status please"));
     await user.click(
       within(within(planner).getByTestId("agent-send-held")).getByRole("button", {
         name: "Retry",
       })
     );
     await tick(0);
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(page.createAgentMessage.mock.calls[5]?.[1]).toEqual(pressed);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(6);
+    expect(page.createDirectPost.mock.calls[5]?.[1]).toEqual(pressed);
     // Stopped, so Dispatch gave no verdict: the Retry goes under the key the press had.
-    expect(page.createAgentMessage.mock.calls[5]?.[2].key).toBe(pressedKey);
+    expect(page.createDirectPost.mock.calls[5]?.[2].key).toBe(pressedKey);
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
   } finally {
     realClock();
@@ -6194,7 +6163,7 @@ test("a refused live-view send shows on the Agents row, and Discard there drops 
   const user = userEvent.setup();
   const page = await renderPlannerLiveView();
   try {
-    page.createAgentMessage.mockRejectedValueOnce(
+    page.createDirectPost.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     await sendFromLiveView(user, "Status please");
@@ -6216,7 +6185,7 @@ test("a refused live-view send shows on the Agents row, and Discard there drops 
     expect(within(planner).queryByTestId("agent-send-held")).not.toBeInTheDocument();
     await openLiveView(user, "Planner");
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
   } finally {
     page.view.unmount();
     page.restore();
@@ -6234,7 +6203,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
     const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
     await user.selectOptions(mode, "btw");
     await waitFor(() => expect(mode.value).toBe("btw"));
-    page.createAgentMessage.mockRejectedValueOnce(
+    page.createDirectPost.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     await type(
@@ -6246,7 +6215,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
       within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
     );
     await screen.findByTestId("agent-send-error");
-    expect(page.createAgentMessage.mock.calls[0]?.[1].delivery).toBe("btw");
+    expect(page.createDirectPost.mock.calls[0]?.[1].delivery).toBe("btw");
 
     await backToAgents(user);
     const planner = card(screen.getByRole("region", { name: "Agents" }), "Planner");
@@ -6273,7 +6242,7 @@ test("an edit typed over a refused row survives a reload", async () => {
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    before.createAgentMessage.mockRejectedValueOnce(
+    before.createDirectPost.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     const field = within(planner).getByRole("textbox", { name: "Comment" });
@@ -6302,7 +6271,7 @@ test("an edit typed over a refused row survives a reload", async () => {
     const field = within(planner).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     expect(field.value).toBe("Status please, now");
     expect(within(planner).getByText("Couldn't send — Dispatch refused the message")).toBeTruthy();
-    expect(after.createAgentMessage).not.toHaveBeenCalled();
+    expect(after.createDirectPost).not.toHaveBeenCalled();
   } finally {
     after.view.unmount();
     after.restore();
@@ -6335,7 +6304,7 @@ test("a reply refused before a reload quotes no word of its message until the co
     expect(
       within(composer).getByText(wholeText("Replying to Planner — Yes, it can."))
     ).toBeTruthy();
-    before.createMessage.mockRejectedValueOnce(
+    before.createComment.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );
     await type(user, within(planner).getByRole("textbox", { name: "Comment" }), "Ship it.");
@@ -6356,7 +6325,9 @@ test("a reply refused before a reload quotes no word of its message until the co
   const after = renderAgents();
   // The session's conversation is read only once the row opens, and that read is held.
   const conversation = Promise.withResolvers<AgentConversationRead[]>();
-  after.listAgentMessages.mockReturnValue(conversation.promise);
+  after.listAgentComments.mockReturnValue(
+    conversation.promise.then((reads) => reads.map(agentRow))
+  );
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
@@ -6402,14 +6373,14 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    alice.createAgentMessage.mockReturnValueOnce(Promise.withResolvers<Message>().promise);
+    alice.createDirectPost.mockReturnValueOnce(Promise.withResolvers<CommentWithTrees>().promise);
     const comment = within(planner).getByRole("textbox", { name: "Comment" });
     await type(user, comment, "Status please");
     // The composer's own form submit, which user-event has no form for.
     await act(async () => {
       fireEvent.submit(within(planner).getByRole("form", { name: "Comment composer" }));
     });
-    await waitFor(() => expect(alice.createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(alice.createDirectPost).toHaveBeenCalledTimes(1));
     // Her send is kept in the tab, so the check after the reload is of something that was there.
     expect(
       Array.from({ length: window.sessionStorage.length }, (_, index) =>
@@ -6440,7 +6411,7 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");
-    expect(bob.createAgentMessage).not.toHaveBeenCalled();
+    expect(bob.createDirectPost).not.toHaveBeenCalled();
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
     expect(screen.queryByText("Status please")).not.toBeInTheDocument();
     expect(
@@ -6467,8 +6438,8 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
 test("a send pressed offline goes late with Stop trying, and lands when the network returns", async () => {
   const online = onlineManager.isOnline();
   const page = await renderPlannerLiveView();
-  page.createAgentMessage.mockRejectedValue(
-    new NetworkError("/api/v1/agents/planner-session/messages", new TypeError("Failed to fetch"))
+  page.createDirectPost.mockRejectedValue(
+    new NetworkError("/api/v1/agents/planner-session/comments", new TypeError("Failed to fetch"))
   );
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -6476,20 +6447,20 @@ test("a send pressed offline goes late with Stop trying, and lands when the netw
   try {
     onlineManager.setOnline(false);
     await sendFromLiveView(user, "Status please");
-    expect(page.createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(page.createDirectPost).toHaveBeenCalledTimes(1);
     const held = screen.getByTestId("agent-send-held");
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
 
     for (const wait of [1_000, 2_000, 4_000, 8_000, 15_000]) await jump(wait);
     expect(within(held).getByRole("status").textContent).toBe(KEYED_SEND_LATE_TEXT);
     expect(within(held).getByRole("button", { name: "Stop trying" })).toBeTruthy();
-    expect(page.createAgentMessage.mock.calls.length).toBeGreaterThan(1);
+    expect(page.createDirectPost.mock.calls.length).toBeGreaterThan(1);
 
-    page.createAgentMessage.mockResolvedValueOnce(message("Status please"));
+    page.createDirectPost.mockResolvedValueOnce(post("Status please"));
     onlineManager.setOnline(true);
     await tick(30_000);
     expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument();
-    expect(new Set(messageKeys(page.createAgentMessage)).size).toBe(1);
+    expect(new Set(messageKeys(page.createDirectPost)).size).toBe(1);
   } finally {
     realClock();
     onlineManager.setOnline(online);
@@ -6552,7 +6523,7 @@ test("the Agents page marks a reply's quote of an edited parent, and not of a st
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    const turn = (id: string) => planner.querySelector(`[data-turn="message:${id}"]`);
+    const turn = (id: string) => planner.querySelector(`[data-turn="comment:${id}"]`);
     await waitFor(() =>
       expect(turn("reply-1")?.textContent).toContain("· edited — Can this ship?")
     );
@@ -6593,7 +6564,7 @@ test("the Agents page offers no Reply on a deleted message, and a standing one k
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     await within(planner).findByText("Yes, it can.");
-    const turn = (id: string) => planner.querySelector(`[data-turn="message:${id}"]`);
+    const turn = (id: string) => planner.querySelector(`[data-turn="comment:${id}"]`);
     expect({
       answer: ownReplies(turn("reply-1")),
       exchange: ownReplies(turn("message-1")),

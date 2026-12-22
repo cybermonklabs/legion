@@ -48,6 +48,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
+import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -60,7 +61,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
-import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
+import { answerAgentStates, answerDirectPosts, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   AGENT_LIST_REFILLING,
@@ -71,7 +72,7 @@ import {
 } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, Message, UserAgentStates } from "../../api/types";
+import type { Agent, CommentWithTrees, Message, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
@@ -113,12 +114,12 @@ const keyedAttempt = expect.objectContaining({
 });
 
 /** The key each send carried (`Idempotency-Key`), in order. */
-function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
+function sentKeys(createAgentMessage: Mock<typeof api.createDirectPost>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
 /** Each attempt's destination, input, write bounds and optional source marker. */
-function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
+function sentAttempts(createAgentMessage: Mock<typeof api.createDirectPost>) {
   return createAgentMessage.mock.calls.map(([session, input, bounds, source]) => [
     session,
     input,
@@ -127,12 +128,12 @@ function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
   ]);
 }
 
-/** The agent message requests' sources before `answerAgentMessages` drops the field. */
+/** The direct posts' sources before `answerDirectPosts` drops the field. */
 function agentMessageSources(send: Mock<typeof api.send>) {
   return send.mock.calls
     .filter(
       ([{ method, path }]) =>
-        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/u.test(path)
+        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/comments$/u.test(path)
     )
     .map(([request]) => request.messageSource);
 }
@@ -171,6 +172,12 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
     target: `session:${SESSION}`,
     ...overrides,
   };
+}
+
+/** The post Dispatch stores for a send of the live view: the message `message` builds, as the
+ *  comment with its id that release 1 answers (`movedMessage`). */
+function storedPost(id: string, body: string, overrides: Partial<Message> = {}): CommentWithTrees {
+  return movedMessage(message(id, body, overrides));
 }
 
 const conversation: AgentConversationRead[] = [
@@ -246,7 +253,9 @@ function mockDispatch({
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockImplementation(async () => messages()),
+    spyOn(api, "listAgentComments").mockImplementation(async () =>
+      (await messages()).map(agentRow)
+    ),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -394,7 +403,7 @@ function renderLiveView({
     storeThread: async (next: AgentConversationRead[]) => {
       thread = next;
       await act(async () => {
-        await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
+        await queryClient.invalidateQueries({ queryKey: ["agents", SESSION, "comments"] });
       });
     },
   });
@@ -567,10 +576,10 @@ describe("Stop", () => {
 
   test("7: Stop names the shown turn and is busy independently of Send", async () => {
     const { answer, interrupt } = heldInterrupt();
-    const first = Promise.withResolvers<Message>();
-    const send = spyOn(api, "createAgentMessage")
+    const first = Promise.withResolvers<CommentWithTrees>();
+    const send = spyOn(api, "createDirectPost")
       .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(message("second", "A message during Stop"));
+      .mockResolvedValueOnce(storedPost("second", "A message during Stop"));
     spies.push(send);
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
@@ -590,7 +599,7 @@ describe("Stop", () => {
     );
     await sendFromLiveView(user, "A message during Stop");
     expect(composerInput()).toHaveValue("");
-    await act(async () => first.resolve(message("first", "A message before Stop")));
+    await act(async () => first.resolve(storedPost("first", "A message before Stop")));
     await waitFor(() =>
       expect(send).toHaveBeenLastCalledWith(
         SESSION,
@@ -639,12 +648,11 @@ describe("Stop", () => {
     view.frame(RUNNING_TURN);
     await screen.findByText("Stored message");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
-    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
     const before = read.mock.calls.length;
-    read.mockResolvedValue([
-      withdrawnRead("stored", "Stored message"),
-      withdrawnRead("streamed", command),
-    ]);
+    read.mockResolvedValue(
+      [withdrawnRead("stored", "Stored message"), withdrawnRead("streamed", command)].map(agentRow)
+    );
 
     await userEvent.setup().click(stopButton());
     expect(await screen.findAllByText("Not run")).toHaveLength(2);
@@ -724,9 +732,9 @@ describe("Stop", () => {
     });
     await screen.findByText("Queued for the session");
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
-    const read = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+    const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
     const before = read.mock.calls.length;
-    read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")]);
+    read.mockResolvedValue([withdrawnRead("m1", "Queued for the session")].map(agentRow));
     const socket = sockets.latest();
     const { sub } = socket.subscribed("events");
     act(() => {
@@ -759,10 +767,10 @@ describe("Stop", () => {
   });
 
   test("14: Send again double-pressed sends the stored body once in the current mode", async () => {
-    const first = Promise.withResolvers<Message>();
-    const send = spyOn(api, "createAgentMessage")
+    const first = Promise.withResolvers<CommentWithTrees>();
+    const send = spyOn(api, "createDirectPost")
       .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(message("sent-again", "Queued for the session"));
+      .mockResolvedValueOnce(storedPost("sent-again", "Queued for the session"));
     spies.push(send);
     openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
     const user = userEvent.setup();
@@ -784,7 +792,7 @@ describe("Stop", () => {
       )
     );
     expect(send).toHaveBeenCalledTimes(1);
-    await act(async () => first.resolve(message("new-message", "Queued for the session")));
+    await act(async () => first.resolve(storedPost("new-message", "Queued for the session")));
     await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
     expect(send).toHaveBeenCalledTimes(1);
     await user.click(again);
@@ -797,8 +805,8 @@ describe("Stop", () => {
     const answer = Promise.withResolvers<Response>();
     const fetchSend = jest.fn((_input: RequestInfo | URL, _init?: RequestInit) => answer.promise);
     const client = createApiClient(fetchSend);
-    const send = spyOn(api, "createAgentMessage").mockImplementation((...args) =>
-      client.createAgentMessage(...args)
+    const send = spyOn(api, "createDirectPost").mockImplementation((...args) =>
+      client.createDirectPost(...args)
     );
     const begin = spyOn(browserTimings, "beginNamedPress");
     spies.push(
@@ -1114,7 +1122,7 @@ describe("Stop", () => {
 
   test("24: the next send clears the stop outcome", async () => {
     mockInterrupt().mockResolvedValue(STOPPED);
-    spies.push(spyOn(api, "createAgentMessage").mockResolvedValue(message("new", "Try again")));
+    spies.push(spyOn(api, "createDirectPost").mockResolvedValue(storedPost("new", "Try again")));
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
     await user.click(stopButton());
@@ -2364,8 +2372,8 @@ test("a person's message embedding a picture shows once, with or without the mar
 // advertises Aside and no Send would refuse one, so Aside is its default.
 test("the live view sends as Send by default where the session takes it, and as Aside where it does not", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   renderLiveView({
@@ -2418,7 +2426,7 @@ test("the live view sends as Send by default where the session takes it, and as 
 
 /** A fetch that failed, as the client hands it on: no answer from Dispatch at all. */
 const dropped = () =>
-  new NetworkError(`/api/v1/agents/${SESSION}/messages`, new TypeError("Failed to fetch"));
+  new NetworkError(`/api/v1/agents/${SESSION}/comments`, new TypeError("Failed to fetch"));
 
 /** Types `body` into the live view's composer and presses its Send. */
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
@@ -2434,10 +2442,10 @@ async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
 // fails, or a Dispatch that cannot answer yet, is tried again under it, so the session gets the
 // message once. The next press is another message, with a key of its own.
 test("the live view's send retries under one key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createAgentMessage = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(dropped())
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
-    .mockImplementation(async (_session, input) => message("sent", input.body));
+    .mockImplementation(async (_session, input) => storedPost("sent", input.body));
   spies.push(createAgentMessage);
   renderLiveView({
     agentState: {},
@@ -2478,7 +2486,7 @@ test("the live view's send retries under one key", async () => {
 // its page - leaves its send being tried under the key it was pressed with, and every attempt is
 // held to its own deadline, nothing cutting it short.
 test("leaving the live view leaves its send being tried, under its key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(dropped());
+  const createAgentMessage = spyOn(api, "createDirectPost").mockRejectedValue(dropped());
   spies.push(createAgentMessage);
   renderLiveView({
     agentState: {},
@@ -2500,7 +2508,7 @@ test("leaving the live view leaves its send being tried, under its key", async (
     await jump(4_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(4);
     // Dispatch is back: the send lands, and nothing is tried after it.
-    createAgentMessage.mockResolvedValueOnce(message("sent", "try the other branch"));
+    createAgentMessage.mockResolvedValueOnce(storedPost("sent", "try the other branch"));
     await jump(8_000);
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
@@ -2530,9 +2538,9 @@ async function renderSendingView(): Promise<void> {
 // once. Past a send's deadline its turn says it is still being tried, with Stop trying, and Send
 // stays open.
 test("Send stays open with text while an earlier send is out or late, and each press is its own turn", async () => {
-  const answers: ReturnType<typeof Promise.withResolvers<Message>>[] = [];
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(() => {
-    const answer = Promise.withResolvers<Message>();
+  const answers: ReturnType<typeof Promise.withResolvers<CommentWithTrees>>[] = [];
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(() => {
+    const answer = Promise.withResolvers<CommentWithTrees>();
     answers.push(answer);
     return answer.promise;
   });
@@ -2571,7 +2579,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
     await user.clear(input);
 
     await act(async () => {
-      answers[0]?.resolve(message("sent", "try the other branch"));
+      answers[0]?.resolve(storedPost("sent", "try the other branch"));
     });
     await tick(0);
     expect(createAgentMessage.mock.calls.map(([, sent]) => sent.body)).toEqual([
@@ -2579,7 +2587,7 @@ test("Send stays open with text while an earlier send is out or late, and each p
       "and this",
     ]);
     await act(async () => {
-      answers[1]?.resolve(message("sent", "and this"));
+      answers[1]?.resolve(storedPost("sent", "and this"));
     });
     await tick(0);
   });
@@ -3268,7 +3276,7 @@ test.each(["already held", "restored after mount"] as const)(
   "a refused Send %s stays after the initial replay",
   async (origin) => {
     const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
-    answerAgentMessages().mockRejectedValue(refused);
+    answerDirectPosts().mockRejectedValue(refused);
     const stored = "Already in the stored conversation";
     const history = [{ message: message("stored-before-replay", stored), replies: [] }];
     mockDispatch({
@@ -3290,7 +3298,7 @@ test.each(["already held", "restored after mount"] as const)(
     await waitFor(() => expect(store.get(mutationKey)?.status).toBe("refused"));
 
     const client = origin === "already held" ? before : newClient();
-    client.setQueryData(["agents", SESSION, "messages"], history);
+    client.setQueryData(["agents", SESSION, "comments"], history.map(agentRow));
     renderPage(client, SESSION);
     if (origin === "restored after mount") {
       await screen.findByText(stored);
@@ -3447,7 +3455,7 @@ test.each([
   const firstRead = Promise.withResolvers<AgentConversationRead[]>();
   let thread: AgentConversationRead[] | Promise<AgentConversationRead[]> = firstRead.promise;
   let readPending = true;
-  const messagesKey = ["agents", SESSION, "messages"];
+  const messagesKey = ["agents", SESSION, "comments"];
   const storedOlder = "Older stored turn";
   const delayedOlder = "Another older turn from the delayed read";
   const streamedOlder = "Older streamed turn";
@@ -3479,7 +3487,7 @@ test.each([
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
   const client = newClient();
-  if (origin === "cached") client.setQueryData(messagesKey, older);
+  if (origin === "cached") client.setQueryData(messagesKey, older.map(agentRow));
   if (origin === "held") {
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "sami" });
     const sendKey = newSendKey();
@@ -3725,12 +3733,12 @@ test.each(["before", "after"] as const)(
   "a Send with no POST answer binds on GET with the tagged frame %s the answer and caps temporary acknowledgements at 50",
   async (frameOrder) => {
     const committed = new ApiError(409, { code: "KEY_COMMITTED", error: "made" });
-    const { promise, reject } = Promise.withResolvers<Message>();
-    const post = answerAgentMessages()
+    const { promise, reject } = Promise.withResolvers<CommentWithTrees>();
+    const post = answerDirectPosts()
       .mockImplementationOnce(() => promise)
       .mockImplementation(async (_session, { body }) => {
         if (body === "Unseen acknowledgement") throw committed;
-        return message(body, body);
+        return storedPost(body, body);
       });
     const unread = { message: message("unread", "Older unread thread"), replies: [], unread: true };
     const view = renderLiveView({
@@ -3846,7 +3854,7 @@ test.each(["posted", "acknowledged"] as const)(
       expectOneOriginal();
       expect(screen.getByText(unrelated)).toBeVisible();
       expect(original).not.toHaveAttribute("data-dispatch-turn");
-      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+      expect(view.getQueryState(["agents", SESSION, "comments"])?.fetchStatus).toBe("fetching");
 
       const [key] = sentKeys(createAgentMessage);
       if (key === undefined) throw new Error("First Send did not reach Dispatch");
@@ -3905,7 +3913,7 @@ test.each(["before", "after"] as const)(
       expect(screen.getAllByTestId("agent-message-user")).toHaveLength(2);
       expect(within(row).getByText(command)).toBeVisible();
       expect(row).not.toHaveAttribute("data-dispatch-turn");
-      expect(view.getQueryState(["agents", SESSION, "messages"])?.fetchStatus).toBe("fetching");
+      expect(view.getQueryState(["agents", SESSION, "comments"])?.fetchStatus).toBe("fetching");
     } finally {
       await act(async () => {
         read.resolve([]);
@@ -3920,9 +3928,9 @@ test.each(["before", "after"] as const)(
 // the next message is not held behind it.
 test("a message Dispatch refuses offers Retry under a new key, Discard, and holds nothing", async () => {
   const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createAgentMessage = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(refused)
-    .mockImplementationOnce(async (_session, input) => message("sent", input.body))
+    .mockImplementationOnce(async (_session, input) => storedPost("sent", input.body))
     .mockRejectedValue(refused);
   spies.push(createAgentMessage);
   await renderSendingView();
@@ -3955,9 +3963,9 @@ test("a message Dispatch refuses offers Retry under a new key, Discard, and hold
 // keeps its element and its text through that Retry and through storage.
 test("a refused Send that the person retries keeps its row through the Retry and storage", async () => {
   const refused = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createAgentMessage = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(refused)
-    .mockImplementationOnce(async (_session, input) => message("sent", input.body));
+    .mockImplementationOnce(async (_session, input) => storedPost("sent", input.body));
   spies.push(createAgentMessage);
   await renderSendingView();
   const user = userEvent.setup();
@@ -3979,7 +3987,7 @@ test("a refused Send that the person retries keeps its row through the Retry and
 // attempt out: nothing more is sent, the message stays with what a Retry does, and a Retry goes
 // under the same key, so it is delivered at most once.
 test("Stop trying ends a late live view send, and its Retry goes under the same key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+  const createAgentMessage = spyOn(api, "createDirectPost").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   spies.push(createAgentMessage);
@@ -3999,7 +4007,7 @@ test("Stop trying ends a late live view send, and its Retry goes under the same 
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    createAgentMessage.mockResolvedValueOnce(message("sent", "try the other branch"));
+    createAgentMessage.mockResolvedValueOnce(storedPost("sent", "try the other branch"));
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
   });
@@ -4373,8 +4381,8 @@ interface GapRowShape {
 /** Sends `body`, which Dispatch makes as `sent`, and waits for its row to name that message.
  *  Returns the stand-in that answered the POST. */
 async function sendMade(body: string) {
-  const post = answerAgentMessages().mockImplementation(async (_session, input) =>
-    message("sent", input.body)
+  const post = answerDirectPosts().mockImplementation(async (_session, input) =>
+    storedPost("sent", input.body)
   );
   await modeSettled("steer");
   await sendFromLiveView(userEvent.setup(), body);
@@ -4424,7 +4432,7 @@ const GAP_ROW_SHAPES: GapRowShape[] = [
   {
     before: async () => {
       // Dispatch made the message but its answer was lost: the Send waits for its read.
-      answerAgentMessages().mockRejectedValue(
+      answerDirectPosts().mockRejectedValue(
         new ApiError(409, { code: "KEY_COMMITTED", error: "made" })
       );
       await modeSettled("steer");
@@ -4687,8 +4695,8 @@ test("the composer completes the session's slash commands, filtering as the pers
 // the session would receive as markup, and Send carries it to the session unchanged.
 test("picking a command puts /name in the message as plain text, and Enter sends it unchanged", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   const input = await renderWithCommands(COMMANDS);
@@ -4715,8 +4723,8 @@ test("picking a command puts /name in the message as plain text, and Enter sends
 // The list is the keyboard's while it is open, and Escape hands Enter back to sending.
 test("arrow keys move through the commands, and after Escape Enter sends what was typed", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   const input = await renderWithCommands(COMMANDS);
@@ -4878,8 +4886,8 @@ test("the menu opens for a / at the start, after a space and after a line break,
 // run, so it is the skill's own name, with neither the slash nor that prefix.
 test("a pick at the start writes the runnable command, and one inside a sentence the bare name", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   const input = await renderWithCommands(SKILLS);
@@ -5034,9 +5042,9 @@ function held(select: HTMLSelectElement): boolean {
 /** Answers each switch's send as Dispatch stores it: the person's message, its attempt sent. */
 function spyOnSwitchSends() {
   let count = 0;
-  const createAgentMessage = answerAgentMessages().mockImplementation(async (_session, input) => {
+  const createAgentMessage = answerDirectPosts().mockImplementation(async (_session, input) => {
     count += 1;
-    return message(`switch-${count}`, input.body);
+    return storedPost(`switch-${count}`, input.body);
   });
   spies.push(createAgentMessage);
   return createAgentMessage;
@@ -5629,7 +5637,7 @@ const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
 // been sent and that picking again sends a new switch, and the pickers are the reader's again, to
 // send that new switch with.
 test("a switch whose key has run out says so, and frees the pickers", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
+  const createAgentMessage = answerDirectPosts().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   spies.push(createAgentMessage);
@@ -5653,7 +5661,7 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
 // picking again sends a switch of its own, under a new key. So the page says that, and not the
 // composer's words, which promise a Retry under the same key that nothing here makes.
 test("a switch the reader stopped says picking again sends a new switch", async () => {
-  const createAgentMessage = answerAgentMessages().mockRejectedValue(
+  const createAgentMessage = answerDirectPosts().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   spies.push(createAgentMessage);
@@ -5728,8 +5736,8 @@ async function midTurnShown(): Promise<void> {
 
 /** Dispatch accepting every send. */
 function acceptSends() {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    async (_session, input) => message("sent", input.body)
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    async (_session, input) => storedPost("sent", input.body)
   );
   spies.push(createAgentMessage);
   return createAgentMessage;
@@ -5744,9 +5752,9 @@ interface HeldSend {
 /** Dispatch holding every send until the row answers it: `held[n]` answers the nth. */
 function holdSends() {
   const held: HeldSend[] = [];
-  const createAgentMessage = answerAgentMessages().mockImplementation(() => {
-    const answer = Promise.withResolvers<Message>();
-    held.push(answer);
+  const createAgentMessage = answerDirectPosts().mockImplementation(() => {
+    const answer = Promise.withResolvers<CommentWithTrees>();
+    held.push({ reject: answer.reject, resolve: (sent) => answer.resolve(movedMessage(sent)) });
     return answer.promise;
   });
   spies.push(createAgentMessage);
@@ -6004,7 +6012,7 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
 test("a refused send keeps the message on screen and says why", async () => {
   const user = userEvent.setup();
   spies.push(
-    spyOn(api, "createAgentMessage").mockRejectedValue(
+    spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" })
     )
   );
@@ -6032,7 +6040,7 @@ test("a refused send keeps the message on screen and says why", async () => {
 test("a held message reads as the message it becomes, never as the source typed", async () => {
   const user = userEvent.setup();
   spies.push(
-    spyOn(api, "createAgentMessage").mockRejectedValue(
+    spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" })
     )
   );
@@ -6307,15 +6315,15 @@ for (const capabilities of [[], ["future-capability"]]) {
     const user = userEvent.setup();
     // What Dispatch answers for a session that takes no mode: the message stored, its one attempt
     // failed.
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
       async (_session, input) =>
-        message("sent", input.body, {
+        storedPost("sent", input.body, {
           deliveries: [
             {
               ...messageDeliveryFields(),
               attempt: 1,
               created_at: "2026-09-27T21:16:15Z",
-              delivery: input.delivery,
+              delivery: input.delivery ?? "steer",
               envelope_id: null,
               error: `session ${SESSION} does not advertise ${input.delivery}`,
               message_id: "sent",

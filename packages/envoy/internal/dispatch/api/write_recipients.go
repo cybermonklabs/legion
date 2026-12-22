@@ -14,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
@@ -324,13 +326,25 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
+var inboxRecipientPersonQuery = `select ` + askedOfPersonExpression + ` from asks a` + askedOfPersonJoins + `
+	where a.id = $1 and ` + inboxOpenAsk
+
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + askedOfPersonJoins + `
+	where a.id = $2 and ` + inboxListedAsks("$3") + ` and ` + askedOfPersonExpression + ` = $4)`
+
+// addRecordedWriteRecipients adds the recipients event's own records name: a post's attempts, the
+// people whose Inbox its thread is in, and the person an ask waits on. A message.* event, which a
+// process of the release before this one appended for a moved post, names the comment with its
+// id, whose attempts are its message's.
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
 	id, _ := payload["id"].(string)
-	if (event.Type == "comment.created" && id != "") || event.Type == "comment.delivery" {
+	created := (event.Type == "comment.created" || event.Type == "message.created") && id != ""
+	if created || event.Type == "comment.delivery" || event.Type == "message.delivery" {
 		commentID, filter := id, ""
 		args := []any{id}
-		if event.Type == "comment.delivery" {
+		switch event.Type {
+		case "comment.delivery":
 			commentID, _ = payload["comment_id"].(string)
 			target, _ := payload["target"].(string)
 			attempt, _ := payload["attempt"].(float64)
@@ -338,6 +352,13 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 				return errors.New("comment delivery event has no attempt identity")
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, int(attempt)}
+		case "message.delivery":
+			commentID, _ = payload["message_id"].(string)
+			attempt, _ := payload["attempt"].(float64)
+			if commentID == "" || attempt == 0 {
+				return errors.New("message delivery event has no attempt identity")
+			}
+			filter, args = " and attempt = $2", []any{commentID, int(attempt)}
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
@@ -348,44 +369,6 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
 				rows.Close()
 				return err
-			}
-			attempt.Kept = attempt.State == "queued"
-			recipient := model.WriteRecipient{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted", Attempts: []model.WriteRecipientAttempt{attempt}}
-			if role, ok := strings.CutPrefix(attempt.Target, "role:"); ok {
-				recipient.Kind, recipient.ID, recipient.SessionID = "role", role, attempt.SessionID
-			}
-			add(recipient)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-	}
-	if (event.Type == "message.created" && id != "") || event.Type == "message.delivery" {
-		messageID, filter := id, ""
-		args := []any{id}
-		if event.Type == "message.delivery" {
-			messageID, _ = payload["message_id"].(string)
-			attempt, _ := payload["attempt"].(float64)
-			if messageID == "" || attempt == 0 {
-				return errors.New("message delivery event has no attempt identity")
-			}
-			filter, args = " and d.attempt = $2", []any{messageID, int(attempt)}
-		}
-		rows, err := s.deps.Store.Pool.Query(ctx, `select coalesce(m.target, ''), d.session_id, d.state, d.attempt, d.delivery from messages m join message_deliveries d on d.message_id = m.id where m.id = $1`+filter+` order by d.attempt`, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			attempt := model.WriteRecipientAttempt{ItemID: messageID}
-			var session string
-			if err := rows.Scan(&attempt.Target, &session, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
-				rows.Close()
-				return err
-			}
-			if session != "" {
-				attempt.SessionID = new(session)
 			}
 			attempt.Kept = attempt.State == "queued"
 			recipient := model.WriteRecipient{Kind: "session", ID: strings.TrimPrefix(attempt.Target, "session:"), State: "attempted", Attempts: []model.WriteRecipientAttempt{attempt}}
@@ -412,15 +395,28 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	if askID == "" {
 		return nil
 	}
+	pool := s.deps.Store.Pool
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if person != nil {
+	if person == nil {
+		return nil
+	}
+	viewer, err := access.RecordedViewer(ctx, pool, model.Actor{Kind: "user", ID: *person})
+	if err != nil {
+		return err
+	}
+	var visible bool
+	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
+		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		return err
+	}
+	if visible {
 		add(model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
 	return nil
@@ -555,13 +551,17 @@ func topLevelMember(body []byte, name string) (start, end int, found bool) {
 	return 0, 0, false
 }
 
+// recoveredPostRecipients is the audience of a recovered create, read from the newest event that
+// created its post. A message route's post is a comment whose create appended comment.created, and
+// one a process of the release before this one wrote appended message.created, so a message's
+// create reads either.
 func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {
-	kind := ""
+	var kinds []string
 	switch fresh.(type) {
 	case shapedComment, model.Comment:
-		kind = "comment.created"
+		kinds = []string{"comment.created"}
 	case shapedMessage, model.Message:
-		kind = "message.created"
+		kinds = []string{"comment.created", "message.created"}
 	default:
 		return nil
 	}
@@ -573,9 +573,9 @@ func (s *server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	var eventID int64
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select id from events where issue_key is not distinct from $2
-		  and artifact_id is not distinct from $3::uuid and type = $4 and payload->>'id' = $1
+		  and artifact_id is not distinct from $3::uuid and type = any($4::text[]) and payload->>'id' = $1
 		order by id desc limit 1
-	`, id, issue, artifact, kind).Scan(&eventID)
+	`, id, issue, artifact, kinds).Scan(&eventID)
 	if err != nil {
 		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	}
@@ -608,17 +608,22 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 				}
 			}
 		}
-		prefix, threadID := "", "$1::uuid"
+		threadID := "$1::uuid"
 		if message {
-			prefix, threadID, thread = messageThreadCTE, "(select id from thread where in_reply_to is null)", id
+			// A message event names its post, and its thread is the head of the post's comment.
+			threadID, thread = "(select coalesce(c.reply_to, c.id) from comments c where c.id = $1::uuid)", id
 		}
 		// The Inbox retains a thread until dismissal. Its latest reply can change before this
 		// snapshot, so matching only this event's timestamp would lose a receiving person.
-		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
-			select login from user_threads
-			where thread_id = `+threadID+` and replied_at is not null
-			  and login <> $2 and dismissed_at is null
-			order by login
+		rows, err := s.deps.Store.Pool.Query(ctx, `
+			select u.login
+			from user_threads u
+			join projects project on project.key = u.project_key
+			left join people person on person.email = u.login
+			where u.thread_id = `+threadID+` and u.replied_at is not null
+			  and u.login <> $2 and u.dismissed_at is null
+			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
+			order by u.login
 		`, thread, writer)
 		if err != nil {
 			return err
@@ -637,12 +642,16 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 			return err
 		}
 	}
-	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
+	// A session's write in a direct conversation reaches the Inbox of the person who began it, as
+	// the Agent row of that conversation (myAgentRootFilter).
+	posted := message || event.Type == "comment.created" || event.Type == "comment.answered"
+	if event.IssueKey == nil && event.ArtifactID == nil && event.Actor.Kind == "session" && posted {
 		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
-		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
-			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+` and root.target = 'session:' || $2
-		`, id, event.Actor.ID)
+		rows, err := s.deps.Store.Pool.Query(ctx, `
+			select lower(root.author->>'id') from comments post
+			join comments root on root.id = coalesce(post.reply_to, post.id)
+			where post.id = $1::uuid and `+rootFilter+`
+		`, id)
 		if err != nil {
 			return err
 		}

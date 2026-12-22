@@ -32,9 +32,7 @@ var shadows = [...]shadow{
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
-	{Table: "messages", Definition: messagesShadow},
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
-	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_deletions", Definition: artifactDeletionsShadow},
@@ -154,7 +152,7 @@ func ownedBy(event, row string) string {
 // commentEvents is the read of the id and the payload of each event that where (a condition on
 // the alias e) selects and that the comment whose row the alias row names owns: an event of its
 // issue or its document (ownedBy), or, for a post of a direct conversation, which has neither, an
-// event of no owner, as a direct message's receipt is (messageDeliveriesShadow). The two are
+// event of no owner. The two are
 // branches of their own, so the first reads through the owner's index, and the second, whose test
 // of the row PostgreSQL makes once before it reads, runs for a comment with no owner alone.
 func commentEvents(row, where string) string {
@@ -166,7 +164,7 @@ func commentEvents(row, where string) string {
 			and e.issue_key is null and e.artifact_id is null and e.project_key is null and e.seq = 0`
 }
 
-// postHistoryMigration is INFRA-1523's migration 20261110224508. From the time schema_migrations
+// postHistoryMigration is migration 20261110224508. From the time schema_migrations
 // records for it, every edit and delete of a comment or a message writes a post_body_history row
 // in its own transaction.
 const postHistoryMigration = "20261110224508"
@@ -175,21 +173,21 @@ const postHistoryMigration = "20261110224508"
 // post's history rows with its edit and delete events from this time on.
 const postHistoryBegan = `(select m.applied_at from public.schema_migrations m where m.version = ` + postHistoryMigration + `)`
 
-// historyEventsCount is the number of the edit and delete events (rewrites, a SQL list) of the
-// post whose row the alias post names that began at or after post_body_history began and at or
-// before the cut cut (a timestamptz literal or parameter), read from public.events, the log as it
-// is now, by the post's id in their payload. It reads the post's state events (states, a SQL list
-// that holds rewrites) through postEvents, and tests the type and the times outside it, so only
-// the post's own index serves the read. The time post_body_history began is a subquery's value,
-// which the planner prices as a range of a fixed share of the log, so a comparison with it beside
-// the post's id can read as the cheaper scan through events_created_at, every event between the
-// history's start and the cut for each post, as a comparison with the cut can (ownEvents). The
-// transaction of each such event wrote one history row, and the rows of a post in edited_at, id
-// order are the rows of those events in their order. An edit's transaction begins before it takes
-// the post's lock, so a row's edited_at does not pair it with its event: two edits can overlap,
-// and the first then writes its row after the second began.
-func historyEventsCount(post, states, rewrites, cut string) string {
-	return `(select count(*) from (` + postEvents(post+".id", states) + `) r
+// historyEventsCount is the number of the edit and delete events (rewrites, a SQL list) that
+// events, the read of a post's state events (postEvents, or commentStates for a comment), gives
+// that began at or after post_body_history began and at or before the cut cut (a timestamptz
+// literal or parameter), read from public.events, the log as it is now, by the post's id in their
+// payload. It tests the type and the times outside that read, so only the post's own index serves
+// it. The time post_body_history began is a subquery's value, which the planner prices as a range
+// of a fixed share of the log, so a comparison with it beside the post's id can read as the cheaper
+// scan through events_created_at, every event between the history's start and the cut for each
+// post, as a comparison with the cut can (ownEvents). The transaction of each such event wrote one
+// history row, and the rows of a post in edited_at, id order are the rows of those events in their
+// order. An edit's transaction begins before it takes the post's lock, so a row's edited_at does
+// not pair it with its event: two edits can overlap, and the first then writes its row after the
+// second began.
+func historyEventsCount(events, rewrites, cut string) string {
+	return `(select count(*) from (` + events + `) r
 		where r.type in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
 }
 
@@ -225,7 +223,7 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // its payload anyway, so the tests outside the subquery read the rows a test inside it would. An
 // order and a limit outside it do not stop that scan early: PostgreSQL pushes neither into a
 // subquery it cannot flatten. So a read of the newest event at the cut or the first after it
-// (commentsShadow, messagesShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
+// (commentsShadow, asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement,
 // CommentBodiesNotGivenStatement) fetches each of the item's state events, a few for each item,
 // and sorts them, where with the tests inside, a scan of the index in id order could stop at the
 // first event that passes the test of the cut.
@@ -245,12 +243,11 @@ func ownEvents(key, id, types string, dated bool) string {
 func postEvents(id, types string) string { return ownEvents("id", id, types, false) }
 
 // rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
-// (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) of the post whose
-// row the alias post names; it answers no row where the post has none. It reads the post's state
-// events (states, a SQL list that holds rewrites) through postEvents, and tests the type and the
-// time, orders and limits outside it.
-func rewriteAfterCut(post, states, rewrites, cut string) string {
-	return `select r.id, r.created_at from (` + postEvents(post+".id", states) + `) r
+// (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) that events, the
+// read of a post's state events (postEvents, or commentStates for a comment), gives; it answers no
+// row where the post has none. It tests the type and the time, orders and limits outside that read.
+func rewriteAfterCut(events, rewrites, cut string) string {
+	return `select r.id, r.created_at from (` + events + `) r
 		where r.type in ` + rewrites + ` and r.created_at > ` + cut + `
 		order by r.id limit 1`
 }
@@ -259,8 +256,9 @@ func rewriteAfterCut(post, states, rewrites, cut string) string {
 // the events'. post is the row's alias and column post_body_history's column that names it;
 // newest is the alias of its newest state event at the cut and later the alias of its first
 // edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
-// states and rewrites are the post's state types and its edit and delete types (SQL lists). A
-// post deleted at any time reads with no body (decision 14), as the present read gives it.
+// events is the read of the post's state events and rewrites its edit and delete types (a SQL
+// list). A post deleted at any time reads with no body (decision 14), as the present read gives
+// it.
 //
 //   - No edit or delete after the cut: the row's body.
 //   - The first such event began at or after post_body_history did: the body that event
@@ -270,7 +268,7 @@ func rewriteAfterCut(post, states, rewrites, cut string) string {
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) string {
+func postBodyAtCut(post, column, newest, later, events, rewrites, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
 			when ` + later + `.id is null then ` + post + `.body
@@ -278,7 +276,7 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 				select h.body from public.post_body_history h
 				where h.` + column + ` = ` + post + `.id
 				order by h.edited_at, h.id
-				offset ` + historyEventsCount(post, states, rewrites, cut) + ` limit 1), '')
+				offset ` + historyEventsCount(events, rewrites, cut) + ` limit 1), '')
 			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
 			else coalesce(` + newest + `.payload->>'body', '')
 		end`
@@ -383,12 +381,12 @@ var MachineryTables = map[string]string{
 		"it stands now. It holds no Dispatch content.",
 }
 
-// CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of
-// its own that holds the read to the cut. Each value is that predicate. The relation inventory
-// test of the shadows admits these tables with no shadow; each read of one of them at a cut
-// must apply its predicate.
+// CutReadTables records why a read at a cut may use a table with no shadow. Content must
+// still be restricted to the cut. Access predicates use present grants so an earlier cut
+// cannot restore the right to read content.
 var CutReadTables = map[string]string{
-	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
+	"access_group_members": "Only current group membership, for project authorization at the cut.",
+	"ask_block_texts":      "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
 		"and the text of each part that a reply names, and whether it is removed.",
@@ -398,11 +396,6 @@ var CutReadTables = map[string]string{
 		"the block index rewrites a comment's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"comment_mentions": "Only the mentions of a comment that the comments shadow gives at the cut, " +
 		"where added_at is null (written with the comment) or at or before the cut (added by an edit at or before it).",
-	"message_blocks": "Only the node and the id of the block that a reply names, which the reply's own row names, " +
-		"and the blocks of a message deleted at any time, whose blocks read removed with no text as the message reads deleted at the cut: " +
-		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
-	"message_send_request_keys": "Only the key of a message that the messages shadow gives at the cut, joined to it by the message's id: " +
-		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"comment_send_request_keys": "Only the key of a comment that the comments shadow gives at the cut, joined to it by the comment's id: " +
 		"the transaction that stores a direct post writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
@@ -416,12 +409,14 @@ var CutReadTables = map[string]string{
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+	"people":         "Only current membership status, for project authorization at the cut.",
+	"project_access": "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +
 		"In the history read of one post, only the rows that the post's edit and delete events at the cut wrote: " +
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
-		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
+		"(CommentHistoryRowsAtCut).",
 	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
 		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +

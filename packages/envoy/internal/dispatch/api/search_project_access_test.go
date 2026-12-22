@@ -98,7 +98,10 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		embedder.vectors[issueEmbeddingText(title, spec)] = near()
 		ask := createSearchAsk(t, handler, issue.Key, "Where is the "+projectAccessWord+" kept?", "North shed", "South shed")
 		answerSearchAsk(t, handler, ask, map[string]any{"text": "In the " + projectAccessWord + " shed."})
-		message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + projectAccessWord + " arrived."}, "alice")
+		// The message is a comment of the issue, as the comment below is, with its issue's recency;
+		// its body differs in length from the comment's so their keyword scores never tie, and their
+		// order is no matter of their random ids, which the two fixtures do not share.
+		message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The " + projectAccessWord + " arrived at the north quay."}, "alice")
 		comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A note on the " + projectAccessWord + "."}, "alice")
 		document := createProjectDocument(t, handler, project, "Handbook", "# Handbook\n\nThe "+projectAccessWord+" handbook.\n")
 		documentComment := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
@@ -114,10 +117,10 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 		documentCommentID := decodeBody[model.Comment](t, documentComment).ID
 		documentAskID := decodeBody[model.Ask](t, documentAsk).ID
 		fixture.items[project] = []string{
-			"issue " + issue.Key, "document " + issue.PrimaryArtifactID, "ask " + ask, "message " + message.ID,
+			"issue " + issue.Key, "document " + issue.PrimaryArtifactID, "ask " + ask, "comment " + message.ID,
 			"comment " + comment.ID, "document " + document.ID, "comment " + documentCommentID, "ask " + documentAskID,
 		}
-		windows = append(windows, window{"ask_part", "ask/" + ask}, window{"message_block", "message/" + message.ID},
+		windows = append(windows, window{"ask_part", "ask/" + ask}, window{"comment_block", "comment/" + message.ID},
 			window{"comment_block", "comment/" + comment.ID}, window{"comment_block", "comment/" + documentCommentID},
 			window{"ask_part", "ask/" + documentAskID}, window{"document_block", issue.PrimaryArtifactID},
 			window{"document_block", document.ID})

@@ -123,39 +123,6 @@ export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
 }
 
 /**
- * The mode a message with no `/aside ` or `/btw ` command goes in when it answers no thread, from
- * the capabilities of each live session it addresses: Send when every one of them advertises it,
- * else Aside when every one of them advertises that - so a plain message to a session that takes
- * only Aside is an Aside rather than a Send recorded as failed. A session whose list holds no
- * delivery mode (`deliveryModesOf`) - an empty list, or one of capabilities this Dispatch knows no
- * mode for - takes none, so it does not decide the mode for the rest. BTW is never picked for the
- * reader: it answers in a side turn that leaves the conversation as it was, which a plain message
- * does not ask for. Otherwise, or with nobody live to ask, it is a Send, which the composer then
- * warns about.
- */
-export function plainDelivery(capabilities: readonly (readonly string[])[]): MessageDeliveryMode {
-  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
-  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
-  return taking.length > 0 && !everyone("steer") && everyone("aside") ? "aside" : "steer";
-}
-
-/**
- * The mode a broadcast goes in until its sender picks one, from the capabilities of each live
- * session selected: BTW, the broadcast's own default, when every one of them advertises it, else
- * Aside when every one advertises that - so a selection that holds a session taking only Aside
- * reaches it rather than leaving it out. A session whose list holds no delivery mode
- * (`deliveryModesOf`), an empty list included, takes none and does not decide it. Otherwise, or
- * with nobody live, it is BTW, and the composer names who that leaves out.
- */
-export function broadcastDelivery(
-  capabilities: readonly (readonly string[])[]
-): MessageDeliveryMode {
-  const taking = capabilities.filter((list) => deliveryModesOf(list).length > 0);
-  const everyone = (mode: MessageDeliveryMode) => taking.every((list) => list.includes(mode));
-  return taking.length > 0 && !everyone("btw") && everyone("aside") ? "aside" : "btw";
-}
-
-/**
  * The one rule every delivery surface applies, so the dashboard cannot promise on one card what
  * it contradicts on another. Four surfaces render a delivery attempt — the targeted-message
  * card, the comment thread's "Mention deliveries" list, the issue event feed, and the broadcast
@@ -265,6 +232,11 @@ export const duplicateText = `Delivered by an earlier attempt, so not delivered 
  *  ended the send, so it did not fail. The targeted message card and the Conversation tab's
  *  mention list both say it in these words. */
 export const endedByDeleteText = "Ended by the post's delete";
+
+/** What an attempt a stop withdrew reads as (`withdrawn_at`): the stop took the post out of the
+ *  session's queue before the session ran it. The Agents page's card, the issue page's delivery
+ *  facts and the Conversation tab's mention list all say it in these words. */
+export const withdrawnText = "A stop withdrew this message before it ran.";
 
 /** What a queued attempt's session is and when it gets the message, said after the session's
  *  name: the one wording of a queued attempt stored for a session, which `queuedParts` and the

@@ -22,8 +22,7 @@ var testSites = []string{
 	"api/ask_transitions.go#closeAsk closeAskTx",
 	"api/comment_create.go#queueCommentRow insert comments",
 	"api/comment_create.go#writeComment queueCommentRow",
-	"api/messages.go#createStoredMessage insert messages",
-	"api/messages.go#postIssueMessage createStoredMessage",
+	"api/messages.go#seedMessage insert messages",
 	"asks/settle.go#Queue set asks.answer",
 	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
 	"store/storetest/send_request_key_column.go#(package level) insert messages",
@@ -33,11 +32,11 @@ var testSites = []string{
 // a comment (the plant's shape), a message in capitals across lines or an ask outside any
 // function, one that sets an ask's answer, two in one literal, a call of asks.Resolved,
 // asks.Restored, asks.Recorded, asks.Reopened and asks.AnswerFacts, of closeAskTx in a function
-// literal, of queueCommentRow and of createStoredMessage, and a write of cmd/dispatch-seed; so is
-// a second write at a listed site. The listed sites, a read, an ask's state set with no answer,
-// another table, an Answered another name qualifies, a bare call of a function named closeAskTx, a
-// call inside package asks, a test file's write and a package outside internal/dispatch and
-// cmd/dispatch-seed are not.
+// literal and of queueCommentRow, and a write of cmd/dispatch-seed; so is a second write at a
+// listed site. The listed sites, a read, an ask's state set with no answer, another table, an
+// Answered another name qualifies, a bare call of a function named closeAskTx, a call inside
+// package asks, a test file's write and a package outside internal/dispatch and cmd/dispatch-seed
+// are not.
 func TestAnUnlistedWriteIntoAThreadIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testSites), apiPackage,
@@ -54,7 +53,7 @@ func TestAListedSiteThatWritesNoMoreIsReported(t *testing.T) {
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer([]string{
 		"api/broadcasts.go#writeBroadcast insert messages",
 		"api/reviews.go#recordReview closeAskTx",
-		"api/system_message.go#postSystemMessage createStoredMessage",
+		"api/system_message.go#postSystemMessage queueCommentRow",
 		"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
 		"store/storetest/send_request_key_column.go#(package level) insert messages",
 	}), apiPackage, storetestPackage)

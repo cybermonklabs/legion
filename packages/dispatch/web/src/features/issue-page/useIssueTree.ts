@@ -38,15 +38,14 @@ import { useLineRefusals } from "./useLineRefusals";
 
 /** The issue's tree, and how far the reads it is built from have got. */
 export interface IssueTreeView {
-  /** The lines of the source reads that stand failed: the six reads in query order, then each
+  /** The lines of the source reads that stand failed: the five reads in query order, then each
    *  document's blocks. The names' line is separate (`namesFailure`). */
   readonly failed: readonly FailedRead[];
-  /** The conversation answers and whether all six source reads hold an answer. */
+  /** The conversation answers and whether all five source reads hold an answer. */
   readonly reads: {
     readonly asks: IssueTreeReads["asks"];
     readonly comments: IssueTreeReads["comments"];
     readonly held: boolean;
-    readonly messages: IssueTreeReads["messages"];
   };
   /** Every source read, including each document's blocks, has answered with data or failure.
    *  Neither the reader's login nor the names place rows, so neither holds this back. */
@@ -236,19 +235,12 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 }
 
 /** The issue's comments as the tree reads them (`listComments`), under the key the feed's rules
- *  refresh (`["comments", key]`); a view of the same read takes its key from here. */
+ *  refresh (`["comments", key]`); a view of the same read takes its key from here. Every message
+ *  is a comment with the same id, so it holds the issue's messages too. */
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: ["comments", key],
     queryFn: () => api.listComments(key),
-  });
-
-/** The issue's messages as the tree reads them (`listIssueMessages`), under the key the feed's
- *  rules refresh (`["issue-messages", key]`); a view of the same read takes its key from here. */
-export const issueMessagesQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["issue-messages", key],
-    queryFn: () => api.listIssueMessages(key),
   });
 
 /**
@@ -262,7 +254,7 @@ export const issueMessagesQuery = (key: string) =>
  * attributes, never text, which is how a `serves` edge is held without reading a document the
  * reader has not opened (R20). Every one of them is a key another surface of this issue already
  * reads, so opening the Conversation or the Decisions panel after the tree finds them answered
- * rather than fetching again. The conversation's comments and messages are nodes of this tree
+ * rather than fetching again. The conversation's comments are nodes of this tree
  * too, its turns, and the comments also say which decisions a person asked to change
  * (`tree-drafts.ts`'s `treeDrafts`, `decision-review.ts`). No document is a node of the tree
  * (R3), so nothing here reads a document's own text. The reader's login says which open
@@ -290,10 +282,10 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // again, though nothing it holds had changed.
   //
   // Of the feed's rules (`api/event-refresh.ts`), these refresh the reads the tree is built from:
-  // `["comments", key]` on a comment event and on a document's upload or new version;
+  // `["comments", key]` on a comment or message event and on a document's upload or new version;
   // `["asks", key]` on an ask event, a reply on an ask, a review of a document and a block
   // repaired or found invalid; `["decisions", key]` on an ask event, a Keep and a document's new
-  // version; `["issue-messages", key]` on a message event; `["issue", key, "coverage"]` on a
+  // version; `["issue", key, "coverage"]` on a
   // document's upload or new version; `["issue", key, "results"]` on those too, on a result
   // recorded or retracted and on a pull request moved to another issue; `["artifact", id]`, a
   // prefix of the document's blocks read (`["artifact", id, "blocks"]`), on its new version, its
@@ -319,14 +311,13 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       held: boolean;
       pending: boolean;
     } => {
-      const [coverage, decisions, results, asks, comments, messages] = answers;
+      const [coverage, decisions, results, asks, comments] = answers;
       return {
         data: {
           asks: asks.data,
           comments: comments.data,
           coverage: coverage.data,
           decisions: decisions.data,
-          messages: messages.data,
           results: results.data,
         },
         failed: failedLines([
@@ -335,7 +326,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           [results, SOURCE_LINES.results],
           [asks, SOURCE_LINES.asks],
           [comments, SOURCE_LINES.comments],
-          [messages, SOURCE_LINES.messages],
         ]),
         held: answers.every((answer) => answer.data !== undefined),
         pending: answers.some((answer) => answer.isPending),
@@ -348,7 +338,6 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       { ...issueAsksQuery(key), ...EVENT_FRESH },
       // The keys the margin, history and focused row's facts read too.
       { ...issueCommentsQuery(key), ...EVENT_FRESH },
-      { ...issueMessagesQuery(key), ...EVENT_FRESH },
     ],
   });
   // The reader, whose own turn an open question may be (`IssueTreeReads.viewer`): the shell's
@@ -609,9 +598,8 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       asks: own.data.asks,
       comments: own.data.comments,
       held: own.held,
-      messages: own.data.messages,
     }),
-    [own.data.asks, own.data.comments, own.data.messages, own.held]
+    [own.data.asks, own.data.comments, own.held]
   );
   const failed = useMemo(
     () =>

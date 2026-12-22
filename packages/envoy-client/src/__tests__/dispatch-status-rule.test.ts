@@ -170,6 +170,7 @@ function details(row: Row) {
       title: child.title,
       status: child.status,
       active_at: AT,
+      blockers: [],
       external_links: [],
       subtree_done: 0,
       subtree_total: 0,

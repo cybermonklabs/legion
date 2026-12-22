@@ -19,13 +19,13 @@ type keptAttempt struct {
 	// settled the intent in.
 	settle func(outcome sendOutcome) (string, error)
 	// read is the attempt as the settle left it - its state, its error and its envelope - and the
-	// receipts it has, as commentDeliveryReceipts and messageDeliveryReceipts render them.
+	// receipts it has, as commentDeliveryReceipts renders them.
 	read func() (state string, failure, envelope *string, receipts string)
 }
 
 // seedKeptAttempt writes a post of kind on issue, a person's comment that mentions target or a
-// message to it, its attempt 1 and that attempt's delivery intent, both under the claim the relay
-// took just now.
+// message to it as the release before wrote one (its comment the mirror's twin), its attempt 1 and
+// that attempt's delivery intent, both under the claim the relay took just now.
 func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind, target string) keptAttempt {
 	t.Helper()
 	ctx := context.Background()
@@ -102,35 +102,32 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 	`, id).Scan(&claimed); err != nil {
 		t.Fatalf("claim attempt 1 of message %s: %v", id, err)
 	}
-	message, err := s.loadMessage(ctx, database.Pool, "", id)
+	comment, err := s.loadComment(ctx, database.Pool, id)
 	if err != nil {
-		t.Fatalf("load message %s: %v", id, err)
+		t.Fatalf("load the comment of message %s: %v", id, err)
 	}
 	return keptAttempt{
 		post: listenerwire.DispatchPost{Kind: kind, ID: id},
 		settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) relayedAttempt {
-			return &messageRelay{s: s, intent: intent, message: message, actor: actor}
+			return &commentRelay{s: s, intent: intent, comment: comment, actor: actor, carried: true}
 		}),
 		read: func() (string, *string, *string, string) {
 			var state string
 			var failure, envelope *string
 			if err := database.Pool.QueryRow(ctx, `
-				select state, error, envelope_id from message_deliveries where message_id = $1 and attempt = 1
-			`, id).Scan(&state, &failure, &envelope); err != nil {
+				select state, error, envelope_id from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
+			`, id, target).Scan(&state, &failure, &envelope); err != nil {
 				t.Fatalf("read message %s's attempt: %v", id, err)
 			}
-			return state, failure, envelope, messageDeliveryReceipts(t, database, id, 1)
+			return state, failure, envelope, commentDeliveryReceipts(t, database, id, target, 1)
 		},
 	}
 }
 
-// keptReceipts is the one receipt of an attempt of a post of kind that ended in state with failure,
-// as commentDeliveryReceipts and messageDeliveryReceipts render it.
-func keptReceipts(kind, state, failure string) string {
-	if kind == listenerwire.DispatchPostComment {
-		return state + "/" + failure + "//"
-	}
-	return state + "/" + failure
+// keptReceipts is the one receipt of an attempt that ended in state with failure, as
+// commentDeliveryReceipts renders it: a moved message's attempt is its comment's.
+func keptReceipts(state, failure string) string {
+	return state + "/" + failure + "//"
 }
 
 // The outbox settles the attempts of a kept delivery's copy that are queued when the listener's
@@ -200,14 +197,14 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 				if tc.failed {
 					want := model.KeptDeliveryExpiredError(tc.forward)
 					if settledAs != model.IntentFailed || state != model.DeliveryStateFailed || failure == nil || *failure != want ||
-						kept != nil || receipts != keptReceipts(kind, model.DeliveryStateFailed, want) {
+						kept != nil || receipts != keptReceipts(model.DeliveryStateFailed, want) {
 						t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
 							settledAs, state, failure, kept, receipts, want)
 					}
 					return
 				}
 				if settledAs != model.IntentQueued || state != model.DeliveryStateQueued || failure != nil ||
-					kept == nil || *kept != envelope || receipts != keptReceipts(kind, model.DeliveryStateQueued, "") {
+					kept == nil || *kept != envelope || receipts != keptReceipts(model.DeliveryStateQueued, "") {
 					t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it queued under %q",
 						settledAs, state, failure, kept, receipts, envelope)
 				}

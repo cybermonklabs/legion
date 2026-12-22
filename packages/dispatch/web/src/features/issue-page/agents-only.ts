@@ -1,4 +1,4 @@
-import type { Ask, Comment, MessageRead } from "../../api/types";
+import type { Ask, Comment } from "../../api/types";
 
 /** What the rule reads of a comment. */
 type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">;
@@ -8,32 +8,27 @@ type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_
  *  prefix. */
 const DAEMON_SESSION = "legion-daemon:";
 
-/** Whether the Legion daemon wrote the root message of `thread`: its author is the session
- *  `legion-daemon:<PROJECT>`. */
-function daemonBegan({ message }: MessageRead): boolean {
-  return message.author.kind === "session" && message.author.id.startsWith(DAEMON_SESSION);
+/** Whether the Legion daemon wrote `head`, the first comment of a thread: its author is the
+ *  session `legion-daemon:<PROJECT>`. */
+function daemonBegan(head: CommentTurn): boolean {
+  return head.author.kind === "session" && head.author.id.startsWith(DAEMON_SESSION);
 }
 
 /**
- * The comments and messages of the threads the history in the panel draws, each thread whole:
- * its text, its replies and its reply control. The outline draws none of them, and it draws
- * every comment and message not in the set as it draws a thread a person wrote in, but each
- * message of a thread only Threads draws (`isThreadsOnly` beside it: no person wrote in it).
- *
- * A message thread is a message and its replies, as the server lists them: a root message with
- * every message under it. It is in the set, with every message of it, when the Legion daemon
- * wrote its root message: the author is the session `legion-daemon:<PROJECT>`. Whoever wrote the
- * replies, a person included, the thread stays in the set. No other message thread is in it: not
- * an agent's note to the issue's people, not a thread between agents, not a thread a person
- * began.
+ * The comments of the threads the history in the panel draws, each thread whole: its text, its
+ * replies and its reply control. The outline draws none of them, and it draws every comment not in
+ * the set as it draws a thread a person wrote in. Every message is a comment with the same id, so
+ * a message thread is one of these comment threads.
  *
  * A comment thread is a comment and every reply under its head (`reply_to`, which the server
  * climbs to the head as it stores, `comment_create.go`'s `threadHeadOf`). It is in the set when
- * its head comment is tied to no text (its `anchor` is null), no person wrote in it, and no turn
- * of it is under a question. A person is a user. A thread whose head has an anchor is never in
- * the set, whoever wrote in it. A thread whose head comment is not among the comments read is not
- * in the set either: whether that head has an anchor is not known, and the history draws a
- * comment thread from its head, so the outline draws its replies.
+ * its head comment is tied to no text (its `anchor` is null), no turn of it is under a question,
+ * and either the Legion daemon wrote its head - the author is the session
+ * `legion-daemon:<PROJECT>`, and then whoever wrote the replies, a person included, the thread
+ * stays in the set - or no person wrote in it. A person is a user. A thread whose head has an
+ * anchor is never in the set, whoever wrote in it. A thread whose head comment is not among the
+ * comments read is not in the set either: whether that head has an anchor is not known, and the
+ * history draws a comment thread from its head, so the outline draws its replies.
  *
  * A comment under an ask names the ask (`ask_id`), where that climb stops, so an ask's thread is
  * every comment naming it. The outline draws each question as a node and no approval request
@@ -51,7 +46,6 @@ function daemonBegan({ message }: MessageRead): boolean {
  */
 export function historyIds(
   comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): ReadonlySet<string> {
   const questions =
@@ -74,41 +68,20 @@ export function historyIds(
     if (thread === undefined) byHead.set(head, [comment]);
     else thread.push(comment);
   }
+  const noPerson = (thread: readonly CommentTurn[]) =>
+    thread.every((one) => !underQuestion(one) && one.author.kind !== "user");
   // The threads tied to no text: each whose head comment the read holds with no anchor, and
   // each under an approval request, whose head is the ask.
-  const untied = [
-    ...[...threads].flatMap(([head, thread]) =>
-      thread.find((one) => one.id === head)?.anchor === null ? [thread] : []
-    ),
-    ...askThreads.values(),
-  ];
-  for (const thread of untied) {
-    if (thread.every((one) => !underQuestion(one) && one.author.kind !== "user")) {
-      for (const one of thread) ids.add(one.id);
-    }
+  for (const [head, thread] of threads) {
+    const first = thread.find((one) => one.id === head);
+    if (first === undefined || first.anchor !== null) continue;
+    const daemon = daemonBegan(first) && thread.every((one) => !underQuestion(one));
+    if (daemon || noPerson(thread)) for (const one of thread) ids.add(one.id);
   }
-  for (const thread of messages ?? []) {
-    if (!daemonBegan(thread)) continue;
-    for (const one of [thread.message, ...(thread.replies ?? [])]) ids.add(one.id);
+  for (const thread of askThreads.values()) {
+    if (noPerson(thread)) for (const one of thread) ids.add(one.id);
   }
   return ids;
-}
-
-/**
- * Whether only Threads draws `thread`, a message thread of the issue (root R37: "An agent's note
- * no person answered and a thread between agents are in Threads only"): a thread no person wrote
- * in, neither its root nor any reply, whose root the Legion daemon did not write (`daemonBegan`),
- * targeted or not. That is an agent's note no person answered, or a thread between agents. A
- * thread a person wrote in is the outline's, and one the daemon began is the history's, a
- * person's reply in it included.
- *
- * The address reads it (`thread-address.ts`'s `messageRecord`: a message of such a thread opens
- * in Threads), and so does the outline, which draws no node for its root or any reply
- * (`issue-tree.ts`'s `buildIssueTree`). The history's rule is `historyIds` beside it.
- */
-export function isThreadsOnly(thread: MessageRead): boolean {
-  if (daemonBegan(thread)) return false;
-  return [thread.message, ...(thread.replies ?? [])].every((one) => one.author.kind !== "user");
 }
 
 /** The id a person's reply is read under before the server has stored it: no id the server
@@ -119,22 +92,19 @@ const NEW_TURN = "";
 const PERSON = { id: "", kind: "user" } as const;
 
 /**
- * Whether the history draws a person's reply to `under`, a comment or a message of the issue by
- * its id and kind: whether `under` is in the set above over the reads with that reply added, as
- * the server stores it, which climbs a reply to the head of its thread - the ask the thread hangs
- * under, or its root comment (`comment_create.go`'s `threadHeadOf`). A person's turn takes a
- * comment thread out of the set, so the outline then draws that thread whole, the reply under the
- * comment it answers. A reply never moves a message thread, since the rule reads who wrote the
- * thread's first message alone: one the Legion daemon began stays in the set, whoever replies,
- * and no other is in it, so the reads need no reply added. An ask and a statement are never in
- * the set, so a reply to one is never the history's. The line at the foot asks it as its reply
- * lands, before the read that brings the reply has answered (`outline-writer.tsx`'s `land`), so
- * the page takes the reader to the part that draws the reply.
+ * Whether the history draws a person's reply to `under`, a comment of the issue by its id and
+ * kind: whether `under` is in the set above over the reads with that reply added, as the server
+ * stores it, which climbs a reply to the head of its thread - the ask the thread hangs under, or
+ * its root comment (`comment_create.go`'s `threadHeadOf`). A person's turn takes a comment thread
+ * out of the set, unless the Legion daemon began it, so the outline then draws that thread whole,
+ * the reply under the comment it answers. An ask and a statement are never in the set, so a reply
+ * to one is never the history's. The line at the foot asks it as its reply lands, before the read
+ * that brings the reply has answered (`outline-writer.tsx`'s `land`), so the page takes the reader
+ * to the part that draws the reply.
  */
 export function historyHoldsReply(
   under: { readonly id: string; readonly kind: string },
   comments: readonly CommentTurn[] | undefined,
-  messages: readonly MessageRead[] | undefined,
   asks: readonly Pick<Ask, "id" | "kind">[] | undefined
 ): boolean {
   const answered =
@@ -152,7 +122,7 @@ export function historyHoldsReply(
             reply_to: answered.ask_id === null ? (answered.reply_to ?? answered.id) : null,
           },
         ];
-  return historyIds(withComment, messages, asks).has(under.id);
+  return historyIds(withComment, asks).has(under.id);
 }
 
 /**

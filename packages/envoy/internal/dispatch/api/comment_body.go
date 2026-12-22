@@ -132,7 +132,7 @@ func (match ifMatch) names(etag string) bool {
 // revision and the blocks are the body's own, and the blocks are placed in it from those rows
 // (indexedBlocks). It reads no graph node and no embedding state, which the answer does not hold.
 func readCommentBody(ctx context.Context, q queryer, id string) (commentBodyV2, error) {
-	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
+	stored, err := readItemBlockRows(ctx, q, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}

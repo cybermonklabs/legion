@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode, Ref } from "react";
 
-import type { CommentWithTrees, MessageWithTrees } from "../../../api/types";
+import type { CommentWithTrees } from "../../../api/types";
 import {
   focusVisibleRing,
   pageInkText,
@@ -46,9 +46,9 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 }
 
 /**
- * One comment or message of an opened record (dispatch://INFRA-5704/spec#b-r-open, R9): its
- * author, its time and its whole words, drawn through the outline's renderer (`RowText`), then its
- * reply control and, on the reader's own comment, Edit. A message carries no Edit. A post its
+ * One comment of an opened record (dispatch://INFRA-5704/spec#b-r-open, R9): its author, its
+ * time and its whole words, drawn through the outline's renderer (`RowText`), then its reply
+ * control and, on the reader's own comment, Edit. A post its
  * author deleted draws the deleted line in its words' place and takes neither, as the server
  * refuses a reply to one and an edit of one. The entry stands at the indent of its depth, and the
  * entries of a record are siblings in document order (`OpenedRecord`).
@@ -64,7 +64,6 @@ export function RecordEntry({
   depth,
   edit,
   focusRef,
-  kind,
   markRef,
   onEdit,
   onQuote,
@@ -78,7 +77,6 @@ export function RecordEntry({
   readonly edit?: ReactNode;
   /** The entry's element, where the address the record opened at focuses it. */
   readonly focusRef?: Ref<HTMLLIElement>;
-  readonly kind: "comment" | "message";
   /** The read mark's watch, on the record's newest entry. */
   readonly markRef?: DwellRef;
   /** Opens the reader's own comment to edit; none where the entry takes no edit. */
@@ -86,7 +84,7 @@ export function RecordEntry({
   /** Quote reply on the entry's words; none while the box a quote goes to takes none. */
   readonly onQuote?: (blocks: readonly string[]) => void;
   readonly onReply: () => void;
-  readonly post: CommentWithTrees | MessageWithTrees;
+  readonly post: CommentWithTrees;
 }): ReactNode {
   const deleted = postDeletion(post);
   return (
@@ -112,7 +110,7 @@ export function RecordEntry({
             <div className={`text-sm ${pageInkText}`}>
               <RowText
                 markdown={post.body}
-                source={textSourceOf(kind, post.id, post.issue_key)}
+                source={textSourceOf("comment", post.id, post.issue_key)}
                 tabStops
                 tree={post.body_tree}
               />

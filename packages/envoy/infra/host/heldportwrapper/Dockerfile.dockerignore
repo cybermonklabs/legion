@@ -1,7 +1,9 @@
 # The held-port image's build reads two modules, packages/envoy and the envoy-infra module under
 # it, nothing else of the repository root it takes as its context. It leaves out what the root
 # .dockerignore leaves out of packages/envoy but infra, which this build compiles: test files,
-# internal/integration, internal/smoke, deploy, the changelog fragments and build output.
+# internal/integration, internal/smoke, deploy, the changelog fragments and build output. It also
+# leaves out infra/frontdoor-tailscale, the front-door Tailscale image's recipe, which neither
+# module compiles: its servetest is a Go module of its own.
 *
 !packages/envoy
 packages/envoy/**/*_test.go
@@ -9,6 +11,7 @@ packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
 packages/envoy/.changes/
+packages/envoy/infra/frontdoor-tailscale/
 **/node_modules
 **/dist
 **/build

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -96,6 +97,19 @@ type movedCheck struct {
 func compareMovedPair(t *testing.T, ctx context.Context, database *store.Store, catalog map[string]map[string]bool,
 	pair storetest.MovedPair, shapes storetest.MessageShapes) {
 	t.Helper()
+	compareMovedPairOn(t, ctx, database.Pool, catalog, pair, shapes)
+}
+
+// movedQuerier is a pool or a transaction a pair's rows are read through.
+type movedQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// compareMovedPairOn is compareMovedPair reading through q, so a test compares the rows a still
+// open transaction sees.
+func compareMovedPairOn(t *testing.T, ctx context.Context, q movedQuerier, catalog map[string]map[string]bool,
+	pair storetest.MovedPair, shapes storetest.MessageShapes) {
+	t.Helper()
 	columns, ok := catalog[pair.CommentTable]
 	if !ok {
 		t.Errorf("%s: the catalog holds no table %s, so no shape's rows are carried into it", pair.Name(), pair.CommentTable)
@@ -150,7 +164,7 @@ func compareMovedPair(t *testing.T, ctx context.Context, database *store.Store, 
 		strings.Join(selected, ", "),
 		pair.MessageTable, movedKeyText(pair.MessageKey), pair.Rows.Message,
 		pair.CommentTable, movedKeyText(pair.CommentKey), pair.Rows.Comment)
-	rows, err := database.Pool.Query(ctx, query)
+	rows, err := q.Query(ctx, query)
 	if err != nil {
 		t.Errorf("%s: compare the pair's rows: %v", pair.Name(), err)
 		return

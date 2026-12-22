@@ -38,7 +38,6 @@ export const PRESS_SERVER_PARTS = {
   "inbox-open": {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
     [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
-    [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
     [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
   },

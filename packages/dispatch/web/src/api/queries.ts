@@ -363,12 +363,13 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-/** One session's stored conversations: the direct messages and issue messages sent to it, with
- *  their replies. The Agents page row and the live view read this one key. */
-export const agentMessagesQuery = (sessionId: string) =>
+/** One session's conversations: each root post to it - its direct posts, broadcast copies among
+ *  them, and each issue's or document's comment that mentions it or that an attempt of brought to
+ *  it - with its attempts and replies. The Agents page row and the live view read this one key. */
+export const agentCommentsQuery = (sessionId: string) =>
   queryOptions({
-    queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
+    queryKey: ["agents", sessionId, "comments"],
+    queryFn: () => api.listAgentComments(sessionId),
   });
 
 /** A broadcast with each recipient's message, its delivery attempts and the replies, for where each

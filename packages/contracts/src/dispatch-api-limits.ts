@@ -80,9 +80,8 @@ export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
-  issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
-  live: "/api/v1/agents/{session_id}/messages",
+  live: "/api/v1/agents/{session_id}/comments",
 } as const;
 
 /** POST route patterns the dashboard can time. */

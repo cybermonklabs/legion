@@ -75,14 +75,14 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	}
 
 	// The live route commits that recovery point itself, which is what leaves a crashed request's
-	// key holding its message rather than only marked committed.
+	// key holding its post rather than only marked committed: the comment release 1 wrote.
 	live := map[string]any{"body": "Sent live.", "target": "session:s1", "delivery": "btw"}
 	if response := keyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", live, "alice", "live-1"); response.Code != http.StatusCreated {
 		t.Fatalf("a live keyed message: status=%d body=%s", response.Code, response.Body.String())
 	}
 	var recovered string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'live-1'`,
+		`select coalesce(recovery ->> 'comment_id', '') from request_keys where idempotency_key = 'live-1'`,
 	).Scan(&recovered); err != nil {
 		t.Fatalf("read the live send's key: %v", err)
 	}

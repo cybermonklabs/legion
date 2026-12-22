@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The body it replaces is kept and GET /api/v2/messages/{id}/corrections reads it; the block ids follow the " +
 			"text. A message of a closed issue is edited too. A message " +
 			"of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED. " +
-			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
+			"Answers the message and appends comment.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
 			"past a bound, 404 MESSAGE_NOT_FOUND.",
 		Handler:  s.editMessageV2,
 		Resource: "messages", Kind: kindItem, Key: "{id}",

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -19,6 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// scanSearchRows is scanSearchPage for a test that reads a page's rows alone: the response, with
+// no comment hit's block picked again (pickCoveredCommentBlocks).
+func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	response, _, err := scanSearchPage(rows, q, limit, offset, trees)
+	return response, err
+}
 
 // searchRequestOn is one search sent to one of the two paths the search handler serves
 // (their route files): GET /api/v1/search, which declares the four members every build has read,
@@ -116,7 +125,7 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 		{"sextant", "comment", corpus.commentID, "/issues/" + corpus.issueKey + "/comments/" + corpus.commentID, "<mark>sextant</mark>"},
 		{"quadrant", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>quadrant</mark>"},
 		{"alidade", "ask", corpus.askID, "/issues/" + corpus.issueKey + "/asks/" + corpus.askID, "<mark>alidade</mark>"},
-		{"compass", "message", corpus.messageID, "/issues/" + corpus.issueKey + "/messages/" + corpus.messageID, "<mark>Compass</mark>"},
+		{"compass", "comment", corpus.messageID, "/issues/" + corpus.issueKey + "/comments/" + corpus.messageID, "<mark>Compass</mark>"},
 		{"instruments", "issue", corpus.issueKey, "/issues/" + corpus.issueKey, "<mark>instruments</mark>"},
 	}
 
@@ -170,7 +179,7 @@ func TestSearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	ask := written("/asks", map[string]any{"question": "Keep the quadrant?", "options": []map[string]string{{"label": "Yes"}}})
 	for _, row := range []struct{ query, kind, id, author string }{
 		{"sextant", "comment", comment, "bob"},
-		{"compass", "message", message, "bob"},
+		{"compass", "comment", message, "bob"},
 		{"quadrant", "ask", ask, "bob"},
 		{"instruments", "issue", issue.Key, ""},
 		{"astrolabe", "document", issue.PrimaryArtifactID, ""},
@@ -590,15 +599,14 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 }
 
 // seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
-// n.", and answers their ids. It writes each message's row and its graph node, as
-// createStoredMessage writes them, in one transaction, and leaves out of that transaction the
-// issue's owner lock (lockIssue), a keyed request's recovery point (queueRequestKeyRecovery), the
-// event, and the block and reference index (planPendingItem, indexWrite). Search reads none of
-// those: its keyword message arm reads the row and its issue, the filter over every arm reads the
-// node's visibility (searchKindsCTE), and the page reads message_blocks only for the blocks a
-// meaning window covers (searchPageAndTailReading), which a server with no embedder has none of.
-// The seed records no event, so the node's facts carry none (graphstore.NoEvent), where the
-// route's carry the message's own.
+// n.", and answers their ids. It writes each message's row and its graph node, as the message
+// create of the release before wrote them, in one transaction, and leaves out of that transaction
+// the issue's owner lock, a keyed request's recovery point, the event, and the block and reference
+// index. Search reads none of those: its keyword message arm reads the row and its issue, the
+// filter over every arm reads the node's visibility (searchKindsCTE), and the page reads
+// message_blocks only for the blocks a meaning window covers (searchPageAndTailReading), which a
+// server with no embedder has none of. The seed records no event, so the node's facts carry none
+// (graphstore.NoEvent), where the route's carried the message's own.
 func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -615,11 +623,15 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	`, count).Scan(&ids, &createdAt); err != nil {
 		t.Fatalf("draw the ids of %d messages: %v", count, err)
 	}
+	project, _, err := graphstore.ScopeOf(ctx, tx, &issueKey, nil)
+	if err != nil {
+		t.Fatalf("read the project of %s: %v", issueKey, err)
+	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
-			t.Fatalf("plan the node of message %s: %v", id, err)
-		}
+		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{
+			graphstore.Created(graphstore.MessageNode(id, project, nil, author, createdAt)),
+		}, nil)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {
@@ -788,7 +800,7 @@ func TestSearchIssueOwnedHitsCarryTheLegacyIssueField(t *testing.T) {
 		{"astrolabe", "document", corpus.primaryArtifactID},
 		{"sextant", "comment", corpus.commentID},
 		{"quadrant", "ask", corpus.askID},
-		{"compass", "message", corpus.messageID},
+		{"compass", "comment", corpus.messageID},
 	} {
 		t.Run("issue-owned "+test.kind, func(t *testing.T) {
 			hit := find(test.query, test.kind, test.id)

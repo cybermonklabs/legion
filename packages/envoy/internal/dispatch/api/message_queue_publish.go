@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mayQueueForUnknownSession reports whether an attempt whose last try ended in failure is one
-// Dispatch queues itself (queueForUnknownSession): a message to a session, whose attempt names
-// that session, whose last try found no live session for it, which this process has a publisher
-// for, and which does not ask for a session that is running now.
+// mayQueueForUnknownSessionOf reports whether an attempt whose last try ended in failure is one
+// Dispatch queues itself (queueForUnknownSession): an attempt to a session (target), which names
+// that session (attemptSessionID), whose last try found no live session for it, which this
+// process has a publisher for, and which does not ask for a session that is running now.
 //
 // "no live session" (contracts.NoLiveSession) is the one answer that says neither the listener's
 // registry nor its known-session store holds the session: the registry read's 404
@@ -31,25 +31,17 @@ import (
 // takes a send to it, and that the listener refused or only stored, is judged by the listener's
 // own answer for the route (sendOutcome.refused), "no live session" for that session.
 //
-// queueForUnknownSession builds the subject from the attempt's session (attemptSessionID), and
-// for a record the registry calls gone that is the id the listener answered rather than the one
-// the message's target names (resolveDeliveryTarget). So the attempt's session must be the very
-// id of the target's parsed session route, and an attempt naming any other session, or none, is
-// not queued: a session route's id is never empty (model.ParseRoute), and the subject is always
-// that of the session the validated route names, never one an answer put in its place.
+// queueForUnknownSession builds the subject from the attempt's session, and for a record the
+// registry calls gone that is the id the listener answered rather than the one the target names
+// (resolveDeliveryTarget). So the attempt's session must be the very id of the target's parsed
+// session route, and an attempt naming any other session, or none, is not queued: a session
+// route's id is never empty (model.ParseRoute), and the subject is always that of the session the
+// validated route names, never one an answer put in its place.
 //
 // A role target keeps its failure: a role whose holder is gone names no session to queue for,
-// and a role's message does not belong on the subject of a session that held the role once. A
-// send that asks for a running session (connectedOnly, a model or thinking switch) keeps it too,
-// since a switch stored for a session that is not running would apply at an unknown later time.
-func (s *server) mayQueueForUnknownSession(
-	message model.Message, pending pendingMessageDelivery, connectedOnly bool, failure string,
-) bool {
-	return s.mayQueueForUnknownSessionOf(messageTarget(message.Target), pending.resolved.attemptSessionID, connectedOnly, failure)
-}
-
-// mayQueueForUnknownSessionOf is mayQueueForUnknownSession over a route and the session its
-// attempt names, for a message's attempt and for a direct post's alike.
+// and a role's post does not belong on the subject of a session that held the role once. A send
+// that asks for a running session (connectedOnly, a model or thinking switch) keeps it too, since
+// a switch stored for a session that is not running would apply at an unknown later time.
 func (s *server) mayQueueForUnknownSessionOf(target, attemptSessionID string, connectedOnly bool, failure string) bool {
 	if s.deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false

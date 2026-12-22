@@ -122,15 +122,16 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-two entries take no owner lock - ten exceptions, since cmd/dispatch-seed's three loaders
-// share one, the moved posts' fixture's three writers share another, the migration runners' four
-// writers of their version tables share a third, the broker's hold store's five writers share a
-// fourth and the relay's two claim statements share a fifth - and each says why. Everything else
-// on the list holds the item's owner, which is what makes the advisory lock at
-// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
-// table, which proves it by holding it (item_row_owner_lock_test.go), and those that write inside
-// a transaction their caller opened rest on the lock that caller took, which no test here or there
-// drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
+// Twenty-four entries take no owner lock - eleven exceptions, since cmd/dispatch-seed's three
+// loaders share one, the moved posts' fixture's three writers share another, going/eval's two
+// seed writers share a third, the migration runners' four writers of their version tables share a
+// fourth, the broker's hold store's five writers share a fifth and the relay's two claim
+// statements share a sixth - and each says why. Everything else on the list holds the item's
+// owner, which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in
+// a transaction they open are rows of the lock table, which proves it by holding it
+// (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
+// rest on the lock that caller took, which no test here or there drives; the gap map
+// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
 // TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any
 // of them still takes or holds it is read off no entry here.
 //
@@ -142,6 +143,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
 		"writeMessages": seedLoaderException,
+	},
+	"going/eval/write.go": {
+		"writeEvalAsks": "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
+		"writeComment":  "the offline evaluation seed inserts the owner in the same transaction, so no other writer can see it yet",
 	},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": holdTableException,
@@ -179,24 +184,11 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
-	"internal/dispatch/api/message_corrections.go": {
-		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
-			"direct message is refused before anything is written",
-	},
-	"internal/dispatch/api/message_delivery.go": {
-		"insertSessionReply": "the issue's owner lock where the conversation names an issue " +
-			"(replyMessage's lockIssue); a direct message has no owner and needs none",
-	},
-	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
-			"(lockIssue); a direct message has no owner and needs none",
-	},
 	"internal/dispatch/api/post_history.go": {
-		"clearDeletedPostBody": "the post's owner lock, which both deletes hold before they plan " +
-			"it (deleteComment's lockedCommentForCorrection, deleteMessage's " +
-			"lockedMessageForCorrection)",
-		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
-			"are comment_deliveries and message_deliveries, no item row",
+		"clearDeletedPostBody": "the comment's owner lock, which the delete holds before it plans " +
+			"it (deleteComment's lockedCommentForCorrection)",
+		"queueDeletedPostSettlement": "the comment's owner lock, which the delete holds; its table " +
+			"is comment_deliveries, no item row",
 	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
@@ -291,6 +283,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/storetest/base_message_index.go": {
+		"IndexBaseMessage": baseIndexFixtureException,
+		"writeBaseWindows": baseIndexFixtureException,
+	},
 	"internal/dispatch/store/storetest/message_shapes.go": {
 		"SeedMessageShapes": shapeFixtureException,
 		"citedBlock":        shapeFixtureException,
@@ -327,6 +323,17 @@ const shapeFixtureException = "none, and none to take: storetest.SeedMessageShap
 	"fixture that writes the moved posts' shapes into a test's own database before the test " +
 	"starts any writer there, so while it writes there is no other writer for a lock to " +
 	"serialise it against"
+
+// baseIndexFixtureException is why the moved posts' fixture of a base build's message index
+// (storetest.IndexBaseMessage and the window write WindowBaseMessage and TombstoneBaseMessage
+// share) is on the census with no lock. It writes by SQL the block index and windows a base
+// build wrote of a message, which this build has no writer of, into a test's own database and
+// inside the caller's transaction, while the test runs no other writer of that message, so there
+// is no other writer for a lock to serialise it against.
+const baseIndexFixtureException = "none, and none to take: storetest's base message index is a " +
+	"test fixture that writes a base build's index of a message by SQL into a test's own " +
+	"database, inside the caller's transaction, while no other writer of that message runs, so " +
+	"there is no other writer for a lock to serialise it against"
 
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
@@ -387,16 +394,16 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"in the broker's database, which no item's owner lock reaches"
 
 // relayClaimException is why the relay's claim statements are on the census with no owner lock.
-// Each builds its statement from a table name its caller passes - comment_deliveries or
-// message_deliveries beside delivery_intents - which the rule cannot read, and none of those is an
-// item row: the relay writes no comment, message or ask and no block-state row of one. What
+// Each builds its statement from a table name its caller passes - comment_deliveries beside
+// delivery_intents - which the rule cannot read, and neither is an item row: the relay writes no
+// comment, message or ask and no block-state row of one. What
 // serialises them is the pair the delivery intents rest on (dispatch://INFRA-7343, Decision 1):
 // the outbox's publisher hold, which one process holds, and the attempt row's own lock, taken in
 // the short transaction each runs in (commentRelay.inspectAndClaim). An owner lock would serialise
 // the relay against the routes, which is the one thing the claim must not do: the relay sends
 // behind a request that has already answered.
 const relayClaimException = "none, and none to take: these build a claim statement from the " +
-	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"attempt table their caller names (comment_deliveries) beside " +
 	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
 	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
 

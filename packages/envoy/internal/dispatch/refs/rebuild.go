@@ -26,15 +26,14 @@ type Rebuild struct {
 	Documents int
 	Asks      int
 	Comments  int
-	Messages  int
 	// Orphans is the number of edges deleted because no live source writes them.
 	Orphans int
 	// Edges is the number of mention edges after the rebuild.
 	Edges int
 	// BlocksOwed is the number of documents marked owed a block index (document_block_versions).
 	BlocksOwed int
-	// ItemsOwed is the number of comments, messages and asks marked owed a block index of their
-	// own blocks (comment_block_state, message_block_state and ask_block_state owed_at).
+	// ItemsOwed is the number of comments and asks marked owed a block index of their own blocks
+	// (comment_block_state and ask_block_state owed_at).
 	ItemsOwed int
 }
 
@@ -42,8 +41,9 @@ type Rebuild struct {
 // keys, `#id`s and short ids it resolves against the database included (Mentions), and
 // reconciles refs with it, one transaction per source, so the index converges on what the live
 // write paths produce: the latest version of every document that is not retired, every ask
-// question, every comment body, and every issue message (issue-less messages are never indexed),
-// each read by sourceText. An edge that survives keeps its created_at and source_seq; one the
+// question and every comment body, each read by sourceText. Every stored message is a comment
+// with the same id, whose references the mirror keeps on the message side for a build that reads
+// them there. An edge that survives keeps its created_at and source_seq; one the
 // rebuild introduces has no source_seq, since no event introduced it, and no current excerpt: a
 // document mention's excerpt is cut from the document's tree, which only the document service
 // reads, so its reconciliation
@@ -69,12 +69,13 @@ type Rebuild struct {
 // this build's pass to the document after it (IndexBlocks). A mark a document already holds keeps
 // its time. The mark is of this build's marking rule (RebuildMarkStatement).
 //
-// It marks every comment and message, direct messages included, and every ask owed a block index
-// of its own blocks too (owed_at, a missing state row inserted owed), and owed its embedding
-// windows with it (windows_owed_at, ItemsOwedWindows), so the same reconciliation re-reads each
-// item's blocks, an ask's parts included, and the mentions each holds with this build's parser and
-// grammar, and writes the windows those blocks stand in. It leaves block_grammar_owed alone: it
-// has just re-read every comment, ask and issue message with this build's grammar itself.
+// It marks every comment, direct posts included, and every ask owed a block index of its own
+// blocks too (owed_at, a missing state row inserted owed), and owed its embedding windows with it
+// (windows_owed_at, ItemsOwedWindows), so the same reconciliation re-reads each item's blocks, an
+// ask's parts included, and the mentions each holds with this build's parser and grammar, and
+// writes the windows those blocks stand in; the mirror carries a moved post's marks to its
+// message. It leaves block_grammar_owed alone: it has just re-read every comment and ask with
+// this build's grammar itself.
 //
 // It clears the whole grammar's queue (refs_grammar_owed) for every source it re-indexes: each
 // source's own row goes in that source's transaction (replaceRefs), and the `scope` rows, which
@@ -113,7 +114,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 			order by a.id`, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
-		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
 	}
 	for _, source := range sources {
 		ids, err := loadSourceIDs(ctx, pool, source.query)
@@ -150,9 +150,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"comment", `
 			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
 			on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
-		{"message", `
-			insert into message_block_state (message_id, owed_at, windows_owed_at) select id, now(), now() from messages
-			on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 		{"ask", `
 			insert into ask_block_state (ask_id, owed_at, windows_owed_at) select id, now(), now() from asks
 			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
@@ -195,7 +192,8 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 
 // goneSourceOwed is the condition of the orphan sweep's delete from each forms queue (sweepOrphans),
 // written after the delete's own `delete from <queue> o`: the row's source, by its kind and id, is
-// no artifact, ask, comment or issue message that stands.
+// no artifact, ask or comment that stands, nor an issue message, which stands while the comment
+// with its id stands on an issue: every stored message is a comment with the same id.
 const goneSourceOwed = `
 		where not exists (
 			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
@@ -204,11 +202,13 @@ const goneSourceOwed = `
 			union all
 			select 1 from comments c where o.kind = 'comment' and c.id = o.id
 			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
+			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
 	`
 
-// sweepOrphans deletes the edges of every source that is gone and, after that delete and in its
+// sweepOrphans deletes the edges of every source that is gone - a message's while the comment
+// with its id stands on an issue are not, since the mirror keeps them for a build that reads
+// them there and would carry their delete to the comment's own - and, after that delete and in its
 // transaction, what refs_forms_owed holds for every source that is gone, which that delete has just
 // owed it (migration 20261117025906), and what refs_store_forms_owed, refs_result_forms_owed,
 // refs_decisions_forms_owed and refs_decisions_forms_seed_owed hold for them: a gone source owes no
@@ -236,7 +236,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 			union all
 			select 1 from comments c where r.from_kind = 'comment' and c.id::text = r.from_id
 			union all
-			select 1 from messages m where r.from_kind = 'message' and m.issue_key is not null and m.id::text = r.from_id
+			select 1 from comments c where r.from_kind = 'message' and c.issue_key is not null and c.id::text = r.from_id
 		)
 	`)
 	if err != nil {
@@ -355,13 +355,12 @@ var unretiredDocumentRead = `select markdown, authors->0, created_at from artifa
 // sourceRead is the statement that reads the text one reference source writes, with the author it
 // records and the time that text was written: a document's latest version's markdown (id its
 // uuid), the first of that version's authors, which is null where it records none; an ask's
-// question, a comment's body, or an issue message's body, with the row's author. The time is the
-// row's coalesce(edited_at, created_at) in each of the three tables that records an edit - asks,
-// comments and issue messages, whose edit is PATCH /api/v1/messages/{id} - and the version's
-// created_at for a document, since a stored version is rewritten by nothing. The author is whom
-// the text's short ids resolve for (NewReader). It locks nothing: a caller that orders itself
-// against the edits of that text holds the source's owner lock and runs this statement after it
-// (replaceInTx, ReindexOwed).
+// question or a comment's body, with the row's author. The time is the row's
+// coalesce(edited_at, created_at) in each of the two tables that records an edit - asks and
+// comments - and the version's created_at for a document, since a stored version is rewritten by
+// nothing. The author is whom the text's short ids resolve for (NewReader). It locks nothing: a
+// caller that orders itself against the edits of that text holds the source's owner lock and runs
+// this statement after it (replaceInTx, ReindexOwed).
 func sourceRead(kind, id string) (string, error) {
 	switch kind {
 	case "artifact":
@@ -371,8 +370,6 @@ func sourceRead(kind, id string) (string, error) {
 		return `select question, author, coalesce(edited_at, created_at) from asks where id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
-	case "message":
-		return `select body, author, coalesce(edited_at, created_at) from messages where id = $1::uuid and issue_key is not null`, nil
 	}
 	return "", fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
 }
@@ -429,11 +426,12 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 
 // sourceOwner is the owner whose lock every writer of reference source kind id takes, and which a
 // re-index of its text takes before it reads it (readSourceUnderOwner): the issue of an issue's
-// document, comment, ask or issue message (api.ownerForArtifact, api.ownerOf,
-// api.createStoredMessage), and the artifact of a document no issue owns and of the comments and
-// asks on it (the owner api.lockedComment locks). The issue-else-document rule is store.OwnerOf's,
-// which holds it for every caller. A direct message has none: its conversation is no owner, and no
-// site rewrites a message's body. The read takes no lock, since no source moves between owners.
+// document, comment or ask (api.ownerForArtifact, api.ownerOf), and the artifact of a document no
+// issue owns and of the comments and asks on it (the owner api.lockedComment locks). The
+// issue-else-document rule is store.OwnerOf's, which holds it for every caller. A message's is the
+// owner of the comment with its id, which every stored message is: its issue, and none for a
+// direct conversation, which is no owner. The read takes no lock, since no source moves between
+// owners.
 // found is false when the source is gone.
 func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
 	var query string
@@ -445,7 +443,7 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 	case "comment":
 		query = `select issue_key, artifact_id::text from comments where id = $1::uuid`
 	case "message":
-		query = `select issue_key, null::text from messages where id = $1::uuid`
+		query = `select issue_key, null::text from comments where id = $1::uuid`
 	default:
 		return nil, false, fmt.Errorf("read the owner of %s %s: not a reference source", kind, id)
 	}
@@ -599,11 +597,11 @@ type Owed struct {
 	EnqueuedAt time.Time
 }
 
-// reindexable reports whether the row names a text ReindexOwed can read and index: a comment,
-// an ask or an issue message, the three kinds sourceText reads as one source's own text.
+// reindexable reports whether the row names a text ReindexOwed can read and index: a comment or
+// an ask, the two kinds sourceText reads as one source's own text.
 func (owed Owed) reindexable() bool {
 	switch ItemKind(owed.Kind) {
-	case ItemComment, ItemAsk, ItemMessage:
+	case ItemComment, ItemAsk:
 		return true
 	}
 	return false
@@ -866,7 +864,7 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 	resolve := NewReader(ctx, tx, writer, kind, id, origins)
 	located := resolve.Mentions(body)
 	switch itemKind := ItemKind(kind); itemKind {
-	case ItemComment, ItemMessage:
+	case ItemComment:
 		index, err := ReadItemIndex(ctx, tx, itemKind, id)
 		if err != nil {
 			return reindexPlan{}, fmt.Errorf("index the blocks of %s %s: %w", kind, id, err)

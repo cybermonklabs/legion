@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, ambiguousItems } from "../../api/client";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
+import { askQuery, commentQuery, useWholeRouteRead } from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 /** The item routes: `/issues/KEY/asks|comments|messages/<id>`. */
@@ -71,17 +71,13 @@ export function useItemLanding(
   const whole =
     answered !== undefined && "key" in answered && isItemRoute(answered) ? answered : undefined;
   // The item's own read waits for the whole id: a prefix is never a key anything is cached
-  // under.
+  // under. Every message is a comment with the same id, so a message's address reads the comment.
   const id = whole?.id;
   const comment = useQuery({
     ...commentQuery(id),
-    enabled: route.kind === "comment" && id !== undefined,
+    enabled: route.kind !== "ask" && id !== undefined,
   });
   const ask = useQuery({ ...askQuery(id), enabled: route.kind === "ask" && id !== undefined });
-  const message = useQuery({
-    ...messageQuery(route.key, id),
-    enabled: route.kind === "message" && id !== undefined,
-  });
 
   if (!isItemRoute(route)) {
     return undefined;
@@ -111,32 +107,25 @@ export function useItemLanding(
   // One decision per route kind: which query answers it, the item it returns, and the document
   // that item belongs beside.
   const resolved =
-    route.kind === "comment"
+    route.kind === "ask"
       ? {
+          // An approval ask carries no anchor or block of its own, but it names the document
+          // it asks about (`approval.artifact_id`); landing there, with the ask in the
+          // margin, beats falling through to the Conversation turn below.
+          artifactID:
+            ask.data?.ask.anchor?.artifact_id ??
+            ask.data?.ask.block_artifact?.id ??
+            ask.data?.ask.approval?.artifact_id,
+          blockID: ask.data?.ask.block_id ?? undefined,
+          item: ask.data?.ask,
+          query: ask,
+        }
+      : {
           artifactID: comment.data?.comment.anchor?.artifact_id,
           blockID: undefined,
           item: comment.data?.comment,
           query: comment,
-        }
-      : route.kind === "ask"
-        ? {
-            // An approval ask carries no anchor or block of its own, but it names the document
-            // it asks about (`approval.artifact_id`); landing there, with the ask in the
-            // margin, beats falling through to the Conversation turn below.
-            artifactID:
-              ask.data?.ask.anchor?.artifact_id ??
-              ask.data?.ask.block_artifact?.id ??
-              ask.data?.ask.approval?.artifact_id,
-            blockID: ask.data?.ask.block_id ?? undefined,
-            item: ask.data?.ask,
-            query: ask,
-          }
-        : {
-            artifactID: undefined,
-            blockID: undefined,
-            item: message.data?.message,
-            query: message,
-          };
+        };
   const { artifactID, blockID, item, query } = resolved;
   if (query.isPending) {
     return { kind: "pending" };
@@ -162,9 +151,6 @@ export function useItemLanding(
           to: buildIssuePath({ ...route, key: item.issue_key }),
         };
   }
-  if (route.kind === "message") {
-    return { kind: "turn" };
-  }
 
   if (artifactID === undefined) {
     return { kind: "turn" };
@@ -178,6 +164,10 @@ export function useItemLanding(
   }
   return {
     kind: "redirect",
-    to: documentItemPath(artifact, { blockID, id: route.id, kind: route.kind }),
+    to: documentItemPath(artifact, {
+      blockID,
+      id: route.id,
+      kind: route.kind === "ask" ? "ask" : "comment",
+    }),
   };
 }

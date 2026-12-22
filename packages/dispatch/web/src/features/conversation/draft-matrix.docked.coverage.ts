@@ -45,8 +45,10 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · Cancel reply`),
     cells(`${HOST} · Escape over a reply`),
     cells(`${HOST} · Escape over a comment, then Discard`),
-    cells(`${HOST} · the message replied to leaves the list`, ["typed"]),
-    cells(`${HOST} · the message replied to leaves the list, then Cancel reply`, ["typed"]),
+    cells(`${HOST} · a refetch omits the replied-to thread`, ["typed"]),
+    cells(`${HOST} · a refetch omits the replied-to thread, then Cancel reply and Reply again`, [
+      "typed",
+    ]),
     { reason: REASONS[2] },
     { reason: REASONS[10] }
   ),

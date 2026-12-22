@@ -322,9 +322,10 @@ func storedOwners(authors string) string {
 // each once, with the first event that named it (null for a session only a row names) and the
 // earliest time a row or an event names it. They are every write R14 records a session from: a
 // comment a session wrote (graphstore.AuthorOf), as its row names it (commentWriters); every
-// session a delivery reached - a comment mention's and a targeted message's attempt alike,
-// whether the outbox's record states it (outbox.deliveredGraph) or the attempt's own settle does
-// (graphstore.QueueReached), and a fallback copy the outbox published to a session's own topic
+// session an attempt reached - a comment mention's and a direct post's alike, a moved post's among
+// them, whose attempts the mirror carries to its comment's - whether the outbox's record states it
+// (outbox.deliveredGraph) or the attempt's own settle does (graphstore.QueueReached), and a
+// fallback copy the outbox published to a session's own topic
 // (outbox.fallbackDelivered); an ask a session opened, every session that follows an ask now, and
 // every session an ask.follower_added event ever named (asks.Follow), so a follower added and
 // removed before the store existed is held to a node as well. A node is history and never goes,
@@ -374,9 +375,6 @@ func recordedSessions(authors string) string {
 		select d.session_id, null, d.created_at from comment_deliveries d
 		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
 		union all
-		select d.session_id, null, d.created_at from message_deliveries d
-		where coalesce(d.session_id, '') <> '' and d.state in ` + model.DeliveryTakenStatesSQL + `
-		union all
 		select substring(f.destination from ` + strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `), null, f.created_at
 		from comment_fallback_copies f
 		where f.published and f.destination like '` + contracts.AgentTopicPrefix + `%'
@@ -401,7 +399,7 @@ func recordedSessions(authors string) string {
 
 // addressedRoles are the roles a row of the store addresses now or an event of the log has ever
 // addressed (R19), each once, with the first event that named it, null for a role only a row
-// names. The rows are a comment mention's target, a message's target and an issue's route as they
+// names. The rows are an attempt's target, a moved post's among them, and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
 // every message event recorded, the target of each mention a comment's create or edit event named,
 // and each role an answer's text named (an ask.answered event's named_targets), which no row holds. A
@@ -423,8 +421,6 @@ const addressedRoles = `
 	select name, min(event) as event from (
 		select substring(d.target from 6) as name, null::bigint as event
 		from comment_deliveries d where d.target like 'role:%'
-		union all
-		select substring(m.target from 6), null from messages m where m.target like 'role:%'
 		union all
 		select substring(i.route from 6), null from issues i where i.route like 'role:%'
 		union all

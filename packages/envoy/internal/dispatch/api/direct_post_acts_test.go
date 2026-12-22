@@ -559,9 +559,10 @@ func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.
 // attempt left pending follows a message's rule: the stranded attempt fails superseded, and a new
 // attempt opens in the asked mode and is sent under the key of the post, its target and that mode;
 // a Retry in the attempt's own mode resumes it under its own key. Rows: a direct post, a broadcast
-// copy, an issue comment's mention and a carried targeted issue message, whose key is the
-// message's (<id>:<mode>). A Retry that resumed the stranded attempt in its old mode, or keyed the
-// new attempt by the mention's first mode, fails.
+// copy, which is a direct post too, an issue comment's mention, and a targeted issue message the
+// release before wrote, carried, whose key is the message's (<id>:<mode>). A Retry that resumed
+// the stranded attempt in its old mode, or keyed the new attempt by the mention's first mode,
+// fails.
 func TestARetryInAnotherModeOpensANewAttemptAndADelivery(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -580,7 +581,7 @@ func TestARetryInAnotherModeOpensANewAttemptAndADelivery(t *testing.T) {
 			copyID := awaitBroadcastDeliveries(t, rig.handler, created.ID).Recipients[0].Message.ID
 			awaitIntentsSettled(t, rig.database, copyID)
 			return copyID, "session:" + directSession
-		}, func(post, _, mode string) string { return model.MessageIdempotencyKey(post, mode) }},
+		}, model.CommentMentionIdempotencyKey},
 		{"an issue comment's mention", func(t *testing.T, text string) (string, string) {
 			comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
 				"body": text, "mentions": []map[string]any{{"target": "session:" + directSession, "delivery": "steer"}},
@@ -589,11 +590,16 @@ func TestARetryInAnotherModeOpensANewAttemptAndADelivery(t *testing.T) {
 			return comment.ID, "session:" + directSession
 		}, model.CommentMentionIdempotencyKey},
 		{"a carried targeted issue message", func(t *testing.T, text string) (string, string) {
-			message := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
-				"body": text, "target": "session:" + directSession, "delivery": "steer",
-			}, "alice")
-			awaitIntentsSettled(t, rig.database, message.ID)
-			return message.ID, "session:" + directSession
+			var id string
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', $2, $3)
+				returning id::text`, rig.issue, text, "session:"+directSession).Scan(&id); err != nil {
+				t.Fatalf("write a base issue message: %v", err)
+			}
+			seedExec(t, rig.database, "write the attempt of the base issue message", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
+				values ($1, 1, 'steer', $2, 'sent', 'envelope-carried', '{"kind":"user","id":"alice"}')`, id, directSession)
+			return id, "session:" + directSession
 		}, func(post, _, mode string) string { return model.MessageIdempotencyKey(post, mode) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {

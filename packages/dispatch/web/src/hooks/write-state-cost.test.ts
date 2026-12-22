@@ -740,15 +740,16 @@ function SessionReaders({
   );
 }
 
-/** Sends one message to each session, draws a reader of each session's sends, then has Dispatch
- *  refuse the first message. Counts what the readers read through the resulting React commit. */
+/** Sends one direct post to each session, draws a reader of each session's sends, then has
+ *  Dispatch refuse the first post. Counts what the readers read through the resulting React
+ *  commit. */
 async function costOfSessionChange(count: number): Promise<ChangeCost> {
   const client = signedInClient();
   const writes = writesOf(client);
   const held = heldSends(client);
   const first = Promise.withResolvers<never>();
   const unanswered = Promise.withResolvers<never>().promise;
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation((sessionId) =>
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation((sessionId) =>
     sessionId === sessionOf(CHANGED) ? first.promise : unanswered
   );
   const refused = Promise.withResolvers<void>();
@@ -773,7 +774,7 @@ async function costOfSessionChange(count: number): Promise<ChangeCost> {
         })
       ).toBe(true);
     }
-    const allOut = () => createAgentMessage.mock.calls.length === count;
+    const allOut = () => createDirectPost.mock.calls.length === count;
     await until("every session's message is out", allOut);
     readers = render(createElement(SessionReaders, { count, readings }), {
       wrapper: withClient(client),
@@ -797,7 +798,7 @@ async function costOfSessionChange(count: number): Promise<ChangeCost> {
     readers?.unmount();
     writes.clear();
     client.clear();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 }
 

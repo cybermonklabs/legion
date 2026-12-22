@@ -213,7 +213,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		release := listener.holdLookups(t, listenerLookupPath("role:message-unkept"))
 		answered := rig.issueMessageInBackground(t, name, "role:message-unkept")
 		id := rig.messageWithFirstAttempt(t, name, false)
-		ageAttemptPastTheRoleHolderWait(t, rig.database, "message_deliveries", "message_id", id)
+		ageAttemptPastTheRoleHolderWait(t, rig.database, "comment_deliveries", "comment_id", id)
 		release()
 		rig.requireMessageCreated(t, name, id, testwait.Receive(t, "the message "+name+" to answer", answered))
 		rows = append(rows, readAsBeforeRow{name: name, rig: rig, message: id})
@@ -300,7 +300,11 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		if _, read := reads[row.rig]; !read {
 			reads[row.rig] = row.rig.commentReads(t)
 		}
-		entries = append(entries, readAsBeforeEntry{name: row.name, bytes: encodeReadAsBefore(t, row.read(t, reads[row.rig]))})
+		entry := readAsBeforeEntry{name: row.name, bytes: encodeReadAsBefore(t, row.read(t, reads[row.rig]))}
+		if row.message != "" {
+			entry.compare = requireTheMessageRowAsRecorded
+		}
+		entries = append(entries, entry)
 	}
 	entries = append(entries,
 		readAsBeforeEntry{
@@ -466,14 +470,11 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 		var pending, unattempted, pendingIntents int
 		if err := rig.database.Pool.QueryRow(context.Background(), `
 			select
-				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending') +
-				(select count(*) from message_deliveries where message_id = any($2::uuid[]) and state = 'pending'),
+				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending'),
 				(select count(*) from unnest($1::uuid[]) as c(id)
-				 where not exists (select from comment_deliveries d where d.comment_id = c.id)) +
-				(select count(*) from unnest($2::uuid[]) as m(id)
-				 where not exists (select from message_deliveries d where d.message_id = m.id)),
-				(select count(*) from delivery_intents where post_id = any($3::uuid[]) and state = 'pending')
-		`, rig.comments, rig.messages, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
+				 where not exists (select from comment_deliveries d where d.comment_id = c.id)),
+				(select count(*) from delivery_intents where post_id = any($1::uuid[]) and state = 'pending')
+		`, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
 			t.Fatalf("read the rig's pending attempts: %v", err)
 		}
 		return fmt.Sprintf("%d attempts pending, %d posts with no attempt, %d intents pending", pending, unattempted, pendingIntents),
@@ -572,7 +573,7 @@ func requireTheSessionMentionAnswerAsRecorded(t *testing.T, recorded, read []byt
 }
 
 // ageAttemptPastTheRoleHolderWait moves the creation of attempt 1 of the post id names in table
-// (comment_deliveries by comment_id, message_deliveries by message_id) back past roleHolderWait:
+// (comment_deliveries by comment_id) back past roleHolderWait:
 // a role_not_kept answer to its send then settles it failed, as an attempt that old is, rather
 // than leaving it pending for the role's next holder (intentShouldRetry, which judges the wait
 // against the attempt's created_at).
@@ -639,8 +640,54 @@ func (row readAsBeforeRow) read(t *testing.T, reads readAsBeforeCommentReads) re
 	entry.V2 = readDecoded[struct {
 		Deliveries json.RawMessage `json:"deliveries"`
 	}](t, row.rig.handler, "/api/v2/messages/"+row.message).Deliveries
-	entry.Receipts = readAsBeforeReceipts(t, row.rig.database, "message.delivery", "message_id", row.message)
+	entry.Receipts = readAsBeforeMessageReceipts(t, row.rig.database, row.message)
 	return entry
+}
+
+// readAsBeforeMessageReceipts is the receipts of a message route's post, oldest attempt first, in
+// the keys the base's message.delivery receipts were recorded in. Release 1 appends no message.*
+// event: each attempt's receipt is its comment's comment.delivery, which carries every fact a
+// message receipt carried but the session's title. Its payload is read with message_id for
+// comment_id, "" for a session_id that names no session, and without the keys only a comment
+// receipt has.
+func readAsBeforeMessageReceipts(t *testing.T, database *store.Store, id string) []json.RawMessage {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select jsonb_build_object('actor', actor, 'payload',
+			(payload - 'comment_id' - 'ask_id' - 'reply_id' - 'direct_session_id')
+			|| jsonb_build_object('message_id', payload -> 'comment_id', 'session_id',
+				case when jsonb_typeof(payload -> 'session_id') = 'string' then payload -> 'session_id' else to_jsonb(''::text) end))::text
+		from events
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1
+		order by (payload ->> 'attempt')::int, id
+	`, id)
+	if err != nil {
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
+	}
+	payloads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (json.RawMessage, error) {
+		var payload string
+		err := row.Scan(&payload)
+		return json.RawMessage(payload), err
+	})
+	if err != nil {
+		t.Fatalf("read the comment.delivery receipts of %s: %v", id, err)
+	}
+	return append([]json.RawMessage{}, payloads...)
+}
+
+// readAsBeforeReceiptTitle is the title member of a receipt payload as the golden file holds it.
+var readAsBeforeReceiptTitle = regexp.MustCompile(`(?m)^[ \t]*"title": "[^"\n]*",\n`)
+
+// requireTheMessageRowAsRecorded holds a message row's entry to the one recorded at the base, but
+// for its receipts' title, which no comment.delivery receipt carries (readAsBeforeMessageReceipts):
+// its deliveries as the message routes read them, and every other fact of each receipt, byte for
+// byte.
+func requireTheMessageRowAsRecorded(t *testing.T, recorded, read []byte) {
+	t.Helper()
+	if want := readAsBeforeReceiptTitle.ReplaceAll(recorded, nil); !bytes.Equal(want, read) {
+		t.Errorf("the message row reads otherwise than %s recorded it at the base (receipts read without their title):\nwant: %s\nread: %s",
+			readAsBeforeGolden, want, read)
+	}
 }
 
 // readAsBeforeCommentReads is the deliveries of every comment of a rig's issue, by comment id, as
@@ -980,15 +1027,16 @@ func (rig *readAsBeforeRig) requireMessageCreated(t *testing.T, body, id string,
 	}
 }
 
-// messageWithFirstAttempt waits until the message of body holds its attempt 1, under a claim when
-// claimed is set, and answers its id. Its one bound is the test binary's deadline.
+// messageWithFirstAttempt waits until the message of body - the comment its message route wrote -
+// holds its attempt 1, under a claim when claimed is set, and answers its id. Its one bound is the
+// test binary's deadline.
 func (rig *readAsBeforeRig) messageWithFirstAttempt(t *testing.T, body string, claimed bool) string {
 	t.Helper()
 	return testwait.Until(t, "the message "+body+" to hold its first attempt", func() (string, bool) {
 		var id string
 		err := rig.database.Pool.QueryRow(context.Background(), `
-			select m.id::text from messages m join message_deliveries d on d.message_id = m.id and d.attempt = 1
-			where m.body = $1 and (not $2::boolean or d.claimed_at is not null)
+			select c.id::text from comments c join comment_deliveries d on d.comment_id = c.id and d.attempt = 1
+			where c.body = $1 and (not $2::boolean or d.claimed_at is not null)
 		`, body, claimed).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", false

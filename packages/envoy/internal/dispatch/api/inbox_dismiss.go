@@ -32,8 +32,9 @@ import (
 //
 // The dismissal itself is one mark per thread, beside the read mark for a Reply thread
 // (user_threads.dismissed_at, migration 20261105093500) and a row of its own for an Agent thread
-// (user_agent_thread_dismissed, migration 20261105093505), and dismissing marks the thread read
-// too, so a dismissed thread never counts as unread.
+// (user_agent_comment_thread_dismissed, migration 20261221163011, whose mirror keeps the mark of a
+// moved thread on the message side for the base), and dismissing marks the thread read too, so a
+// dismissed thread never counts as unread.
 
 // inboxDismissReplyPrefix and inboxDismissAgentPrefix spell a row id the Inbox draws: a Reply row
 // is `reply:<thread id>` and an Agent row `agent:<root message id>`. inboxDismissAskPrefix is the
@@ -104,15 +105,16 @@ var (
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxDismissNamedRoots)
 )
 
-// inboxDismissLockAgentRoots takes the root message of every Agent thread a dismissal is about to
+// inboxDismissLockAgentRoots takes the root comment of every Agent thread a dismissal is about to
 // write a mark for, step 2 of the lock order (markInboxReadThreads, api/inbox_read.go), in
 // ascending id order so two dismisses over overlapping sets take them in one order.
 //
 // This comment is where `for update` is accounted for, and the route's own steps and the race
 // tests below point here rather than saying it again. It is the one level
-// that conflicts with the `for key share` the clearing trigger of 20261105093507 takes on this
+// that conflicts with the `for key share` the clearing trigger of 20261221163012 takes on this
 // same row before its delete - that migration's header says why the trigger takes that level -
-// and that conflict is the whole of what orders this route against the trigger. Two dismisses
+// and that conflict is the whole of what orders this route against the trigger. A session's
+// reply a base process writes reaches that trigger too, through its comment twin. Two dismisses
 // need nothing from it: they are ordered by the caller's own rows, steps 3 and 4, whatever level
 // this one is taken at.
 //
@@ -126,7 +128,7 @@ var (
 // reply this lock waited for: folding the `for update` into a CTE of the check, or the check into
 // the insert, would share one snapshot taken before the wait and close nothing.
 const inboxDismissLockAgentRoots = `
-	select 1 from messages
+	select 1 from comments
 	where id = any($1::uuid[])
 	order by id
 	for update`
@@ -216,14 +218,15 @@ const (
 	returning project_key`
 )
 
-// inboxDismissMarkAgentThreads writes one dismissal row per Agent thread it was given, in the
-// roots' sorted order so two requests naming the same threads take the new rows in one order, as
-// inboxReadMarkAgentReplies sorts the replies it writes. A thread that came back carries no row at
-// all - the trigger of migration 20261105093507 deleted it when the session replied - so this
-// writes it again. A row already there is a dismissal another write committed after this request
-// read the thread as in the Inbox, such as another Dismiss of it, which takes the same root lock:
-// a mark earlier than this one is moved to it, and a mark at or after it is left alone and not
-// returned.
+// inboxDismissMarkAgentThreads writes one dismissal row per Agent thread it was given, keyed by the
+// thread's root comment (user_agent_comment_thread_dismissed, whose mirror keeps the mark of a
+// moved thread on the message side too), in the roots' sorted order so two requests naming the
+// same threads take the new rows in one order, as inboxReadMarkAgentReplies sorts the replies it
+// writes. A thread that came back carries no row at all - the clearing trigger deleted it when the
+// session replied - so this writes it again. A row already there is a dismissal another write
+// committed after this request read the thread as in the Inbox, such as another Dismiss of it,
+// which takes the same root lock: a mark earlier than this one is moved to it, and a mark at or
+// after it is left alone and not returned.
 //
 // Each row it returns says whether this statement inserted it (xmax = 0). The answer counts every
 // row returned, a moved mark among them, since the request changed that row; the request line
@@ -240,23 +243,23 @@ const (
 // the second always false: a restore inserts no mark.
 const (
 	inboxDismissMarkAgentThreads = `
-	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 	select $1, named.root, least($2::text::timestamptz, now())
 	from unnest($3::uuid[]) with ordinality as named(root, position)
 	order by named.position
-	on conflict (login, message_id) do update
+	on conflict (comment_id, login) do update
 	  set dismissed_at = excluded.dismissed_at
-	  where user_agent_thread_dismissed.dismissed_at < excluded.dismissed_at
-	returning message_id::text, xmax = 0 as inserted`
+	  where user_agent_comment_thread_dismissed.dismissed_at < excluded.dismissed_at
+	returning comment_id::text, xmax = 0 as inserted`
 	inboxDismissLockAgentThreads = `
-	select 1 from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	order by message_id
+	select 1 from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($2::uuid[])
+	order by comment_id
 	for no key update`
 	inboxRestoreAgentThreadRows = `
-	delete from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	returning message_id::text, false`
+	delete from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($2::uuid[])
+	returning comment_id::text, false`
 )
 
 // inboxDismissRows is the rows one request names, read off its body: the Reply threads and the
@@ -358,7 +361,7 @@ func inboxDismissSeenOf[Drawn any](drawn map[string]Drawn, rows []string) []Draw
 func (s *server) dismissInboxUnder(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) {
-	dismissed, events, err := s.dismissInboxThreads(r.Context(), actor, plan, rows, scope)
+	dismissed, events, err := s.dismissInboxThreads(r, actor, plan, rows, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -375,7 +378,7 @@ func (s *server) dismissInboxUnder(
 //
 // It takes the Inbox's read-mark lock order, every step of it, which is written down once, on
 // markInboxReadThreads (api/inbox_read.go) - steps 2 and 4 of that list, the roots of the Agent
-// threads it writes marks for and the caller's own user_agent_thread_dismissed rows, are this
+// threads it writes marks for and the caller's own user_agent_comment_thread_dismissed rows, are this
 // route's alone, since the mark-all writes no dismissal. Taking that same order is what keeps a
 // dismiss and a mark-all from crossing: both take their owners' locks in shared mode
 // (store.LockOwnersShared), both move rows of user_threads under one login, and two of them that
@@ -393,8 +396,16 @@ func (s *server) dismissInboxUnder(
 // same owners' locks in shared mode: every comment, answer and issue message on those owners waits
 // behind a statement that hangs, so one that cannot finish is better killed.
 func (s *server) dismissInboxThreads(
-	ctx context.Context, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
+	ctx := r.Context()
+	if !rows.named() && scope.wantsReplyThreads() {
+		credential, err := s.requestCredentialArgument(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		scope.replyCredential = credential
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return 0, nil, err
@@ -500,9 +511,10 @@ func (s *server) dismissInboxThreadsIn(
 // readInboxDismissThreads reads both kinds of row this request changes, each list sorted so the
 // locks and writes that follow are taken in one order. A request that named its rows is read by
 // those ids, through the reads both write routes over these rows share (readInboxReplyRows and
-// readInboxAgentRows, api/inbox_read.go); a filtered request is the mark-all's own read of the
-// state it writes over (readInboxReadThreads), given this plan's two statements and its mark, so
-// that read lives once.
+// readInboxAgentRows, api/inbox_read.go), a reply: row whose thread ctx marks as one its caller
+// does not read (hidesID) read as a row the caller does not hold; a filtered request is the
+// mark-all's own read of the state it writes over (readInboxReadThreads), given this plan's two
+// statements and its mark, so that read lives once.
 //
 // What the writes hold each row to comes from the request where it named its rows: every read
 // answers each row's own version and newest reply, and what the page drew is written over them
@@ -523,9 +535,9 @@ func readInboxDismissThreads(
 		return read, err
 	}
 	read := newInboxReadThreads()
-	if len(rows.threads) > 0 {
+	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return hidesID(ctx, id) }); len(threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
-			login, rows.threads); err != nil {
+			login, threads); err != nil {
 			return read, err
 		}
 	}

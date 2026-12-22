@@ -13,7 +13,7 @@ import (
 func removeMessageIntent(t *testing.T, rig *roleRouteReplies, messageID string) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(t.Context(), `
-		delete from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+		delete from delivery_intents where post_kind = 'comment' and post_id = $1 and attempt = 1
 	`, messageID)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("remove message attempt 1's intent: rows=%d err=%v", tag.RowsAffected(), err)
@@ -34,7 +34,7 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 			comment := rig.pendingMention(t, "session:"+addressed, "Private mentioned comment")
 			if state == "failed" {
 				for _, row := range []struct{ query, id string }{
-					{`update message_deliveries set state = 'failed', error = 'listener unavailable' where message_id = $1 and attempt = 1`, message.ID},
+					{`update comment_deliveries set state = 'failed', error = 'listener unavailable' where comment_id = $1 and attempt = 1`, message.ID},
 					{`update comment_deliveries set state = 'failed', error = 'listener unavailable' where comment_id = $1 and attempt = 1`, comment.ID},
 				} {
 					if tag, err := rig.database.Pool.Exec(t.Context(), row.query, row.id); err != nil || tag.RowsAffected() != 1 {
@@ -68,7 +68,7 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 				t.Fatalf("mention after refusals = session %v state %q reply %v", session, gotState, reply)
 			}
 			for _, row := range []struct{ query, id string }{
-				{`update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1`, message.ID},
+				{`update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, message.ID},
 				{`update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, comment.ID},
 			} {
 				if _, err := rig.database.Pool.Exec(t.Context(), row.query, row.id, other); err != nil {
@@ -78,7 +78,7 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 			replyRefused(t, "the route's session when the message names another", rig.replyMessage(t, message, addressed, map[string]any{"body": "not mine"}, false))
 			replyRefused(t, "the route's session when the mention names another", rig.replyComment(t, comment, addressed, map[string]any{"body": "not mine"}))
 
-			if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1`, message.ID, addressed); err != nil {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, message.ID, addressed); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, comment.ID, addressed); err != nil {
@@ -135,7 +135,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 				t.Fatalf("refused accepts wrote events: %v", events)
 			}
 			failed := rig.pendingDirect(t, addressed, "A failed delivery")
-			if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set state = 'failed', error = 'listener unavailable' where message_id = $1 and attempt = 1`, failed.ID); err != nil {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'failed', error = 'listener unavailable' where comment_id = $1 and attempt = 1`, failed.ID); err != nil {
 				t.Fatal(err)
 			}
 			failedPath := "/api/v1/messages/" + failed.ID + "/deliveries/1/accept"
@@ -148,7 +148,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 			if refused.Code != http.StatusForbidden || responseCode(t, refused) != "ACCEPT_FORBIDDEN" {
 				t.Fatalf("unpinned failed %s accept: %d %s, want 403 ACCEPT_FORBIDDEN", version, refused.Code, refused.Body.String())
 			}
-			if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1`, failed.ID, addressed); err != nil {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, failed.ID, addressed); err != nil {
 				t.Fatal(err)
 			}
 			refused = bearerRequest(t, rig.handler, method, failedPath, failedBody)
@@ -158,7 +158,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 			if events := acceptedEvents(t, rig.database, failed.ID); len(events) != 0 {
 				t.Fatalf("failed attempt wrote acceptance events: %v", events)
 			}
-			if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1`, message.ID, addressed); err != nil {
+			if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, message.ID, addressed); err != nil {
 				t.Fatal(err)
 			}
 			body := map[string]any{"actor": map[string]any{"kind": "session", "id": addressed}}
@@ -180,7 +180,7 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 				if len(acceptedEvents(t, rig.database, message.ID)) != 1 {
 					t.Fatal("pinned v2 replay changed acceptance events")
 				}
-				if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set session_id = '' where message_id = $1 and attempt = 1`, message.ID); err != nil {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = null where comment_id = $1 and attempt = 1`, message.ID); err != nil {
 					t.Fatal(err)
 				}
 				accept(addressed)
@@ -218,7 +218,7 @@ func TestUnpinnedReplyDoesNotExpandProvenOrSharedActorAccess(t *testing.T) {
 	}
 	body["actor"] = map[string]any{"kind": "session", "id": addressed}
 	replyRefused(t, "the shared token claiming the unpinned target", bearerRequest(t, rig.handler, http.MethodPost, path, body))
-	if _, err := rig.database.Pool.Exec(t.Context(), `update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1`, message.ID, addressed); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1`, message.ID, addressed); err != nil {
 		t.Fatal(err)
 	}
 	response := brokered.serve(caller.presenting(t, http.MethodPost, path, token, body))
@@ -248,7 +248,7 @@ func TestUnpinnedRoleRouteStillAcceptsTheLiveHoldersReply(t *testing.T) {
 			}
 			if state == "failed" {
 				for _, row := range []struct{ query, id string }{
-					{`update message_deliveries set state = 'failed', error = 'listener unavailable' where message_id = $1 and attempt = 1`, message.ID},
+					{`update comment_deliveries set state = 'failed', error = 'listener unavailable' where comment_id = $1 and attempt = 1`, message.ID},
 					{`update comment_deliveries set state = 'failed', error = 'listener unavailable' where comment_id = $1 and attempt = 1`, comment.ID},
 				} {
 					if tag, err := rig.database.Pool.Exec(t.Context(), row.query, row.id); err != nil || tag.RowsAffected() != 1 {
@@ -379,7 +379,7 @@ func setMessageIntentAddressee(t *testing.T, rig *roleRouteReplies, messageID, s
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(t.Context(), `
 		update delivery_intents set addressee = $2
-		where post_kind = 'message' and post_id = $1 and attempt = 1
+		where post_kind = 'comment' and post_id = $1 and attempt = 1
 	`, messageID, session)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("set attempt 1's intent addressee: rows=%d err=%v", tag.RowsAffected(), err)

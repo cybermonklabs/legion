@@ -21,7 +21,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { movedMessage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   commentA,
@@ -115,16 +115,17 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+/** Answers each thread's read. Every message is the comment with its id, so a message thread's
+ *  root is read as a comment too. */
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   spies.push(
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getComment").mockImplementation(async (id) => {
       await beforeRead?.();
-      return { comment: comment(id), replies: [] };
-    }),
-    spyOn(api, "getMessage").mockImplementation(async (_key, id) => {
-      await beforeRead?.();
-      return { message: message(id), replies: [] };
+      return {
+        comment: id.startsWith("message") ? movedMessage(message(id)) : comment(id),
+        replies: [],
+      };
     }),
     spyOn(api, "getAsk").mockImplementation(async (id) => {
       await beforeRead?.();
@@ -204,7 +205,7 @@ for (const kind of KINDS) {
         // Start the request without waiting for its answer.
         void client.resetQueries({
           exact: true,
-          queryKey: threadQuery(ISSUE.key, item.row).queryKey,
+          queryKey: threadQuery(item.row).queryKey,
         });
       });
       await waitFor(() =>
@@ -268,17 +269,13 @@ for (const kind of ["comment", "message"] as const) {
       await writeDraft(page.user, await replyBox(item));
       const deleted = { body: "", deleted_at: REPLY_AT, deleted_by: AUTHOR };
       act(() => {
-        if (kind === "comment") {
-          client.setQueryData(["comment", item.id], {
-            comment: { ...comment(item.id), ...deleted },
-            replies: [],
-          });
-        } else {
-          client.setQueryData(["issue-message", ISSUE.key, item.id], {
-            message: { ...message(item.id), ...deleted },
-            replies: [],
-          });
-        }
+        client.setQueryData(["comment", item.id], {
+          comment: {
+            ...(kind === "comment" ? comment(item.id) : movedMessage(message(item.id))),
+            ...deleted,
+          },
+          replies: [],
+        });
       });
       expect((await itemView(item).findByRole("status")).textContent).toContain(BODY);
       expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
@@ -293,7 +290,7 @@ for (const kind of ["comment", "message"] as const) {
       serveThreads();
       const item = threadItem(kind);
       const client = signedInAsReader(newQueryClient());
-      await refuseOrStop(client, item, kind, held);
+      await refuseOrStop(client, item, held);
       const page = drawList([item], client);
       try {
         const field = await replyBox(item);
@@ -314,25 +311,19 @@ for (const kind of ["comment", "message"] as const) {
   }
 }
 
-async function refuseOrStop(
-  client: QueryClient,
-  item: Thread,
-  kind: "comment" | "message",
-  held: Held
-): Promise<void> {
+async function refuseOrStop(client: QueryClient, item: Thread, held: Held): Promise<void> {
   const createComment = spyOn(api, "createComment");
-  const createMessage = spyOn(api, "createMessage");
-  spies.push(createComment, createMessage);
+  spies.push(createComment);
   if (held === "stopped") {
+    // A reply into a message thread is a reply to the comment with its id.
     const request = sentRequest(
       BODY,
-      { actor: AUTHOR, excerpt: "", id: item.id, parentKind: kind },
+      { actor: AUTHOR, excerpt: "", id: item.id, parentKind: "comment" },
       { owner: { issueKey: ISSUE.key, kind: "issue" } }
     );
-    await stopSend(client, replySendKey(item.id), request, [createComment, createMessage]);
+    await stopSend(client, replySendKey(item.id), request, [createComment]);
   }
   createComment.mockRejectedValue(REFUSAL);
-  createMessage.mockRejectedValue(REFUSAL);
 }
 
 test(`${HOST} · the page reloaded, then back · ask · typed`, async () => {

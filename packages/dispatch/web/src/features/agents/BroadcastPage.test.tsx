@@ -16,6 +16,7 @@ import type {
   Agent,
   BroadcastExclusion,
   BroadcastRead,
+  CommentDelivery,
   Message,
   MessageDelivery,
   UserAgentStates,
@@ -62,6 +63,25 @@ function attempt(overrides: Partial<MessageDelivery>): MessageDelivery {
   };
 }
 
+/** Dispatch's answer to a recipient's retry: the copy's next attempt, a delivery of the comment
+ *  with the copy's id. */
+function retried(state: CommentDelivery["state"]): CommentDelivery {
+  return {
+    attempt: 2,
+    comment_id: "message-1",
+    created_at: new Date().toISOString(),
+    delivery: "steer",
+    duplicate: false,
+    envelope_id: null,
+    error: null,
+    reply_id: null,
+    resolve_error: null,
+    session_id: "planner-session",
+    state,
+    target: "session:planner-session",
+  };
+}
+
 function broadcast(deliveries: MessageDelivery[]): BroadcastRead {
   return {
     author: { id: "alice", kind: "user" },
@@ -100,8 +120,8 @@ function renderBroadcast(
 ) {
   const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(listed);
-  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
-    attempt({ attempt: 2, state: "sent" })
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockResolvedValue(
+    retried("sent")
   );
   const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
   const putAgentState = markRefused
@@ -120,13 +140,13 @@ function renderBroadcast(
     </MemoryRouter>
   );
   return {
-    createMessageDelivery,
+    createCommentDelivery,
     putAgentState,
     queryClient,
     restore: () => {
       putAgentState.mockRestore();
       getMyAgentState.mockRestore();
-      createMessageDelivery.mockRestore();
+      createCommentDelivery.mockRestore();
       listAgents.mockRestore();
       getBroadcast.mockRestore();
     },
@@ -286,7 +306,12 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
     const user = userEvent.setup();
     await user.click(within(row).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
-      expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
+      expect(page.createCommentDelivery).toHaveBeenCalledWith(
+        "message-1",
+        "session:planner-session",
+        "steer",
+        keyedAttempt
+      )
     );
   } finally {
     page.view.unmount();
@@ -302,17 +327,17 @@ test("a stranded recipient's Retry keeps the keyboard focus while its retry is o
   const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
   const page = renderBroadcast(broadcast([stranded]));
   // Dispatch answers the retry only once the case lets it.
-  const delivered = Promise.withResolvers<MessageDelivery>();
-  page.createMessageDelivery.mockImplementation(() => delivered.promise);
+  const delivered = Promise.withResolvers<CommentDelivery>();
+  page.createCommentDelivery.mockImplementation(() => delivered.promise);
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     const retry = within(row).getByRole("button", { name: "Retry" });
     await pressHeld(userEvent.setup(), retry, {
       name: "Retry",
-      sent: () => page.createMessageDelivery.mock.calls.length,
+      sent: () => page.createCommentDelivery.mock.calls.length,
     });
     expect(retry).toBeEnabled();
-    await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
+    await act(async () => delivered.resolve(retried("sent")));
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
   } finally {
     page.view.unmount();

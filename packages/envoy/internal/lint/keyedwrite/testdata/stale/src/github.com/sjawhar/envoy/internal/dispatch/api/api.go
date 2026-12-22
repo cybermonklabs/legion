@@ -1,6 +1,6 @@
 // Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the plant),
 // persistSuggestions gone, commitRetryIntent no longer reached, retryCommentMention reading
-// through no pool statement, loadMessage sending nothing
+// through no pool statement, loadComment sending nothing
 // through an interface, writeNearCopyCheck handed the pool, lockInboxReadOwners calling no lock it
 // is handed, writeMarksIn handing its lock in place rather than in a variable,
 // resolveBroadcastSessions starting no goroutine, and route declarations whose method, pattern,
@@ -94,7 +94,7 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	s.recordPendingMessageDelivery(ctx)
 	s.retryCommentMention(ctx)
 	s.resolveBroadcastSessions(ctx)
-	s.loadMessage(ctx)
+	s.loadComment(ctx)
 	s.writeNearCopyCheck(ctx, s.pool)
 	s.writeMarksIn(ctx)
 	s.docs.Settle(ctx)
@@ -114,7 +114,7 @@ func (s *server) retryCommentMention(ctx context.Context) { _ = s.pool.Begin(ctx
 
 func (s *server) resolveBroadcastSessions(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) loadMessage(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func (s *server) loadComment(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
 func (s *server) writeNearCopyCheck(ctx context.Context, q queryer) {
 	_ = q.Exec(ctx, "select 1")

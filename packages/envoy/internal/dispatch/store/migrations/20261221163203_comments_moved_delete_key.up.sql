@@ -3,7 +3,7 @@
 -- comments_moved_delete_key, a BEFORE row trigger on the delete of a moved post's comment
 -- (comments.moved, 20261221163021): an update of deleted_at, as both builds' delete writes first
 -- (api/post_history.go), and a hard delete. Outside the mirroring guard it takes the post's
--- message-side meaning_vectors key shared, as the window triggers of 20261221163201 do, before the
+-- message-side meaning_vectors key shared, as the window triggers of 20261221163134 do, before the
 -- row is written: so the delete's first write waits for a batch of this release's vector copy that
 -- holds the key, and the window statement the delete runs later starts on a snapshot after that
 -- batch's commit and sees the twins it wrote (a window statement's delete of dropped windows reads

@@ -315,10 +315,11 @@ func (f *answersFixture) writeItems() answersItems {
 	f.commentCreated(items.mention, roleTopic)
 	f.commentDelivery(items.mention, answersReader, "sent", minutes(32))
 
-	// A person's messages (sent_you_a_message): one on the issue routed to the reader, one on an
-	// issue aimed at the reader, which the listener sent it, and a direct message, which the
-	// listener stored for the reader while it did not run. A direct message's event has no owner,
-	// and so no topic.
+	// A person's messages, each of which the mirror carries to the comment of the same id: one on
+	// the issue routed to the reader (commented_on_an_issue), one on an issue aimed at the reader,
+	// which the listener sent it (mentioned_you), and a direct message, which the listener stored
+	// for the reader while it did not run (sent_you_a_message). A direct message's event has no
+	// owner, and so no topic.
 	items.onIssueMessage = f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Ship it today.", at: minutes(30)})
 	f.messageCreated(items.onIssueMessage, toReader)
 	items.aimed = f.message(fixtureMessage{issue: "AN-2", author: alice, body: "Please resize the pool.", target: new("session:" + answersReader), at: minutes(28)})
@@ -327,10 +328,18 @@ func (f *answersFixture) writeItems() answersItems {
 	direct := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: minutes(26)})
 	f.messageCreated(direct)
 	f.messageDelivery(direct, answersReader, "btw", "queued", minutes(26))
-	// A person's reply to a message the reader wrote (replied_to_your_message).
+	// A person's reply on the issue to a message the reader wrote there, a reply in the thread of
+	// the issue's comment (replied_in_a_comment_thread).
 	asked := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Shall I ship it?", at: minutes(25)})
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
+	// A person's reply to the reader's answer in the direct conversation, which the listener sent
+	// the reader (replied_to_your_message).
+	answer := f.message(fixtureMessage{author: reader, body: "I am.", target: new("session:" + answersReader), inReplyTo: direct, at: minutes(23)})
+	f.messageCreated(answer)
+	followUp := f.message(fixtureMessage{author: alice, body: "Then resize the pool.", target: new("session:" + answersReader), inReplyTo: answer, at: minutes(22)})
+	f.messageCreated(followUp)
+	f.messageDelivery(followUp, answersReader, "btw", "sent", minutes(22))
 	return items
 }
 

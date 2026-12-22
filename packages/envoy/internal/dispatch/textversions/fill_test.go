@@ -456,6 +456,135 @@ func TestAFillPassesADirectPostsEvents(t *testing.T) {
 	}
 }
 
+// TestTheKeywordFillSkipsADirectPostAndMovesPast writes, between two issues' events, the events
+// of two direct conversations no search may find: a direct message the base wrote, with its
+// session's answer and the base's later edit and delete of it, each a message.* event of a message
+// of no issue; and a direct post this build wrote, edited and deleted, each a comment.* event of a
+// comment of no issue and no document. The fill reads a message.* event as its comment's, so the
+// rule that leaves out a post of no issue and no document is what keeps each of them out: none
+// starts a version, and the fill writes both issues' rows and moves its cursor past them.
+func TestTheKeywordFillSkipsADirectPostAndMovesPast(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedProject(t, database)
+	broker := events.NewBroker()
+	before := textversionstest.WriteIssue(t, database, broker, 1)
+	session := "s-direct"
+	target := "session:" + session
+	alice, answerer := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: session}
+	message := func(eventType, id string, author model.Actor, body string, inReplyTo *string) model.Event {
+		return model.Event{Type: eventType, Actor: author, Payload: model.MessageEventPayload{Message: model.Message{
+			ID: id, Target: &target, Author: author, Body: body, InReplyTo: inReplyTo,
+		}}}
+	}
+	comment := func(eventType, id, body string) model.Event {
+		return model.Event{Type: eventType, Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: id, DirectSessionID: &session, Author: alice, Body: body,
+		}}}
+	}
+	moved, post := uuid.NewString(), uuid.NewString()
+	direct := textversionstest.CommitEvents(t, database, broker,
+		message("message.created", moved, alice, "Is the build green?", nil),
+		message("message.answered", uuid.NewString(), answerer, "It is green.", &moved),
+		message("message.edited", moved, alice, "Is the nightly build green?", nil),
+		message("message.deleted", moved, alice, "", nil),
+		comment("comment.created", post, "Look at the release."),
+		comment("comment.edited", post, "Look at the release notes."),
+		comment("comment.deleted", post, ""))
+	after := textversionstest.WriteIssue(t, database, broker, 2)
+
+	if err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("the fill answered %v; want it to pass the direct conversations' events", err)
+	}
+	textversionstest.RequireOnlyRowsOf(t, database, append(before, after...))
+	if rows := textversionstest.RowsOf(t, database, direct...); rows != 0 {
+		t.Fatalf("the direct conversations' events have %d rows, want none", rows)
+	}
+	if got := readCursorRow(t, database).eventID; got != after[len(after)-1].ID {
+		t.Fatalf("the cursor is at event %d; want %d, the second issue's last", got, after[len(after)-1].ID)
+	}
+}
+
+// TestTheKeywordFillReadsAMovedPostsMessageEventsAsItsComment writes an issue message as the base
+// wrote it before the migration, with the row a base fill wrote of its message.created, of kind
+// message, and the cursor past it; then, as the base writes a moved post after the migration, an
+// edit that keeps its body and one that changes it; then this build's edit of its comment and the
+// base's delete of it. The fill writes each later version under kind comment, the post's id: the
+// edit that keeps the body starts none, since the post's latest version is its message row; the
+// row of kind message stays as the base fill wrote it. At each cut the keyword table answers the
+// post once, as a comment, with the version that held then, and the delete mark of its comment.
+func TestTheKeywordFillReadsAMovedPostsMessageEventsAsItsComment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	textversionstest.SeedIssue(t, database)
+	broker := events.NewBroker()
+	ctx := t.Context()
+	horizon := events.NewHorizon(database.Pool)
+	if err := FillToHorizon(ctx, database, horizon); err != nil {
+		t.Fatalf("the first fill: %v", err)
+	}
+	const first, second, third = "Can the rotation wait for the freeze?", "Can the rotation wait until Friday?", "The rotation waits until Friday."
+	post := writePost(t, database, broker, kindMessage, first)
+	created := readLoggedEvents(t, database, post.event)[0]
+	if _, err := database.Pool.Exec(ctx, `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		values ('message', $1, $2, $3, $4, $5, $6, $7::text, 'event', search_vector('', search_text($7::text)))`,
+		post.id, textversionstest.Issue, textversionstest.Project, created.ID, created.Seq, created.CreatedAt, first); err != nil {
+		t.Fatalf("write the base fill's row of the message: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update search_text_versions_fill set event_id = $1, event_at = $2 where id = 1`,
+		created.ID, created.CreatedAt); err != nil {
+		t.Fatalf("move the cursor past the message, as the base fill moved it: %v", err)
+	}
+	kept := correctPost(t, database, broker, kindMessage, post.id, first, false)
+	edited := correctPost(t, database, broker, kindMessage, post.id, second, false)
+	commented := correctPost(t, database, broker, kindComment, post.id, third, false)
+	deleted := correctPost(t, database, broker, kindMessage, post.id, "", true)
+	if err := FillToHorizon(ctx, database, horizon); err != nil {
+		t.Fatalf("the fill after the moved post's events: %v", err)
+	}
+
+	type row struct {
+		kind  string
+		event int64
+		body  string
+	}
+	rows, err := database.Pool.Query(ctx, `select kind, event_id, body from search_text_versions where id = $1 order by event_seq`, post.id)
+	if err != nil {
+		t.Fatalf("read the moved post's rows: %v", err)
+	}
+	got, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var read row
+		return read, r.Scan(&read.kind, &read.event, &read.body)
+	})
+	if err != nil {
+		t.Fatalf("read the moved post's rows: %v", err)
+	}
+	want := []row{{kindMessage, post.event, first}, {kindComment, edited, second}, {kindComment, commented, third}, {kindComment, deleted, ""}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the moved post's rows are %+v; want %+v (none of event %d, the edit that kept the body)", got, want, kept)
+	}
+
+	for _, cut := range []struct {
+		event int64
+		body  string
+	}{{post.event, first}, {edited, second}, {commented, third}, {deleted, ""}} {
+		at := readLoggedEvents(t, database, cut.event)[0].CreatedAt
+		var kinds, bodies []string
+		var marked []bool
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(array_agg(v.kind), '{}'), coalesce(array_agg(v.body), '{}'), coalesce(array_agg(v.deleted_at is not null), '{}')
+			  from `+store.TextVersions{Cut: at}.SQL()+` v
+			 where v.id = $1`, post.id).Scan(&kinds, &bodies, &marked); err != nil {
+			t.Fatalf("read the keyword table at the cut of event %d: %v", cut.event, err)
+		}
+		if !slices.Equal(kinds, []string{kindComment}) || !slices.Equal(bodies, []string{cut.body}) || !slices.Equal(marked, []bool{true}) {
+			t.Errorf("at the cut of event %d the keyword table answers the moved post as %v holding %q, delete marks %v; want one comment holding %q, marked deleted",
+				cut.event, kinds, bodies, marked, cut.body)
+		}
+	}
+}
+
 // TestAnIssueWithAnEmptyPrimaryDocumentIDHasVersionsThatNameNone writes an issue with no primary
 // document as the API writes one: its issue.created, and an issue.updated that retitles it, each
 // name "" as the issue's primary_artifact_id. Each starts a version that names no document

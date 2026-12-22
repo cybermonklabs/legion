@@ -195,7 +195,7 @@ test("an edit an older build kept only reads the comment, and a press over it is
   };
   // The attempt the store makes of the kept edit once, at take-up, and makes again at each try,
   // under a key of its own: what each try settled with.
-  const attempt = composerSend.resume?.(takenUp, oldRoute);
+  const attempt = composerSend.resume?.(takenUp, oldRoute, "PUT");
   if (attempt === undefined) throw new Error("expected the store to make the kept edit");
   const attemptKept = () =>
     attempt({ key: "send-2" }).then(
@@ -219,7 +219,7 @@ test("an edit an older build kept only reads the comment, and a press over it is
     ].map((refusal) => requestFor(kept, refusal, composed));
     const [taken] = presses;
     if (taken === undefined) throw new Error("expected the press over the kept edit");
-    await sendAttempt(taken)({ key: taken.sendKey });
+    await sendAttempt(taken, null)({ key: taken.sendKey });
     expect({
       attempts: [notHeld, unchecked, made],
       keys: presses.map((press) => press.sendKey === "send-1"),
@@ -280,16 +280,16 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
     );
   try {
     saveCommentBody.mockResolvedValueOnce({ saved: true });
-    const landed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const landed = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockResolvedValueOnce(answer(" Beta "));
-    const lostAnswer = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const lostAnswer = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockResolvedValueOnce(answer("Gamma"));
-    const otherSave = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const otherSave = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     saveCommentBody.mockRejectedValueOnce(stale);
     getCommentBody.mockRejectedValueOnce(new Error("down"));
-    const readFailed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const readFailed = await ended(sendAttempt(sent, null)({ key: sent.sendKey }));
     const request = commentBodyRequest(
       "comment-1",
       { blocks: [{ from: 0, id: "b1" }], body: " Beta " },
@@ -349,7 +349,7 @@ test("a comment on a statement is sent with its quote and no occurrence", async 
       statement: { artifact: "core-1-spec", quote, row: "core-1-spec#b-r1" },
     };
     const bounds = { key: sent.sendKey };
-    await sendAttempt(sent)(bounds);
+    await sendAttempt(sent, null)(bounds);
 
     expect(createComment.mock.calls).toStrictEqual([
       ["CORE-1", { anchor: { artifact: "core-1-spec", quote }, body: "Even on a phone?" }, bounds],
@@ -363,12 +363,15 @@ test("an explicit comment mode leaves a delivery command in the body", async () 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   try {
     const body = "/btw [@Planner](dispatch://agent/planner-session) Check the cache.";
-    await sendAttempt({
-      ...refused,
-      draft: { body, replacement: "" },
-      owner: { issueKey: "CORE-1", kind: "issue" },
-      pickedDelivery: "aside",
-    })({ key: "send-1" });
+    await sendAttempt(
+      {
+        ...refused,
+        draft: { body, replacement: "" },
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: "aside",
+      },
+      null
+    )({ key: "send-1" });
     expect(createComment.mock.calls).toStrictEqual([
       ["CORE-1", { anchor: undefined, body, delivery: "aside" }, { key: "send-1" }],
     ]);
@@ -394,8 +397,8 @@ test("a reply under an ask names the ask by ask_id and no reply_to, and a reply 
         parentKind,
       },
     });
-    await sendAttempt(reply("ask"))({ key: "send-ask" });
-    await sendAttempt(reply("comment"))({ key: "send-comment" });
+    await sendAttempt(reply("ask"), null)({ key: "send-ask" });
+    await sendAttempt(reply("comment"), null)({ key: "send-comment" });
     expect(createComment.mock.calls.map(([issueKey, input]) => [issueKey, input])).toStrictEqual([
       ["CORE-1", { ask_id: "ask-1", body: "Status please" }],
       ["CORE-1", { body: "Status please", reply_to: "comment-1" }],
@@ -423,7 +426,7 @@ test("a save of an edit sends its text as written", async () => {
         owner: { issueKey: "CORE-1", kind: "issue" },
         pickedDelivery: undefined,
       };
-      await sendAttempt(sent)({ key: sent.sendKey });
+      await sendAttempt(sent, null)({ key: sent.sendKey });
     }
     expect(saveCommentBody.mock.calls.map(([request]) => request)).toEqual([
       commentBodyRequest("comment-1", { body: CODE }, '"4"'),
@@ -439,13 +442,16 @@ test("an ask's question goes as written", async () => {
   const createAsk = spyOn(api, "createAsk").mockResolvedValue(undefined as never);
   try {
     for (const body of [CODE, LIST]) {
-      await sendAttempt({
-        ...refused,
-        draft: { body, replacement: "" },
-        kind: "ask",
-        owner: { issueKey: "CORE-1", kind: "issue" },
-        pickedDelivery: undefined,
-      })({ key: "send-ask" });
+      await sendAttempt(
+        {
+          ...refused,
+          draft: { body, replacement: "" },
+          kind: "ask",
+          owner: { issueKey: "CORE-1", kind: "issue" },
+          pickedDelivery: undefined,
+        },
+        null
+      )({ key: "send-ask" });
     }
     expect(createAsk.mock.calls.map(([issueKey, input]) => [issueKey, input.question])).toEqual([
       ["CORE-1", CODE],

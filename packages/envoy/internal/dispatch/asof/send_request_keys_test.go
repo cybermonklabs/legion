@@ -10,13 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A read at a cut reaches a direct Send's request key through the messages shadow, joined to
-// message_send_request_keys by the message's id (asof.CutReadTables). At a cut at or after the
-// message's created_at it gives the key, and at a cut before it no row, since the shadow gives no
-// message then. That holds on a new database, where the writer stores the message and its key row,
-// and on one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where that release stored the key in the column of
-// messages and the next release's Migrate carries it into the table (20261206082611).
+// A read at a cut reaches a direct Send's request key, which a base process stored with its
+// message, through the comments shadow, joined to comment_send_request_keys by the comment's id
+// (asof.CutReadTables): the message is a moved post, the comment with its id, and the mirror
+// carries its key. At a cut at or after the message's created_at it gives the key, and at a cut
+// before it no row, since the shadow gives no comment then. That holds on a new database, where
+// the writer stores the message and its key row, and on one that a release that ran the first text
+// of 20261204090404 left (storetest.OpenAtSendRequestKeyColumn), where that release stored the key
+// in the column of messages and the next release's Migrate carries it into the table
+// (20261206082611).
 func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 	const (
 		id  = "0b6c1b0e-7c55-4b8e-9d3a-6f1e2a4c5d70"
@@ -62,7 +64,7 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 				{"a microsecond before it", made.Add(-time.Microsecond), []string{}},
 			} {
 				rows, err := w.database.Pool.Query(asof.WithCut(context.Background(), asof.CutAt(cut.at)), `
-					select k.send_request_key from messages m join message_send_request_keys k on k.message_id = m.id where m.id = $1
+					select k.send_request_key from comments c join comment_send_request_keys k on k.comment_id = c.id where c.id = $1
 				`, id)
 				got := []string{}
 				for _, read := range scanAll(t, rows, err) {
@@ -77,9 +79,9 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 }
 
 // A read at a cut reaches a direct post's request key through the comments shadow, joined to
-// comment_send_request_keys by the comment's id (asof.CutReadTables), as a direct Send's key is
-// reached through the messages shadow: at a cut at or after the post's creating event it gives the
-// key, and at a cut before it no row. The post's events are events of no owner.
+// comment_send_request_keys by the comment's id (asof.CutReadTables), as a moved Send's key is: at
+// a cut at or after the post's creating event it gives the key, and at a cut before it no row. The
+// post's events are events of no owner.
 func TestTheAsOfReadOfADirectPostGivesItsSendRequestKey(t *testing.T) {
 	const (
 		id  = "1c7d2e0f-8d65-4c9f-ae07-7a2f3b5d6e81"

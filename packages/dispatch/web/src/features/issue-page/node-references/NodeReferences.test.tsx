@@ -166,7 +166,6 @@ function draw(
   const itemReads = [
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comments", "LAY-2"], COMMENTS);
@@ -250,7 +249,7 @@ test("the reader opening the list reads it once, and every node that references 
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.edges.serves);
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.kinds.comment);
   // The comment's words are the outline's read, which the list never asks for.
-  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   // The citing block's own words are one batched names read, of the check's address once the
   // references have answered: the comment is no block, and its words are the outline's.
   await waitFor(() =>

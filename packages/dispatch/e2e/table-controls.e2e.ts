@@ -766,7 +766,6 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
         approval: "Approvals",
         comment: "Comments",
         decision: "Decisions",
-        message: "Messages",
         question: "Questions",
       }[value];
       return `${plural} (${rows.filter((row) => row.type === value).length})`;

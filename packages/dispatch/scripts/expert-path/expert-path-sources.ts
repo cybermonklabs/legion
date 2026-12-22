@@ -347,7 +347,7 @@ function accessFilter(
     // Keep this predicate identical to the saved historical first-screen read.
     return `${prefix} AND ((${requestMatch(reads, "GET", "user", 200)}))`;
   }
-  // The live messages GET belongs to the first group, even when an Inbox press uses it.
+  // The live conversations GET belongs to the first group, even when an Inbox press uses it.
   const timedReads = Object.values(DISPATCH_TIMING_GET_ROUTES);
   const groups = [
     requestMatch(
@@ -364,7 +364,7 @@ function accessFilter(
       201
     ),
     requestMatch([logRoute(ROUTES.accept)], "POST", "session", 200),
-    requestMatch([logRoute(ROUTES.acceptV2)], "PUT", "session", 200),
+    requestMatch([ROUTES.acceptV2, ROUTES.take, ROUTES.takeV2].map(logRoute), "PUT", "session", 200),
   ];
   if (group === "telemetry-supplement") {
     // Revalidations can supply a press's server time, never a first-screen read.

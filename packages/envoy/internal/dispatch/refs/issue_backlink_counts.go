@@ -40,7 +40,7 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	}
 	rows := `with candidates as materialized (
 		select r.to_id, r.from_kind, r.from_id, r.kind from refs r
-		where r.to_kind = 'issue' and r.to_id` + addressed + ` and r.from_kind = any($2)` + exclude + `
+		where r.to_kind = 'issue' and r.to_id` + addressed + ` and r.from_kind = any($2) and ` + releaseOneEdge("r") + exclude + `
 	), held as materialized (` + held + `)
 	select r.to_id, r.from_kind, r.from_id from candidates r where r.kind <> 'mentions'
 	union all

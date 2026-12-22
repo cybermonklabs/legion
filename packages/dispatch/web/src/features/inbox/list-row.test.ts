@@ -10,8 +10,8 @@ function threadRow(thread: MyReplyRow): InboxListRow {
 }
 
 // A thread row takes the type of the item its thread starts from: an ask's thread its ask's type,
-// which the thread read carries as `ask_type`, a comment thread Comment, an issue message thread
-// Message, and a direct message thread with a session Agent message.
+// which the thread read carries as `ask_type`, a comment thread and an issue message thread
+// Comment, and a direct message thread with a session Agent message.
 test.each([
   [
     "an answered question's thread",
@@ -28,7 +28,8 @@ test.each([
   // where nothing says it is a decision or an approval.
   ["an ask's thread with no ask type", "question", replyRow("t", { kind: "ask" })],
   ["a comment thread", "comment", replyRow("t", { kind: "comment" })],
-  ["an issue message thread", "message", replyRow("t", { kind: "message" })],
+  // Every message is a comment with its id, so an issue message thread is a Comment row.
+  ["an issue message thread", "comment", replyRow("t", { kind: "message" })],
   ["a direct message thread", "agent", agentRow("t")],
 ] as const)("%s is typed %p", (_name, type, thread) => {
   expect(rowType(threadRow(thread))).toBe(type);

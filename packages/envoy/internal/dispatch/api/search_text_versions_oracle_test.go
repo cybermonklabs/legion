@@ -23,12 +23,14 @@ type keywordItem struct{ kind, id string }
 // keptItem is an item as a kept time read it: the text its search column is made from (an issue's
 // title, a post's body, or an ask's question, a space and ask_search_suffix of its options and
 // answer), the column as text, its issue, and for an issue its primary document and that
-// document's latest version.
+// document's latest version. direct is a post of no issue and no document, which the keyword table
+// leaves out.
 type keptItem struct {
 	text, search string
 	issueKey     *string
 	spec         *string
 	specVersion  *int32
+	direct       bool
 }
 
 // keptTime is a database time at which nothing else was written, and every item as it stood then.
@@ -119,18 +121,20 @@ const keywordBusyQuery = `
 	                  and a.pid <> all($1::int[]))`
 
 // keywordItemsQuery reads every item and the text its search column is made from, the column
-// itself, its issue, and an issue's primary document and that document's latest version.
+// itself, its issue, an issue's primary document and that document's latest version, and whether
+// a post is of no issue and no document. A message is the comment with its id, read once, as
+// that comment.
 const keywordItemsQuery = `
 	select 'issue', i.key, i.title, i.search::text, i.key, a.id::text,
-	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id)
+	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id), false
 	  from issues i left join artifacts a on a.issue_key = i.key and a.is_primary
 	union all
-	select 'comment', c.id::text, c.body, c.search::text, c.issue_key, null, null from comments c
-	union all
-	select 'message', m.id::text, m.body, m.search::text, m.issue_key, null, null from messages m
+	select 'comment', c.id::text, c.body, coalesce(c.search::text, ''), c.issue_key, null, null,
+	       c.issue_key is null and c.artifact_id is null
+	  from comments c
 	union all
 	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, k.answer), k.search::text,
-	       k.issue_key, null, null
+	       k.issue_key, null, null, false
 	  from asks k`
 
 // read reads a kept time and the items at it, and answers whether the moment was quiet. The time
@@ -179,7 +183,7 @@ func (h *keywordHistory) read(open []int32) (keptTime, bool) {
 	for rows.Next() {
 		var key keywordItem
 		var item keptItem
-		if err := rows.Scan(&key.kind, &key.id, &item.text, &item.search, &item.issueKey, &item.spec, &item.specVersion); err != nil {
+		if err := rows.Scan(&key.kind, &key.id, &item.text, &item.search, &item.issueKey, &item.spec, &item.specVersion, &item.direct); err != nil {
 			h.t.Fatalf("read the items: %v", err)
 		}
 		kept.items[key] = item
@@ -272,12 +276,12 @@ func (h *keywordHistory) verify() {
 	}
 	var directRows int
 	if err := h.database.Pool.QueryRow(ctx, `
-		select count(*) from search_text_versions v join messages m on m.id::text = v.id
-		 where v.kind = 'message' and m.issue_key is null`).Scan(&directRows); err != nil {
-		h.t.Fatalf("count the rows of the messages with no issue: %v", err)
+		select count(*) from search_text_versions v join comments c on c.id::text = v.id
+		 where v.kind in ('comment', 'message') and c.issue_key is null and c.artifact_id is null`).Scan(&directRows); err != nil {
+		h.t.Fatalf("count the rows of the posts with no issue and no document: %v", err)
 	}
 	if directRows != 0 {
-		fail("the keyword table holds %d rows of messages with no issue, want none", directRows)
+		fail("the keyword table holds %d rows of posts with no issue and no document, want none", directRows)
 	}
 	if failures > 25 {
 		h.t.Errorf("... and %d more failures", failures-25)
@@ -289,15 +293,16 @@ func (h *keywordHistory) verify() {
 // comment's blocks, which keep the words of the body and not the white space between its blocks)
 // and none of the words written into the item only after the time, later; an issue's naming the
 // primary document and the version of it the issue held; and its issue, project, seq and start
-// its event's, an event of the item. A message with no issue has no version. Inside the reversed
-// pair's window its comment's version is transaction A's, whose text was written after the time,
-// and the controls on the vector and the text do not apply; after A's commit its version is A's.
+// its event's, an event of the item. A post with no issue and no document has no version. Inside
+// the reversed pair's window its comment's version is transaction A's, whose text was written
+// after the time, and the controls on the vector and the text do not apply; after A's commit its
+// version is A's.
 func (h *keywordHistory) check(fail func(string, ...any), index int, key keywordItem, item keptItem, later []string) {
 	kept := h.kept[index]
 	got := h.versions[index][key]
-	if key.kind == "message" && item.issueKey == nil {
+	if item.direct {
 		if len(got) != 0 {
-			fail("after %s: the message with no issue %s has %d versions, want none", kept.step, key.id, len(got))
+			fail("after %s: the post with no issue and no document %s has %d versions, want none", kept.step, key.id, len(got))
 		}
 		return
 	}
@@ -375,14 +380,13 @@ func (h *keywordHistory) checkLast(fail func(string, ...any)) {
 	}
 }
 
-// deleteMarks reads the delete mark of each deleted comment and message as it stands now, which
-// the relation answers on every version of the post at every time (store.TextVersions).
+// deleteMarks reads the delete mark of each deleted comment as it stands now, a message's among
+// them, which the relation answers on every version of the post at every time
+// (store.TextVersions).
 func (h *keywordHistory) deleteMarks() map[keywordItem]*time.Time {
 	h.t.Helper()
 	rows, err := h.database.Pool.Query(h.t.Context(), `
-		select 'comment', id::text, deleted_at from comments where deleted_at is not null
-		union all
-		select 'message', id::text, deleted_at from messages where deleted_at is not null`)
+		select 'comment', id::text, deleted_at from comments where deleted_at is not null`)
 	if err != nil {
 		h.t.Fatalf("read the posts' delete marks: %v", err)
 	}

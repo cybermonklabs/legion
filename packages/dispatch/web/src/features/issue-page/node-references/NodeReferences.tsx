@@ -62,17 +62,9 @@ function useIssueItemWords(
     queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
     queryKey: ["comments", issueKey],
   });
-  const messages = useQuery({
-    enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-  });
   return useMemo(
-    () =>
-      open
-        ? issueItemWords({ asks: asks.data, comments: comments.data, messages: messages.data })
-        : NO_ITEM_WORDS,
-    [asks.data, comments.data, messages.data, open]
+    () => (open ? issueItemWords({ asks: asks.data, comments: comments.data }) : NO_ITEM_WORDS),
+    [asks.data, comments.data, open]
   );
 }
 

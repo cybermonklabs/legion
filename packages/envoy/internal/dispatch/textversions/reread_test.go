@@ -16,13 +16,10 @@ import (
 )
 
 // rulesVersion1 stands for the rules of version 1, which the fill of the build before this one
-// ran: versionRules without the types version 2 added (rulesAdded), a comment's present row read
-// past its later edits alone and a message's past no later event, and no body history. A test
-// runs it on a filler (filler.rules) to write the rows a fill of that build wrote during a roll.
-var rulesVersion1 = newRuleSet(1, rulesBefore(2), map[string]postBodyRead{
-	kindComment: postBodyReadOf("comments", "comment_id", "comment.edited"),
-	kindMessage: postBodyReadOf("messages", "message_id"),
-}, false)
+// ran: versionRules without the types version 2 added (rulesAdded), a post's present row read
+// past a comment's later edits alone, and no body history. A test runs it on a filler
+// (filler.rules) to write the rows a fill of that build wrote during a roll.
+var rulesVersion1 = newRuleSet(1, rulesBefore(2), postBodyReadOf("comment.edited"), false)
 
 // rulesBefore is versionRules without the types rules version version added (rulesAdded).
 func rulesBefore(version int) map[string]rule {

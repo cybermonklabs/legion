@@ -1,5 +1,8 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_step_test")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
 # test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
@@ -17,6 +20,7 @@ _PACKAGE = glob(
     exclude = [
         "**/*.test.ts",
         "dist/**",
+        "dist-cli/**",
     ],
 )
 
@@ -33,6 +37,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/ciphertoken:introspect.go",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
+    "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]
@@ -57,7 +62,9 @@ bun_test(
         exclude = _LONG,
     ),
     before = _SAME_TEST_SCRIPT,
-    data = _TEST_DATA + _LONG,
+    # The Oh My Pi harness release-one-stack.live.test.ts imports, which it loads even where its
+    # rows skip.
+    data = _TEST_DATA + _LONG + ["//packages/pi-shared:test_support"],
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
@@ -89,6 +96,8 @@ bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
+        # The Oh My Pi harness release-one-stack.live.test.ts starts its sessions with.
+        "//packages/pi-shared:test_support",
     ],
 )
 
@@ -280,6 +289,62 @@ bun_test(
     ]
 ]
 
+# Namespace grade: release 1 on a local stack with real Oh My Pi and Claude Code sessions
+# (src/__tests__/release-one-stack.live.test.ts), every model turn the test's own stand-in's, so
+# the run holds no credential. scripts/release-one-stack-run.sh holds a named base build to
+# RELEASE_ONE_BASE_COMMIT before Bun starts, or prepares that base in the run, exports its server
+# as DISPATCH_BASE_BINARY and the web app this target holds as DISPATCH_RELEASE_ONE_WEB_DIST, and
+# builds the contracts the browser step's Playwright child loads. It runs from the checkout
+# (exclusive, as every Playwright target run there is) on the legs that restore release 1's builds
+# (x86_64), with the stall lanes' data and env. Its data names the spec, the browser harness and
+# the plugins the sessions load, so a change to any of them selects it.
+tool_step_test(
+    name = "bun_test_release_one_stack",
+    command = ["scripts/release-one-stack-run.sh"],
+    data = _STALL_DATA + [
+        "scripts/release-one-stack-run.sh",
+        "//packages/claude-envoy:channel_server",
+        "//packages/dispatch:e2e/agents-direct-post.e2e.ts",
+        "//packages/dispatch:e2e_harness_data",
+        "//packages/dispatch:web_dist",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+        "//packages/pi-envoy:wss_test_support",
+        "//packages/pi-shared:test_support",
+    ],
+    deadline = 900,
+    directory = "packages/envoy-client",
+    env = _STALL_ENV | {
+        "RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
+    },
+    env_inherit = [
+        "DISPATCH_BUILD_CACHE",
+        "DISPATCH_RELEASE_ONE_INTERIM",
+        "LEGION_BASE_SHA",
+        "LEGION_ENVOY_STACK_BIN",
+    ],
+    tags = _STALL_TAGS + [
+        "exclusive",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "claude",
+        "omp",
+        "playwright_chromium",
+        "tmux",
+    ],
+)
+
+# The runner's own rows, with a stub Bun and a stub preparation: a named base at
+# RELEASE_ONE_BASE_COMMIT is taken, one at another commit is refused before Bun starts, and with
+# none named the base is prepared under TEST_TMPDIR.
+harness_test(
+    name = "release_one_stack_run_test",
+    src = "scripts/release-one-stack-run.test.sh",
+    data = ["scripts/release-one-stack-run.sh"],
+)
+
 # Job test-arm64: the drift check of //packages/envoy:envoy_stack_binaries. It fails when
 # STACK_COMMANDS (test/envoy-stack.ts), the only commands the TypeScript stack helpers start from
 # LEGION_ENVOY_STACK_BIN, names one the bundle lacks, or the bundle holds an entry the list lacks;
@@ -348,6 +413,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The Dispatch CLI bundled as the plugins ship it (`bun run build:dispatch-cli`, which runs
+# build-dispatch-cli.sh into dist-cli/), as a build output: the remote cache holds it, and the
+# daemon's tests run that dispatch.js with the pinned Bun (testbin.DispatchJS, which reads this
+# directory's rlocationpath in LEGION_TEST_DISPATCH_JS).
+bun_build(
+    name = "dispatch_js",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    out_dir = "dist-cli",
+    script = "build:dispatch-cli",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
 # This tree's `dispatch` command bundle, dispatch_cli_bundle/dispatch.js: build-dispatch-cli.sh on
 # the pinned Bun, from the command's entry, the sources it imports and the workspace's install. The
 # cacheable two-build targets of //packages/envoy/cmd/dispatch run it as this tree's CLI, and hold it
@@ -396,21 +476,5 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

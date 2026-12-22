@@ -177,16 +177,17 @@ test("`answered_by` is read and written in Done alone, its two words in the orde
   expect(parseInboxSearch(buildInboxPath(route).slice(1))).toEqual(route);
 });
 
-// A saved Reply type addresses comment and issue-message threads, not the ask's thread types.
-test("an address carrying the old Reply type opens the list narrowed to Comment and Message", () => {
-  expect(parseInboxSearch("?type=reply")).toEqual({ filters: { type: ["comment", "message"] } });
+// A saved Reply or Message type addresses the comment threads, which every message is one of; it
+// never narrows to the ask's thread types.
+test("an address carrying the old Reply or Message type opens the list narrowed to Comment", () => {
+  expect(parseInboxSearch("?type=reply")).toEqual({ filters: { type: ["comment"] } });
   expect(parseInboxSearch("?type=reply,agent")).toEqual({
-    filters: { type: ["comment", "message", "agent"] },
+    filters: { type: ["comment", "agent"] },
   });
   expect(parseInboxSearch("?type=message&type=reply")).toEqual({
-    filters: { type: ["message", "comment"] },
+    filters: { type: ["comment"] },
   });
-  expect(buildInboxPath(parseInboxSearch("?type=reply"))).toBe("/?type=comment%2Cmessage");
+  expect(buildInboxPath(parseInboxSearch("?type=reply"))).toBe("/?type=comment");
 });
 
 // The Inbox's search text rides in the address like its other filters: `usePaneSelection`

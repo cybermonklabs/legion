@@ -393,13 +393,13 @@ func TestSearchTableFillCompleteFromTheMigration(t *testing.T) {
 	})
 }
 
-// The fill writes one row for every item each of the five arms searches, every column what the
+// The fill writes one row for every item each of the four arms searches, every column what the
 // design's source of its kind gives, and none for what no arm searches - the image, the session's
-// document, the direct message and its comment, the project document's first version - and then
-// records itself done with the time. The issue message is a moved post, so its comment, which the
-// mirror writes, is a comment on the issue the comment arm searches. The expectation is read from
-// the live tables apart from the store's own read (searchtest.ExpectedItemsQuery), and the names of
-// four items are spelled out here as well.
+// document, the direct message and its comment, the project document's first version, and the
+// issue message under kind message - and then records itself done with the time. The issue
+// message is a moved post, so its comment, which the mirror writes, is a comment on the issue the
+// comment arm searches. The expectation is read from the live tables apart from the store's own
+// read (searchtest.ExpectedItemsQuery), and the names of four items are spelled out here as well.
 //
 // Negative control: a fill whose sources leave out a kind leaves that kind's items out; seen
 // failing with the ask source taken out of searchItemSources.
@@ -415,8 +415,8 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 	}
 	stored := storedSearchItems(t, store)
 	want := expectedSearchItems(t, store)
-	if len(want) != 11 {
-		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10 and the issue message's comment: the expectation reads the wrong rows", len(want))
+	if len(want) != 10 {
+		t.Fatalf("the live tables hold %d searchable items, want the fixture's 10, the issue message as its comment: the expectation reads the wrong rows", len(want))
 	}
 	requireSearchItems(t, stored, want)
 	for key, name := range map[searchItemKey]string{
@@ -427,7 +427,7 @@ func TestSearchTableFillFillsEveryItem(t *testing.T) {
 		{"comment", f.issueComment}:     "",
 		{"comment", f.sessionComment}:   "",
 		{"ask", f.blockAsk}:             "",
-		{"message", f.issueMessage}:     "",
+		{"message", f.issueMessage}:     "<absent>",
 		{"document", f.image}:           "<absent>",
 		{"document", f.sessionDocument}: "<absent>",
 		{"message", f.directMessage}:    "<absent>",
@@ -474,7 +474,7 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 // A fill a process stopped resumes from the key its last batch committed rather than from the
 // first key: interrupted after one batch, the cursor holds the last key that batch wrote, and
 // the pass that runs next never writes again what that batch wrote. The record stays not done
-// until the last kind, the message, is read to its end. And the pass that resumes begins with a
+// until the last kind, the ask, is read to its end. And the pass that resumes begins with a
 // batch of one item, not with its most, as every pass does (nextSearchItemsFillBatch says why).
 //
 // Negative control: a fill that restarts from the first key writes the deleted row again. Seen
@@ -514,7 +514,7 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 		}
 		kind, id, done, completed = searchItemsFillRecord(t, store)
 		if done || completed {
-			t.Fatalf("the record reads done at (%q, %q), before the message kind was read", kind, id)
+			t.Fatalf("the record reads done at (%q, %q), before the ask kind was read", kind, id)
 		}
 		insideComments = kind == "comment" && id != ""
 	}
@@ -532,6 +532,33 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	requireSearchItems(t, storedSearchItems(t, store), want)
 	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
+	}
+}
+
+// A fill whose cursor names the message kind, which a build before this one walks last, after
+// every kind this one reads, has read each of them: its next batch reads nothing and records the
+// pass done, and the pass answers no error.
+//
+// Negative control: with the message kind read as any other, the batch answers that no source
+// reads it, and the fill never finishes.
+func TestSearchTableFillAtTheMessageKindIsDone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItems(t, store)
+	seedSearchItemsExec(t, store, "an empty search table", `delete from search_items`)
+	seedSearchItemsExec(t, store, "a cursor at the message kind",
+		`update search_items_fill set kind = 'message', id = '', done = false, completed_at = null`)
+
+	written, err := store.FillSearchItems(ctx)
+	if err != nil || written != 0 {
+		t.Fatalf("the fill from the message kind wrote %d rows, %v; want none and no error", written, err)
+	}
+	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
+		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
+	}
+	if stored := storedSearchItems(t, store); len(stored) != 0 {
+		t.Errorf("the fill from the message kind wrote %v, want nothing", stored)
 	}
 }
 
@@ -798,14 +825,15 @@ func TestSearchTableHoldsFixedValuesOnly(t *testing.T) {
 	}
 }
 
-// The messages trigger queues a message only where the message arm searches it or searched it: a
-// message on no issue - a direct message, or a broadcast's copy to each recipient, which
-// api/broadcasts.go inserts one per recipient in one transaction - queues nothing when it is
-// written, edited or deleted, while a message on an issue queues its insert and its delete, a
-// message moved off its issue queues the row that takes it out of search_items, and one moved back
-// onto an issue the row that writes it again. Each message is a moved post, and the comment the
-// mirror keeps beside it is searched exactly while the message is: on an issue, and not as a direct
-// post.
+// The messages trigger queues a message only where the message arm of a build before this one
+// searches it or searched it: a message on no issue - a direct message, or a broadcast's copy to
+// each recipient, which api/broadcasts.go inserts one per recipient in one transaction - queues
+// nothing when it is written, edited or deleted, while a message on an issue queues its insert and
+// its delete, a message moved off its issue queues the row that takes it out of search_items, and
+// one moved back onto an issue the row that writes it again. No source of this build reads kind
+// message, so the drain holds no row of that kind for any of them. Each message is a moved post,
+// and the comment the mirror keeps beside it is searched exactly while the message would be: on an
+// issue, and not as a direct post.
 //
 // Negative control: the trigger that queued every message's write fails the direct message's
 // rows, and one that read only the new row's issue would fail the move off the issue; seen failing
@@ -825,7 +853,7 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		statement string
 		args      []any
 		// queued is how many queue rows the write leaves for the message, and held whether
-		// search_items holds its row once the worker has drained the queue.
+		// search_items holds its comment's row once the worker has drained the queue.
 		queued int
 		held   bool
 	}{
@@ -857,8 +885,8 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 		}
 		drainSearchItems(t, store)
 		stored := storedSearchItems(t, store)
-		if _, held := stored[searchItemKey{"message", row.id}]; held != row.held {
-			t.Errorf("after %s search_items holds a row for the message: %v, want %v", row.name, held, row.held)
+		if _, held := stored[searchItemKey{"message", row.id}]; held {
+			t.Errorf("after %s search_items holds a row of kind message for the message, which no source reads", row.name)
 		}
 		if _, held := stored[searchItemKey{"comment", row.id}]; held != row.held {
 			t.Errorf("after %s search_items holds a row for the message's comment: %v, want %v", row.name, held, row.held)
@@ -868,10 +896,11 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 
 // The table reads each item's text as today's keyword vector of its kind reads it, and each
 // item's vector as the vector today's arm of its kind matches. For an issue, a comment, an ask
-// with options and an answer, and a message, a row's vector is the item's own search column; a
-// document's is its document_search vector as it stands, and its text begins with its name and
-// slug, which are in its text and its name and not in its vector, as they are not in the vector
-// today's arm matches. Each text is the design's expression, which keeps an ask block out of a
+// with options and an answer, and a message, which is a comment with the same id, a row's vector
+// is the item's own search column; a document's is its document_search vector as it stands, and
+// its text begins with its name and slug, which are in its text and its name and not in its
+// vector, as they are not in the vector today's arm matches. Each text is the design's
+// expression, which keeps an ask block out of a
 // document's text and puts search_text's space into a run of 17 underscore-joined segments. And a
 // comment whose vector would pass Postgres's 1 MB limit is written with the bounded vector
 // search_vector makes: its write and the worker's drain of it do not fail.
@@ -897,8 +926,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 		  from search_items s
 		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
 		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
-		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks
-		        union all select 'message', id::text, coalesce(search, ''::tsvector) from messages) x
+		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks) x
 		    on x.kind = s.kind and x.id = s.id`)
 	if err != nil {
 		t.Fatalf("compare the vectors: %v", err)
@@ -917,7 +945,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 	rows.Close()
 	for _, key := range []searchItemKey{
-		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"message", f.issueMessage},
+		{"issue", f.issue}, {"comment", f.issueComment}, {"comment", longComment}, {"ask", f.issueAsk}, {"comment", f.issueMessage},
 	} {
 		if !compared[key] {
 			t.Errorf("%s %s has no row to compare", key.kind, key.id)

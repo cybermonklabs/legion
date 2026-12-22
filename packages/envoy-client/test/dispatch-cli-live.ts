@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { dispatchCliEnvironment } from "./dispatch-child-environment";
+import { type DispatchIdentity, dispatchCliEnvironment } from "./dispatch-child-environment";
 import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack";
 
 // What every file that proves a clause of what the `dispatch` CLI prints over the whole path it is
@@ -11,8 +11,9 @@ import { type DispatchStack, useDispatchStackDirectory } from "./dispatch-stack"
 // on a comment's --mention, followers.live.test.ts, on who follows a comment thread and who
 // subscribes to an issue, result-role.live.test.ts, on the role a recorded result stores,
 // typed-block-insert.live.test.ts, on where a document insert lands,
-// retired-document-read.live.test.ts, on the reads of a retired document, and
-// issue-blocker.live.test.ts, on the links `dispatch issue blocker add` and `remove` change; each
+// retired-document-read.live.test.ts, on the reads of a retired document,
+// issue-blocker.live.test.ts, on the links `dispatch issue blocker add` and `remove` change, and
+// release-one-stack.live.test.ts, on the requests the command sends beside real sessions; each
 // keeps the constants, the writes and the sentences that are its own, and reads the harness they
 // share from here.
 
@@ -75,8 +76,14 @@ export interface DispatchCliLiveOptions {
   /** The session the CLI acts as in `docEdit` and `read`; a row that calls `runAs` names its
    *  own. */
   readonly session: string;
-  /** The person whose own writes these are, as the server's header identity names them. */
+  /** The person whose own writes these are: the header identity's `X-Dispatch-User`, or the login
+   *  a cookie stack signs in at its dev sign-in route. */
   readonly person: string;
+  /** The stack's identity mode, header identity when left out. */
+  readonly identity?: DispatchIdentity;
+  /** The Dispatch the CLI reaches (`DISPATCH_URL`): the stack's own URL when left out, or a
+   *  proxy in front of it that records what the CLI sends. */
+  readonly cliUrl?: () => string;
   /** The spec every issue below is created with, which each file words for the rows it writes.
    *  No row asserts the text, and every row needs one. */
   readonly spec: string;
@@ -93,7 +100,8 @@ export interface DispatchRun {
 
 /** The writes and the child process a live file makes what it proves out of. */
 export interface DispatchCliLive {
-  /** A person's own write, which the server's header identity takes as that person. */
+  /** A person's own write: under header identity the person the header names, and on a cookie
+   *  stack the person's signed session cookie with the dashboard `Origin` a cookie write needs. */
   asPerson<T>(method: string, route: string, body?: unknown): Promise<T>;
   /** A machine's write, over the credential the deployment configured: the credential a
    *  deployment's daemon publishes a gate record with, an agent records a plan review or opens an
@@ -172,11 +180,40 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     });
     const text = await response.text();
     if (!response.ok) throw new Error(`${method} ${route}: ${response.status} ${text}`);
-    return JSON.parse(text) as T;
+    return (text === "" ? undefined : JSON.parse(text)) as T;
   }
 
-  const asPerson = <T>(method: string, route: string, body?: unknown): Promise<T> =>
-    request<T>(method, route, body, { "X-Dispatch-User": person });
+  /** The person's session cookie, minted once at the stack's dev sign-in route, which answers a
+   *  sign-in with a 302 that sets it. */
+  let personCookie: Promise<string> | undefined;
+  async function signIn(): Promise<string> {
+    const signedIn = await fetch(
+      `${server().url}/auth/_dev/signin?login=${encodeURIComponent(person)}`,
+      { redirect: "manual" }
+    );
+    const cookie = signedIn.headers
+      .getSetCookie()
+      .find((header) => header.startsWith("dsession="))
+      ?.split(";")[0];
+    if (signedIn.status !== 302 || cookie === undefined) {
+      throw new Error(`dev sign-in as ${person}: ${signedIn.status} ${await signedIn.text()}`);
+    }
+    return cookie;
+  }
+
+  const asPerson = async <T>(method: string, route: string, body?: unknown): Promise<T> => {
+    if (options.identity !== "cookie-dev-signin") {
+      return request<T>(method, route, body, { "X-Dispatch-User": person });
+    }
+    personCookie ??= signIn();
+    personCookie.catch(() => {
+      personCookie = undefined;
+    });
+    return request<T>(method, route, body, {
+      Cookie: await personCookie,
+      Origin: server().url,
+    });
+  };
 
   const asMachine = <T>(method: string, route: string, body?: unknown): Promise<T> =>
     request<T>(method, route, body, { Authorization: `Bearer ${server().token}` });
@@ -211,7 +248,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
         path: SHELL_PATH,
         state: directories.state,
         session: actingSession,
-        url: server().url,
+        url: options.cliUrl?.() ?? server().url,
         token: token ?? server().token,
       }),
       stdout: "pipe",

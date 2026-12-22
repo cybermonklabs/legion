@@ -68,13 +68,19 @@ export interface ReplyTarget {
    *  where the reply's host read the parent with no tree, and for a parent of no text. */
   readonly excerptTree?: DisplayTree;
   readonly id: string;
-  /** What the reply answers: a comment (`reply_to`), a message (`in_reply_to`), or an ask, whose
-   *  reply is a comment naming it (`ask_id`) - an open ask's question back, or a word under an
-   *  answered or resolved one, so a reader can answer the thread they are reading. */
+  /** What the reply answers: a comment (`reply_to`), or an ask, whose reply is a comment naming
+   *  it (`ask_id`) - an open ask's question back, or a word under an answered or resolved one, so
+   *  a reader can answer the thread they are reading. `message` is a reply in a message thread an
+   *  open tab of the build before this one kept (`SentRequest.messageRoute`), whose message is the
+   *  comment with the same id. */
   readonly parentKind: "ask" | "comment" | "message";
-  /** Canonical targets carried by a comment parent, prefilled as editable @ mentions. */
+  /** Canonical targets carried by a comment parent, prefilled as editable @ mentions. A reply
+   *  into an agent thread carries none: its one mention goes in `thread`, beside the draft. */
   readonly mentions?: readonly { readonly target: string; readonly title: string }[];
-  /** Kept while old targeted-message threads remain readable; S2 writes comments only. */
+  /** The one mention of an agent thread's root, which the reply mentions in the request's
+   *  `mentions` and never in its draft (`agentThreadOf`), so a leading `/btw` stays the draft's
+   *  first word, with the mode a draft with no leading command goes in: `steer` for every target
+   *  this build makes, and, in a message thread an older page kept, the mode that thread had. */
   readonly thread?: {
     readonly delivery: DeliveryCapability;
     readonly target: string;
@@ -92,24 +98,30 @@ export type ReplyParent = DeletablePost & { readonly edited_at?: string | null }
 /** A post a host's read holds, by its id. */
 type ReadPost = ReplyParent & { readonly id: string };
 
-/** The post `target` quotes among a host's reads, as they hold it now: a comment among
- *  `comments`, a message among the roots and replies of `messages`. Undefined with no target, and
- *  where the reads do not hold the post. */
+/** The post `target` quotes among the posts a host's reads hold, as they hold it now: a comment,
+ *  or a message an older page's kept reply names, which is the comment with the same id.
+ *  Undefined with no target, for an ask, and where the reads do not hold the post. */
 export function replyParentOf(
   target: ReplyTarget | null,
-  comments: readonly ReadPost[],
-  messages: readonly { readonly message: ReadPost; readonly replies: readonly ReadPost[] | null }[]
+  posts: readonly ReadPost[]
 ): ReplyParent | undefined {
-  if (target === null) return undefined;
-  if (target.parentKind === "comment") {
-    return comments.find((comment) => comment.id === target.id);
-  }
-  for (const read of messages) {
-    if (read.message.id === target.id) return read.message;
-    const reply = read.replies?.find((message) => message.id === target.id);
-    if (reply !== undefined) return reply;
-  }
-  return undefined;
+  if (target === null || target.parentKind === "ask") return undefined;
+  return posts.find((post) => post.id === target.id);
+}
+
+/** The one mention a reply into an agent thread adds (`ReplyTarget.thread`): a thread whose root
+ *  mentions exactly one party, a session or a role, as a targeted message's root named one
+ *  target. A reply there goes to that party in the mode a leading `/btw` or `/aside` picks, else
+ *  steer, since comment-thread reach does not take in a party that was only mentioned. A thread
+ *  whose root mentions two parties or none is no agent thread, and its reply adds none. */
+export function agentThreadOf(root: {
+  readonly mentions?: readonly { readonly target: string }[] | null;
+}): ReplyTarget["thread"] {
+  const mentions = root.mentions ?? [];
+  const [only] = mentions;
+  return mentions.length === 1 && only !== undefined
+    ? { delivery: "steer", target: only.target }
+    : undefined;
 }
 
 /**

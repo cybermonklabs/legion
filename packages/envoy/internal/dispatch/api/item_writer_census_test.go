@@ -68,7 +68,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeComments": itemRowNoOwnerLock,
 		"writeMessages": itemRowNoOwnerLock,
 	},
-	"internal/dispatch/api/broadcasts.go":          {"writeBroadcast": itemRowNoOwnerLock},
+	"going/eval/write.go": {
+		"writeEvalAsks": itemRowNoOwnerLock,
+		"writeComment":  itemRowNoOwnerLock,
+	},
 	"internal/dispatch/docs/decided_wording.go":    {"restoreWordings": itemRowNoOwnerLock},
 	"internal/dispatch/api/relay_intent.go":        {"intentClaimMirrorSQL": itemRowNoOwnerLock},
 	"internal/dispatch/outbox/intents_adoption.go": {"adoptAttempt": itemRowNoOwnerLock},
@@ -94,6 +97,10 @@ var itemRowLockNoRow = map[string]map[string]string{
 	},
 	"internal/dispatch/store/cursor_fill.go":                {"batch": itemRowNoOwnerLock},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx": itemRowNoOwnerLock},
+	"internal/dispatch/store/storetest/base_message_index.go": {
+		"IndexBaseMessage": itemRowNoOwnerLock,
+		"writeBaseWindows": itemRowNoOwnerLock,
+	},
 	"internal/dispatch/store/storetest/message_shapes.go": {
 		"SeedMessageShapes": itemRowNoOwnerLock,
 		"citedBlock":        itemRowNoOwnerLock,

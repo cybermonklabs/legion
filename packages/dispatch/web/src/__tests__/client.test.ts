@@ -376,7 +376,7 @@ test("a write given a deadline is held to it", async () => {
     const api = createApiClient(stub.fetch);
 
     const sent = outcome(
-      api.createAgentMessage(
+      api.createDirectPost(
         "planner-session",
         { body: "Ready?", delivery: "btw" },
         { ...keyed("send-1"), deadlineMs: 15_000 }
@@ -1731,13 +1731,12 @@ test("API client reaches every remaining documented endpoint", async () => {
     "steer",
     keyed("write-7")
   );
-  await api.createMessage("CORE-1", { body: "Ready" }, keyed("write-8"));
-  await api.createAgentMessage(
+  await api.createDirectPost(
     "planner-session",
     { body: "Ready?", delivery: "btw" },
     keyed("send-1")
   );
-  await api.listAgentMessages("planner-session");
+  await api.listAgentComments("planner-session");
   await api.listArtifacts("CORE-1");
   await api.listAgents();
   await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
@@ -1807,9 +1806,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/comments/comment-1/accept"],
     ["POST", "/api/v1/comments/comment-1/reject"],
     ["POST", "/api/v1/comments/comment-1/deliveries"],
-    ["POST", "/api/v1/issues/CORE-1/messages"],
-    ["POST", "/api/v1/agents/planner-session/messages"],
-    ["GET", "/api/v1/agents/planner-session/messages"],
+    ["POST", "/api/v1/agents/planner-session/comments"],
+    ["GET", "/api/v1/agents/planner-session/comments"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
     ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],

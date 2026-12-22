@@ -29,7 +29,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(`${REPLY} | address prop | owner={{ issueKey, kind: "issue" }}`, issueAddress),
   ...answers(
-    `${REPLY} | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind, ...(thread === undefined ? {} : { thread }), }}`,
+    `${REPLY} | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment", thread: agentThreadOf(root), }}`,
     returns("comment"),
     returns("message")
   ),
@@ -43,28 +43,17 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the page reloaded, then back · comment`),
     cells(`${HOST} · the page reloaded, then back · message`)
   ),
+  // Every message is a comment with the same id, so a message row is drawn as its comment's
+  // thread, by the same parts.
   ...answers(
     "CommentThread | ReplyThread | early return | if (read === undefined) return …",
-    reads("comment")
+    reads("comment"),
+    reads("message")
   ),
   ...answers("CommentThread | ReplyThread | address prop | issueKey={issueKey}", issueAddress),
   ...answers(
-    'CommentThread | ReplyThread | address prop | parentKind="comment"',
-    returns("comment")
-  ),
-  ...answers("CommentThread | ReplyThread | address prop | root={root}", returns("comment")),
-  ...answers(
-    "MessageThread | ReplyThread | early return | if (read === undefined) return …",
-    reads("message")
-  ),
-  ...answers("MessageThread | ReplyThread | address prop | issueKey={issueKey}", issueAddress),
-  ...answers(
-    'MessageThread | ReplyThread | address prop | parentKind="message"',
-    returns("message")
-  ),
-  ...answers("MessageThread | ReplyThread | address prop | root={root}", returns("message")),
-  ...answers(
-    'MessageThread | ReplyThread | address prop | thread={ target === null || target === undefined ? undefined : { delivery: deliveryMode(last?.delivery ?? "") ?? "steer", target } }',
+    "CommentThread | ReplyThread | address prop | root={read.comment}",
+    returns("comment"),
     returns("message")
   ),
 
@@ -81,17 +70,16 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`DashboardAskBody | ${ANSWER}`, sameAsk),
 
   ...answers(
-    'ThreadItem | CommentThread | conditional | switch (row.kind) case "comment"',
-    returns("comment")
-  ),
-  ...answers("ThreadItem | CommentThread | address prop | issueKey={issueKey}", issueAddress),
-  ...answers("ThreadItem | CommentThread | address prop | row={row}", returns("comment")),
-  ...answers(
-    'ThreadItem | MessageThread | conditional | switch (row.kind) case "message"',
+    'ThreadItem | CommentThread | conditional | switch (row.kind) case "message"',
+    returns("comment"),
     returns("message")
   ),
-  ...answers("ThreadItem | MessageThread | address prop | issueKey={issueKey}", issueAddress),
-  ...answers("ThreadItem | MessageThread | address prop | row={row}", returns("message")),
+  ...answers("ThreadItem | CommentThread | address prop | issueKey={issueKey}", issueAddress),
+  ...answers(
+    "ThreadItem | CommentThread | address prop | row={row}",
+    returns("comment"),
+    returns("message")
+  ),
   ...answers(
     'ThreadItem | AskThreadItem | conditional | switch (row.kind) case "ask"',
     returns("ask")

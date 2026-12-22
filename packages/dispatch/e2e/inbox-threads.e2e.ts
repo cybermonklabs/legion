@@ -4,7 +4,7 @@ import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread, seedTwelve, THREAD_SESSION } from "./inbox-threads";
+import { replyRowId, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -25,13 +25,13 @@ import { asUser } from "./users";
 test("the drawer's own bar filters the drawer alone, and the Inbox page keeps its list", async ({
   browser,
 }) => {
-  await seedTwelve();
+  await seedThirteen();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // The Inbox page, narrowed to its Comment and Message rows - the two comment threads and the
-    // message thread: the list the drawer must not touch.
-    await page.goto("/?type=comment,message");
+    // The Inbox page, narrowed to its Comment rows - the two comment threads and the message
+    // thread, which is a comment with its id: the list the drawer must not touch.
+    await page.goto("/?type=comment");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
     // The drawer is offered on every page but the Inbox itself, so the reader opens it with `i`
@@ -41,21 +41,21 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     const drawer = page.getByTestId("inbox-drawer");
     await expect(drawer).toBeVisible();
     const drawerRows = drawer.locator("[data-inbox-row]");
-    await expect(drawerRows).toHaveCount(12);
+    await expect(drawerRows).toHaveCount(13);
 
     // The drawer's row has one filter trigger, and the panel it opens is portalled to the body.
     await openFilterPanel(page, drawer);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" });
     await options.getByRole("option", { name: /^Agent message, / }).click();
-    await expect(drawerRows).toHaveCount(3);
+    await expect(drawerRows).toHaveCount(4);
     // The drawer's pick is its own: the address under it never moved.
     await expect(page).toHaveURL(/\/agents$/);
 
     await page.keyboard.press("Escape");
     await drawer.getByRole("button", { name: "Close" }).click();
     await expect(drawer).toHaveCount(0);
-    await page.goto("/?type=comment,message");
+    await page.goto("/?type=comment");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
     await expect(
       page.getByRole("button", { name: "Remove Type: Agent message filter" })

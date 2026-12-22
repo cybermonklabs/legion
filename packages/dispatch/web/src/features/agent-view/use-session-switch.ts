@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
+import type {
+  AgentCommentRow,
+  CommentWithTrees,
+  DirectPostInput,
+  DisplayTree,
+} from "../../api/types";
+import { answeredId, rowPosts } from "../agents/exchange-delivery";
 import { rowAnsweredWithError } from "../conversation/delivery";
-import { storedMessages } from "./stored-messages";
 
 /** How long the page waits for the session to answer a switch, from the moment Dispatch answered
  *  the switch's send. The session answers a built-in `/model` or `/effort` at once, even mid-turn,
@@ -24,13 +29,9 @@ export interface SwitchRequest {
  * that is not running would change its model at an unknown later time, which is worse than no
  * switch at all. `connected_only` asks the listener to refuse a stopped target instead, Dispatch
  * records the attempt failed with `the session is stopped`, and the header says so (case 1
- * below). The flag is not what decides it: the server holds a person's own Send or Aside whose
- * whole body is one such line to a running session with or without it (`isSessionSwitch` in
- * `packages/envoy/internal/dispatch/api/messages.go`), since a tab loaded before the field
- * existed sends the switch without it. Every other message to that session is stored for it and
- * handed over when it runs again.
+ * below). Every other post to that session is stored for it and handed over when it runs again.
  */
-export function switchMessageInput(request: SwitchRequest): CreateAgentMessageInput {
+export function switchMessageInput(request: SwitchRequest): DirectPostInput {
   return {
     body: request.kind === "model" ? `/model ${request.value}` : `/effort ${request.value}`,
     connected_only: true,
@@ -59,7 +60,7 @@ interface SwitchState {
   /** Which switch this is, so a send that answers after a newer one began changes nothing. */
   readonly id: number;
   readonly sessionId: string;
-  /** The stored message the switch is, once Dispatch answered its send. */
+  /** The stored post the switch is, once Dispatch answered its send. */
   readonly messageId?: string;
   readonly phase: SwitchPhase;
   readonly status: SwitchStatus;
@@ -79,8 +80,8 @@ export interface SessionSwitch {
    */
   readonly run: (
     request: SwitchRequest,
-    post: () => Promise<Message | null>
-  ) => Promise<Message | null>;
+    post: () => Promise<CommentWithTrees | null>
+  ) => Promise<CommentWithTrees | null>;
 }
 
 const NO_ANSWER = `No answer came from the session within ${SWITCH_ANSWER_DEADLINE_MS / 1000} seconds. The header shows the model and thinking level the session last reported.`;
@@ -97,15 +98,15 @@ const ANSWER_LOST =
  * recorded. Undefined while there is neither.
  */
 function storedAnswer(
-  stored: readonly MessageRead[],
+  stored: readonly AgentCommentRow[],
   sessionId: string,
   messageId: string,
   waiting: boolean
 ): SwitchStatus | undefined {
-  const messages = storedMessages(stored);
+  const messages = stored.flatMap(rowPosts);
   const reply = messages.find(
     (message) =>
-      message.in_reply_to === messageId &&
+      answeredId(message) === messageId &&
       message.author.kind === "session" &&
       message.author.id === sessionId
   );
@@ -149,7 +150,7 @@ function storedAnswer(
  */
 export function useSessionSwitch(
   sessionId: string,
-  stored: readonly MessageRead[] | undefined
+  stored: readonly AgentCommentRow[] | undefined
 ): SessionSwitch {
   const [current, setCurrent] = useState<SwitchState | null>(null);
   const latest = useRef(0);
@@ -178,8 +179,8 @@ export function useSessionSwitch(
   const run = useCallback(
     async (
       request: SwitchRequest,
-      post: () => Promise<Message | null>
-    ): Promise<Message | null> => {
+      post: () => Promise<CommentWithTrees | null>
+    ): Promise<CommentWithTrees | null> => {
       latest.current += 1;
       const id = latest.current;
       window.clearTimeout(deadline.current);
@@ -194,7 +195,7 @@ export function useSessionSwitch(
               : `Switching thinking level to ${request.value}…`,
         },
       });
-      let answer: Message | null;
+      let answer: CommentWithTrees | null;
       try {
         answer = await post();
       } catch (error) {

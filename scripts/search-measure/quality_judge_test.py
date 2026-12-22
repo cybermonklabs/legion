@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from dispatch_read import SEARCH_USER_AGENT
-from quality_dispatch import ItemReads
+from quality_dispatch import ItemMetadata, ItemReads
 from quality_gate import GATE_RECORD, compare, print_comparison
 import quality_judge
 from quality_judge import Judge, JudgePrompt, model_family
@@ -1068,7 +1068,6 @@ class ItemTextTest(unittest.TestCase):
             doc + "/text": {"markdown": text},
             doc + "/blocks": [{"id": "hit", "from": start, "to": end}],
             f"/api/v1/comments/{item}": {"comment": record},
-            f"/api/v1/messages/{item}": {"message": record},
             f"/api/v1/asks/{item}": {"ask": {**record, "state": "answered", "question": "When?",
                                           "options": [{"id": "noon", "label": "Noon", "description": "Plan A"}],
                                           "answer": {"selected": ["noon"], "text": "Noon works"}}},
@@ -1115,20 +1114,17 @@ class ItemTextTest(unittest.TestCase):
         reads = ItemReads(client, self.enterContext(tempfile.TemporaryDirectory()))
         self.assertEqual(reads.text(DOC, block_id="hit").splitlines()[-1], front)
 
-    def test_message_hit_reads_the_matching_reply(self):
-        root_id = "00000000-0000-0000-0000-000000000006"
+    def test_message_key_reads_its_comment(self):
         reply_id = "00000000-0000-0000-0000-000000000007"
         missing_id = "00000000-0000-0000-0000-000000000008"
-        root = {"id": root_id, "created_at": STAMP, "author": {"kind": "user"}, "body": "Root parcel message"}
         reply_stamp = "2026-01-02T00:00:00Z"
         reply = {"id": reply_id, "created_at": reply_stamp, "author": {"kind": "session"}, "body": "Reply about the parcel"}
-        thread = {"message": root, "replies": [reply]}
-        client = FixtureReads({f"/api/v1/messages/{item}": thread for item in (root_id, reply_id, missing_id)})
+        client = FixtureReads({f"/api/v1/comments/{reply_id}": {"comment": reply, "replies": []}})
         reads = ItemReads(client, self.enterContext(tempfile.TemporaryDirectory()))
         self.assertEqual(reads.created_at(f"message:{reply_id}").isoformat(), "2026-01-02T00:00:00+00:00")
         self.assertEqual(reads.text(f"message:{reply_id}"), "Message\nAuthor kind: session\nReply about the parcel")
-        with self.assertRaisesRegex(SetRefused, f"message:{missing_id}"):
-            reads.metadata(f"message:{missing_id}")
+        self.assertEqual(client.paths, [f"/api/v1/comments/{reply_id}"])
+        self.assertEqual(reads.metadata(f"message:{missing_id}"), ItemMetadata(None, None))
 
     def test_ask_option_without_id_keeps_its_label_and_description(self):
         item = "00000000-0000-0000-0000-000000000007"

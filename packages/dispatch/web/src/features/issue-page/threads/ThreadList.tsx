@@ -36,7 +36,6 @@ import { mergeThreads, type ThreadPage } from "./thread-merge";
 import {
   askThreadsQuery,
   commentThreadsQuery,
-  messageThreadsQuery,
   THREADS_PAGE,
   threadEventsQuery,
 } from "./thread-reads";
@@ -52,12 +51,9 @@ export function useRowNames(
   project: string,
   records: readonly ThreadRecord[] | undefined
 ): RowNames {
-  // A record keeps its ID when replies or its message target change.
+  // A record keeps its ID when replies change.
   const source = JSON.stringify(
-    records?.map((record) => [
-      record.kind === "message" ? record.root.target : null,
-      record.writes.map(({ author }) => [author.kind, author.id]),
-    ]) ?? []
+    records?.map((record) => record.writes.map(({ author }) => [author.kind, author.id])) ?? []
   );
   const text = useAgentText(project, source);
   return useMemo(
@@ -185,7 +181,7 @@ function failedRoute(route: RouteRead): FailedRead[] {
 }
 
 /**
- * A choice that merges routes - All and Mine over the three routes, Agents over its one
+ * A choice that merges routes - All and Mine over the two routes, Agents over its one
  * (R3 to R5) - by `mergeThreads`, `shown` rows of it asked for. Once a press asks for rows past
  * the pages drawn, the view reads the next page of each route the merge names (`refill`), and
  * the rows wait for those reads, so the next 20 are drawn whole (R3). A read that is out, or whose
@@ -260,7 +256,6 @@ interface DrawnPages {
 function useWaitingChoice({
   held,
   heldSettled,
-  issueKey,
   on,
   rows,
   shown,
@@ -268,7 +263,6 @@ function useWaitingChoice({
   readonly held: ReadonlyMap<string, readonly ThreadRecord[]>;
   /** Whether each of All's first pages has answered or failed. */
   readonly heldSettled: boolean;
-  readonly issueKey: string;
   readonly on: boolean;
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
@@ -281,7 +275,7 @@ function useWaitingChoice({
   const reads = useQueries({
     queries: on
       ? unheld.map((row) => {
-          const { select: _texts, ...read } = threadQuery(issueKey, row);
+          const { select: _texts, ...read } = threadQuery(row);
           return { ...read, enabled: heldSettled };
         })
       : [],
@@ -393,8 +387,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
+    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key, "in"))),
     routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
   ];
   // Mine's keys name the reader's login, and with none they would be All's own, so its reads
@@ -403,11 +396,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
-    ),
-    routeRead(
-      "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      useInfiniteQuery({ ...commentThreadsQuery(key, "in", login), enabled: mineOn })
     ),
     routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
   ];
@@ -415,7 +404,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      useInfiniteQuery({ ...commentThreadsQuery(key, "none"), enabled: agentsOn })
     ),
   ];
 
@@ -432,7 +421,6 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const waitingView = useWaitingChoice({
     held,
     heldSettled: settled,
-    issueKey: key,
     on: opened.has("waiting"),
     rows: waitingRows(replies.data, project),
     shown: shown.waiting,

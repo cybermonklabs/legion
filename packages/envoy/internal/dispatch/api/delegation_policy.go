@@ -356,7 +356,7 @@ func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte)
 			return errorf(apicode.InvalidJSON, "invalid JSON body")
 		}
 		if input.InReplyTo != nil {
-			return s.delegationTarget(r, messageProject, strings.TrimSpace(*input.InReplyTo))
+			return s.delegationTarget(r, commentProject, strings.TrimSpace(*input.InReplyTo))
 		}
 	case delegationMessageReply:
 		var input messageReplyInput
@@ -460,52 +460,23 @@ func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, 
 	return nil
 }
 
+// delegationMessageDelivery is the attempt check of a delegated answer at the message reply
+// routes, read on the comment side, since the post is a comment: an issue's post is held to the
+// delegated project (delegationTarget), as a document's is, and a post of no issue and no document
+// to the attempt check of a direct post's answer (delegationCommentDelivery).
 func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
-	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if unaddressed(err) {
 		return delegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
 	}
 	if err != nil {
 		return err
 	}
-	if message.IssueKey != nil {
-		return s.delegationTarget(r, issueProject, *message.IssueKey)
+	switch {
+	case comment.IssueKey != nil:
+		return s.delegationTarget(r, issueProject, *comment.IssueKey)
+	case comment.ArtifactID != nil:
+		return s.delegationTarget(r, commentProject, comment.ID)
 	}
-	if !fitsIntegerColumn(attempt) {
-		return delegationRefusal("the conversation reply names no delivery for this subject")
-	}
-	var session *string
-	var state string
-	err = s.deps.Store.Pool.QueryRow(r.Context(), `
-		select session_id, state from message_deliveries where message_id = $1 and attempt = $2
-	`, message.ID, attempt).Scan(&session, &state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return delegationRefusal("the conversation reply names no delivery for this subject")
-	}
-	if err != nil {
-		return err
-	}
-	actor, _ := s.brokerCredentialActor(r)
-	if session != nil && *session == actor.ID {
-		return nil
-	}
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), messageTarget(message.Target), session, actor, s.callerPrincipal(r))
-	if err != nil {
-		return err
-	}
-	if roleReply.allows(messageTarget(message.Target)) {
-		return nil
-	}
-	sessionID := ""
-	if session != nil {
-		sessionID = *session
-	}
-	kept, err := s.keptMessageReplier(r.Context(), message.ID, attempt)
-	if err != nil {
-		return err
-	}
-	if kept.takes(messageTarget(message.Target), sessionID, state, actor.ID) {
-		return nil
-	}
-	return delegationRefusal("the conversation delivery is not authorized for this subject")
+	return s.delegationCommentDelivery(r, attempt, nil)
 }

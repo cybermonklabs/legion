@@ -20,11 +20,14 @@ import (
 // seed would report a data set whose term statistics were never built.
 //
 // The statements below are a literal copy of that release's refreshSearchTermStats, nothing
-// built from this release's own constants: built from them, an edit to one would move this copy
-// with it and the server's equality tests, which hold this release's build to what the release
-// before writes, would hold nothing. api/related_terms_oracle_test.go holds the same copy as the
-// oracle of those tests. Two copies of a released text cannot drift, because the text they copy
-// is frozen: that release is out and this is what it ran.
+// built from this release's own constants, but its items statement leaves out its last arm, over
+// messages: this command writes every post of an issue thread as an issue comment, so that arm
+// reads no row of a database it seeded, and this release's code names no message table. Built from
+// this release's constants, an edit to one would move this copy with it and the server's equality
+// tests, which hold this release's build to what the release before writes, would hold nothing.
+// api/related_terms_oracle_test.go holds the same copy as the oracle of those tests. Two copies of
+// a released text cannot drift, because the text they copy is frozen: that release is out and this
+// is what it ran.
 
 // searchTermItemsBeforeSnapshotsSQL is the release before's searchTermItemsSQL, which {project}
 // stands in for the project key of as it does there. It differs from this release's in its
@@ -47,9 +50,7 @@ union all
 select k.search from asks k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
- where coalesce(i.project_key, a.project_key) = {project}
-union all
-select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
+ where coalesce(i.project_key, a.project_key) = {project}`
 
 // searchTermItemsBeforeSnapshotsTSStat is the release before's searchTermItemsTSStat: the items
 // statement as the format() string ts_stat's query is built from in SQL, %1$L quoting the project

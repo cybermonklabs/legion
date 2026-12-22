@@ -16,9 +16,11 @@ function signedIn(): QueryClient {
 }
 
 // The store takes up the writes a reload interrupted once, as the person signs in, and drops a
-// write whose kind it does not know then (`Writes.resume`). A message a box of Threads sent is
-// made again after a reload only because its kind loads with the shell (`writes/kinds.ts`).
-test("a message of a box of Threads a reload interrupted is made again once, under its key", async () => {
+// write whose kind it does not know then (`Writes.resume`). A message a box of Threads sent on an
+// older page is made again after a reload only because its kind loads with the shell
+// (`writes/kinds.ts`), and on the route it went out on, since Dispatch answers its key with the
+// first post only there.
+test("a message of a box of Threads a reload interrupted is made again once, under its key, on its route", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();
     const hang = Promise.withResolvers<never>();
@@ -39,8 +41,16 @@ test("a message of a box of Threads a reload interrupted is made again once, und
           label: "Reply",
           method: "POST",
           presentation: "indicator",
+          // The request the older page's box sent: a reply in the issue's message thread.
           write: (bounds) =>
-            api.createMessage("ACME-1", { body: "Under the root.", in_reply_to: "m-0" }, bounds),
+            api.send(
+              {
+                body: { body: "Under the root.", in_reply_to: "m-0" },
+                method: "POST",
+                path: "/api/v1/issues/ACME-1/messages",
+              },
+              bounds
+            ),
         })
         .catch(() => {});
       await settle();

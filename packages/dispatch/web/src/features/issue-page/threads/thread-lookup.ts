@@ -1,9 +1,10 @@
 /**
  * R12's lookups (dispatch://INFRA-5704/spec#b-r-addresses): the record that
- * `/threads/<id>` names where no page the view holds has it. The id is read through the three
- * routes that read one thread, `GET /api/v1/asks/{id}`, `GET /api/v1/comments/{id}` and
- * `GET /api/v1/messages/{id}`, at once, each once. A read the server refuses with a `4xx` is not
- * sent again. One that failed past its retries is sent again by the reader's Retry, or once a
+ * `/threads/<id>` names where no page the view holds has it. The id is read through the two
+ * routes that read one thread, `GET /api/v1/asks/{id}` and `GET /api/v1/comments/{id}` (every
+ * message is a comment with the same id), at once, each once. A read the server refuses with a
+ * `4xx` is not sent again. One that failed past its retries is sent again by the reader's Retry,
+ * or once a
  * page the view holds has had the record and the pages then answer without it. Only an answer
  * whose `issue_key` is this issue's gives a record of this page.
  */
@@ -11,14 +12,13 @@ import {
   hashKey,
   type QueryKey,
   type QueryStatus,
-  queryOptions,
   type UseQueryResult,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 
-import { api, isRefusal } from "../../../api/client";
+import { isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
 import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -83,14 +83,6 @@ function settledRead(query: LookupQuery): boolean {
   return status === "error" && (isRefusal(error) || data === undefined);
 }
 
-/** The whole conversation of the message `id`, read by any message id in it, under the issue's
- *  message key, which every message event of the issue refreshes (`api/event-refresh.ts`). */
-const messageThreadQuery = (key: string, id: string | undefined) =>
-  queryOptions({
-    queryFn: () => api.getMessageThread(id ?? ""),
-    queryKey: ["issue-message", key, "thread", id],
-  });
-
 /**
  * The record `id` names on issue `issueKey`. `held` says whether a page the view holds has it:
  * true reads nothing, false sends the lookups, and undefined, while a page that may hold it is
@@ -121,10 +113,8 @@ export function useThreadLookup(
   };
   const askRead = askQuery(named);
   const commentRead = commentQuery(named);
-  const messageRead = messageThreadQuery(issueKey, named);
   const ask = useQuery({ ...askRead, ...lookup });
   const comment = useQuery({ ...commentRead, ...lookup });
-  const message = useQuery({ ...messageRead, ...lookup });
   const reply = comment.data?.comment;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
@@ -152,7 +142,6 @@ export function useThreadLookup(
       commentRead.queryKey,
       reply?.reply_to === null && reply.ask_id === null ? reply.issue_key : null
     ),
-    answerOf(message, messageRead.queryKey, message.data?.message.issue_key),
     ...(head === undefined
       ? []
       : [answerOf(thread, threadRead.queryKey, thread.data?.comment.issue_key)]),

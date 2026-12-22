@@ -52,7 +52,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    'CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}',
+    'CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment", thread: agentThreadOf(root), }}',
     cells(`${HOST} · Escape in the field`),
     { row: `${HOST} · Cancel reply · cannot make: a standing box draws no Cancel reply` },
     { reason: REASONS[4] },
@@ -109,7 +109,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[9],
   }),
   ...answers(
-    "AgentThreadBody | AgentMessageComposer | address prop | replyTo={agentReplyTo(agent, read, newest)}",
+    "AgentThreadBody | AgentMessageComposer | address prop | replyTo={agentReplyTo(agent, read, newest) ?? null}",
     cells(`${HOST} · host moves it over a refusal (elsewhere)`, ["refused", "stopped"]),
     {
       row: `${HOST} · typed while a refusal is held elsewhere, then the composer unmounts · refused`,
@@ -472,10 +472,6 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(
     'ThreadBody | CommentThreadBody | early return | if (row.kind === "ask") return …',
-    cells(`${HOST} · the column moves to another row, then back`)
-  ),
-  ...answers(
-    'ThreadBody | CommentThreadBody | early return | if (row.kind === "message") return …',
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(

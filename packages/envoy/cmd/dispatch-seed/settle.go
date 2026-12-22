@@ -224,12 +224,12 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 // owedWorkCounts is five of the counts that must all be zero for the data set to be settled: the
 // documents owed a block index, the bodies owed a grammar pass, the items owed a block index,
 // the mentions owed an excerpt, and the document_search fill records not done. The third reads
-// the three state tables the block index reconciliation reads (docs/block_index.go), an ask's
-// parts among them, since every ask is written owed its parts and the seed's own index of them
-// is what clears the mark. The fifth is 20261101182501's progress row: a server whose boot reads
-// that record not done rewrites every document's document_search row, which queues each document
-// for the search table again. The excerpts a server would owe again are counted beside these, by
-// the rule of the schema the database carries (staleExcerptCounts,
+// the state tables the block index reconciliation reads (docs/block_index.go) of the two items the
+// seed writes, a comment's and an ask's parts, since every ask is written owed its parts and the
+// seed's own index of them is what clears the mark. The fifth is 20261101182501's progress row: a
+// server whose boot reads that record not done rewrites every document's document_search row,
+// which queues each document for the search table again. The excerpts a server would owe again
+// are counted beside these, by the rule of the schema the database carries (staleExcerptCounts,
 // staleExcerptCountsBeforeFreshness), the items owed a search table row on a schema that carries
 // the search table's queue (searchItemsOwed), and what the block index's window arm is owed with
 // that arm's own reads (checkNoOwedWindows).
@@ -237,7 +237,6 @@ const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null),
 	       (select count(*) from document_search_backfill where not done)`
@@ -339,7 +338,7 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	if len(documents) > 0 {
 		return fmt.Errorf("the seed left document %s owed its embedding windows", documents[0])
 	}
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		items, err := refs.ItemsOwedWindows(ctx, r.database.Pool, kind, "", 1)
 		if err != nil {
 			return fmt.Errorf("list the %ss owed their windows: %w", kind, err)

@@ -925,7 +925,11 @@ func (s *server) relatedSearch(
 	// A document hit's link opens the document with these words highlighted.
 	// A write's related-item check shows no snippet tree: nothing reads one, and the trees are
 	// the dashboard's to ask for.
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, false)
+	response, picks, err := scanSearchPage(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, false)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	return response, pickCoveredCommentBlocks(ctx, q, &response, picks)
 }
 
 // relatedSearchQuery is Suggestions.SearchQuery: the best relatedSearchQueryTerms chosen terms,

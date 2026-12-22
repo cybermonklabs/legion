@@ -60,8 +60,6 @@ var scopeSourcesOneSeedQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 
@@ -261,7 +259,7 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 	}
 
 	// The other issue's own comment, which belongs to its own spec and to no document of this
-	// one, and the messages both statements read the same way.
+	// one, and the messages, which both statements read as the comments with their ids.
 	insertScopeRow(t, tx, "the other issue's comment", `
 		insert into comments (issue_key, author, body) values ('ACME-2', '{"kind":"user","id":"alice"}', 'other')
 		returning id::text

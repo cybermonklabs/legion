@@ -42,7 +42,6 @@ function press(body: string, key: string): BroadcastSend {
   return {
     input: { body, delivery: "btw", session_ids: ["planner-session"] },
     key,
-    picked: false,
     selected: ["planner-session"],
   };
 }

@@ -4,8 +4,8 @@
 The Go test targets split a package's tests between them by name: a part (bazel/go/defs.bzl's
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
-groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
-guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
+groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
+the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
 renamed, moved or added later would leave a list naming nothing, or would run in no target or in
 two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
 
@@ -66,7 +66,7 @@ test, so it is no target here either.
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
 module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
-the pg_stat_statements rows') that lost its `//go:build !race` (its tests
+the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
 Usage: go_name_lists.py   (run from the repository's root)
@@ -506,8 +506,7 @@ def named(pattern: str, have: set) -> list:
     """(alternative, the tests of `have` it names) for each alternative of a `-test.run`,
     `-test.skip` or `-test.bench`: an anchored list names each test whole; another pattern
     (`^TestXidWindow`) is go test's own unanchored match. A name alone (PLAIN_NAME) is looked up in
-    `have`: running its regular expression over every test of the package was 32 M matches for the
-    five packages whose test_groups.bzl lists thousands of names, 12 s per pass over them."""
+    `have`: running its regular expression over every test of the package is slow."""
     listed = alternatives(pattern)
     if listed == [pattern]:
         return [(pattern, matched(pattern, have))]

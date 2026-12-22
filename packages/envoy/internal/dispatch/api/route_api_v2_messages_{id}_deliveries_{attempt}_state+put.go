@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ACCEPT_NOT_REQUESTED_BY_PERSON), that person being the message's author (409 " +
 			"ACCEPT_NOT_REQUESTED_BY_AUTHOR), which did not fail (409 ACCEPT_FAILED; a pending, sent or queued attempt is " +
 			"taken), within the last minute (409 ACCEPT_STALE). Answers the attempt with accepted_at and accepted_as and " +
-			"the message's stored body; leaves the attempt's state to the send, and appends message.accepted. The same " +
+			"the message's stored body; leaves the attempt's state to the send, and appends comment.accepted. The same " +
 			"session accepting an attempt it already accepted answers 200 the same and writes nothing. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds).",

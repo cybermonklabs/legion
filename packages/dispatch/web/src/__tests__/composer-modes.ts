@@ -18,6 +18,7 @@ export type Composer =
   | "Agents page"
   | "Agents page reply"
   | "Inbox agent thread reply"
+  | "Threads view reply in an agent thread"
   | "broadcast"
   | "Inbox compose, one recipient"
   | "Inbox compose, two recipients and no issue"
@@ -65,6 +66,7 @@ export const COMPOSER_MODES: readonly ComposerModeRow[] = [
   ...slashRows("Agents page", [FIRST]),
   ...slashRows("Agents page reply", [FIRST]),
   ...slashRows("Inbox agent thread reply", [FIRST]),
+  ...slashRows("Threads view reply in an agent thread", [FIRST]),
   ...slashRows("broadcast", [FIRST, SECOND]),
   ...slashRows("Inbox compose, one recipient", [FIRST]),
   ...slashRows("Inbox compose, two recipients and no issue", [FIRST, SECOND]),

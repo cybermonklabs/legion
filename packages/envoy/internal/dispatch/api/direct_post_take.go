@@ -53,10 +53,10 @@ const acceptCommentByAuthor = `coalesce(
 
 // takeCommentDelivery is PUT /comments/{id}/deliveries/{attempt}/state at both versions: the
 // session an attempt of a direct post went to records that it took the post as its user's own
-// turn, and is answered the post's stored body. It keeps each check of a message's take, in its
-// order and with its code (acceptDeliveryAs), on the comment side, holding the take to a post
-// written to the session (acceptDirectComment); a post no session owns is 409
-// COMMENT_HAS_NO_OWNER. The attempt it already accepted for the same session answers the attempt
+// turn, and is answered the post's stored body. It keeps each check the take of a message made,
+// in its order and with its code, holding the take to a post written to the session
+// (acceptDirectComment); a post no session owns is 409 COMMENT_HAS_NO_OWNER. The attempt it
+// already accepted for the same session answers the attempt
 // and writes nothing. An attempt the post does not have is 404 COMMENT_NOT_FOUND at /api/v1 and
 // DELIVERY_NOT_FOUND at /api/v2. It writes accepted_at as the transaction's now(), the time its
 // comment.accepted event takes, so a read at a cut dates both alike.
@@ -65,7 +65,13 @@ func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		!requireBearerCaller(w, r, apicode.AcceptForbidden, "a take requires an agent bearer token") {
 		return
 	}
-	input := v2Body[commentTakeInput](r)
+	s.takeCommentDeliveryOf(w, r, v2Body[commentTakeInput](r))
+}
+
+// takeCommentDeliveryOf is the take input asks of the attempt the path names, by a caller already
+// held to a bearer credential: the work of the take at both versions and of the message accept
+// routes.
+func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, input commentTakeInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -109,7 +115,7 @@ func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var direct, byPerson, byAgent, latest, byAuthor, fresh, intentNamesActor bool
+	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
 	var taken *int
 	var requester *string
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
@@ -121,16 +127,14 @@ func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		       (select min(attempt) from comment_deliveries a where a.comment_id = $1 and a.accepted_at is not null),
 		       requested_by ->> 'kind',
 		       `+acceptCommentByAuthor+`,
-		       `+acceptFresh+`,
-		       exists (select 1 from delivery_intents i where i.post_kind = 'comment' and i.post_id = $1
-		               and i.target = d.target and i.attempt = $2 and i.addressee = $3)
+		       `+acceptFresh+`
 		from comment_deliveries d
 		where comment_id = $1 and attempt = $2
 		order by target = 'session:' || $3::text desc, target
 		limit 1
 		for update
 	`, comment.ID, number, actor.ID),
-		&direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh, &intentNamesActor)
+		&direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh)
 	if errors.Is(err, pgx.ErrNoRows) {
 		missing()
 		return
@@ -140,16 +144,24 @@ func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := deref(attempt.SessionID)
-	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {
+	intentNamesActor, err := committedIntentNamesSession(ctx, tx, attempt, actor.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// A repeat of the take is answered the attempt and writes nothing, but at the message accept of
+	// /api/v1, which refuses it 409 ACCEPT_ALREADY_ACCEPTED, as it did.
+	_, messageRoute := messageRouteOf(r)
+	repeatRefused := messageRoute && requestAPIVersion(r) == apiV1
+	if !repeatRefused && attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn && attemptIsFor(session, actor.ID) {
 		if err := tx.Commit(ctx); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusOK, acceptedCommentDelivery{CommentDelivery: attempt, Body: comment.Body})
+		answerPost(w, r, http.StatusOK, acceptedCommentDelivery{CommentDelivery: attempt, Body: comment.Body})
 		return
 	}
-	ownsAttempt := attemptIsFor(session, actor.ID) ||
-		(session == "" && attempt.State == model.DeliveryStatePending && intentNamesActor)
+	ownsAttempt := attemptIsFor(session, actor.ID) || intentNamesActor
 	switch {
 	case !ownsAttempt:
 		writeError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
@@ -219,5 +231,5 @@ func (s *server) takeCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.publish(ctx, appended)
-	WriteJSON(w, http.StatusOK, acceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
+	answerPost(w, r, http.StatusOK, acceptedCommentDelivery{CommentDelivery: accepted, Body: comment.Body})
 }

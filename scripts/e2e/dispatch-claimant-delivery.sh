@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The live proof that Dispatch's outbox publishes a person's answer, comment or untargeted message
+# The live proof that Dispatch's outbox publishes a person's answer or comment
 # on an issue a session has claimed to that session's own topic, `notifications.agent.<session>`
 # (addClaimantRoute, packages/envoy/internal/dispatch/outbox/publisher.go). It runs the real
 # envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's own
@@ -128,7 +128,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"

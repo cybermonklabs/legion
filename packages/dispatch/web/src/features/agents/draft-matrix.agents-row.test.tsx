@@ -67,7 +67,7 @@ import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/re
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
+import { agentRow } from "../../__tests__/comment-fixture";
 import {
   BODY,
   endAsAReload,
@@ -124,7 +124,7 @@ const WRITTEN_AS_MESSAGE =
 /** What Send says instead once the message that reply answered is no longer listed, where no
  *  Reply goes back to it. */
 const WRITTEN_FOR_A_GONE_MESSAGE =
-  "This message was written as a reply to a message that is no longer listed. Discard it to write here.";
+  "This message was written as a reply to a comment that is no longer listed. Discard it to write here.";
 
 type Note = Held | "moved reply" | "moved message" | "none";
 
@@ -182,25 +182,25 @@ function message(id: string, body: string, createdAt: string, author: string): M
 const messageA = message("message-1", "Status A?", "2026-09-14T00:00:00Z", "alice");
 const messageB = message("message-2", "Status B?", "2026-09-14T00:05:00Z", "bob");
 
-/** Message A as the row's composer answers it. */
+/** Message A as the row's composer answers it: a reply to a post of the session's own
+ *  conversation is a direct post to it, so it adds no mention. */
 const replyToA: ReplyTarget = {
   actor: { id: "alice", kind: "user" },
   excerpt: messageA.body,
   id: messageA.id,
-  parentKind: "message",
-  thread: { delivery: "aside", target: "session:planner-session" },
+  parentKind: "comment",
 };
 
 /** A send of `BODY` from the row's composer, to the session or as a reply. */
 function request(replyTo: ReplyTarget | null): SentRequest {
   return sentRequest(BODY, replyTo, {
     owner: { kind: "session", sessionId: "planner-session" },
-    plainDelivery: "aside",
+    plainDelivery: "steer",
   });
 }
 
 interface Page {
-  readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createDirectPost: Mock<typeof api.createDirectPost>;
   /** Reads the session's conversation again, as a refetch does, and answers it without Message
    *  A: its turn, and its Reply with it, leave the row. */
   readonly dropMessageA: () => Promise<void>;
@@ -225,10 +225,12 @@ async function openAgents(): Promise<Page> {
   const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let queryClient = newClient();
   // Newest first, as Dispatch answers: the row folds every exchange but the newest.
-  const messages = spyOn(api, "listAgentMessages").mockResolvedValue([
-    { message: messageB, replies: [] },
-    { message: messageA, replies: [] },
-  ]);
+  const messages = spyOn(api, "listAgentComments").mockResolvedValue(
+    [
+      { message: messageB, replies: [] },
+      { message: messageA, replies: [] },
+    ].map(agentRow)
+  );
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
@@ -239,7 +241,7 @@ async function openAgents(): Promise<Page> {
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(REFUSAL);
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(REFUSAL);
   const createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
   let unmount = () => {};
   const mount = () => {
@@ -255,14 +257,14 @@ async function openAgents(): Promise<Page> {
   mount();
   await openRow(user);
   return {
-    createAgentMessage,
+    createDirectPost,
     dropMessageA: async () => {
-      messages.mockResolvedValue([{ message: messageB, replies: [] }]);
+      messages.mockResolvedValue([agentRow({ message: messageB, replies: [] })]);
       await act(() =>
-        queryClient.invalidateQueries({ queryKey: ["agents", "planner-session", "messages"] })
+        queryClient.invalidateQueries({ queryKey: ["agents", "planner-session", "comments"] })
       );
       await waitFor(() =>
-        expect(row().querySelector('[data-turn="message:message-1"]')).toBe(null)
+        expect(row().querySelector('[data-turn="comment:message-1"]')).toBe(null)
       );
     },
     mount,
@@ -277,7 +279,7 @@ async function openAgents(): Promise<Page> {
     },
     restore: () => {
       unmount();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();
     },
@@ -293,8 +295,8 @@ async function openAgents(): Promise<Page> {
  * write made before that is not the row's to show.
  */
 async function stopHere(page: Page, sent: SentRequest): Promise<void> {
-  await stopSend(page.queryClient, ROW_KEY, sent, [page.createAgentMessage]);
-  page.createAgentMessage.mockRejectedValue(REFUSAL);
+  await stopSend(page.queryClient, ROW_KEY, sent, [page.createDirectPost]);
+  page.createDirectPost.mockRejectedValue(REFUSAL);
   await waitFor(() => expect(note()).toBe("stopped"));
 }
 
@@ -313,7 +315,7 @@ async function openRow(user: UserEvent): Promise<void> {
   await user.click(within(row()).getByRole("button", { name: "Planner" }));
   await user.click(await within(row()).findByRole("button", { name: "Show 1 older" }));
   await waitFor(() =>
-    expect(row().querySelector('[data-turn="message:message-1"]')).not.toBe(null)
+    expect(row().querySelector('[data-turn="comment:message-1"]')).not.toBe(null)
   );
 }
 
@@ -322,7 +324,7 @@ const field = () =>
   within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
 
 async function reply(user: UserEvent, id: string): Promise<void> {
-  const turn = row().querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+  const turn = row().querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
   if (turn === null) throw new Error(`expected ${id}'s turn`);
   await user.click(within(turn).getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
 }
@@ -677,7 +679,7 @@ test(`${HOST} · the message replied to leaves the list · typed`, async () => {
     expect({ ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() }).toEqual({
       discard: true,
       kept: true,
-      line: `${goneLead("message")}${BODY}`,
+      line: `${goneLead("comment")}${BODY}`,
       pressReply: false,
       quoted: "B",
       use: false,
@@ -744,7 +746,7 @@ test(`${HOST} · the message replied to leaves the list, then Cancel reply · ty
     await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
     expect({ ...goneIn(composer()), quoted: quoted(), text: field().value }).toEqual({
       discard: true,
-      line: `${goneLead("message")}${BODY}`,
+      line: `${goneLead("comment")}${BODY}`,
       pressReply: false,
       quoted: "none",
       text: "",

@@ -363,19 +363,19 @@ function AskPane(): ReactNode {
   return createElement("div", { "data-ask-card": "row-1", ref: laidOut }, "Ready?");
 }
 
-const MESSAGES_KEY = ["issue-messages", "EXAMPLE-1"] as const;
-/** The issue's message list as its read answers it (`listIssueMessages`): with the root of the
+const COMMENTS_KEY = ["comments", "EXAMPLE-1"] as const;
+/** The issue's comment list as its read answers it (`listComments`): with the root of the
  *  thread `row-1`, or with another thread's root alone. */
-const WITH_ROOT = [{ message: { id: "row-1" } }];
-const WITHOUT_ROOT = [{ message: { id: "another-thread" } }];
+const WITH_ROOT = [{ id: "row-1" }];
+const WITHOUT_ROOT = [{ id: "another-thread" }];
 
-/** Fills the page's cache with the issue's message list `list` before the press, as a visit to
+/** Fills the page's cache with the issue's comment list `list` before the press, as a visit to
  *  the issue left it; `stale`, as the live feed leaves a list it marked stale, so the thread's
  *  read asks for it again as it mounts. */
 function cachedList(list: readonly object[], stale: boolean): (client: QueryClient) => void {
   return (client) => {
-    client.setQueryData(MESSAGES_KEY, list);
-    if (stale) void client.invalidateQueries({ queryKey: MESSAGES_KEY, refetchType: "none" });
+    client.setQueryData(COMMENTS_KEY, list);
+    if (stale) void client.invalidateQueries({ queryKey: COMMENTS_KEY, refetchType: "none" });
   };
 }
 
@@ -386,31 +386,30 @@ function belowTheFold(element: HTMLElement | null): void {
   }
 }
 
-/** The reading pane of the issue message thread `row-1` as the Inbox draws it for its open: the
+/** The reading pane of the issue comment thread `row-1` as the Inbox draws it for its open: the
  *  pane's own result hook, which has no result for a thread (`ReadingPane`), around the thread's
  *  body. */
-function MessageThreadPane(): ReactNode {
+function CommentThreadPane(): ReactNode {
   useInboxOpenResult(use(InboxOpenContext), undefined, "row-1", "ask");
-  return createElement(MessageThread);
+  return createElement(CommentThread);
 }
 
-/** The body of the issue message thread `row-1` as the Inbox reads and draws it
- *  (`MessageThreadBody`): its result is the issue's message list once that list holds the
- *  thread's root, an alert takes its place once the list's read has failed for good, and the root
- *  draws below the fold. */
-function MessageThread(): ReactNode {
-  const timing = useInboxOpenRead(MESSAGES_KEY, DISPATCH_TIMING_GET_ROUTES.issueMessages);
-  const messages = useQuery({
-    queryKey: MESSAGES_KEY,
-    queryFn: () => timing.read((press) => api.listIssueMessages("EXAMPLE-1", press)),
+/** The body of the issue comment thread `row-1` read from the issue's comment list: its result is
+ *  the list once it holds the thread's root, an alert takes its place once the list's read has
+ *  failed for good, and the root draws below the fold. */
+function CommentThread(): ReactNode {
+  const timing = useInboxOpenRead(COMMENTS_KEY, DISPATCH_TIMING_GET_ROUTES.issueComments);
+  const comments = useQuery({
+    queryKey: COMMENTS_KEY,
+    queryFn: () => timing.read((press) => api.listComments("EXAMPLE-1", undefined, press)),
   });
-  const root = messages.data?.find((read) => read.message.id === "row-1");
+  const root = comments.data?.find((comment) => comment.id === "row-1");
   useInboxOpenResult(
     timing.open,
-    messages.isSuccess && root !== undefined ? messages.data : undefined,
+    comments.isSuccess && root !== undefined ? comments.data : undefined,
     "row-1"
   );
-  if (messages.isError) {
+  if (comments.isError) {
     return createElement("p", { role: "alert" }, "The thread could not be read.");
   }
   if (root === undefined) return null;
@@ -460,8 +459,8 @@ async function withInboxOpen(
   const getAsk = spyOn(api, "getAsk").mockImplementation((id, press) =>
     transport.getAsk(id, press)
   );
-  const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation((key, press) =>
-    transport.listIssueMessages(key, press)
+  const listComments = spyOn(api, "listComments").mockImplementation((key, artifact, press) =>
+    transport.listComments(key, artifact, press)
   );
   /** The row's pane drawn for `open`, or no pane. */
   const readingPane = (open: InboxOpenTiming | undefined) =>
@@ -513,7 +512,7 @@ async function withInboxOpen(
   } finally {
     for (const unmount of unmounts.reverse()) unmount();
     getAsk.mockRestore();
-    listIssueMessages.mockRestore();
+    listComments.mockRestore();
     client.clear();
     identifyBrowserUser(undefined);
     screen.restore();
@@ -787,7 +786,7 @@ test.each(["its own read", "the cache"] as const)(
     const again = Promise.withResolvers<Response>();
     const own = source === "its own read";
     await withInboxOpen(
-      MessageThreadPane,
+      CommentThreadPane,
       own ? [first.promise, again.promise] : [again.promise],
       async ({ attempts, mark, pane, refresh, runFrame, to }) => {
         // The open's own read answers with no timing ID, so the open can name no request of its
@@ -800,7 +799,7 @@ test.each(["its own read", "the cache"] as const)(
         runFrame(500);
         runFrame(516);
         await to(1_000);
-        await refresh(MESSAGES_KEY);
+        await refresh(COMMENTS_KEY);
         expect(attempts()).toBe(own ? 2 : 1);
         await to(15_099);
         expect(mark).not.toHaveBeenCalled();
@@ -827,7 +826,7 @@ test.each(["still out at its bound", "refused to the end"] as const)(
     const again = Promise.withResolvers<Response>();
     const out = refetch === "still out at its bound";
     await withInboxOpen(
-      MessageThreadPane,
+      CommentThreadPane,
       out ? [again.promise] : ["refused", "refused", "refused"],
       async ({ attempts, mark, pane, to }) => {
         expect(attempts()).toBe(1);
@@ -842,7 +841,7 @@ test.each(["still out at its bound", "refused to the end"] as const)(
                 over_bound_ms: 15_000,
                 press_to_mark_ms: 15_000,
                 request_pending: true,
-                request_route: "/api/v1/issues/{key}/messages",
+                request_route: "/api/v1/issues/{key}/comments",
               },
             ],
           ]);
@@ -1015,7 +1014,7 @@ test.each(["before its attempt", "with its attempt out"] as const)(
     const { mark, now } = screen;
     const to = heldClock(now);
     const path = "/agents/planner-session/live";
-    const route = "/api/v1/agents/{session_id}/messages";
+    const route = "/api/v1/agents/{session_id}/comments";
     try {
       Object.defineProperty(document, "hidden", { configurable: true, value: false });
       history.replaceState(null, "", path);

@@ -12,12 +12,13 @@ import (
 )
 
 // mentionKinds is every node kind refs/graph.go's nodeRegistry resolves that text can name, in the
-// order the seed cycles them, so `refs` holds mentions to each. The one kind left out, `session`,
-// has no grammar in text/refs.go - no `dispatch://` reference names a session - so the one
-// mention to a session is written into `refs` directly (writeSessionMention).
+// order the seed cycles them, so `refs` holds mentions to each. The kind left out for want of a
+// grammar, `session` - text/refs.go reads no `dispatch://` reference to a session - has its one
+// mention written into `refs` directly (writeSessionMention). `message` and `message_block` are
+// left out too: the seed writes every post of an issue thread as an issue comment, so a reference
+// to one of them names it as a comment.
 var mentionKinds = []string{
-	"issue", "artifact", "ask", "comment", "message", "component", "block", "ask_block",
-	"comment_block", "message_block",
+	"issue", "artifact", "ask", "comment", "component", "block", "ask_block", "comment_block",
 }
 
 // buildMentionTargets lists the asks and comments a reference can name. A reference to an ask or
@@ -70,9 +71,6 @@ func (p *seedPlan) mentionText(kindIndex, nth int) string {
 	case "comment":
 		comment := p.comments[p.issueComments[nth%len(p.issueComments)]]
 		return "dispatch://" + p.issues[comment.Issue].Key + "/comment/" + comment.ID
-	case "message":
-		message := p.messages[nth%len(p.messages)]
-		return "dispatch://" + p.issues[message.Issue].Key + "/message/" + message.ID
 	case "component":
 		component := p.components[nth%len(p.components)]
 		return "dispatch://" + p.projects[component.Project].Key + "/component/" + component.ID
@@ -81,12 +79,9 @@ func (p *seedPlan) mentionText(kindIndex, nth int) string {
 	case "ask_block":
 		ask := p.asks[p.issueAsks[nth%len(p.issueAsks)]]
 		return "dispatch://" + p.issues[ask.Issue].Key + "/ask/" + ask.ID + "#b-" + askQuestionBlock
-	case "comment_block":
+	default:
 		comment := p.comments[p.issueComments[nth%len(p.issueComments)]]
 		return "dispatch://" + p.issues[comment.Issue].Key + "/comment/" + comment.ID + "#b-b1"
-	default:
-		message := p.messages[nth%len(p.messages)]
-		return "dispatch://" + p.issues[message.Issue].Key + "/message/" + message.ID + "#b-b1"
 	}
 }
 
@@ -220,9 +215,9 @@ func (p *seedPlan) expertPressDocumentMentions(index int) []string {
 	return mentions
 }
 
-// itemBody is the body of a comment or a message: blocks paragraphs, the first of them opening
-// with the item's mention when it writes one. Blocks are separated by a blank line, which is what
-// itemblocks.Split cuts an item's blocks on.
+// itemBody is the body of a comment, a post of an issue thread among them: blocks paragraphs, the
+// first of them opening with the item's mention when it writes one. Blocks are separated by a
+// blank line, which is what itemblocks.Split cuts an item's blocks on.
 func (p *seedPlan) itemBody(random *rand.Rand, blocks int, mention string, bytes int) string {
 	var builder strings.Builder
 	builder.Grow(bytes + 256)
@@ -241,9 +236,9 @@ func (p *seedPlan) itemBody(random *rand.Rand, blocks int, mention string, bytes
 
 // askQuestion is an ask's question, with its mention when it writes one. The question is a part
 // of the ask (refs.AskParts), so a mention it carries is a row of `refs` and a row of
-// `ask_block_refs`: the 100,000 mentions of `refs` are twice the 50,000 rows the three block
-// mention tables of the documents, the comments and the messages hold, and the parts of the asks
-// hold their own beside them.
+// `ask_block_refs`: the 100,000 mentions of `refs` are twice the 50,000 rows the block mention
+// tables of the documents and the comments hold, and the parts of the asks hold their own beside
+// them.
 func (p *seedPlan) askQuestion(random *rand.Rand, mention string, bytes int) string {
 	var builder strings.Builder
 	if mention != "" {

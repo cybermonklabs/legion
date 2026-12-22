@@ -13,13 +13,10 @@
  * not for now.
  */
 
-import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
-
-import type { InboxThreadType } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxFilterField } from "../refs/page-routes";
-import type { InboxDimension, InboxGroupBy, InboxSort } from "../refs/routes";
-import { NO_FILTER_VALUE } from "../refs/routes";
+import type { InboxDimension, InboxGroupBy, InboxRowType, InboxSort } from "../refs/routes";
+import { INBOX_ROW_TYPES, NO_FILTER_VALUE } from "../refs/routes";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "./ask-urgency";
 import {
   answeredWaitingOn,
@@ -91,22 +88,20 @@ export function dimensionValue(
 }
 
 /** The plural name of each row type, as a Type band is headed. */
-const TYPE_GROUP_LABELS: Record<InboxThreadType, string> = {
+const TYPE_GROUP_LABELS: Record<InboxRowType, string> = {
   agent: "Agent messages",
   approval: "Approvals",
   comment: "Comments",
   decision: "Decisions",
-  message: "Messages",
   question: "Questions",
 };
 
 /** The singular name of each row type, as the Filter control and a row's own icon name it. */
-export const TYPE_LABELS: Record<InboxThreadType, string> = {
+export const TYPE_LABELS: Record<InboxRowType, string> = {
   agent: "Agent message",
   approval: "Approval",
   comment: "Comment",
   decision: "Decision",
-  message: "Message",
   question: "Question",
 };
 
@@ -145,7 +140,7 @@ function valueRank(dimension: InboxDimension, value: string): number {
     const ascending = (ASK_URGENCIES_ASCENDING as readonly string[]).indexOf(value);
     return ascending < 0 ? -1 : ASK_URGENCIES_ASCENDING.length - 1 - ascending;
   }
-  if (dimension === "type") return (INBOX_THREAD_TYPES as readonly string[]).indexOf(value);
+  if (dimension === "type") return (INBOX_ROW_TYPES as readonly string[]).indexOf(value);
   return 0;
 }
 

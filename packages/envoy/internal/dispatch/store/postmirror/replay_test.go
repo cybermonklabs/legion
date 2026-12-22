@@ -31,6 +31,7 @@ const modelFile = "packages/envoy/internal/dispatch/store/postmirror/post_mirror
 // The model's message side and base build, as post_mirror.qnt names them.
 const (
 	sideMessage = "message"
+	sideComment = "comment"
 	buildBase   = "base"
 )
 
@@ -65,10 +66,12 @@ const alice = `{"kind":"user","id":"alice"}`
 // snapshot so the model's writes can commit while it runs), and the vector copy runs
 // docs.CopyMovedEmbeddings. After every step it compares each side of each post as committed (its
 // row, attempts, refs_grammar_owed mark and window) and the mirror's echoes with the model's
-// state. Production change that fails it: a mirror trigger that misses a write in either
-// direction, a copy that writes an older value over a write that committed while it ran, a settle
-// that leaves the twin's mark, a parked window left eligible, or a trigger that mirrors a write
-// the mirror made.
+// state. The traces must cover a write committed while the copy of messages runs and an embed of
+// p1's message window between the copy of messages and the windows' migration (embedBeforePark).
+// Production change that fails it: a mirror trigger that misses a write in either direction, a
+// windows mirror that carries no vector before the windows' migration, a copy that writes an older
+// value over a write that committed while it ran, a settle that leaves the twin's mark, a parked
+// window left eligible, or a trigger that mirrors a write the mirror made.
 func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	opts := modelreplay.RunOptions{Main: modelFile, Seed: "0x51a7", Traces: 12, Samples: 12, Steps: 60}
 	t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
@@ -78,7 +81,7 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	}
 	versions := readVersions(t)
 	taken := map[string]int{}
-	writtenDuringCopy := 0
+	writtenDuringCopy, embeddedBeforePark := 0, 0
 	for _, trace := range traces {
 		var w *world
 		if !t.Run(trace.Name, func(t *testing.T) {
@@ -92,6 +95,9 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 		}
 		if w.writtenDuringCopy {
 			writtenDuringCopy++
+		}
+		if w.embeddedBeforePark {
+			embeddedBeforePark++
 		}
 	}
 	// A replay that never took an action compares none of its SQL.
@@ -110,7 +116,11 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	if writtenDuringCopy == 0 {
 		t.Errorf("no trace of %d committed a write while the copy of messages ran: the replay compared no copy against such a write", len(traces))
 	}
-	t.Logf("%d traces replayed, %d with a write committed during the copy; actions taken: %v", len(traces), writtenDuringCopy, taken)
+	if embeddedBeforePark == 0 {
+		t.Errorf("no trace of %d embedded p1's message window after the copy of messages and before the windows' migration: the replay compared no twin the windows' mirror wrote before the park", len(traces))
+	}
+	t.Logf("%d traces replayed, %d with a write committed during the copy, %d with p1's window embedded before the park; actions taken: %v",
+		len(traces), writtenDuringCopy, embeddedBeforePark, taken)
 }
 
 // versions are the migrations the replay applies, by the name of their file: the newest before the
@@ -137,7 +147,7 @@ func readVersions(t *testing.T) versions {
 		named[name] = number
 		numbers = append(numbers, number)
 	}
-	v := versions{commentsCopy: named["comments_copy"], windowsCopy: named["embeddings_mirror"], attemptsCopy: named["comment_deliveries_copy"]}
+	v := versions{commentsCopy: named["comments_copy"], windowsCopy: named["embeddings_park_and_twin"], attemptsCopy: named["comment_deliveries_copy"]}
 	if v.commentsCopy == 0 || v.windowsCopy == 0 || v.attemptsCopy == 0 {
 		t.Fatalf("the embedded migrations lack a copy the model steps through: %+v", v)
 	}
@@ -261,6 +271,9 @@ type world struct {
 	prev              modelreplay.State
 	taken             map[string]int
 	writtenDuringCopy bool
+	// embeddedBeforePark is the model's embedBeforePark witness reached: p1's comment and its
+	// window's vector stand after the copy of messages and before the windows' migration.
+	embeddedBeforePark bool
 }
 
 func newWorld(t *testing.T, v versions) *world {
@@ -316,7 +329,7 @@ func (w *world) step(state modelreplay.State) error {
 	case "copyEnd":
 		err = w.copyEnd()
 	case "copyWindows":
-		err = w.migrate("the windows' mirror and parking", w.versions.windowsCopy)
+		err = w.migrate("the park and twins of the pending windows", w.versions.windowsCopy)
 	case "copyAttempts":
 		err = w.migrate("the copy of attempts", w.versions.attemptsCopy)
 	case "copyOwed":
@@ -332,6 +345,15 @@ func (w *world) step(state modelreplay.State) error {
 	if copies, ok := state.Vars["copies"].(modelreplay.Map); ok {
 		if during, ok := state.Vars["duringCopy"].(modelreplay.Set); ok && len(during) > 0 && mapString(copies, "rows") == "done" {
 			w.writtenDuringCopy = true
+		}
+		if mapString(copies, "rows") == "done" && mapString(copies, "windows") == "waiting" {
+			sides, err := modelSides(state)
+			if err != nil {
+				return err
+			}
+			if p1 := sides[sideKey{"p1", sideComment}]; p1.Row.Stands && p1.Window.Vector {
+				w.embeddedBeforePark = true
+			}
 		}
 	}
 	if err := w.compare(state); err != nil {

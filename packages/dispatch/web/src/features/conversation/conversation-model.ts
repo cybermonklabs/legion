@@ -4,8 +4,6 @@ import type {
   HandoffSummary,
   IssueAskThreadRow,
   MessageDeliveryMode,
-  MessageRead,
-  MessageWithTrees,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";
@@ -29,14 +27,12 @@ export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state">
 
 /** Which conversations the reader asked for. Closed is an answered or resolved ask, a comment
  *  thread somebody resolved or whose suggestion was accepted or rejected, or a phase handoff,
- *  which is a finished record from the moment it is written; a message thread is never closed,
- *  so it is listed under All and under Open. */
+ *  which is a finished record from the moment it is written. */
 export type ConversationFilter = "all" | "closed" | "open";
 
 interface ConversationBase {
-  /** `ask:<id>`, `comment:<id>`, `message:<id>` or `handoff:<id>`: the card's `data-turn`, the
-   *  id its pin is stored under (`features/issue/pins.ts`), and the tie-break that makes the
-   *  order total. */
+  /** `ask:<id>`, `comment:<id>` or `handoff:<id>`: the card's `data-turn`, the id its pin is
+   *  stored under (`features/issue/pins.ts`), and the tie-break that makes the order total. */
   readonly id: string;
   /** The conversation's newest activity: its root, its newest reply, and for an ask its answer
    *  and its resolution. An edit is not activity and never moves a card. */
@@ -45,9 +41,9 @@ interface ConversationBase {
 }
 
 /** One card of the Conversation: an ask with its replies and its answer, a comment thread with
- *  its replies, a message thread, targeted or not, or one version of a phase handoff. Each is
- *  built from the issue's own entity list, so a conversation older than any window of the event
- *  log is listed like every other. */
+ *  its replies - every message among them, each a comment with the same id - or one version of a
+ *  phase handoff. Each is built from the issue's own entity list, so a conversation older than
+ *  any window of the event log is listed like every other. */
 export type Conversation =
   | (ConversationBase & { readonly kind: "ask"; readonly ask: IssueAskThreadRow })
   | (ConversationBase & {
@@ -56,31 +52,14 @@ export type Conversation =
       readonly replies: readonly CommentWithTrees[];
     })
   | (ConversationBase & {
-      readonly kind: "message";
-      readonly root: MessageWithTrees;
-      readonly replies: readonly MessageWithTrees[];
-    })
-  | (ConversationBase & {
-      readonly kind: "targeted-message";
-      readonly root: MessageWithTrees;
-      readonly replies: readonly MessageWithTrees[];
-      /** The first reply a session sent: the card reads "Answered by" that session. */
-      readonly answer?: MessageWithTrees;
-    })
-  | (ConversationBase & {
       readonly kind: "handoff";
       /** The record without its body: the card fetches the body when the reader expands it. */
       readonly handoff: HandoffSummary;
     });
 
-/** A message thread's card: the two kinds that render a root message, its deliveries and its
- *  replies. */
-export type MessageConversation = Extract<Conversation, { kind: "message" | "targeted-message" }>;
-
 export interface ConversationInput {
   readonly asks: readonly IssueAskThreadRow[];
   readonly comments: readonly CommentWithTrees[];
-  readonly messages: readonly MessageRead[];
   /** Every phase handoff of the issue, each version its own entry. */
   readonly handoffs: readonly HandoffSummary[];
 }
@@ -202,31 +181,6 @@ function commentConversations(comments: readonly CommentWithTrees[]): Conversati
   }));
 }
 
-/** One card per root message, targeted or not: a targeted root keeps its delivery card, with
- *  its replies beneath it, rather than becoming a second turn. */
-function messageConversation(read: MessageRead): Conversation {
-  const replies = [...(read.replies ?? [])].sort(
-    (left, right) =>
-      compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-  );
-  let at = read.message.created_at;
-  for (const reply of replies) {
-    at = newest(at, reply.created_at);
-  }
-  const base = {
-    at,
-    closed: false,
-    id: conversationItemId("message", read.message.id),
-    replies,
-    root: read.message,
-  };
-  if (read.message.target === null) {
-    return { ...base, kind: "message" };
-  }
-  const answer = replies.find((reply) => reply.author.kind === "session");
-  return { ...base, kind: "targeted-message", ...(answer === undefined ? {} : { answer }) };
-}
-
 /** One card per handoff version. Nobody replies to a handoff and no later write changes it, so
  *  its activity is its own `created_at` and it is closed from the start. */
 function handoffConversation(handoff: HandoffSummary): Conversation {
@@ -301,20 +255,18 @@ export function handoffFields(body: string): HandoffField[] | undefined {
 }
 
 /**
- * The issue's conversations, newest activity first. Each of the four reads returns the issue's
+ * The issue's conversations, newest activity first. Each of the three reads returns the issue's
  * whole set, so the list is complete however old a conversation is; ties break on the card's own
  * id, so the order is total and nothing shuffles between renders.
  */
 export function buildConversations({
   asks,
   comments,
-  messages,
   handoffs,
 }: ConversationInput): Conversation[] {
   const conversations = [
     ...asks.map(askConversation),
     ...commentConversations(comments),
-    ...messages.map(messageConversation),
     ...handoffs.map(handoffConversation),
   ];
   return conversations.sort(
@@ -359,46 +311,27 @@ export function sameConversation(left: Conversation, right: Conversation): boole
         left.root === right.root &&
         sameObjects(left.replies, right.replies)
       );
-    case "message":
-      return (
-        right.kind === "message" &&
-        left.root === right.root &&
-        sameObjects(left.replies, right.replies)
-      );
-    case "targeted-message":
-      return (
-        right.kind === "targeted-message" &&
-        left.root === right.root &&
-        left.answer === right.answer &&
-        sameObjects(left.replies, right.replies)
-      );
   }
 }
 
-/** Every message `messages` holds, replies with their roots, and every comment of `comments`, by
- *  id, each as it stands - deleted by its author, or standing: the replies a composer's host lists
- *  (`ListedReplies`), whatever a filter, a fold or a Clear shows of them, since the host's own
- *  controls reach the Reply of each. */
+/** Every post of `posts`, by id, each as it stands - deleted by its author, or standing: the
+ *  replies a composer's host lists (`ListedReplies`), whatever a filter, a fold or a Clear shows
+ *  of them, since the host's own controls reach the Reply of each. */
 export function listedReplies(
-  messages: readonly MessageRead[],
-  comments: readonly ({ readonly id: string } & DeletablePost)[] = []
+  posts: readonly ({ readonly id: string } & DeletablePost)[]
 ): ListedReplies {
   const listed = new Map<string, ListedReply>();
-  const list = (post: { readonly id: string } & DeletablePost) =>
+  for (const post of posts) {
     listed.set(post.id, postDeletion(post) === null ? "standing" : "deleted");
-  for (const comment of comments) list(comment);
-  for (const { message, replies } of messages) {
-    list(message);
-    for (const reply of replies ?? []) list(reply);
   }
   return listed;
 }
 
 /** Whether `conversation` belongs in the bucket `filter` names: an ask is closed once it is
  *  answered, resolved or retracted, a comment thread once it is resolved or its suggestion is
- *  decided, a handoff always is, and a message thread never is. A predicate rather than a list
- *  pass, so a caller that also keeps conversations of its own (the Conversation's threads held
- *  in hand) walks the list once and keeps its order. */
+ *  decided, and a handoff always is. A predicate rather than a list pass, so a caller that also
+ *  keeps conversations of its own (the Conversation's threads held in hand) walks the list once
+ *  and keeps its order. */
 export function matchesFilter(conversation: Conversation, filter: ConversationFilter): boolean {
   return filter === "all" || conversation.closed === (filter === "closed");
 }
@@ -419,7 +352,7 @@ export interface ConversationFocus {
  */
 export function focusConversation(
   itemId: string | undefined,
-  { asks, comments, handoffs, messages }: ConversationInput
+  { asks, comments, handoffs }: ConversationInput
 ): ConversationFocus | undefined {
   if (itemId === undefined) {
     return undefined;
@@ -442,14 +375,6 @@ export function focusConversation(
     return root.id === comment.id
       ? { id: conversationItemId("comment", root.id) }
       : { id: conversationItemId("comment", root.id), replyId: comment.id };
-  }
-  for (const { message, replies } of messages) {
-    if (message.id === itemId) {
-      return { id: conversationItemId("message", message.id) };
-    }
-    if ((replies ?? []).some((reply) => reply.id === itemId)) {
-      return { id: conversationItemId("message", message.id), replyId: itemId };
-    }
   }
   if (handoffs.some((handoff) => handoff.id === itemId)) {
     return { id: conversationItemId("handoff", itemId) };

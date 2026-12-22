@@ -64,6 +64,8 @@ func readyRetryOfADeletedMention(t *testing.T, base routeFixture) lockedItemWrit
 }
 
 // readyRetryOfADeletedMessage is readyMessageRetry with the message deleted while the Retry waits.
+// The message route writes the post as a comment, so the delete is written as the delete route
+// writes it now, on the comment row, and the attempts are counted on the comment's.
 func readyRetryOfADeletedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener := itemRowSessionListener(t, "btw")
@@ -84,14 +86,14 @@ func readyRetryOfADeletedMessage(t *testing.T, base routeFixture) lockedItemWrit
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			refusedAsDeleted(t, "a message Retry the delete beat to the owner lock", answer)
-			if attempts := fixture.rowCount(t, `select count(*) from message_deliveries where message_id = $1`, message.ID); attempts != 1 {
+			if attempts := fixture.rowCount(t, `select count(*) from comment_deliveries where comment_id = $1`, message.ID); attempts != 1 {
 				t.Fatalf("the deleted message holds %d attempts after the Retry, want its one first attempt", attempts)
 			}
 		})
 	write.meanwhile = func(t *testing.T, holder pgx.Tx) {
 		t.Helper()
 		if _, err := holder.Exec(t.Context(), `
-			update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
+			update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb
 			where id = $1
 		`, message.ID); err != nil {
 			t.Fatalf("delete the message while the Retry waits: %v", err)

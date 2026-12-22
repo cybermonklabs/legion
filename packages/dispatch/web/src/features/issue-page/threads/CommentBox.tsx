@@ -25,6 +25,8 @@ interface AnsweredPost extends ReplyParent {
  * offers the parties the picker offers on `main` and the agent picked is stored in the comment's
  * mentions. A reply to a comment names it (`reply_to`), which the server stores as its thread's
  * head with the comment it answers (`answers`), and on a settled ask it names the ask (`ask_id`).
+ * A reply into an agent thread names the one mention of the thread's root beside the draft
+ * (`thread`, `ReplyTarget.thread`), so a leading `/btw` picks its mode.
  *
  * Its send name is the box's own, so a draft typed in a box that goes - another entry's Reply,
  * Cancel reply, Escape - is kept under it, and the box that opens there again shows it. The box
@@ -37,6 +39,7 @@ export function CommentBox({
   parent,
   parentKind,
   sendKey,
+  thread,
 }: {
   /** The issue is closed, which takes a comment all the same; the composer says so itself. */
   readonly closed: boolean;
@@ -47,12 +50,25 @@ export function CommentBox({
   readonly parent: AnsweredPost;
   readonly parentKind: "ask" | "comment";
   readonly sendKey: MutationKey;
+  /** The one mention of the thread's root, where the thread is an agent thread
+   *  (`agentThreadOf`); absent for any other. */
+  readonly thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
+  const threadTarget = thread?.target;
+  const threadDelivery = thread?.delivery;
   const replyTo = useMemo<ReplyTarget>(
-    () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
-    [parent.author, parent.id, parentKind]
+    () => ({
+      actor: parent.author,
+      excerpt: "",
+      id: parent.id,
+      parentKind,
+      ...(threadTarget === undefined || threadDelivery === undefined
+        ? {}
+        : { thread: { delivery: threadDelivery, target: threadTarget } }),
+    }),
+    [parent.author, parent.id, parentKind, threadDelivery, threadTarget]
   );
   return (
     <MentionComposer

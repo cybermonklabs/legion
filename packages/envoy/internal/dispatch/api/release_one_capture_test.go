@@ -115,15 +115,20 @@ const (
 // project document; its listener stand-in reached through a front that keeps every send whole
 // (sends); Rewrite and Define on a stand-in model; the agent stream a Stop asks (stream); the
 // recorder of the queue's direct publishes (queued); what the outbox beside it publishes once it
-// runs (published); and one moved post of each shape (moved). kept is the post whose frame stands
-// for each kind in the frames fixture.
+// runs (published); the kept lanes and expiry notices that outbox reads (keptLanes); one moved
+// post of each shape (moved); and the moved direct conversations the Inbox dismissal writers each
+// take one of (dismissable). kept is the post whose frame stands for each kind in the frames
+// fixture.
 type releaseOneRig struct {
 	*inventoryRig
-	sends     *sendLog
-	stream    *agentstream.Memory
-	queued    *AgentPublishRecorder
-	published *recordingOutboxPublisher
-	moved     storetest.MessageShapes
+	sends       *sendLog
+	stream      *agentstream.Memory
+	queued      *AgentPublishRecorder
+	published   *recordingOutboxPublisher
+	keptLanes   *keptLaneStandIn
+	moved       storetest.MessageShapes
+	dismissable []string
+	dismissed   int
 
 	mu   sync.Mutex
 	kept map[string]string
@@ -156,14 +161,39 @@ func newReleaseOneRig(t *testing.T) *releaseOneRig {
 	}
 	rig := &releaseOneRig{
 		inventoryRig: &inventoryRig{intentRig: intent},
-		sends:        sends, stream: stream, queued: queued, published: &recordingOutboxPublisher{}, kept: map[string]string{},
+		sends:        sends, stream: stream, queued: queued, published: &recordingOutboxPublisher{}, keptLanes: &keptLaneStandIn{},
+		kept: map[string]string{},
 	}
 	rig.document = createProjectDocument(t, rig.handler, "REL", "Release one notes", "# Release one notes\n").ID
 	rig.moved = storetest.SeedMessageShapes(t, rig.database, storetest.MessageShapesOn{
 		IssueKey: rig.issue, Login: "alice", Sessions: [3]string{"s-alpha", "s-beta", releaseOneGone}, Role: releaseOneRole,
 	})
 	rig.parkMessageWindow(t)
+	rig.dismissable = seedDirectThreadsToAnswer(t, rig, 4)
 	return rig
+}
+
+// seedDirectThreadsToAnswer writes, by SQL as the release before wrote them, count direct
+// messages of alice's to s-alpha, each with its attempt 1 sent to s-alpha, and answers their ids:
+// moved conversations the Inbox draws once s-alpha answers one (answeredThread), which its
+// dismissal writers dismiss.
+func seedDirectThreadsToAnswer(t *testing.T, rig *releaseOneRig, count int) []string {
+	t.Helper()
+	ctx := context.Background()
+	roots := make([]string, count)
+	for index := range roots {
+		if err := rig.database.Pool.QueryRow(ctx, `
+			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, 'session:s-alpha')
+			returning id::text`, fmt.Sprintf("A moved thread to dismiss, %d", index)).Scan(&roots[index]); err != nil {
+			t.Fatalf("write a moved direct message: %v", err)
+		}
+		if _, err := rig.database.Pool.Exec(ctx, `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
+			values ($1, 1, 'btw', 's-alpha', 'sent', $2, '{"kind":"user","id":"alice"}')`, roots[index], "envelope-"+roots[index]); err != nil {
+			t.Fatalf("write the attempt of the moved direct message %s: %v", roots[index], err)
+		}
+	}
+	return roots
 }
 
 // parkMessageWindow parks a message_block window of the cited moved post's first block at a time
@@ -185,8 +215,8 @@ func (rig *releaseOneRig) parkMessageWindow(t *testing.T) {
 }
 
 // startRelay starts the outbox beside the server, as relayBesideOnce starts it, publishing to
-// published: from then on it relays every delivery intent, the moved posts' pending attempts
-// among them, and publishes every event.
+// published and reading the expiry notices off keptLanes: from then on it relays every delivery
+// intent, the moved posts' pending attempts among them, and publishes every event.
 func (rig *releaseOneRig) startRelay(t *testing.T) {
 	t.Helper()
 	name := rig.database.Pool.Config().ConnConfig.Database
@@ -197,7 +227,9 @@ func (rig *releaseOneRig) startRelay(t *testing.T) {
 	quiet := quietServersOn(name)[at]
 	quiet.relaying.Store(true)
 	testcleanup.Add(t, func() { quiet.relaying.Store(false) })
-	runRelayBesideThrough(t, rig.served, rig.published)
+	deps := relayBesideDeps(rig.served, rig.published)
+	deps.KeptLanes = rig.keptLanes
+	runOutboxUntil(deps, func(stop func()) { testcleanup.Add(t, stop) })
 }
 
 // keep records post as the post whose frame stands for kind in the frames fixture.
@@ -482,11 +514,11 @@ func (rig *releaseOneRig) audited(t *testing.T) []auditedWrite {
 	return writes
 }
 
-// movedPosts is every post the audit may name: each moved post, and each comment in the thread
-// of one, which the mirror carries.
+// movedPosts is every post the audit may name: each moved post, the seeded threads the dismissal
+// writers take among them, and each comment in the thread of one, which the mirror carries.
 func (rig *releaseOneRig) movedPosts(t *testing.T) map[string]bool {
 	t.Helper()
-	seeded := rig.moved.IDs()
+	seeded := append(rig.moved.IDs(), rig.dismissable...)
 	rows, err := rig.database.Pool.Query(context.Background(), `
 		select id::text from comments
 		where id = any($1::uuid[]) or reply_to = any($1::uuid[]) or answers = any($1::uuid[])`, seeded)

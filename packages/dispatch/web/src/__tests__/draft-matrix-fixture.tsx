@@ -27,7 +27,6 @@ import type {
   DispatchEvent,
   Handoff,
   IssueAskThreadRow,
-  MessageRead,
   MyReplyRow,
   UserState,
 } from "../api/types";
@@ -242,12 +241,11 @@ export interface Lists {
   handoffs?: Handoff[];
   /** The issue's newest event, which a dwell on the newest card marks read through. */
   head?: DispatchEvent[];
-  messages?: MessageRead[];
   /** The first event the reader has not read: its moment is the unread boundary. */
   unread?: DispatchEvent[];
 }
 
-/** The four reads the Conversation builds its list from, plus the two one-row event reads that
+/** The three reads the Conversation builds its list from, plus the two one-row event reads that
  *  carry the unread boundary and the issue's head, the read of one handoff's body, and the read
  *  of a comment's body an opened comment editor makes, answered with no blocks under ETag `"0"`
  *  unless `bodyRead` says otherwise. The comments are answered both as the issue's flat list and
@@ -262,7 +260,6 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
     spyOn(api, "listCommentThreads").mockImplementation(async () =>
       commentThreadPage(lists.comments ?? [])
     ),
-    spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
       const found = lists.handoffs?.find((row) => row.id === id);

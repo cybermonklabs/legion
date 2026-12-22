@@ -1,7 +1,6 @@
 // Broadcasting one message to several agents from the Agents page, and watching their replies
 // arrive on the broadcast's page. Rebuild it with the command in docs/site/media/README.md. Each
 // narration line was written to its measured clip and starts at the cue it names.
-import { listOf, listTrigger } from "@legion/dispatch-e2e/filters";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { Page } from "@playwright/test";
 
@@ -86,7 +85,6 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
       narration: [
         { at: 0.2, text: "On Agents, filter to the ones you mean," },
         { at: "select", text: "select all three," },
-        { at: "mode", text: "set the mode to Send," },
         { at: "write", text: "write the message once," },
         { at: "send", text: "and send it to all three." },
       ],
@@ -130,18 +128,8 @@ const broadcastAndReplies: Walkthrough<Seeded> = {
         cue("select");
         await expect(page.getByText("3 of 3 matching selected", { exact: true })).toBeVisible();
         const composer = page.getByRole("region", { name: "Broadcast" });
-        // The mode is the shared list's single pick: its trigger opens the list, and Send is the
-        // steer option in it.
-        const mode = listTrigger(composer, "Delivery mode");
+        // A message with no leading command goes as Send, so there is no mode to pick.
         await linger(page, 1.65);
-        await pointTo(page, mode);
-        await mode.click();
-        const steer = listOf(mode).getByRole("option", { exact: true, name: "Send" });
-        await pointTo(page, steer);
-        await steer.click();
-        await expect(mode).toHaveAccessibleName("Delivery mode Send");
-        cue("mode");
-        await linger(page, 1.6);
         const message = composer.getByRole("textbox", { name: "Broadcast message" });
         await pointTo(page, message);
         await message.click();

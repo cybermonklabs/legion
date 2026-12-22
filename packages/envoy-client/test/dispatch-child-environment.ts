@@ -24,12 +24,14 @@ interface DispatchServerSettings {
   readonly webDist: string;
   /** Trusted header identity by default; dev sign-in uses cookies on the loopback HTTP origin. */
   readonly identity?: DispatchIdentity | undefined;
+  /** The NATS the server publishes its events to (`NATS_URLS`); unset, NATS is off. */
+  readonly nats?: string | undefined;
 }
 
 /**
- * The whole environment of a fixture's Dispatch server: NATS off, the requested identity mode
- * (trusted `X-Dispatch-User` by default), and the caller's agent token. Each call returns a new
- * object, so a caller may add its own settings to it.
+ * The whole environment of a fixture's Dispatch server: NATS off unless `nats` names a server,
+ * the requested identity mode (trusted `X-Dispatch-User` by default), and the caller's agent
+ * token. Each call returns a new object, so a caller may add its own settings to it.
  */
 export function dispatchServerEnvironment(
   settings: DispatchServerSettings
@@ -50,7 +52,9 @@ export function dispatchServerEnvironment(
           DISPATCH_IDENTITY: "header:X-Dispatch-User",
           DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
         }),
-    DISPATCH_NATS_DISABLED: "1",
+    ...(settings.nats === undefined
+      ? { DISPATCH_NATS_DISABLED: "1" }
+      : { NATS_URLS: settings.nats }),
     // With DISPATCH_LISTEN_FD these name the held socket's address, which the server checks.
     DISPATCH_LISTEN_HOST: "127.0.0.1",
     DISPATCH_PORT: String(settings.port),

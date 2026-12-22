@@ -213,7 +213,6 @@ test("the stage takes the first thing a view says for each following of an addre
       "getReferenceTargets",
       "listComments",
       "listIssueAsks",
-      "listIssueMessages",
       "whoAmI",
     ] as const
   ).map((read) => spyOn(api, read).mockReturnValue(Promise.withResolvers<never>().promise));

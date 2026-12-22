@@ -463,12 +463,13 @@ func unstampedRefs(kind, id string) string {
 
 // unstampedBlockRefs is the table of the mentions fromKind/fromID's blocks hold, and the
 // predicate, over the placeholder id, of those that hold no provenance yet: the rows Stamp records
-// its event on. held is false for a source whose blocks hold no mention.
+// its event on. held is false for a source whose blocks hold no mention, and for a message, whose
+// blocks are its comment's.
 func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, held bool) {
 	switch fromKind {
 	case "artifact":
 		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
-	case string(ItemComment), string(ItemMessage), string(ItemAsk):
+	case string(ItemComment), string(ItemAsk):
 		// An item's blocks are keyed by its uuid; an id that is none names no item and holds no
 		// block mention.
 		if uuid.Validate(fromID) != nil {
@@ -577,7 +578,8 @@ func CountedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	// Every stored message is a comment with the same id, which holds its issue.
+	messages, err := resolveItemIssues(ctx, q, ItemComment, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

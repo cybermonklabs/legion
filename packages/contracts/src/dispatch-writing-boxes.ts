@@ -8,9 +8,9 @@
  * the mount, for whether its write tells a picked party; a browser row drives each covered box
  * by the name under `reach`; and a box with no picker says here why it has none.
  *
- * A row is one write of one box. A box that makes two - a reply box that answers a comment
- * thread or a message thread, an ask card that answers or asks back - has a row for each,
- * because what Dispatch does with a mention is the write's doing, not the box's.
+ * A row is one write of one box. A box that makes two - a box that writes a comment or a direct
+ * post, an ask card that answers or asks back - has a row for each, because what Dispatch does
+ * with a mention is the write's doing, not the box's.
  *
  * A unit test walks the dashboard's own source against this list and the reading list beside it
  * (`DISPATCH_READING_SURFACES`): a box drawn in a file no row names fails there, and so does a
@@ -25,7 +25,6 @@ export type DispatchWritingBox =
   | "issue-page-composer"
   | "threads-reply"
   | "threads-comment-edit"
-  | "threads-message"
   | "threads-new-thread"
   | "inbox-thread-reply"
   | "margin-composer"
@@ -65,11 +64,8 @@ export type DispatchWritingBox =
  * - `ask-back`: a question back at the asker, which is a comment on the ask.
  * - `ask-decline`: a person's note on declining to answer an ask, which closes it with no
  *   answer; the note is stored on the ask's resolution and read by whoever asked.
- * - `message-reply`: a reply in an issue's message thread, delivered to the thread's target.
- * - `issue-message`: a root message of an issue, which starts a thread with the agent or the
- *   role it targets.
- * - `agent-message`: a message to one agent's session.
- * - `broadcast`: one message to each selected agent.
+ * - `direct-post`: a post to one agent's session, in that session's direct conversation.
+ * - `broadcast`: one direct post to each selected agent.
  * - `document-text`: the document's own text, which every reader of that document reads and
  *   which is sent to nobody.
  * - `issue-spec`: the spec document a new issue is created with.
@@ -91,9 +87,7 @@ export type DispatchWriting =
   | "ask-answer"
   | "ask-back"
   | "ask-decline"
-  | "message-reply"
-  | "issue-message"
-  | "agent-message"
+  | "direct-post"
   | "broadcast"
   | "document-text"
   | "issue-spec"
@@ -126,10 +120,10 @@ export interface DispatchWritingBoxRow {
   readonly covered: boolean;
   /** Whether Dispatch tells an agent or a role that this write names it. A comment does, and so
    *  does an answer to an ask, which goes to each agent and role its text names beside whoever
-   *  asked (`answerPartiesOf` in the Go API's ask_transitions.go). A message reaches the session
-   *  it is addressed to and tells nobody it names, and an ask, a spec, a reason and a setting tell
-   *  nobody they name. A person is never told, and a person's reference is their name with no
-   *  link until a person has a page (R5). */
+   *  asked (`answerPartiesOf` in the Go API's ask_transitions.go). A direct post reaches the
+   *  session it is addressed to and tells nobody it names, and an ask, a spec, a reason and a
+   *  setting tell nobody they name. A person is never told, and a person's reference is their
+   *  name with no link until a person has a page (R5). */
   readonly delivers: boolean;
   /** Why the box is not covered. Only a row whose `covered` is false carries one. */
   readonly reason?: string;
@@ -141,8 +135,8 @@ const SETTINGS_REASON =
 
 export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   // The issue's Conversation tab, above the list, and the same composer as a phone's thread
-  // sheet draws it. Either can also answer a message thread, which goes to that thread's
-  // target rather than to anyone the body names.
+  // sheet draws it. A reply into an agent thread is a comment too, which names the thread root's
+  // one mention beside its body.
   {
     box: "conversation-composer",
     covered: true,
@@ -152,42 +146,19 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     write: "comment",
   },
   {
-    box: "conversation-composer",
-    covered: true,
-    delivers: false,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    reach: "Comment",
-    write: "message-reply",
-  },
-  {
     box: "phone-thread-composer",
     covered: true,
     delivers: true,
     files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
     reach: "Comment",
     write: "comment",
-  },
-  // The phone thread composer answers a comment thread alone. `phone.beginReply` is wired to
-  // comment turns only and `phoneThread` resolves a comment card only, so a message's Reply at
-  // phone width is answered by the docked conversation composer above, and no reader can put
-  // this box in front of a message. The row stays, because `MentionComposer` would compute
-  // this write for a message reply target, and says what it is: a pair nothing can drive.
-  {
-    box: "phone-thread-composer",
-    covered: false,
-    delivers: false,
-    files: ["packages/dispatch/web/src/features/conversation/ConversationTab.tsx"],
-    reach: "Comment",
-    reason:
-      "No reader reaches it: a message's Reply on a phone is answered by the docked conversation composer, and this box opens over a comment thread alone.",
-    write: "message-reply",
   },
   // The new issue page's one box, at the foot of its outline: with no target it writes a comment
-  // or a question on the issue; aimed at a row of the outline it writes a reply under it, which
-  // under a message goes to that thread's target; and on the reader's own comment it writes a new
-  // text of it. It answers no ask, and nothing sends the answer the page's writer holds yet
-  // (`OutlineWriter.answer` in `outline-writer.tsx`). The line's name changes with what it
-  // writes, so it is reached by the attribute its form carries for the purpose.
+  // or a question on the issue; aimed at a row of the outline it writes a reply under it; and on
+  // the reader's own comment it writes a new text of it. It answers no ask, and nothing sends the
+  // answer the page's writer holds yet (`OutlineWriter.answer` in `outline-writer.tsx`). The
+  // line's name changes with what it writes, so it is reached by the attribute its form carries
+  // for the purpose.
   {
     box: "issue-page-composer",
     covered: true,
@@ -206,14 +177,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   },
   {
     box: "issue-page-composer",
-    covered: true,
-    delivers: false,
-    files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    reach: "[data-issue-composer]",
-    write: "message-reply",
-  },
-  {
-    box: "issue-page-composer",
     covered: false,
     delivers: false,
     files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
@@ -225,7 +188,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
   // Threads on the new issue page (dispatch://INFRA-5704): the box at the foot of an opened
   // comment thread or settled ask and the box a reply control opens under a comment or under a
   // settled ask, which write a comment with the picker; the reader's own comment opened to edit;
-  // and the boxes of a message thread, which are Threads' own field and take no picker (R11).
+  // and New thread's box, which is Threads' own field and takes no picker (R11).
   {
     box: "threads-reply",
     covered: true,
@@ -243,30 +206,20 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     write: "comment-edit",
   },
   {
-    box: "threads-message",
-    covered: false,
-    delivers: false,
-    files: ["packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx"],
-    reach: "Reply",
-    reason:
-      "A message names its agent by its target, so the box offers no @ and stores no mention (R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
-    write: "message-reply",
-  },
-  {
     box: "threads-new-thread",
     covered: false,
-    delivers: false,
+    delivers: true,
     files: [
       "packages/dispatch/web/src/features/issue-page/threads/MessageBox.tsx",
       "packages/dispatch/web/src/features/issue-page/threads/NewThread.tsx",
     ],
     reach: "Message",
     reason:
-      "A message names its agent by its target, which the chooser above the box picks, so the box offers no @ and stores no mention (R10 and R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
-    write: "issue-message",
+      "The comment names its agent in its mentions, which the chooser above the box picks, so the box offers no @ (R10 and R11 of dispatch://INFRA-5704): it is Threads' own field, which mounts no picker.",
+    write: "comment",
   },
-  // The Inbox's reading column: one reply box, under a comment thread or a message thread. A
-  // thread item of Dashboard draws the same box under the same thread.
+  // The Inbox's reading column: one reply box, under a comment thread. A thread item of
+  // Dashboard draws the same box under the same thread.
   {
     box: "inbox-thread-reply",
     covered: true,
@@ -277,17 +230,6 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     ],
     reach: "Reply",
     write: "comment",
-  },
-  {
-    box: "inbox-thread-reply",
-    covered: true,
-    delivers: false,
-    files: [
-      "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
-      "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
-    ],
-    reach: "Reply",
-    write: "message-reply",
   },
   // A document's margin: the composer the reader opens from a selection, which writes a
   // comment, a suggestion or an ask, and the two boxes of a thread card.
@@ -346,15 +288,15 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Document editor",
     write: "document-text",
   },
-  // An Agents row: a message to that session, or, once the reader picks an issue, a comment on
-  // it that reaches the agent by naming it.
+  // An Agents row: a direct post to that session, or, once the reader picks an issue, a comment
+  // on it that reaches the agent by naming it.
   {
     box: "agents-row-composer",
     covered: true,
     delivers: false,
     files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
     reach: "Comment",
-    write: "agent-message",
+    write: "direct-post",
   },
   {
     box: "agents-row-composer",
@@ -364,18 +306,8 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Comment",
     write: "comment",
   },
-  // A Reply under a message the row shows, where that message belongs to an issue: it goes to
-  // the thread's target, as the Conversation's does.
-  {
-    box: "agents-row-composer",
-    covered: true,
-    delivers: false,
-    files: ["packages/dispatch/web/src/features/agents/AgentMessageComposer.tsx"],
-    reach: "Comment",
-    write: "message-reply",
-  },
   // The session's own conversation: the live composer, whose `/` lists the session's commands
-  // and whose three reference doors list the same rows every other box lists. The message
+  // and whose three reference doors list the same rows every other box lists. The direct post
   // reaches the session it is addressed to, so a picked agent or role is told nothing by it.
   {
     box: "agent-live-composer",
@@ -387,7 +319,7 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
       "packages/dispatch/web/src/features/agent-view/ReferenceTriggers.tsx",
     ],
     reach: "[data-agent-message]",
-    write: "agent-message",
+    write: "direct-post",
   },
   // The replacement text of a suggestion, beside the reason for it: both go in the one comment.
   // A party picked here is written as a reference like any other, but until someone accepts the
@@ -494,8 +426,8 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     write: "approval-reason",
   },
   // The broadcast box of the Agents page and the Inbox's compose dialog (one `BroadcastComposer`):
-  // one message to each selected agent, which tells nobody the body names, and which belongs to
-  // no issue.
+  // one direct post to each selected agent, which tells nobody the body names, and which belongs
+  // to no issue.
   {
     box: "broadcast",
     covered: true,
@@ -504,8 +436,8 @@ export const DISPATCH_WRITING_BOXES: readonly DispatchWritingBoxRow[] = [
     reach: "Broadcast message",
     write: "broadcast",
   },
-  // With an issue picked in the Inbox, the same field posts one comment, with the selected
-  // recipients written as mentions in its body.
+  // With an issue picked in the Inbox, the same field posts one comment, which names the selected
+  // recipients in its mentions beside the body.
   {
     box: "broadcast",
     covered: true,

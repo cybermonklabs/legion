@@ -147,7 +147,8 @@ test("the body carries the list's read mark and the filters the list is under", 
   // Nothing narrowed: both kinds, and no list for the three fields, which the route reads as
   // every value.
   expect(markAllReadBody({}, AS_OF)).toEqual({ kind: ["reply", "agent"], read_through: AS_OF });
-  // A Type filter that narrows the threads is named by type, for the route by type.
+  // A Type filter that narrows the threads is named by type, for the route by type, and Comment
+  // names the message threads too.
   expect(
     markAllReadBody(
       { priority: ["P0", "none"], project: ["CORE"], type: ["comment"], urgency: ["none"] },
@@ -157,7 +158,7 @@ test("the body carries the list's read mark and the filters the list is under", 
     priority: ["P0", "none"],
     project: ["CORE"],
     read_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message"],
     urgency: ["none"],
   });
 });
@@ -242,11 +243,11 @@ test("a refused press brings the rows and the counts back and says nothing was m
 });
 
 // Under a Type filter that narrows the threads, the press goes to the route by type with the
-// types the list shows, so a list of Comment and Message marks no ask's thread: the answered
-// question's thread beside them stays unread. An old server, which serves no route by type,
-// answers 404, and the press is refused rather than sent to the route by kind, which would mark
-// every thread.
-test("a press under Comment and Message marks by type, and an old server's 404 refuses it", async () => {
+// types the list shows, so a list of Comment marks no ask's thread: the answered question's
+// thread beside it stays unread. Comment names the message threads too, which a server of the
+// build before answers as messages. An old server, which serves no route by type, answers 404,
+// and the press is refused rather than sent to the route by kind, which would mark every thread.
+test("a press under Comment marks the comment and message threads by type, and an old server's 404 refuses it", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxReads();
   const byType = answerInboxReadsByType();
@@ -257,7 +258,7 @@ test("a press under Comment and Message marks by type, and an old server's 404 r
     replyRow("m1", { kind: "message" }),
     replyRow("q1", { ask_type: "question", kind: "ask" }),
   ];
-  const { client } = renderBar(rows, 3, { type: ["comment", "message"] });
+  const { client } = renderBar(rows, 3, { type: ["comment"] });
 
   await markAllFromMore(user);
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));

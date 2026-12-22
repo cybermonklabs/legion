@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,13 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A direct Send's request key, of a root or of a reply, is stored in message_send_request_keys,
+// A direct Send's request key, of a root or of a reply, is stored in comment_send_request_keys,
 // given back to its author alone on the agent conversation reads, v1 and v2, and read in the as-of
-// history through the shadowed messages joined to that table. That holds on a new database, and on
-// one that a release that ran the first text of 20261204090404 left
-// (storetest.OpenAtSendRequestKeyColumn), where the key that release stored in the column of
-// messages is kept: the next release's migrations carry it into the table (20261206082611), and
-// leave the row it was stored on as it was.
+// history, as a moved post's, through the shadowed comments joined to comment_send_request_keys.
+// That holds on a new database, and on one that a release that ran the first text of
+// 20261204090404 left (storetest.OpenAtSendRequestKeyColumn), where the key that release stored
+// in the column of messages is kept: the next release's migrations carry it into
+// message_send_request_keys (20261206082611) and this release's into comment_send_request_keys
+// (20261221163213), and leave the row it was stored on as it was.
 func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testing.T) {
 	t.Parallel()
 	t.Run("on a new database", func(t *testing.T) {
@@ -85,10 +87,11 @@ func messageRowAsStored(t *testing.T, database *store.Store, id string) string {
 
 // requireSendRequestKeysKept starts the server on database, makes alice's direct Send to s1 under
 // the key press-1 and her reply to it under the key press-reply, and fails t unless those two
-// messages and each message of stored, a message id to the key a send stored before, give back
-// their key: each is in message_send_request_keys, alice's v1 and v2 agent conversation reads give
-// it as send_request_key, on a root or on a reply, and bob's give none, and the read of the message
-// at a cut of now, the messages shadow joined to the key table, gives it.
+// posts and each message of stored, a message id to the key a send stored before, give back
+// their key: each is in comment_send_request_keys, where message_send_request_keys holds the keys
+// of stored alone, since this release writes no message; alice's v1 and v2 agent conversation
+// reads give it as send_request_key, on a root or on a reply, and bob's give none; and the read of
+// the post at a cut of now, the comments shadow joined to comment_send_request_keys, gives it.
 func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -108,23 +111,11 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 	want := map[string]string{root: "press-1", decodeBody[model.Message](t, replied).ID: "press-reply"}
 	maps.Copy(want, stored)
 
-	rows, err := database.Pool.Query(ctx, `select message_id::text, send_request_key from message_send_request_keys`)
-	if err != nil {
-		t.Fatalf("read message_send_request_keys: %v", err)
+	if inTable := sendRequestKeysIn(t, database, "comment_send_request_keys", "comment_id"); !maps.Equal(inTable, want) {
+		t.Fatalf("comment_send_request_keys holds %v, want %v", inTable, want)
 	}
-	inTable := map[string]string{}
-	for rows.Next() {
-		var id, key string
-		if err := rows.Scan(&id, &key); err != nil {
-			t.Fatalf("read a row of message_send_request_keys: %v", err)
-		}
-		inTable[id] = key
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read message_send_request_keys: %v", err)
-	}
-	if !maps.Equal(inTable, want) {
-		t.Fatalf("message_send_request_keys holds %v, want %v", inTable, want)
+	if inTable := sendRequestKeysIn(t, database, "message_send_request_keys", "message_id"); !maps.Equal(inTable, stored) {
+		t.Fatalf("message_send_request_keys holds %v, want the keys stored before this release alone, %v", inTable, stored)
 	}
 
 	// gives is the key a read gives a message: the key quoted, or "no key".
@@ -173,7 +164,7 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 	for id, key := range want {
 		var atCut string
 		if err := database.Pool.QueryRow(atNow, `
-			select k.send_request_key from messages m join message_send_request_keys k on k.message_id = m.id where m.id = $1
+			select k.send_request_key from comments c join comment_send_request_keys k on k.comment_id = c.id where c.id = $1
 		`, id).Scan(&atCut); err != nil {
 			t.Fatalf("read the key of message %s at a cut of now: %v", id, err)
 		}
@@ -181,4 +172,27 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store, stored map[
 			t.Errorf("the key of message %s at a cut of now is %q, want %q", id, atCut, key)
 		}
 	}
+}
+
+// sendRequestKeysIn is every row of a send request key table, the post's id named in column to
+// its key.
+func sendRequestKeysIn(t *testing.T, database *store.Store, table, column string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select `+column+`::text, send_request_key from `+table)
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		err := row.Scan(&pair[0], &pair[1])
+		return pair, err
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	inTable := make(map[string]string, len(keys))
+	for _, pair := range keys {
+		inTable[pair[0]] = pair[1]
+	}
+	return inTable
 }

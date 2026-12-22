@@ -75,17 +75,20 @@ package api
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped.
 //
-// Beside the list, this check holds one kind of write to what its caller reads now: one whose path
-// names a document by its id (readsDocumentByID). There a document of a private project that the
-// credential names, whose caller does not read that project (requestViewer, the read the document
-// check behind reuses), gets this refusal too, so it answers as an id no document has, the answer
-// the document check gives every other caller (withinSeenDocument). On every other write the list
-// alone decides here, and the check reads no caller's projects: a token naming a private project,
-// held by a person that the project's access list does not name, passes this check. A document
-// such a write names by its issue's or its project's key is then the document check's to answer,
-// with the 404 of a document, an issue or a project that does not exist, where a key nobody holds
-// gets this refusal; and its writes of the project's issues, asks, comments, messages and results
-// reach their handlers, a gap left to row security.
+// Beside the list, this check holds three kinds of write to what its caller reads now: one whose
+// path names a document by its id (readsDocumentByID), one whose path names an ask by its id, and a
+// comment's create on an issue. There a document of a private project that the credential names,
+// whose caller does not read that project (requestViewer, the read the document check behind
+// reuses), gets this refusal too, so it answers as an id no document has, the answer the document
+// check gives every other caller (withinSeenDocument); and so do an ask and an issue the
+// hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
+// key no issue has. On every other write the list alone decides here, and the check reads no
+// caller's projects: a token naming a private project, held by a person that the project's access
+// list does not name, passes this check. A document such a write names by its issue's or its
+// project's key is then the document check's to answer, with the 404 of a document, an issue or a
+// project that does not exist, where a key nobody holds gets this refusal; and its other writes of
+// the project's issues, comments, messages and results reach their handlers, a gap left to row
+// security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
@@ -363,22 +366,12 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 	`, id))
 }
 
-// projectOfMessage is the same one hop for a message, which hangs from an issue or from nothing
-// at all: a direct message between a person and a session belongs to no project, so it resolves
-// to none here, and the two routes a session answers its own delivery on are classed
-// scopeSession rather than this.
+// projectOfMessage is the same one hop for a message route's post, which is a comment
+// (commentProject): a post of a direct conversation belongs to no project, so it resolves to none
+// here, and the two routes a session answers its own delivery on are classed scopeSession rather
+// than this.
 func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return messageProject(ctx, q, r.PathValue("id"))
-}
-
-func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join projects p on p.key = i.project_key
-		where m.id = $1
-	`, id))
+	return commentProject(ctx, q, r.PathValue("id"))
 }
 
 // projectOfCheckResult is one hop to the project of the issue the result was recorded on,
@@ -464,8 +457,8 @@ func unaddressed(err error) bool {
 // that project alone. A target that resolves to no project or to nothing is refused, so the check
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
-// A write whose path names a document by its id is held to its caller's own projects too, as the
-// file comment says.
+// A write whose path names a document or an ask by its id, and a comment's create on an issue, is
+// held to its caller's own projects too, as the file comment says.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -518,15 +511,17 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// An object that belongs to no project, a row that is not there, or an id Postgres
 			// will not read: refusing these is what makes the check fail closed. An object of a
 			// private project that the credential does not name gets the same answer, so the
-			// caller cannot tell it from an id nobody holds. The check does not hide which ids
-			// exist, and it does not claim to (the file comment).
-			if belongsTo == "" || !access.CredentialCovers(credential, belongsTo, private) {
+			// caller cannot tell it from an id nobody holds, and so does an ask or an issue its
+			// caller does not see, which the hidden-target layer outside marked
+			// (withinSeenTarget). The check does not hide which ids exist, and it does not claim
+			// to (the file comment).
+			if belongsTo == "" || hidesPathTarget(r) || !access.CredentialCovers(credential, belongsTo, private) {
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
 			if namesDocumentByID && private {
-				// The file comment's one write held to what its caller reads. The document check
-				// behind reads the projects this reads (withRequestViewer).
+				// The file comment's write of a document by its id, held to what its caller reads.
+				// The document check behind reads the projects this reads (withRequestViewer).
 				caller, _ := s.brokerCredentialActor(r)
 				r = requestWithViewer(r, caller)
 				viewer, err := s.requestViewer(r.Context())

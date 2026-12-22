@@ -242,10 +242,10 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	}
 	before := readMentionLedger(t, database, created.ID)
 	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
-	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
+	messageRef := "dispatch://" + issue.Key + "/comment/" + message.ID
 	// The control: before the edits each post cites the document at both ends of the graph and
 	// in its Referenced-by read, so an absence below is the edit's doing.
-	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
+	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"comment", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||
 			!citedFrom(t, handler, designRef, post.kind, post.id) || !referencedBy(t, handler, design.ID, post.kind, post.id) {
 			t.Fatalf("the %s's edges before the edit: cites %v, want %s at both ends and in Referenced-by", post.kind, cited, designRef)
@@ -261,7 +261,7 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	if after := readMentionLedger(t, database, created.ID); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the ledger after the edit = %#v, want it as the create left it: %#v", after, before)
 	}
-	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
+	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"comment", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); len(cited) != 0 {
 			t.Fatalf("the %s cites %v after the edit, want nothing", post.kind, cited)
 		}
@@ -290,7 +290,7 @@ func TestADeletedPostLeavesTheGraphAndTheReferencedByRead(t *testing.T) {
 	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	posts := []struct{ kind, id, ref string }{
 		{"comment", comment.ID, "dispatch://" + issue.Key + "/comment/" + comment.ID},
-		{"message", message.ID, "dispatch://" + issue.Key + "/message/" + message.ID},
+		{"comment", message.ID, "dispatch://" + issue.Key + "/comment/" + message.ID},
 	}
 	for _, post := range posts {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||

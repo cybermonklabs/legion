@@ -329,6 +329,7 @@ type bootConfig struct {
 	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
 	// Nil, unset or blank, admits none.
 	ProjectRepositoryReaders []api.ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -455,13 +456,11 @@ type bootConfig struct {
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
-	// Answerer is where the server generates text (DISPATCH_ANSWERER, and the DISPATCH_AZURE_CHAT_*
-	// or DISPATCH_CHAT_* settings of the place it names), checked whole; an empty Place is no
-	// model configured, which the server says at boot rather than refusing to start.
-	Answerer answererConfig
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
-	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS) and a test process's stand-in model and test
-	// models (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole.
+	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS), the command bar's model group
+	// (DISPATCH_COMMAND_BAR_MODEL_*), and a test process's stand-in model and test models
+	// (DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS*), checked whole; a command bar group left
+	// unset is no model configured, which the server says at boot rather than refusing to start.
 	Writing writingSettings
 	// ClickHouse is the event store's ClickHouse (DISPATCH_CLICKHOUSE_*, clickHouseConfig): no URL
 	// for none, and otherwise the login its migrations run as.

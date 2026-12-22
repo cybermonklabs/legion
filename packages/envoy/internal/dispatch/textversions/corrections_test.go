@@ -15,9 +15,10 @@ import (
 )
 
 // TestAnEditedMessageStartsAVersionOfItsNewBody writes an issue message and two edits of it, as
-// the edit route writes them (correctPost): the first changes its body, the second writes the
+// the base writes a moved post (correctPost): the first changes its body, the second writes the
 // same body again. The message's create starts its first version, the first edit a version of its
-// new body, which its event carries whole, and the second edit none.
+// new body, which its event carries whole, and the second edit none; each version is its
+// comment's, of kind comment and the message's id.
 func TestAnEditedMessageStartsAVersionOfItsNewBody(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -36,17 +37,18 @@ func TestAnEditedMessageStartsAVersionOfItsNewBody(t *testing.T) {
 	if v := startedBy(t, got, message.event); v.Body != first || v.BodyFrom != bodyFromEvent {
 		t.Fatalf("the message.created version holds %q from %q, want %q from %q", v.Body, v.BodyFrom, first, bodyFromEvent)
 	}
-	if v := startedBy(t, got, edit); v.Kind != kindMessage || v.ID != message.id || v.Body != edited || v.BodyFrom != bodyFromEvent {
-		t.Fatalf("the message.edited version is %s %s holding %q from %q, want message %s holding %q from %q",
+	if v := startedBy(t, got, edit); v.Kind != kindComment || v.ID != message.id || v.Body != edited || v.BodyFrom != bodyFromEvent {
+		t.Fatalf("the message.edited version is %s %s holding %q from %q, want comment %s holding %q from %q",
 			v.Kind, v.ID, v.Body, v.BodyFrom, message.id, edited, bodyFromEvent)
 	}
-	requireRowIsPostsColumn(t, database, kindMessage, message.id, edit)
+	requireRowIsPostsColumn(t, database, message.id, edit)
 }
 
 // TestAnEditedThenDeletedPostEndsWithAnEmptyVersion writes a comment and an issue message, each
-// then edited and deleted as the routes write them (correctPost). Each post's three events start
-// three versions, the last the delete's, of the empty body from its event, whose row's vector is
-// the post's own search column after the delete, the vector of the empty body.
+// then edited and deleted as the routes and the base write them (correctPost). Each post's three
+// events start three versions of its comment, the last the delete's, of the empty body from its
+// event, whose row's vector is the comment's own search column after the delete, the vector of
+// the empty body.
 func TestAnEditedThenDeletedPostEndsWithAnEmptyVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -67,11 +69,11 @@ func TestAnEditedThenDeletedPostEndsWithAnEmptyVersion(t *testing.T) {
 				t.Fatalf("the %s's edit holds %q, want its new body", kind, v.Body)
 			}
 			last := got.Versions[len(got.Versions)-1]
-			if last.EventID != deleted || last.Kind != kind || last.ID != post.id || last.Body != "" || last.BodyFrom != bodyFromEvent || last.BodyTruncated {
-				t.Fatalf("the %s's last version is event %d's, %s %s holding %q from %q (cut %v); want the delete's (event %d) holding the empty body from %q",
+			if last.EventID != deleted || last.Kind != kindComment || last.ID != post.id || last.Body != "" || last.BodyFrom != bodyFromEvent || last.BodyTruncated {
+				t.Fatalf("the %s's last version is event %d's, %s %s holding %q from %q (cut %v); want the delete's (event %d), its comment's, holding the empty body from %q",
 					kind, last.EventID, last.Kind, last.ID, last.Body, last.BodyFrom, last.BodyTruncated, deleted, bodyFromEvent)
 			}
-			requireRowIsPostsColumn(t, database, kind, post.id, deleted)
+			requireRowIsPostsColumn(t, database, post.id, deleted)
 		})
 	}
 }
@@ -99,7 +101,7 @@ func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 			edit := correctPost(t, database, broker, kind, post.id, "The plan moved to the issue's spec.", false)
 			var logs logtest.Buffer
 			got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, post.event, edit))
-			requireWholeFromHistory(t, database, got, &logs, kind, post.id, post.event, long)
+			requireWholeFromHistory(t, database, got, &logs, post.id, post.event, long)
 		})
 	}
 
@@ -109,7 +111,7 @@ func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 		deleted := correctPost(t, database, broker, kindMessage, post.id, "", true)
 		var logs logtest.Buffer
 		got := decideAndWrite(t, database, &logs, readLoggedEvents(t, database, post.event, edit, deleted))
-		requireWholeFromHistory(t, database, got, &logs, kindMessage, post.id, edit, long)
+		requireWholeFromHistory(t, database, got, &logs, post.id, edit, long)
 		if v := startedBy(t, got, deleted); v.Body != "" {
 			t.Fatalf("the delete's version holds %d bytes, want the empty body", len(v.Body))
 		}
@@ -158,26 +160,26 @@ func TestACutBodyIsReadWholeFromThePostsBodyHistory(t *testing.T) {
 				batch = batch[2:]
 			}
 			got := decideAndWrite(t, database, &logs, batch)
-			requireWholeFromHistory(t, database, got, &logs, kindMessage, post.id, edit, second)
+			requireWholeFromHistory(t, database, got, &logs, post.id, edit, second)
 		})
 	}
 }
 
-// requireWholeFromHistory holds the version event starts of post id of kind, whose event cut
-// body, to the whole body from the post's history, as decided and as written, with no cut body
-// in the batch and no warning.
-func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, logs *logtest.Buffer, kind, id string, event int64, body string) {
+// requireWholeFromHistory holds the version event starts of post id, whose event cut body, to the
+// whole body from the post's history, as decided and as written in its comment's row, with no cut
+// body in the batch and no warning.
+func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, logs *logtest.Buffer, id string, event int64, body string) {
 	t.Helper()
 	v := startedBy(t, got, event)
 	if !v.BodyTruncated || v.BodyFrom != bodyFromHistory || v.Body != body {
-		t.Fatalf("the version of event %d holds %d bytes from %q (cut %v), want the %s's whole %d bytes from %q",
-			event, len(v.Body), v.BodyFrom, v.BodyTruncated, kind, len(body), bodyFromHistory)
+		t.Fatalf("the version of event %d holds %d bytes from %q (cut %v), want the post's whole %d bytes from %q",
+			event, len(v.Body), v.BodyFrom, v.BodyTruncated, len(body), bodyFromHistory)
 	}
 	var stored, bodyFrom string
 	if err := database.Pool.QueryRow(t.Context(), `
-		select body, body_from from search_text_versions where kind = $1 and id = $2 and event_id = $3
-	`, kind, id, event).Scan(&stored, &bodyFrom); err != nil {
-		t.Fatalf("read the row of event %d: %v", event, err)
+		select body, body_from from search_text_versions where kind = 'comment' and id = $1 and event_id = $2
+	`, id, event).Scan(&stored, &bodyFrom); err != nil {
+		t.Fatalf("read the comment row of event %d: %v", event, err)
 	}
 	if stored != body || bodyFrom != bodyFromHistory {
 		t.Fatalf("the row of event %d holds %d bytes from %q, want the whole %d bytes from %q", event, len(stored), bodyFrom, len(body), bodyFromHistory)
@@ -187,20 +189,19 @@ func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, l
 	}
 }
 
-// requireRowIsPostsColumn holds the row event started of post id of kind to the post's search
+// requireRowIsPostsColumn holds the comment row event started of post id to its comment's search
 // column as it stands: the version of an unchanged item equals that column.
-func requireRowIsPostsColumn(t *testing.T, database *store.Store, kind, id string, event int64) {
+func requireRowIsPostsColumn(t *testing.T, database *store.Store, id string, event int64) {
 	t.Helper()
-	table := map[string]string{kindComment: "comments", kindMessage: "messages"}[kind]
 	var equal bool
 	if err := database.Pool.QueryRow(t.Context(), `
-		select v.search = p.search from search_text_versions v, public.`+table+` p
-		 where v.kind = $1 and v.id = $2 and v.event_id = $3 and p.id = $2::uuid
-	`, kind, id, event).Scan(&equal); err != nil {
-		t.Fatalf("read the row of event %d: %v", event, err)
+		select v.search = c.search from search_text_versions v, public.comments c
+		 where v.kind = 'comment' and v.id = $1 and v.event_id = $2 and c.id = $1::uuid
+	`, id, event).Scan(&equal); err != nil {
+		t.Fatalf("read the comment row of event %d: %v", event, err)
 	}
 	if !equal {
-		t.Fatalf("the row of event %d holds a vector other than the %s's search column", event, kind)
+		t.Fatalf("the row of event %d holds a vector other than the comment's search column", event)
 	}
 }
 

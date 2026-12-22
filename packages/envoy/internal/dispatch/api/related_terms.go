@@ -68,8 +68,8 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 // searchTermItemsSQL selects the search vector of every searchable item of the project
 // {project} stands for, one row per item, each kind scoped exactly as searchKeywordLegs scopes
 // it: an issue, each doc artifact's row in document_search (the vector of the version search
-// reads), a comment or an ask by its issue's project or else its document's, a message by its
-// issue's.
+// reads), and a comment or an ask by its issue's project or else its document's. Every stored
+// message is a comment with the same id, so it is counted once, as its comment.
 //
 // The document arm reads document_search (migration 20261101182447) where it read each
 // artifact's latest version through a lateral join over artifact_versions, for two reasons.
@@ -94,9 +94,7 @@ union all
 select k.search from asks k
   left join issues i on i.key = k.issue_key
   left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
- where coalesce(i.project_key, a.project_key) = {project}
-union all
-select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
+ where coalesce(i.project_key, a.project_key) = {project}`
 
 // searchTermItemsTSStat is searchTermItemsSQL as the format() string ts_stat's query is built
 // from in SQL: %1$L quotes the project key as a literal, so the key never enters SQL text by Go
@@ -125,8 +123,8 @@ from search_term_totals where project_key = $1 for update`
 )
 
 // searchTermQueueProjectSQL is the project the item of a queue row q belongs to, read exactly as
-// searchTermItemsSQL reads an item's: an issue's and a message's from its issue, a comment's and
-// an ask's from its issue else its document, a document's from its artifact, which must be a doc
+// searchTermItemsSQL reads an item's: an issue's from its issue, a comment's and an ask's from its
+// issue else its document, a document's from its artifact, which must be a doc
 // as that statement's arm requires. Each owner is a scalar subquery on a primary key, so the
 // rows the queue holds bound what a pass reads: a pass with an empty queue reads no item at all,
 // which is R1.
@@ -143,7 +141,7 @@ const searchTermQueueProjectSQL = `coalesce(
            (select a.project_key from artifacts a where a.id = q.artifact_id and (q.kind <> 'document' or a.kind = 'doc')))`
 
 // searchTermQueueItemKeySQL names the item a queue row is about, which is what a pass groups its
-// rows by: a comment, an ask and a message are their own id, an issue is its key, and a document
+// rows by: a comment and an ask are their own id, an issue is its key, and a document
 // is its artifact. The owner columns are no part of it - an ask gains its block's artifact
 // between two of its own changes, and grouping by the owner would read those two rows as two
 // items and count the ask twice.
@@ -171,11 +169,7 @@ const searchTermQueuedItemSQL = `
     select k.search, true from asks k
       left join issues i on i.key = k.issue_key
       left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
-    union all
-    select m.search, true from messages m
-      join issues i on i.key = m.issue_key
-     where it.kind = 'message' and m.id = it.item_id and i.project_key = $1`
+     where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1`
 
 // searchTermStatsStep applies the project's queued changes to its stored counts and answers the
 // project's item count with how many items it applied. It answers no row, and writes nothing at
@@ -194,6 +188,9 @@ const searchTermQueuedItemSQL = `
 // become visible, in that order. For each item it subtracts the lexemes that vector holds, adds
 // the lexemes the item holds now, and moves items by the items the project now holds less those
 // it held before - both for an edit, the second alone for a delete, the first alone for an insert.
+// A row of kind message, which a write of a message's row queues (the base's, or the mirror's of a
+// comment-route write), it drains and applies nothing of: the message is a comment with the same
+// id, whose own row queues the same change.
 //
 // The queue is read once for each project, which is a scan of a table holding only what has
 // changed since the last pass: every pass of the loop drains what it can see, so the rows left
@@ -216,6 +213,7 @@ changed as (
   select distinct on (kind, ` + searchTermQueueItemKeySQL + `)
          kind, issue_key, artifact_id, item_id, old_search
     from queued
+   where kind <> 'message'
    order by kind, ` + searchTermQueueItemKeySQL + `, id
 ),
 held as (
@@ -503,7 +501,7 @@ type relatedTerms struct {
 // the refresh counted: those holding the lexeme that existed at refreshed_at (created at or
 // before it, the moment of the last pass that changed the project's counts), and of a document
 // the latest version created by then, which is the version document_search held for the refresh
-// to count. Issues, comments, asks and messages keep no history, so their current vector stands
+// to count. Issues, comments and asks keep no history, so their current vector stands
 // in for the one counted; a word one gained since is subtracted though it was not counted, which
 // only lowers df (never below zero). A df lowered to zero is not taken as final
 // (pickRelatedTerms probes it): an own item whose transaction began before the pass's snapshot
@@ -549,10 +547,6 @@ own_items as (
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
      and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
-  union all
-  select m.search from messages m cross join totals t
-    join issues i on i.key = m.issue_key
-   where m.issue_key = $3 and i.project_key = $1 and m.created_at <= t.refreshed_at
 ),
 own_counts as (
   select u.lexeme, count(*) as n
@@ -585,7 +579,7 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 // relatedProbeSQL answers which of the given lexemes some item of the project holds, leaving out
 // the excluded owner's items. Each kind probes its own search index with an exists: issues, then
 // documents through document_search (migration 20261101182447), the GIN-indexed vector of each
-// document's latest version, then comments, asks and messages.
+// document's latest version, then comments and asks.
 //
 // The document arm's lexeme test is a subquery of its own, which `offset 0` keeps the planner
 // from folding into the exists around it. Folded in, the arm is costed as the search for a
@@ -626,9 +620,7 @@ select p.lexeme from probe p
                  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
                   and k.issue_key is distinct from $3
-                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from messages m join issues i on i.key = m.issue_key
-                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
+                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))`
 
 var (
 	// relatedDigitsLexeme is a lexeme of digits and separators alone: a number, a version, a date

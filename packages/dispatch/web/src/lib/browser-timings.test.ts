@@ -155,7 +155,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
   try {
     open(`/agents/${session}/live`, live, session);
     recordSendPress(session, "delayed", performance.now() - 1);
-    const pending = client.createAgentMessage(session, body, { key: "delayed" });
+    const pending = client.createDirectPost(session, body, { key: "delayed" });
     open("/", "/", null);
     answer.resolve(Response.json({ id }, { status: 201 }));
     await pending;
@@ -169,7 +169,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
 
     recordSendPress(session, "docked", performance.now() - 1);
     const answered = createApiClient(async () => Response.json({ id }, { status: 201 }));
-    await answered.createAgentMessage(session, body, { key: "docked" });
+    await answered.createDirectPost(session, body, { key: "docked" });
     expect(mark).toHaveBeenCalledTimes(1);
 
     open(`/agents/${session}/live`, live, session);
@@ -186,7 +186,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
       undefined,
       async () => {}
     );
-    await retrying.createAgentMessage(session, body, { key: "retried" });
+    await retrying.createDirectPost(session, body, { key: "retried" });
     expect(requests).toBe(2);
     expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
       message_id: id,
@@ -198,7 +198,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
     const replaying = createApiClient(async () =>
       Response.json({ id }, { headers: { "Idempotency-Replayed": "?1" }, status: 201 })
     );
-    await replaying.createAgentMessage(session, body, { key: "replayed" });
+    await replaying.createDirectPost(session, body, { key: "replayed" });
     expect(mark).toHaveBeenCalledTimes(3);
     expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
       message_id: id,
@@ -254,7 +254,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
       expect(headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
       expect(headers.has(DISPATCH_TIMING_ID_HEADER)).toBe(false);
       return response;
-    }).createAgentMessage(session, body, { key });
+    }).createDirectPost(session, body, { key });
   };
   const saved = (id: string, headers: HeadersInit = timingHeaders) =>
     Response.json({ id }, { headers, status: 201 });
@@ -295,7 +295,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
       render_source: "frame_bound",
       request_id: timingId,
       request_ms: expect.any(Number),
-      request_route: "/api/v1/agents/{session_id}/messages",
+      request_route: "/api/v1/agents/{session_id}/comments",
     });
 
     // Dispatch's replay of the answer it kept for the key answers the run: its mark says so and
@@ -314,7 +314,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
         request_attempts: 1,
         request_id: timingId,
         request_replayed: true,
-        request_route: "/api/v1/agents/{session_id}/messages",
+        request_route: "/api/v1/agents/{session_id}/comments",
       })
     );
 
@@ -483,7 +483,7 @@ test("a live Send's own row, which keeps its id after storage, is saved once it 
         type: "click",
       })
     );
-    const sending = createApiClient(() => answer.promise).createAgentMessage(
+    const sending = createApiClient(() => answer.promise).createDirectPost(
       session,
       { body: "Not telemetry", delivery: "steer" },
       { key: "kept" }
@@ -1011,7 +1011,7 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
   }
 );
 
-// The Inbox's Comment and Message rows (`/?type=comment,message`, also reached from `/replies`)
+// The Inbox's Comment rows (`/?type=comment`, also reached from `/replies`)
 // can draw their first row twice, and Chromium can deliver the first paint's Element Timing entry
 // after the row is drawn again, with `element` null, because its element is no longer connected.
 // A mark of the redraw overstates the first screen, so the mark keeps the paint of the first
@@ -1151,7 +1151,7 @@ test.each([
           { id: messageId },
           { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 }
         )
-      ).createAgentMessage(
+      ).createDirectPost(
         session,
         { body: "Not telemetry", delivery: "steer" },
         { key: "pane-send" }
@@ -1176,7 +1176,7 @@ test.each([
           "dispatch.agent-live.send",
           expect.objectContaining({
             request_id: timingId,
-            request_route: "/api/v1/agents/{session_id}/messages",
+            request_route: "/api/v1/agents/{session_id}/comments",
           })
         );
       }

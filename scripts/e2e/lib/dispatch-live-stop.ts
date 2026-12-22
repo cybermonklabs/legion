@@ -48,10 +48,10 @@ import {
 } from "./session-settings-common";
 import { Omp } from "./session-settings-omp";
 import {
-  newMessage,
+  newPost,
   Services,
-  type StoredMessage,
-  type StoredRead,
+  type StoredPost,
+  type StoredPostRead,
   sessionReply,
 } from "./session-settings-services";
 import {
@@ -493,12 +493,12 @@ class Proof {
     );
   }
 
-  async message(id: string): Promise<StoredRead> {
-    const response = await fetch(`${this.rig.dispatchUrl}/api/v1/messages/${id}`, {
+  async post(id: string): Promise<StoredPostRead> {
+    const response = await fetch(`${this.rig.dispatchUrl}/api/v1/comments/${id}`, {
       headers: alice,
       signal: AbortSignal.timeout(15_000),
     });
-    expect(response.status === 200, `GET message ${id} answered ${response.status}`);
+    expect(response.status === 200, `GET post ${id} answered ${response.status}`);
     return response.json();
   }
 }
@@ -533,11 +533,11 @@ async function runningStream(page: Page): Promise<void> {
   await runningReply(page).getByText(STREAM_TEXT, { exact: false }).waitFor();
 }
 
-async function messageResponse(page: Page, session: string): Promise<BrowserResponse> {
+async function postResponse(page: Page, session: string): Promise<BrowserResponse> {
   return page.waitForResponse(
     (reply) =>
       reply.request().method() === "POST" &&
-      new URL(reply.url()).pathname.endsWith(`/agents/${session}/messages`)
+      new URL(reply.url()).pathname.endsWith(`/agents/${session}/comments`)
   );
 }
 
@@ -731,13 +731,13 @@ async function browserSend(
   const observe = (request: BrowserRequest) => {
     if (
       request.method() === "POST" &&
-      new URL(request.url()).pathname.endsWith(`/agents/${host.id}/messages`)
+      new URL(request.url()).pathname.endsWith(`/agents/${host.id}/comments`)
     ) {
       requests.push({ at: Date.now(), body: request.postDataJSON(), url: request.url() });
     }
   };
   page.on("request", observe);
-  const response = messageResponse(page, host.id);
+  const response = postResponse(page, host.id);
   void response.catch(() => undefined);
   try {
     await action();
@@ -924,11 +924,9 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   await idle(host);
   const final = await queueEvidence(proof, host, from);
   await saveQueueEvidence(proof, host, label, "after-resend", final);
-  const copies = (await proof.services.thread(host.id)).filter(
-    (read) => read.message.body === body
-  );
+  const copies = (await proof.services.thread(host.id)).filter((read) => read.body === body);
   await Bun.write(
-    `${proof.rig.evidence}/checks/${label}-stored-messages.json`,
+    `${proof.rig.evidence}/checks/${label}-stored-posts.json`,
     JSON.stringify(copies, null, 2)
   );
   const users = userMessages(host.file).filter((entry) =>
@@ -938,8 +936,8 @@ async function queuedSend(proof: Proof, control = false): Promise<void> {
   expect(
     resent !== id &&
       copies.length === 2 &&
-      copies.some((read) => read.message.id === id) &&
-      copies.some((read) => read.message.id === resent) &&
+      copies.some((read) => read.id === id) &&
+      copies.some((read) => read.id === resent) &&
       users.length === 1 &&
       users[0]?.message?.tag === resent &&
       !userMessages(host.file).some((entry) => entry.message?.tag === id),
@@ -1190,7 +1188,7 @@ async function whoMayStop(proof: Proof): Promise<void> {
 
 async function sentTo(page: Page, fixture: StandIn, body: string) {
   const before = new Set((await fixture.stored()).map((message) => message.id));
-  const response = messageResponse(page, fixture.id);
+  const response = postResponse(page, fixture.id);
   void response.catch(() => undefined);
   await send(page, body);
   const saved = await response;
@@ -1252,21 +1250,21 @@ async function withdrawnRead(
   id: string,
   marked: boolean
 ): Promise<void> {
-  const { message } = await proof.message(id);
-  const attempt = message.deliveries.find((row) => row.session_id === session);
+  const { comment } = await proof.post(id);
+  const attempt = comment.deliveries.find((row) => row.session_id === session);
   expect(
     attempt !== undefined && attempt.state === "sent",
-    `message ${id} has no sent receipt for ${session}`
+    `post ${id} has no sent receipt for ${session}`
   );
   const at = attempt?.withdrawn_at;
   expect(
     marked
       ? typeof at === "string" && Number.isFinite(Date.parse(at))
       : attempt !== undefined && !Object.hasOwn(attempt, "withdrawn_at"),
-    `message ${id}, attempt ${attempt?.attempt}: unexpected withdrawn_at ${at}`
+    `post ${id}, attempt ${attempt?.attempt}: unexpected withdrawn_at ${at}`
   );
   note(
-    `GET message ${id}: attempt ${attempt?.attempt} to ${session}, withdrawn_at ${at ?? "omitted"}`
+    `GET post ${id}: attempt ${attempt?.attempt} to ${session}, withdrawn_at ${at ?? "omitted"}`
   );
 }
 
@@ -1316,7 +1314,7 @@ async function withdrawalCheck(proof: Proof, runOldCli = true): Promise<void> {
   const other = await sentTo(page, second, "A different session's fixture");
   expect(
     new Set([one.id, two.id, other.id]).size === 3,
-    "NATS did not store three distinct Dispatch messages"
+    "NATS did not store three distinct Dispatch posts"
   );
   note(
     `NATS stored ${one.id}, ${two.id} for ${first.id}; ${other.id} for ${second.id} (seq ${one.sequence}, ${two.sequence}, ${other.sequence})`
@@ -1335,22 +1333,22 @@ async function withdrawalCheck(proof: Proof, runOldCli = true): Promise<void> {
   if (runOldCli) await oldCli(proof, first.id, one.id, PAIR[0]);
   else await withdrawnRead(proof, first.id, one.id, true);
   const row = page.getByTestId("agent-message-user").filter({ hasText: PAIR[0] });
-  const response = messageResponse(page, first.id);
+  const response = postResponse(page, first.id);
   void response.catch(() => undefined);
   await row.getByRole("button", { exact: true, name: "Send again" }).click();
   const sent = await response;
   expect(sent.status() === 201, `Send again answered ${sent.status()}: ${await sent.text()}`);
-  const resent = await newMessage(proof.services, first.id, PAIR[0], new Set([one.id]));
-  const stored = await until("the resent body to reach NATS as a new message", UI_MS, async () => {
+  const resent = await newPost(proof.services, first.id, PAIR[0], new Set([one.id]));
+  const stored = await until("the resent body to reach NATS as a new copy", UI_MS, async () => {
     const copies = (await first.stored()).filter((message) => message.body === PAIR[0]);
-    return copies.some((message) => message.id === resent.message.id) ? copies : undefined;
+    return copies.some((message) => message.id === resent.id) ? copies : undefined;
   });
   expect(
-    stored.length === 2 && stored[0]?.id === one.id && stored[1]?.id === resent.message.id,
+    stored.length === 2 && stored[0]?.id === one.id && stored[1]?.id === resent.id,
     `expected original and one new NATS copy, got ${JSON.stringify(stored)}`
   );
   note(
-    `alice after reload and bob saw both marks and Send again; ${one.id} → ${resent.message.id}, one new NATS copy`
+    `alice after reload and bob saw both marks and Send again; ${one.id} → ${resent.id}, one new NATS copy`
   );
   proof.withdrawalProved = true;
 }
@@ -1493,8 +1491,8 @@ async function oldPage(proof: Proof): Promise<void> {
   await withdraw(proof, first, [message.id], 1, 0);
   await withdrawnRead(proof, first.id, message.id, true);
   await marks(head, [body]);
-  await until("message.withdrawn to reach the old tab", UI_MS, () =>
-    wire.some((frame) => frame.includes('"type":"message.withdrawn"') && frame.includes(message.id))
+  await until("comment.withdrawn to reach the old tab", UI_MS, () =>
+    wire.some((frame) => frame.includes('"type":"comment.withdrawn"') && frame.includes(message.id))
       ? true
       : undefined
   );
@@ -1515,7 +1513,7 @@ async function oldPage(proof: Proof): Promise<void> {
   expect(errors.length === 0, `the old SPA logged page errors: ${errors.join("; ")}`);
   await older.screenshot({ path: `${proof.rig.evidence}/checks/old-spa-update-banner.png` });
   note(
-    `old SPA received turn ${turn.id} and message.withdrawn for ${message.id}; same conversation text without Stop or marks, normal reload banner, no page errors`
+    `old SPA received turn ${turn.id} and comment.withdrawn for ${message.id}; same conversation text without Stop or marks, normal reload banner, no page errors`
   );
 }
 
@@ -1757,16 +1755,16 @@ async function claudeHost(
   return host;
 }
 
-async function claudeSend(proof: Proof, host: ClaudeHost, literal: string): Promise<StoredMessage> {
-  const before = new Set((await proof.services.thread(host.id)).map(({ message }) => message.id));
-  const response = messageResponse(proof.page, host.id);
+async function claudeSend(proof: Proof, host: ClaudeHost, literal: string): Promise<StoredPost> {
+  const before = new Set((await proof.services.thread(host.id)).map(({ id }) => id));
+  const response = postResponse(proof.page, host.id);
   void response.catch(() => undefined);
   await send(proof.page, literal);
   const saved = await response;
   expect(saved.status() === 201, `The real Claude Send answered ${saved.status()}`);
-  const read = await newMessage(proof.services, host.id, literal, before);
-  recordClaude(host, "send", { id: read.message.id, literal });
-  return read.message;
+  const read = await newPost(proof.services, host.id, literal, before);
+  recordClaude(host, "send", { id: read.id, literal });
+  return read;
 }
 
 function recordClaude(host: ClaudeHost, kind: string, value: object): void {
@@ -1789,7 +1787,7 @@ async function claudeIdle(proof: Proof, host: ClaudeHost, after: number): Promis
 
 async function claudeAck(proof: Proof, host: ClaudeHost, id: string): Promise<void> {
   const delivery = await until(
-    "the message's real relay delivery and acknowledgement",
+    "the post's real relay delivery and acknowledgement",
     UI_MS,
     () => {
       const delivery = proof.deliveries.find(
@@ -1801,9 +1799,9 @@ async function claudeAck(proof: Proof, host: ClaudeHost, id: string): Promise<vo
         : undefined;
     }
   );
-  const stored = await proof.message(id);
+  const stored = await proof.post(id);
   expect(
-    stored.message.deliveries.some(
+    stored.comment.deliveries.some(
       (row) => row.session_id === host.id && row.accepted_as === "user_turn" && row.state === "sent"
     ),
     "The literal Send has no matching accepted receipt"
@@ -1814,7 +1812,7 @@ async function claudeAck(proof: Proof, host: ClaudeHost, id: string): Promise<vo
 async function claudeAnswer(
   proof: Proof,
   host: ClaudeHost,
-  sent: StoredMessage,
+  sent: StoredPost,
   token: string,
   native: number,
   events: number
@@ -1909,7 +1907,7 @@ interface ClaudeTurn {
   startedAt: number;
   frameAt: number;
   early: boolean;
-  sent: Promise<StoredMessage>;
+  sent: Promise<StoredPost>;
 }
 
 type ClaudeStartAttempt = { turn: ClaudeTurn } | { refused: string | null };
@@ -2007,7 +2005,7 @@ async function claudeStop(
   proof: Proof,
   host: ClaudeHost,
   turn: ClaudeTurn,
-  messages: StoredMessage[]
+  messages: StoredPost[]
 ): Promise<ClaudeStopBoundary> {
   const press = await proof.clickStop({
     caller_kind: "person",
@@ -2040,7 +2038,7 @@ async function claudeStop(
   );
   for (const message of messages) {
     await withdrawnRead(proof, host.id, message.id, true);
-    recordClaude(host, "withdrawn-receipt", await proof.message(message.id));
+    recordClaude(host, "withdrawn-receipt", await proof.post(message.id));
   }
   await claudeIdle(proof, host, turn.frames);
   if (!turn.early) {
@@ -2167,9 +2165,9 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
       `The recovered /context reply differs from its native context report: ${reply}`
     );
     const storedReply = (await proof.services.thread(host.id))
-      .find((thread) => thread.message.id === sent.id)
-      ?.replies.find((message) => message.author.kind === "session" && message.body === reply);
-    if (!storedReply) fail("The native context reply has no stored Dispatch message");
+      .find((thread) => thread.id === sent.id)
+      ?.replies.find((post) => post.author.kind === "session" && post.body === reply);
+    if (!storedReply) fail("The native context reply has no stored Dispatch post");
     const model = /^\*\*Model:\*\*\s+([^\n]+)/mu.exec(command.context)?.[1]?.trim();
     if (!model) fail("The native context report names no model");
     const tableRows = command.context
@@ -2373,7 +2371,7 @@ async function claudeLive(proof: Proof, kind: "bridge" | "tmux", control = false
         "The current turn did not complete normally"
       );
       const triple = await claudeStart(proof, host, `triple-${run}`);
-      const queued: StoredMessage[] = [];
+      const queued: StoredPost[] = [];
       const tokens: string[] = [];
       for (let index = 2; index <= 3; index++) {
         const token = claudeToken("NEVER_RUN");

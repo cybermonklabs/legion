@@ -695,13 +695,13 @@ export function liveDispatch(config: DispatchConfig): DispatchWrites {
       }),
     edit: (artifactID, sentence) => client().docEdit(artifactID, insert(sentence)),
     close: async (key) => {
-      // A closing reason is a message of its own, posted before the close, as the `dispatch
-      // issue --status done --reason` call posts it. The close is sent whatever that message
+      // A closing reason is a comment of its own, posted before the close, as the `dispatch
+      // issue --status done --reason` call posts it. The close is sent whatever that comment
       // did: closing the issue is what withdraws the approval request this check opened, and a
       // run that left the request standing in production is the one outcome this step exists to
       // prevent, so a refused or lost reason costs the issue its closing words and nothing else.
       await client()
-        .message(key, { actor, body: WRITTEN.reason })
+        .comment(key, { actor, body: WRITTEN.reason })
         .catch(() => undefined);
       return client().updateIssue(key, { actor, status: "done" });
     },

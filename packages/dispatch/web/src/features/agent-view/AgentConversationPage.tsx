@@ -5,9 +5,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
-import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
-import type { Message } from "../../api/types";
+import { ApiError, apiErrorMessage, directPostRequest, interruptRequest } from "../../api/client";
+import { agentCommentsQuery, whoAmIQuery } from "../../api/queries";
+import type { CommentWithTrees } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
@@ -345,7 +345,7 @@ export function AgentConversationPage({
   // them with a `dispatch message` command, which the stream shows only as a `bash` tool call whose
   // arguments hold that command. Without these the thread would show replies to messages the human
   // cannot see, and no replies at all.
-  const stored = useQuery(agentMessagesQuery(sessionId));
+  const stored = useQuery(agentCommentsQuery(sessionId));
   // Seeing them is reading them, so only the view the person is looking at marks them read, as
   // the Agents page's collapsed row does.
   useMarkRepliesRead(sessionId, front ? stored.data : undefined);
@@ -364,7 +364,7 @@ export function AgentConversationPage({
   // It goes in the session's line with every message to it (`session:<id>`), and its refusal is
   // shown here, on the session it went to.
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<CommentWithTrees, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
@@ -372,10 +372,10 @@ export function AgentConversationPage({
         : `Switch ${label}'s thinking level to ${request.value}`,
     onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
-      void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
+      void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) => directPostRequest(session, switchMessageInput(request)),
   });
   // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
   // press or its outcome. An undefined result is still pending; null means an uncertain stop.
@@ -416,7 +416,7 @@ export function AgentConversationPage({
       const answer = await stopWrite.mutateAsync(turnId);
       switch (answer?.outcome) {
         case "stopped":
-          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(sessionId).queryKey });
           result = "The turn stopped.";
           break;
         case "nothing_to_stop":

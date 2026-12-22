@@ -1,10 +1,10 @@
 # twin-eligible: the windows' migration leaves the pending message window unparked beside its eligible comment twin, so both are claimable and embeddedOnce fails.
 --- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
 +++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
-@@ -187,7 +187,7 @@ module post_mirror {
- 
-   /// The windows' migration parks each pending message window, and gives it a comment twin with
-   /// no vector where the comment side has none (20261221163201).
+@@ -189,7 +189,7 @@ module post_mirror {
+   /// message window, and gives it a comment twin with no vector where the comment side has none; a
+   /// window embedded before it already reached its twin through the windows' mirror, which stands
+   /// from before the arm.
 -  pure def parkMessage(w: Window): Window = if (w.stands and not(w.vector)) { ...w, parked: true } else w
 +  pure def parkMessage(w: Window): Window = w
    pure def twinOfPending(m: Window, c: Window): Window =

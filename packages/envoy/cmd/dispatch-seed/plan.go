@@ -145,8 +145,8 @@ type commentPlan struct {
 	MentionNth int
 }
 
-// messagePlan is one message of an issue thread: a root, or a reply to a root, and for some a
-// reply naming a block of another message.
+// messagePlan is one post of an issue thread, which writeMessages writes as an issue comment: a
+// root, or a reply to a root, and for some a reply naming a block of its root.
 type messagePlan struct {
 	ID         string
 	Issue      int
@@ -613,8 +613,8 @@ func (p *seedPlan) planComments() {
 	}
 }
 
-// planMessages lays the issue threads out: a third of the messages are roots and the rest reply
-// to the root before them.
+// planMessages lays the issue threads out: a third of the posts are roots and the rest reply to
+// the root before them.
 func (p *seedPlan) planMessages() {
 	s := p.sizes
 	p.messages = make([]messagePlan, s.Messages)
@@ -629,10 +629,10 @@ func (p *seedPlan) planMessages() {
 			Blocks:    2 + index%2,
 			CreatedAt: timeAt(index, s.Messages),
 			MentionTo: -1,
-			// Every fiftieth message is indexed twice, the first time from a body one block
-			// longer: a reindex under a parser that reads the same text as fewer blocks, which
-			// is what leaves a message block with a null position, the state the view's
-			// `position is not null` filter on message_blocks is written for.
+			// Every fiftieth post is indexed twice, the first time from a body one block longer:
+			// a reindex under a parser that reads the same text as fewer blocks, which is what
+			// leaves a comment block with a null position, the state the view's
+			// `position is not null` filter on comment_blocks is written for.
 			Reindexed: index%50 == 49,
 		}
 		if index%3 == 0 || root < 0 {

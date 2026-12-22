@@ -524,12 +524,20 @@ func (rig *releaseOneRig) stop(t *testing.T, version string) {
 	rig.answered(t, "the Stop", rig.alice(t, http.MethodPost, "/api/"+version+"/agents/"+releaseOneStopped+"/interrupts", agentInterruptInput{TurnID: "turn-" + version}))
 }
 
-// answeredThread sends s-alpha a direct message s-alpha answers, and answers the thread's root and
-// what alice's Inbox draws in its agent row, as a dismissal names it.
+// answeredThread is a moved direct conversation of alice's with s-alpha the rig seeded
+// (seedDirectThreadsToAnswer), a new one each call, now answered by s-alpha, whose Agent row the
+// Inbox draws; and what a dismissal of that row names of it: its newest reply and its unread
+// replies. A conversation release 1 began is drawn once the Inbox reads comments (f-readers).
 func (rig *releaseOneRig) answeredThread(t *testing.T) (string, map[string]any) {
 	t.Helper()
-	root := rig.direct(t, "s-alpha", "btw")
-	rig.sent(t, root)
+	rig.mu.Lock()
+	if rig.dismissed == len(rig.dismissable) {
+		rig.mu.Unlock()
+		t.Fatalf("the rig seeded %d threads to dismiss, and each is taken", len(rig.dismissable))
+	}
+	root := rig.dismissable[rig.dismissed]
+	rig.dismissed++
+	rig.mu.Unlock()
 	rig.answered(t, "s-alpha's reply", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply", sessionAnswer("s-alpha", "The thread, answered")))
 	page := getMyReplies(t, rig.handler, "alice", "?kind=agent")
 	for _, row := range page.Rows {

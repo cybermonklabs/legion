@@ -6,7 +6,6 @@ import {
   artifactTextQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  messageQuery,
 } from "../features/refs/reference-target";
 import {
   type ReloadReason,
@@ -267,8 +266,6 @@ const issueReaders = (key: string): QueryKey[] => [
   ["comments", key],
   ["events", key],
   ["events", key, "head"],
-  ["issue-messages", key],
-  messageQuery(key, "m-1").queryKey,
   ["artifacts", key],
   handoffsQuery(key).queryKey,
   ["subscribers", key],

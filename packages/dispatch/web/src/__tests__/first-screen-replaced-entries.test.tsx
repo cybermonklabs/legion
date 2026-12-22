@@ -19,7 +19,7 @@ import {
 } from "../lib/browser-timings";
 import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
-import { commentThreadPage } from "./comment-fixture";
+import { agentRow, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { realClock } from "./fake-clock";
 import {
@@ -205,7 +205,7 @@ async function onTimedShell(
       spyOn(api, "getInbox").mockResolvedValue([]),
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
-      spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
+      spyOn(api, "listAgentComments").mockResolvedValue(conversation.map(agentRow)),
       ...Object.values(answerRegistry([...(held.agents ?? [agent])])),
       spyOn(api, "listIssues").mockResolvedValue([]),
       spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
@@ -234,7 +234,6 @@ async function onTimedShell(
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
-      spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "getComment").mockImplementation(async (id) => {
         await held.commentRead;
         const found = held.comments?.find((each) => each.id === id);
@@ -557,12 +556,12 @@ test("on today's page an item's link under another issue's key, its read answeri
   );
 });
 
-test("a load of the old Replies address times the Inbox's Comment and Message rows from the load", async () => {
+test("a load of the old Replies address times the Inbox's Comment rows from the load", async () => {
   await onTimedShell(
     "/replies",
     async ({ mark, paint, startView }) => {
       const content = await inboxContent();
-      expect(`${location.pathname}${location.search}`).toBe("/?type=comment%2Cmessage");
+      expect(`${location.pathname}${location.search}`).toBe("/?type=comment");
       expect(startView).toHaveBeenLastCalledWith("/");
       expect(firstScreenMarks(mark)).toEqual([]);
 

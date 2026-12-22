@@ -367,7 +367,7 @@ if url.path == "/api/v1/search/results":
                           {"kind": "comment", "id": "c1", "href": "/issues/DEMO-1#comment-c1"}],
               "total": 2, "limit": 20, "offset": 0, "took_ms": 1500 + count}
     if os.environ.get("STUB_MISSING"):
-        answer["results"].append({"kind": "message", "id": "m-gone", "href": "/issues/DEMO-1#message-m-gone"})
+        answer["results"].append({"kind": "comment", "id": "c-gone", "href": "/issues/DEMO-1#comment-c-gone"})
     if count < int(os.environ.get("STUB_DEGRADED", "0")):
         answer["degraded"] = "meaning_timeout"
     print(json.dumps(answer))
@@ -376,8 +376,8 @@ canned = {
     "/api/v1/issues/DEMO-1": {"key": "DEMO-1", "project": "DEMO", "title": "The pager handover", "status": "in_progress",
                               "assignee": "ada@example.test", "rank": "0|b", "created_by": {"kind": "user", "id": "ada@example.test"},
                               "claim": {"actor": {"kind": "session", "id": "s-1"}, "at": "2026-12-19T10:00:00Z"},
-                              "children": [{"key": "DEMO-2", "title": "Write it down", "status": "done"},
-                                           {"key": "DEMO-3", "title": "Hand it over", "status": "triage"}],
+                              "children": [{"key": "DEMO-2", "title": "Write it down", "status": "done", "blockers": []},
+                                           {"key": "DEMO-3", "title": "Hand it over", "status": "triage", "blockers": []}],
                               "primary_artifact_id": "a1", "parent": None},
     "/api/v1/artifacts/a1": {"id": "a1", "issue_key": "DEMO-1", "project": "DEMO", "slug": "spec", "name": "spec.md",
                              "kind": "doc", "primary": True, "ref_key": "DEMO-1/spec"},
@@ -454,8 +454,8 @@ for item in items:
         answers["/api/v1/issues/" + item["id"]] = item["read"]
     elif item["kind"] == "document":
         answers["/api/v1/artifacts/%s/versions/%d" % (item["id"], item["text"]["version"])] = item["text"]
-    elif item["kind"] in ("comment", "message"):
-        answers["/api/v1/%ss/%s" % (item["kind"], item["id"])] = item["read"]
+    elif item["kind"] == "comment":
+        answers["/api/v1/comments/" + item["id"]] = item["read"]
 
 
 class Server(http.server.BaseHTTPRequestHandler):

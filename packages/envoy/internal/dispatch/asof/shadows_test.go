@@ -21,10 +21,10 @@ import (
 // (emptyAtEveryCut), and the delivery-rank revisions of issues, which a read of an issue at a cut
 // answers.
 var shadowedTables = []string{
-	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
+	"ask_followers", "comment_deliveries", "graph_tuples",
 }
 
 // emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut (noRowAtAnyCut):
@@ -315,28 +315,16 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "comment.delivery", sessionActor("s-2"), model.CommentDeliveryEventPayload{
 		CommentID: replyID, AskID: &askID, Target: "session:s-3", Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent",
 	}, reply.CreatedAt.Add(time.Second))
-
-	messageID := "00000000-0000-4000-8000-0000000000d1"
-	target := "session:s-3"
-	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "Look at the spec.", Target: &target,
-		CreatedAt: made.Add(2 * time.Minute), Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, 'ASOF-1', $2, $3, $4, $5)`,
-		messageID, w.encode(alice), message.Body, target, message.CreatedAt)
-	w.event(issueOwned(key), "message.created", alice, messagePayload(message), message.CreatedAt)
-	w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by, created_at)
-		values ($1, 1, 'btw', 's-3', 'envelope-2', 'sent', $2, $3)`, messageID, w.encode(alice), message.CreatedAt)
-	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
-		MessageID: messageID, Attempt: 1, Delivery: "btw", SessionID: "s-3", Target: target, State: "sent",
-	}, message.CreatedAt.Add(time.Second))
 }
 
-// A comment and an issue message each read at a cut with the body they held then, by the one
-// clock decision 2 names, the events': the body a later edit or delete replaced is the
-// post_body_history row that write kept, for a write after INFRA-1523's history began; for an
-// edit before it, the body of the newest event at the cut, unless that event cut it. A post
-// deleted after the cut reads deleted, with its present deleted_at and no body (decision 14), as
-// the present read gives it. A body longer than an event carries reads whole at a cut through
-// the history row an edit after the cut kept.
+// A comment and a moved issue message, which a base process wrote and the mirror carried to its
+// comment, each read at a cut with the body they held then, by the one clock decision 2 names,
+// the events': the body a later edit or delete replaced is the post_body_history row that write
+// kept, for a write after INFRA-1523's history began; for an edit before it, the body of the
+// newest event at the cut, unless that event cut it. A post deleted after the cut reads deleted,
+// with its present deleted_at and no body (decision 14), as the present read gives it. A body
+// longer than an event carries reads whole at a cut through the history row an edit after the cut
+// kept.
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -388,7 +376,8 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 			w.event(issueOwned(key), "comment.deleted", alice, commentPayload(current), *deletedAt)
 		}
 	}
-	// message is comment for an issue message (api/messages.go, api/message_corrections.go).
+	// message is comment for an issue message as a base process writes it (api/messages.go,
+	// api/message_corrections.go), whose comment the mirror keeps equal to it.
 	message := func(id, body string, edits []edit, deletedAt *time.Time) {
 		current := model.Message{ID: id, IssueKey: &key, Author: alice, Body: body, CreatedAt: made, Deliveries: []model.MessageDelivery{}}
 		w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
@@ -478,9 +467,8 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		if _, ok := comments[postedLater]; ok {
 			t.Errorf("a comment created after the cut is in the shadow at the cut")
 		}
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited before and after the cut", post{body: "second", editedAt: &edited})
-		check(t, messages, messageDeleted, "a message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
+		check(t, comments, messageEdited, "a moved message edited before and after the cut", post{body: "second", editedAt: &edited})
+		check(t, comments, messageDeleted, "a moved message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 
 		// The search vector is the body's at the cut, so a search of the present body finds
 		// nothing there.
@@ -505,8 +493,7 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		// No row keeps what that edit replaced, and the newest event at the cut carries only
 		// the first part of the body: the body is '', which the answer names absent (reason T).
 		check(t, comments, longEditedEarly, "a long comment edited before the history began", post{body: ""})
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited twice after the cut", post{body: "first"})
+		check(t, comments, messageEdited, "a moved message edited twice after the cut", post{body: "first"})
 	})
 
 	t.Run("the present read is unchanged", func(t *testing.T) {
@@ -580,13 +567,13 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		{name: "after both edits", cut: "2026-11-10T12:00:00Z", want: "final"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, post := range []struct{ table, id string }{{"comments", commentID}, {"messages", messageID}} {
+			for _, post := range []struct{ what, id string }{{"the comment", commentID}, {"the moved message", messageID}} {
 				var body string
-				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from "+post.table+" where id = $1", post.id).Scan(&body); err != nil {
-					t.Fatalf("read the %s row at %s: %v", post.table, row.cut, err)
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from comments where id = $1", post.id).Scan(&body); err != nil {
+					t.Fatalf("read %s at %s: %v", post.what, row.cut, err)
 				}
 				if body != row.want {
-					t.Errorf("%s at %s: body %q, want %q", post.table, row.cut, body, row.want)
+					t.Errorf("%s at %s: body %q, want %q", post.what, row.cut, body, row.want)
 				}
 			}
 		})

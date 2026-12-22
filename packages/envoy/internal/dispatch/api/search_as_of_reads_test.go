@@ -578,23 +578,20 @@ func cutReadsMapReads(kind string, arm cutReadsArm) string {
 }
 
 // cutReadsMapControl plants, on a copy of statement, the meaning statement of a search of project,
-// item maps of the ask and the message arms that test every post of every project: each map's
-// project test in the statement of one project (searchAsOfAsksOfProject,
-// searchAsOfMessagesOfProject) made true. It runs the copy as cutReadsArmBlocks runs statement,
-// which answers as statement does, since each walk reads the windows of project alone; and it
-// fails the test unless cutReadsMapProblems finds each arm's map over its bound on the copy. own is
-// the posts of each kind project holds (cutReadsProjectPosts).
+// an item map of the ask arm that tests every post of every project: the map's project test in
+// the statement of one project (searchAsOfAsksOfProject) made true. It runs the copy as
+// cutReadsArmBlocks runs statement, which answers as statement does, since each walk reads the
+// windows of project alone; and it fails the test unless cutReadsMapProblems finds the arm's map
+// over its bound on the copy. own is the posts of each kind project holds (cutReadsProjectPosts).
 func cutReadsMapControl(t *testing.T, database *store.Store, statement explaintest.Statement, own map[string]float64, project string) {
 	t.Helper()
 	planted := statement
-	for _, test := range []string{searchAsOfAsksOfProject, searchAsOfMessagesOfProject} {
-		if count := strings.Count(planted.SQL, test); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the item map's project test %q, want 1: the control has nothing to plant on", count, test)
-		}
-		planted.SQL = strings.Replace(planted.SQL, test, "true", 1)
+	if count := strings.Count(planted.SQL, searchAsOfAsksOfProject); count != 1 {
+		t.Fatalf("the meaning statement holds %d of the item map's project test %q, want 1: the control has nothing to plant on", count, searchAsOfAsksOfProject)
 	}
+	planted.SQL = strings.Replace(planted.SQL, searchAsOfAsksOfProject, "true", 1)
 	arms := cutReadsArmBlocks(t, database, planted)
-	for _, kind := range []string{"ask", "message"} {
+	for _, kind := range []string{"ask"} {
 		arm := cutReadsArmOf(t, arms, kind)
 		problems := cutReadsMapProblems(kind, arm, own[kind], project)
 		if len(problems) == 0 {
