@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,6 +277,9 @@ func CallingDomain(st Statement) bool {
 // to it as a value (queryFunctions), whatever the catalog marks its volatility: one of them in a
 // default can fill a table, as a function outside pg_catalog can.
 func RunsQuery(name string) bool { return queryFunctions[name] }
+
+// QueryFunctions is each of RunsQuery's functions, sorted, for a check that names them in SQL.
+func QueryFunctions() []string { return slices.Sorted(maps.Keys(queryFunctions)) }
 
 // queryFunctions are RunsQuery's functions. TestAnySizeQueryFunctionsAreTheTestServers holds each
 // to the server.
