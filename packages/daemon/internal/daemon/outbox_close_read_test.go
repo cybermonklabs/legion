@@ -108,10 +108,14 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the merge snapshot: %v", err)
 	}
-	beforeMerge := func(head string) dispatch.CheckBlock {
+	beforeMerge := func(head, mergeRepo string) dispatch.CheckBlock {
 		basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head}
+		bases := []dispatch.CheckBasis{basis}
+		if head != mergeHead {
+			bases = append(bases, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Repo: mergeRepo, Merged: true})
+		}
 		return dispatch.CheckBlock{BlockID: "k1", When: dispatch.CheckBeforeMerge,
-			ComparedWith: []dispatch.CheckBasis{basis, {Kind: dispatch.CheckBasisPullRequest, Commit: mergeHead, Merged: true}},
+			ComparedWith: bases,
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo,
 				Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}
 	}
@@ -121,7 +125,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			issue:    dispatch.Issue{Key: "LEGION-208", Status: "testing"},
 			approval: dispatch.Approval{IssueKey: "LEGION-208", State: "approved", LatestVersion: 3},
 		},
-		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead)}},
+		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead, "")}},
 		atHead: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{{BlockID: "k1",
 			When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}}},
@@ -153,7 +157,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		t.Fatalf("the read asked the results at %q, want once at the merge head %s", board.askedAt, mergeHead)
 	}
 
-	board.results.Checks = []dispatch.CheckBlock{beforeMerge(mergeHead)}
+	board.results.Checks = []dispatch.CheckBlock{beforeMerge(mergeHead, "")}
 	if err := run(82); err != nil {
 		t.Fatalf("the read of a check with a subject at the merge head: %v", err)
 	}
@@ -262,7 +266,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}
 			another := after
 			another.BlockID = "c-also-after"
-			primary := beforeMerge(openHead)
+			primary := beforeMerge(openHead, merge.Repo)
 			primary.PassStands.Answer = dispatch.PassStandsYes
 			primary.PassStands.Subjects[0].Answer = dispatch.PassStandsYes
 			localBoard := &closeReadBoard{outboxDispatch: &outboxDispatch{},
