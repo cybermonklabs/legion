@@ -425,6 +425,7 @@ go_test(
         "resume_rule_test.go",
         "retired_reports_test.go",
         "review_assignment_test.go",
+        "review_submit_merged_test.go",
         "review_submit_test.go",
         "rig_plan_test.go",
         "role_profile_test.go",

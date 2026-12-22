@@ -525,11 +525,10 @@ func (r *doneByChecksRig) walkReviewMerged(head string) {
 	r.walk("the reviewer's round on the merged pull request", func() { r.reviewMerged(head, phase.Accepting) })
 }
 
-// reviewMerged is the reviewer's round on the walk's pull request once GitHub merged it:
-// submit_review is refused REVIEW_NO_PULL_REQUEST on the merged pull request. A person's APPROVED
-// review relayed from GitHub sets the round's decision, and the reviewer's handoff at head then
-// runs settleRound (step.go Reviewing case), where reviewRound reads the merged pull request as
-// roundApproved (review.go:223) and moveOn advances the issue to next.
+// reviewMerged is the reviewer's round on the walk's pull request once GitHub merged it, which a
+// person decides: a person's APPROVED review relayed from GitHub sets the round's decision, and the
+// reviewer's handoff at head then runs settleRound (step.go Reviewing case), where reviewRound reads
+// the merged pull request as roundApproved (review.go:223) and moveOn advances the issue to next.
 func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(claim.RoleReviewer)

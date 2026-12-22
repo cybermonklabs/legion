@@ -562,8 +562,8 @@ func (r *rigDaemon) passSteps(from, to int) {
 
 // passStep is one passing run of step by its fake claimant, and the wait for the issue to stand
 // in next. Each completion and review that names a commit names the world's head. The reviewer's
-// step on a pull request GitHub has merged is the merged round (reviewMerged), since the daemon
-// takes no review of a merged pull request.
+// step on a pull request GitHub has merged is the merged round (reviewMerged), which a person's
+// approval relayed from GitHub decides.
 func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	r.t.Helper()
 	switch step {
