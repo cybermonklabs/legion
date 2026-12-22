@@ -597,7 +597,6 @@ func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	clock := r.clock.(*clocktest.Fake)
-	r.share = time.Minute
 	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7') on conflict do nothing`); err != nil {
 		t.Fatal(err)
 	}
