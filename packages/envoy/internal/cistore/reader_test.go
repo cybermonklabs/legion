@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,25 @@ func (r *readerRig) stored(h readerHead) (revision uint64, created time.Time) {
 	return entry.Revision(), entry.Created()
 }
 
+// put writes value under h's key itself, as a record the bucket kept from a writer of an older
+// build is held there.
+func (r *readerRig) put(h readerHead, value string) {
+	r.t.Helper()
+	if _, err := ciBucket(r.t, r.conn).Put(testnats.Context(r.t), h.key(), []byte(value)); err != nil {
+		r.t.Fatalf("put under %s: %v", h.key(), err)
+	}
+}
+
+// requireRecords fails the test unless the bucket holds a record under each of heads' keys.
+func (r *readerRig) requireRecords(heads ...readerHead) {
+	r.t.Helper()
+	for _, h := range heads {
+		if _, err := ciBucket(r.t, r.conn).Get(testnats.Context(r.t), h.key()); err != nil {
+			r.t.Fatalf("the bucket holds no record under %s: %v", h.key(), err)
+		}
+	}
+}
+
 // settle claims h's settlement and marks it settled through the listener's store, as the
 // listener's settler does once it publishes.
 func (r *readerRig) settle(h readerHead) {
@@ -158,14 +178,17 @@ var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 // A reader reads the one key the asked spelling of a head's repository builds, without a GitHub
 // client to call, and the fold of what it reads under each spelling of the name that differs in
 // case alone (cistore.MergeStates), the lower-cased name Dispatch stores and GitHub's, is one
-// answer: a webhook's record under GitHub's case alone; a record of a commit status alone under the
-// lower-cased name beside a webhook's record, whose runs it never hides; an older
-// success under the lower-cased name that the listener settled after a newer failure under
-// GitHub's, so the success has the higher revision, where the failure, the newer run, is the
-// answer; one run copied under both names with no time, completed in one and in progress in the
-// other, in both orders of revision, where the completed copy is the answer; and dotted names,
-// whose keys write `.` as `=`. Asked under the lower-cased name where the record is under GitHub's
-// alone, the reader finds nothing.
+// answer in either order of the spellings: a webhook's record under GitHub's case alone; a record
+// of a commit status alone under the lower-cased name, which the bucket kept from Dispatch's
+// deleted writer (retainedStatusRecord, the bytes that writer wrote), beside a webhook's record,
+// whose runs it never hides and whose status the fold keeps; an older success under the
+// lower-cased name that the listener settled after a newer failure under GitHub's, so the success
+// has the higher revision, where the failure, the newer run, is the answer; one run copied under
+// both names with no time, completed in one and in progress in the other, in both orders of
+// revision, where the completed copy is the answer; and dotted names, whose keys write `.` as `=`.
+// Asked under the lower-cased name where the record is under GitHub's alone, the reader finds
+// nothing. Mutant: the fold keeping the statuses of the record whose key sorts first alone (the
+// retained record's status lost; fails row 72).
 func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 	r := newReaderRig(t)
 	reader := r.reader()
@@ -183,9 +206,10 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 		{"a webhook's record under GitHub's case alone", "71", spellings, func(n string) {
 			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
 		}, "run 7 completed/success", 0, false},
-		{"a commit status alone under the lower-cased name beside a webhook's record", "72", spellings, func(n string) {
-			r.status(lower(n))
+		{"a retained record of a commit status alone under the lower-cased name beside a webhook's record", retainedStatusHead.number, spellings, func(n string) {
+			r.put(lower(n), retainedStatusRecord)
 			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+			r.requireRecords(lower(n), upper(n))
 		}, "run 7 completed/success", 1, true},
 		{"an older success settled after a newer failure", "74", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
@@ -213,10 +237,14 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 		}, "run 7 completed/success", 0, false},
 	} {
 		row.write(row.number)
-		folded, records := r.fold(reader, row.number, row.asked)
-		if got := runOf(folded, "build"); got != row.want || len(folded.Statuses) != row.statuses || (records > 1) != row.multiKey {
-			t.Fatalf("%s: the fold of %d records holds %s, %d statuses; want %s, %d statuses, several records %t",
-				row.name, records, got, len(folded.Statuses), row.want, row.statuses, row.multiKey)
+		reversed := slices.Clone(row.asked)
+		slices.Reverse(reversed)
+		for _, asked := range [][][2]string{row.asked, reversed} {
+			folded, records := r.fold(reader, row.number, asked)
+			if got := runOf(folded, "build"); got != row.want || len(folded.Statuses) != row.statuses || (records > 1) != row.multiKey {
+				t.Fatalf("%s: the fold under %v of %d records holds %s, %d statuses; want %s, %d statuses, several records %t",
+					row.name, asked, records, got, len(folded.Statuses), row.want, row.statuses, row.multiKey)
+			}
 		}
 	}
 	for _, asked := range []readerHead{{"acme", "widgets", "71"}, {"acme", "example.repo", "77"}, {"acme", ".github", "78"}} {
@@ -226,6 +254,26 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 	}
 	if st, held, err := r.head(reader, "Acme", "Widgets", upper("71")); !held || err != nil || runOf(st, "build") != "run 7 completed/success" {
 		t.Fatalf("the reader asked under GitHub's spelling answered %s, held %t (%v), want the record", runOf(st, "build"), held, err)
+	}
+}
+
+// The listener writes a commit status of a head into the record it holds of that commit, whatever
+// case the status's repository is spelled in (the commit index case-folds it), and makes no record
+// under the status's own spelling: after a webhook's record of acme/widgets#79 under GitHub's case,
+// a success of ci/preview spelled lower-cased leaves one record, under GitHub's case, holding the
+// run and the status. Mutant: Store.RecordStatusHeld writing nothing (no status; fails).
+func TestAStatusUnderAnotherSpellingIsWrittenIntoTheHeldRecord(t *testing.T) {
+	r := newReaderRig(t)
+	reader := r.reader()
+	upper, lower := readerHead{"Acme", "Widgets", "79"}, readerHead{"acme", "widgets", "79"}
+	r.webhook(upper.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+	r.status(lower)
+	folded, records := r.fold(reader, upper.number, spellings)
+	if got := runOf(folded, "build"); got != "run 7 completed/success" || len(folded.Statuses) != 1 || records != 1 {
+		t.Fatalf("the fold of %d records holds %s, %d statuses; want run 7 completed/success, 1 status, 1 record", records, got, len(folded.Statuses))
+	}
+	if _, held, err := r.head(reader, lower.owner, lower.repo, lower); held || err != nil {
+		t.Fatalf("the reader asked under the status's spelling answered held %t (%v), want no record there", held, err)
 	}
 }
 
