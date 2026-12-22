@@ -465,10 +465,10 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 //
 // Session is a process whose end ends its role's session: the role's role-init, its shim, and
 // every direct child of the shim. The classifier marks them by their place in the tree, the agent
-// and the shim's other direct children (the secrets renewer, the working copy's adoption, the
+// and the shim's other direct children (the secrets renewer, the jj of a workspace read, the
 // CodeGraph warm-up) alike, a superset of the agent whose only cost is a kill left unnamed, never
-// a wrong name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The guest
-// watch reads it; the guard ignores it.
+// a wrong name (Guest). Oh My Pi's helpers are not session processes, since one can end alone. The
+// guest watch reads it; the guard ignores it.
 //
 // Agent is a role's agent, the Oh My Pi process the role's shim started, one process of each role
 // at most: the classifier marks it by the session peer's rule, the oldest direct child of the
@@ -480,9 +480,10 @@ func SettingsOf(w shimwire.LauncherMemoryGuard) Settings {
 // ignores it.
 //
 // WarmUp is the pid of the CodeGraph warm-up whose set the process is of, the warm-up's own pid
-// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's
-// classifier marks the warm-up a role's shim started and every process under it, from the tree of
-// each scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
+// for the warm-up itself, and 0 for a process of no warm-up set: the issue pod's classifier marks
+// the warm-up a role's shim started, and each detached build of a task's working copy's index a
+// role's `legion working-copy` started, with every process under each, from the tree of each
+// scan, so a process whose warm-up has ended is of no set at the next scan. At a decision the
 // order of ends ranks, the guard ends the largest set whose processes hold the floor between them
 // before every other process, in one batch (warmUpSet, sendRanked), and it hands the sink no report
 // of the kill of a process the classification it decided on or any earlier one marked, whatever
@@ -827,14 +828,16 @@ type window struct {
 
 // scannedProcess is one process a scan of every process read (scanLargest): the process by its pid
 // and start time, the classifier's class of it, its size as the scan counts it (sizeEvery; the
-// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), and its name as every line gives it
-// (processName), so the loop that writes the scan's line and takes its result reads nothing of the
-// table the scan read.
+// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), its name as every line gives it
+// (processName), and its CPU time as the scan's stat read it (Process.cpuTicks, cpuRead), so the
+// loop that writes the scan's line and takes its result reads nothing of the table the scan read.
 type scannedProcess struct {
 	key        procKey
 	class      Class
 	size       uint64
 	executable string
+	cpuTicks   uint64
+	cpuRead    bool
 }
 
 // processScan is one scan of every process the pod shows, protected ones among them (scanLargest):
@@ -5025,14 +5028,13 @@ func (g *Guard) keepAgentBases(sc *processScan) {
 	}
 }
 
-// writeProcesses writes the processes line of sc (processesLine): what started it, its window and
-// the reading it started at, the fields its processes give (processesFieldsOf), how many it could
-// not read, and the hour and band scans not started since the last processes line because the slot
+// writeProcesses writes the processes line of sc (processesLine, processesLineOf): what started it,
+// its window and the reading it started at, the fields its processes give, how many it could not
+// read, and the hour and band scans not started since the last processes line because the slot
 // was busy, which it then counts from none again.
 func (g *Guard) writeProcesses(sc *processScan) {
-	f := processesFieldsOf(sc.processes)
-	g.logf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit, f.named, f.restCount, f.restBytes,
-		sc.unread, g.scanLeftOut, f.noRole, f.roles, f.list)
+	head := fmt.Sprintf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit)
+	g.logf("%s", processesLineOf(head, sc.processes, sc.unread, g.scanLeftOut))
 	g.scanLeftOut = 0
 }
 
@@ -5072,7 +5074,8 @@ func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	found.unread = unread
 	found.processes = make([]scannedProcess, len(read))
 	for i, c := range read {
-		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process)}
+		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process),
+			cpuTicks: c.cpuTicks, cpuRead: c.cpuRead}
 	}
 	rankScanned(found.processes)
 }
