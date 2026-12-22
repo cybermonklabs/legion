@@ -1,4 +1,4 @@
-package api // want package:`declares .*refuseBlockPointers, refuseEmpty, refuseLarge, refuseOwnCheck, refuseShape, refuseStale, .*withinBudget, withinDepth, withinLimit\}$` package:`^\{package api \(\S+\) cites refuseOwnCheck at internal/dispatch/api/a\.go:5:4, refuseBlockPointers at internal/dispatch/api/a\.go:6:4, withinBudget at internal/dispatch/api/a\.go:6:25, `
+package api // want package:`declares .*refuseBlockPointers, refuseEmpty, (?:refuseInAnotherFile, refuseInThisFile, )?refuseLarge, refuseOwnCheck, refuseShape, refuseStale, .*withinBudget, withinDepth, withinLimit\}$` package:`^\{package api \(\S+\) cites refuseOwnCheck at internal/dispatch/api/a\.go:5:4, refuseBlockPointers at internal/dispatch/api/a\.go:6:4, withinBudget at internal/dispatch/api/a\.go:6:25, `
 
 import "github.com/sjawhar/envoy/internal/dispatch/docs"
 
@@ -11,6 +11,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/docs"
 // refuseall, Refuses, withinThe_box and refuse are no names of a check. // allowed: words that are no refuse… or within… name
 // refusePlantedMissingGate is the plant: a check the code declares nowhere. // want `^gatenames: a comment of package api cites refuse[P]lantedMissingGate, a check that no package cmd/dispatch reaches declares and no \.ts or \.tsx file of gatenames\.TSGateNames does: name the check the code runs now, or delete the citation$`
 // refuseTestOnly is declared only in a test file of api, which cmd/dispatch does not build. // want `^gatenames: a comment of package api cites refuse[T]estOnly, a check that no package cmd/dispatch reaches`
+// refuseInThisFile is declared only in an ignored test file, not in cmd/dispatch's build. // want `^gatenames: a comment of package api cites refuse[I]nThisFile, a check that no package cmd/dispatch reaches`
 
 func refuseOwnCheck() bool { return docs.Check() }
 

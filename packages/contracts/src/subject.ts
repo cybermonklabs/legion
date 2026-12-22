@@ -176,6 +176,39 @@ export type GithubSubject<
 export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
 
 /**
+ * The kind token, the fifth, under which every CI subject of GitHub's lane sits:
+ * `notifications.github.<owner>.<repo>.ci.>`. A CI delivery's copy is one of them. The Go twin is
+ * `contracts.GithubCIKind`.
+ */
+export const GITHUB_CI_KIND = "ci" as const;
+
+/** The place of a GitHub subject's kind token, counting from zero. */
+const GITHUB_KIND_INDEX = 4;
+
+/**
+ * Whether `subject` is under the CI kind on GitHub's lane, a copy or any other CI subject. The Go
+ * twin is `contracts.IsGithubCIKindSubject`.
+ */
+export function isGithubCIKindSubject(subject: string): boolean {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return false;
+  const tokens = subject.split(".");
+  return tokens.length > GITHUB_KIND_INDEX + 1 && tokens[GITHUB_KIND_INDEX] === GITHUB_CI_KIND;
+}
+
+/**
+ * Whether `topic`, a followed topic, is a topic of GitHub's lane that holds the CI kind itself in
+ * the kind's place: the only topics that reach a subject under the CI kind. A `*` there or before
+ * the owner's place, or a `>` at or before the kind's place, does not. The Go twin is
+ * `contracts.NamesGithubCI`; the listener's subject index holds sessions to the same rule, and
+ * `fixtures/github-ci-follow.json` is one table both run.
+ */
+export function topicNamesGithubCIKind(topic: string): boolean {
+  return (
+    topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === GITHUB_CI_KIND
+  );
+}
+
+/**
  * Every GitHub subject begins with its repository's owner and name, each one segment: a name may
  * hold a dot, which a NATS subject splits on, so both go through `sanitizeSubjectSegment`
  * (`sjawhar/.github` is `notifications.github.sjawhar._github`). The payload's `repo` is the exact
