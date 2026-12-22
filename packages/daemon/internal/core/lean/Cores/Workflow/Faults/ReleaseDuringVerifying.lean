@@ -47,6 +47,7 @@ theorem verifying_keeps_blocker :
     aTaskVerifies (beforeRelease verifying 200).s.tasks = true ∧
     ReleasesAt (beforeRelease verifying 200).s 0 1 ∧
     ((settle verifying 200).1.tasks.getD 1 default) = verifying.tasks.getD 1 default := by
+  unfold ReleasesAt WaiterReleases BlockingAttester
   decide +kernel
 
 /-- Without the verifier the same blocker is rejoined by the real settle. -/
@@ -56,6 +57,7 @@ theorem no_verifier_rejoins_blocker :
     LackingRules.RejoinedBy ((beforeRelease cycle 200).s.tasks.getD 1 default)
       ((settle cycle 200).1.tasks.getD 1 default) ∧
     ((settle cycle 200).1.tasks.getD 1 default).wait = WaitJoin := by
+  unfold ReleasesAt WaiterReleases BlockingAttester LackingRules.RejoinedBy
   decide +kernel
 
 /-- The non-verifying branch of `rejoinedFrom`, deliberately applied even when a task verifies. -/
@@ -74,6 +76,11 @@ def forcedRejoin (X : Stepping) (k : Nat) : Stepping :=
         join := { task := T.id, attempt := T.joinAttempt + 1, role := step.role, place := firstAttesting T,
           phase := step.phase, «from» := standing T, reason := rejoinReason, carried := false } }],
     «at» := X.«at» }
+
+/-- The plant's forced rejoin is the copy's rejoin where no task verifies. -/
+theorem forcedRejoin_of_no_verifier (X : Stepping) (k : Nat) (hv : aTaskVerifies X.s.tasks = false) :
+    forcedRejoin X k = rejoinedFrom X k := by
+  simp [forcedRejoin, rejoinedFrom, hv]
 
 /-- The copy except at the verifier case, where the release ignores the verifying guard. -/
 def broken (s : State) (t : Core.Time) : State × List Effect :=

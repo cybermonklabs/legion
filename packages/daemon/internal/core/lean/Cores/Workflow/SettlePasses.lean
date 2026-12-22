@@ -1120,18 +1120,31 @@ theorem view_set_keeps {l : List Task} {i : Nat} {x : Task}
 /-- A rejoin of a running task that implements nothing keeps the time, every field `releaseFrame` keeps and the tasks'
 views. -/
 theorem rejoin_kept (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j default) = false)
-    (hs : (c.s.tasks.getD j default).state = TaskRunning) (hv : aTaskVerifies c.s.tasks = false) :
+    (hs : (c.s.tasks.getD j default).state = TaskRunning) :
     (rejoinAttester c j).«at» = c.«at» ∧ releaseFrame (rejoinAttester c j).s = releaseFrame c.s ∧
       (rejoinAttester c j).s.tasks.map SettleAttest.view = c.s.tasks.map SettleAttest.view := by
-  by_cases hok : (stepAt (c.s.tasks.getD j default) (firstAttesting (c.s.tasks.getD j default))).2 = true
-  · rw [SettleAttest.rejoin_full c j hi hok]
-    simp only [SettleAttest.rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte]
-    refine ⟨rfl, rfl, ?_⟩
-    show (c.s.tasks.set j (SettleAttest.Rejoined (c.s.tasks.getD j default))).map SettleAttest.view =
-      c.s.tasks.map SettleAttest.view
-    exact view_set_keeps (view_rejoined hs)
-  · rw [SettleAttest.rejoin_noop c j (Bool.eq_false_iff.mpr hok)]
-    exact ⟨rfl, rfl, rfl⟩
+  cases hv : aTaskVerifies c.s.tasks
+  · by_cases hok : (stepAt (c.s.tasks.getD j default) (firstAttesting (c.s.tasks.getD j default))).2 = true
+    · rw [SettleAttest.rejoin_full c j hi hok]
+      simp only [SettleAttest.rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨rfl, rfl, ?_⟩
+      show (c.s.tasks.set j (SettleAttest.Rejoined (c.s.tasks.getD j default))).map SettleAttest.view =
+        c.s.tasks.map SettleAttest.view
+      exact view_set_keeps (view_rejoined hs)
+    · rw [SettleAttest.rejoin_noop c j (Bool.eq_false_iff.mpr hok)]
+      exact ⟨rfl, rfl, rfl⟩
+  · rcases SettleAttest.rejoin_of_verifying c j hv with he | he
+    · rw [he]
+      exact ⟨rfl, rfl, rfl⟩
+    · rw [he]
+      rcases waitVerifying_cases c j with hw | ⟨_, hw⟩
+      · rw [hw]
+        exact ⟨rfl, rfl, rfl⟩
+      · rw [hw]
+        refine ⟨rfl, rfl, ?_⟩
+        change (c.s.tasks.set j { c.s.tasks.getD j default with wait := WaitVerifying }).map SettleAttest.view =
+          c.s.tasks.map SettleAttest.view
+        exact view_set_keeps rfl
 
 theorem attesterRejoined_rejoin (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j default) = false) :
     AttesterRejoined j c (rejoinAttester c j) :=
@@ -1296,7 +1309,7 @@ theorem ReleaseInv.rejoin {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) 
   have hi' : implements (c.s.tasks.getD j default) = false := by rw [hTc]; exact hi
   have hs' : (c.s.tasks.getD j default).state = TaskRunning := by rw [hTc]; exact hs
   obtain ⟨-, hne, hrj, -⟩ := LackingRules.rejoinAttester_spec c j hjc hi' (h.noVerifying hV)
-  obtain ⟨hat, hfr, hv⟩ := rejoin_kept c j hi' hs' (h.noVerifying hV)
+  obtain ⟨hat, hfr, hv⟩ := rejoin_kept c j hi' hs'
   rw [hTc] at hrj
   exact h.set hF hat hfr hv hne hrj
 
@@ -1454,7 +1467,7 @@ theorem blocking_rejoin_verifying {c : Stepping} {j : Nat} {input : String} {ide
   · rw [h]
     apply waitVerifying_of_not_holdable
     left
-    simp [holdable, hs, hw, WaitAttestation]
+    simp [holdable, hs, hw, TaskRunning, TaskPassed, WaitAttestation]
 
 /-- All attempted blocking rejoins leave a stepping that has a verifier unchanged. -/
 theorem rejoinBlocking_verifying (D : Stepping) (input : String) (identity : AgentIdentity)
@@ -1546,14 +1559,14 @@ states, keeping the event's time, `OpenRuns` and the settings, repeated until a 
 run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
-is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
-task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
-(LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
-task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states); then, where the plan attests and the tree does not linger, each attester holding the agent that a start the
-core holds for a returned input waits for is rejoined (`AgentsReleased`: every test read in the stepping
-the return pass left, the rejoins in the pass's order, each exact); then each open run that is over ends again, in
-`OpenRuns`' order (`RunsEnded`). Each pass works on the stepping the pass before it left, and the `Settle`'s state and
+is made again where Lingers is false (`JoinedAgain`); then, where no task verifies, each task whose own head's read
+lacks an input, and each task that implements, passed or at the merge's gate, no run of which stands at its place in
+the current generation, returns to its last implementation step, and each such passed task that implements nothing is
+rejoined (`returnLacking`, whose rule `LackingRules.returnLacking_spec` states); then, where the plan attests and the
+tree does not linger, each attester holding the agent a returned input's held start waits for is rejoined if no task
+verifies, and otherwise stays (`AgentsReleased`: each test reads the stepping the return pass left, and each step is
+exact); then each open run that is over ends again in `OpenRuns`' order (`RunsEnded`). Each pass works on the stepping
+the pass before it left, and the `Settle`'s state and
 effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
