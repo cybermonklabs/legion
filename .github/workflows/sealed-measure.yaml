@@ -22,19 +22,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - row: single-cpu4
-            cpu: "4"
-          - row: single-cpu2
+          - row: single-cpu3
+            cpu: "3"
+          - row: lever1-cpu2
             cpu: "2"
-          - row: lever1-cpu4
-            cpu: "4"
             prefill: "true"
-          - row: shard-infra-cpu4
-            cpu: "4"
+          - row: shard-dispatch-cpu2
+            cpu: "2"
+            include: "^packages/envoy/internal/dispatch/"
+          - row: shard-cipher-cpu2
+            cpu: "2"
+            include: "^packages/envoy/internal/cipher/"
+          - row: shard-other-cpu2
+            cpu: "2"
+            exclude: "^packages/envoy/(internal/(dispatch|cipher)|infra)/"
+          - row: shard-infra-cpu2
+            cpu: "2"
             include: "^packages/envoy/infra/"
-          - row: shard-rest-cpu4
-            cpu: "4"
-            exclude: "^packages/envoy/infra/"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -68,11 +72,18 @@ jobs:
           modcache=$(go env GOMODCACHE)
           echo "GOMODCACHE=$modcache" > "$out/go-env.txt"
           export CLOCK_SHARD_INCLUDE=$ROW_INCLUDE CLOCK_SHARD_EXCLUDE=$ROW_EXCLUDE
+          # Each pass runs in a scope of 14G with no swap, so an out-of-memory kill ends the pass,
+          # not the runner, and the evidence still uploads. The outer server starts in that scope.
+          capped() {
+            bazel shutdown >/dev/null 2>&1 || true
+            sudo -E systemd-run --scope --quiet -p MemoryMax=14G -p MemorySwapMax=0 \
+              --uid="$(id -u)" --gid="$(id -g)" env PATH="$PATH" HOME="$HOME" "$@"
+          }
           pass() {
             local name=$1 start end status=0
             shift
             start=$(date +%s)
-            env "$@" bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=errors \
+            capped env "$@" bazel test --config=ci --nocache_test_results --nozip_undeclared_test_outputs --test_output=errors \
               --test_env=CLOCK_CPU --test_env=CLOCK_DISK_CACHE --test_env=CLOCK_HOST_MODCACHE --test_env=CLOCK_GOPROXY \
               --test_env=CLOCK_SHARD_INCLUDE --test_env=CLOCK_SHARD_EXCLUDE \
               --build_event_json_file="$out/$name.outer-bep.json" "$TARGET" || status=$?
@@ -89,7 +100,7 @@ jobs:
             dc=$RUNNER_TEMP/nested-disk-cache
             start=$(date +%s)
             prefill=0
-            CLOCK_CPU=$ROW_CPU bash .github/scripts/measure-clock-prefill.sh "$dc" "$out/prefill" || prefill=$?
+            capped env CLOCK_CPU="$ROW_CPU" bash .github/scripts/measure-clock-prefill.sh "$dc" "$out/prefill" || prefill=$?
             printf 'prefill\t%s\t%s\t%s\n' "$start" "$(date +%s)" "$prefill" | tee -a "$out/passes.tsv"
           fi
           if ! pass sealed CLOCK_CPU="$ROW_CPU" CLOCK_DISK_CACHE="$dc" CLOCK_HOST_MODCACHE= CLOCK_GOPROXY="file://$modcache/cache/download"; then
