@@ -1029,6 +1029,13 @@ theorem Moves.trans {s x y : State} (h1 : Moves s x) (h2 : Moves x y) : Moves s 
 theorem Moves.congr {s x y : State} (h : Moves s x) (hf : Frame x y) (ht : y.tasks = x.tasks) : Moves s y :=
   h.trans ⟨hf, by rw [ht], fun _ => by rw [ht]; exact MovedTask.refl _ _⟩
 
+/-- A write that branches, each branch kept. -/
+theorem moves_ite {s : State} {c : Prop} {d : Decidable c} {a b : Stepping} (ha : c → Moves s a.s)
+    (hb : ¬c → Moves s b.s) : Moves s (if c then a else b).s := by
+  cases d with
+  | isTrue hc => exact ha hc
+  | isFalse hc => exact hb hc
+
 /-- A write of one task, `v` at index `i`, and of no field of `Frame`. -/
 theorem Moves.put {s x y : State} {i : Nat} {v : Task} (h : Moves s x) (hf : Frame x y)
     (ht : y.tasks = putTask x.tasks i v) (hv : MovedTask x.attests v (x.tasks.getD i default)) : Moves s y := by
@@ -1644,24 +1651,15 @@ theorem moves_engineTellStuckMergeState {s : State} {y : Stepping} {t : Task} {r
   repeat' split
   all_goals first | exact h | exact h.congr (by frame_rfl) rfl
 
-/-- A choice between two writes that each keep `Moves` keeps it. -/
-theorem moves_ite {s : State} {c : Prop} {d : Decidable c} {a b : Stepping} (ha : Moves s a.s) (hb : Moves s b.s) :
-    Moves s (@ite Stepping c d a b).s := by
-  cases d
-  · exact hb
-  · exact ha
-
-/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). Each
-choice of its body is taken apart by `moves_ite`: `split` leaves the outer choice on `r.other` whole here. -/
+/-- A round stuck otherwise clears a deferral on the row and tells the architect alone (`engineStuckRound`). Its
+branches are taken by `moves_ite`, since `split` leaves this write unsplit. -/
 theorem moves_engineStuckRound {s : State} {y : Stepping} {t : Task} {row : Row} {before r : Round}
     {answered : Bool} {said : String} (h : Moves s y.s) :
     Moves s (engineStuckRound y t row before r answered said).s := by
   unfold engineStuckRound
   dsimp only [Id.run, pure, bind]
-  repeat' first
-    | refine moves_ite ?_ ?_
-    | exact h
-    | exact h.congr (by frame_rfl) rfl
+  repeat' refine moves_ite (fun _ => ?_) (fun _ => ?_)
+  all_goals first | exact h | exact h.congr (by frame_rfl) rfl
 
 /-- A failed input returned to its last implementation step, idle (`engineReturnAttested`); the engine enters it. -/
 theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
@@ -2099,6 +2097,8 @@ theorem writeKeeps : WriteKeeps := by
 #guard_msgs in #print axioms Writes.ledger_reviewHandler
 /-- info: 'Workflow.Progress.Writes.ledger_roundSettle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Writes.ledger_roundSettle
+/-- info: 'Workflow.Progress.Writes.moves_ite' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Writes.moves_ite
 
 end Progress
 end Workflow

@@ -165,12 +165,14 @@ for one entry, `0 ≤ LastEffect` and LastEffect plus the owed tasks plus the he
 the returns of a list of inputs, room for every return (`ReturnsBound`). -/
 def IdsBelow (st : Stepping) : Prop := ∀ w ∈ st.s.agentWaiters, w.episode ≤ st.s.lastEffect
 
-/-- doc.go 650-652: the reason of the wait on open children: the review's approval or request for changes where the
-move left reviewing, else the completion of `from` by the role it left, and the open children, each with the Status
-that holds it. -/
-def childrenReason (issue : String) («from» : Phase) (role : String) (movedBack : Bool) («open» : List OpenChild) :
-    String :=
-  (if «from» = Reviewing then (if movedBack then "a review asked for changes" else "a review approved the head")
+/-- doc.go 650-652: the reason of the wait on open children: the words of the testing decision where that decision made
+the move (`why`, the moving notice's Why), else the review's approval or request for changes where the move left
+reviewing, else the completion of `from` by the role it left; and the open children, each with the Status that holds
+it. -/
+def childrenReason (issue : String) («from» : Phase) (role : String) (movedBack : Bool) (why : String)
+    («open» : List OpenChild) : String :=
+  (if why ≠ "" then why
+    else if «from» = Reviewing then (if movedBack then "a review asked for changes" else "a review approved the head")
     else "the " ++ role ++ " completed " ++ «from») ++
     ", while these Dispatch children of " ++ issue ++ " were open: " ++
     ", ".intercalate («open».map fun child => child.key ++ " (" ++ child.status ++ ")")
@@ -1066,7 +1068,8 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     let out := awaitChildren st ti t mb c ended
     out.s.tasks = putTask st.s.tasks ti { t with state := TaskAwaitingChildren } ∧
     out.s.childrenWait = { owner := t.id, start := (stepAt t t.«at»).1.phase,
-                           reason := childrenWaitReason st.s.issue (heldCause ended.phase ended.role mb)
+                           reason := childrenWaitReason st.s.issue
+                             (if ended.why != "" then ended.why else heldCause ended.phase ended.role mb)
                              st.s.openChildren,
                            since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups } ∧
     out.s.childrenWaitedAt = st.«at» ∧
@@ -1075,7 +1078,7 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     ∃ aw n, out.effects = st.effects ++ [aw] ++ [n] ∧ aw.kind = EffectAwaitChildren ∧
       aw.owe = { (default : Owe) with
         claim := claimOf st.s t t.«at», role := (stepAt t t.«at»).1.role, task := t.id, place := t.«at»,
-        phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c } ∧
+        phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c, reason := ended.why } ∧
       n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner := by
   intro out
   have hk := keys_loop st.s.openChildren []
@@ -1085,10 +1088,13 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
   simp only [out]
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hk]
-  split
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · rename_i h
-    exact ⟨rfl, rfl, rfl, map_beforeWait _ h, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  by_cases hw : (ended.why != "") = true
+  all_goals
+    simp only [hw, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · rename_i h
+      exact ⟨rfl, rfl, rfl, map_beforeWait _ h, rfl, rfl, _, _, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `enter` does where the agent of the step is busy: the row of the place, the withdrawal of the tasks owed
 there, the wait for the agent, and the move's phase-finished notice. -/
@@ -1472,13 +1478,21 @@ theorem childrenHold_forget (st : Stepping) (t : Task) («from» : Phase) :
   rw [hra]
   rfl
 
-theorem childrenReason_eq (issue : String) («from» : Phase) (role : String) (mb : Bool) («open» : List OpenChild) :
-    childrenWaitReason issue (heldCause «from» role mb) «open» = childrenReason issue «from» role mb «open» := by
+theorem childrenReason_eq (issue : String) («from» : Phase) (role : String) (mb : Bool) (why : String)
+    («open» : List OpenChild) :
+    childrenWaitReason issue (if why != "" then why else heldCause «from» role mb) «open» =
+      childrenReason issue «from» role mb why «open» := by
   unfold childrenWaitReason heldCause childrenReason openChildNames
-  by_cases h : «from» = Reviewing
-  · cases mb <;> simp [h] <;> rfl
-  · have h' : («from» == Reviewing) = false := by simpa using h
-    simp only [h', Bool.false_and, Bool.false_eq_true, ↓reduceIte, h]
+  by_cases hw : why = ""
+  · subst hw
+    simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, ne_eq, eq_self_iff_true, not_true_eq_false]
+    by_cases h : «from» = Reviewing
+    · cases mb <;> simp [h] <;> rfl
+    · have h' : («from» == Reviewing) = false := by simpa using h
+      simp only [h', Bool.false_and, Bool.false_eq_true, ↓reduceIte, h]
+      rfl
+  · have hw' : (why != "") = true := by simpa using hw
+    simp only [hw', ↓reduceIte, ne_eq, hw, not_false_eq_true]
     rfl
 
 end EnterExact
@@ -1493,8 +1507,9 @@ its merge (doc.go 602-654), by the cause that answers first:
 * the open children hold its start (`ChildrenHold`, doc.go 647-649): `t` is awaiting_children, with every other field
   of it kept; ChildrenWait is `t`'s, the place's phase, the reason (`childrenReason`, doc.go 650-652), the step's time
   and the children's keys, each once; ChildrenWaitedAt is that time and every run is BeforeWait (doc.go 652-653); the
-  step emits exactly `await_children`, naming the start without an entry (doc.go 289-290), and the awaiting-children
-  notice to the Owner in place of the move's phase-finished notice (doc.go 653-654); no agent wait and nothing owed;
+  step emits exactly `await_children`, naming the start without an entry (doc.go 289-290) and with the move's Why as
+  its Reason, and the awaiting-children notice to the Owner in place of the move's phase-finished notice
+  (doc.go 653-654); no agent wait and nothing owed;
 * else the agent of its step's claim is busy (`Busy`, doc.go 602-604): `t` keeps its state and every field but its
   Wait, which is "agent"; the step emits withdrawals of `t`'s own owes and waits only (`MootOf`), then exactly one
   `await_agent`, the start without an entry
@@ -1522,14 +1537,15 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     (ChildrenHold st.s t ended.phase →
       out.s.tasks.getD k default = { t with state := TaskAwaitingChildren } ∧
       out.s.childrenWait = { owner := t.id, start := step.phase,
-                             reason := childrenReason st.s.issue ended.phase ended.role true st.s.openChildren,
+                             reason := childrenReason st.s.issue ended.phase ended.role true ended.why
+                               st.s.openChildren,
                              since := st.«at», children := (st.s.openChildren.map (·.key)).eraseDups } ∧
       out.s.childrenWaitedAt = st.«at» ∧ out.s.runs = st.s.runs.map (fun r => { r with beforeWait := true }) ∧
       out.s.agentWaiters = st.s.agentWaiters ∧ out.s.owed = st.s.owed ∧
       ∃ aw n, out.effects = st.effects ++ [aw, n] ∧ aw.kind = EffectAwaitChildren ∧
         aw.owe = { (default : Owe) with
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          movedBack := true, report := c } ∧
+          movedBack := true, report := c, reason := ended.why } ∧
         n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
     (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
       out.s.tasks.getD k default = { t with wait := WaitAgent } ∧

@@ -2332,8 +2332,12 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// GitHub reads apply facts; any role message those facts queue is another row.
 		record.OutboxKindMergeQueueRead:        false,
 		record.OutboxKindConflictConfirm:       false,
+		record.OutboxKindTestingHeadRead:       false,
 		record.OutboxKindPullRequestLinkRead:   false,
 		record.OutboxKindPullRequestBranchRead: false,
+		// The bound of a testing move's wait applies a workflow fact; the notice it queues is another
+		// row.
+		record.OutboxKindTestingWaitBound: false,
 		// A supervise row starts, stops or tells a claim through its machine, not a role's topic.
 		record.OutboxKindSupervise: false,
 		// A declared wait's time wake applies a workflow fact, not a role message.

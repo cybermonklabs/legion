@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    `LegionHandoffCompleteResponse` reads `notice`, which the daemon API entry 20261220145747 (`testing-check-states`) adds: a stable `code` and a `message`. A tester's completion still carries pass or fail. Where Dispatch's answer to the daemon's write of the tester's `test` record carries a check states serial, the completion is taken, Dispatch's check states decide the testing move, and the answer's `notice` names `VERDICT_NOT_TAKEN`. The notice is no refusal. `LegionHandoffCompleteRequest` documents the same rule.
+time: 2026-12-20T15:21:13Z
+custom:
+    Issue: pr11250

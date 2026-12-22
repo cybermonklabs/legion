@@ -15,6 +15,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -109,12 +110,17 @@ type Engine interface {
 	CommentReviews() bool
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// QueueTestingWait queues a row a testing move asks for, as the engine dates it: the read of the
+	// pull request it waits on (record.TestingHeadRead) or the bound of its wait
+	// (record.TestingWaitBound).
+	QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, telling no notice.
+	// on its open children, with the task that start would have given, telling no notice; reason,
+	// where the core names one, is what the held start was for and the reason of that task.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		movedBack bool) error
+		movedBack bool, reason string) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
@@ -141,6 +147,11 @@ type Engine interface {
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
+	// TestingLeavesCI is the engine's Config.TestingLeavesCI (State.LeavesCI), and
+	// RepositoryRenames its repository equivalence, under whose key the loader reads the check
+	// states Dispatch published at a tested head (State.Tested).
+	TestingLeavesCI() bool
+	RepositoryRenames() ghrepo.Renames
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context

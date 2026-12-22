@@ -891,6 +891,11 @@ func TestTask310RouteGoldens(t *testing.T) {
 		GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 	})
 	golden(t, "handoff-complete.json", HandoffCompleteResponse{})
+	// A tester's completion taken on a test record that carries a check states serial: its
+	// verdict is not taken, and the answer says so (testingCheckStatesContract).
+	golden(t, "handoff-complete-verdict-not-taken.json", HandoffCompleteResponse{
+		Notice: verdictNotTaken("LEGION-208", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", 7, "pass"),
+	})
 	golden(t, "issue-status.json", IssueStatusResponse{})
 	golden(t, "issue-pod-update.json", PodUpdateResponse{
 		Round:   "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",

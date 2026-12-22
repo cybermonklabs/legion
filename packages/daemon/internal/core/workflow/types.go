@@ -104,6 +104,57 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+
+	// LeavesCI is the engine's Config.TestingLeavesCI: the testing move judges only the checks that
+	// no CI job runs. The daemon wires it off.
+	LeavesCI bool
+	// Tested is, for each task whose tester's report waits on the check states (its row carries a
+	// serial and no verdict), what the issue holds at the head that report tested, sorted by Task.
+	Tested []TestedStates
+	// WaitBounds are the bounds of testing moves' waits that are pending: the wait of each report
+	// whose move asked for its bound (EffectWaitBound) and whose bound event has not been applied, in
+	// the order they were asked. The loader reads them from the pending testing_wait_bound rows. The
+	// step adds a wait where it asks for its bound, and drops a wait when that wait's bound event
+	// arrives, whatever the event then decides: the timer fired, so no bound of that wait is pending
+	// any more.
+	WaitBounds []TestingWait
+}
+
+// TestedStates is what the record holds of an issue's check states at the head a tester's report
+// tested (its Repo, spelled as Dispatch keys its states, and its Head): whether the record holds
+// every check.state_changed event of the issue from serial 1 through the report's serial
+// (FenceReached), whether a set of checks is held at the head (SetKnown) and that set in its order
+// (Checks), and each state held there (States, sorted by Check). The loader computes FenceReached
+// and each state's Ended, so the step reads no table and no CI case word.
+type TestedStates struct {
+	Task         string
+	Repo         string
+	Head         string
+	FenceReached bool
+	SetKnown     bool
+	Checks       []string
+	States       []CheckState
+}
+
+// CheckState is one check's state at a head as Dispatch published it: State yes, no or unknown,
+// its Reason, the case of the CI job that runs the check (CICase, "" for a check no CI job runs),
+// and whether that job is known to have ended there (Ended).
+type CheckState struct {
+	Check  string
+	State  string
+	Reason string
+	CICase string
+	Ended  bool
+}
+
+// FailingCheck is one check the testing move finds not passing at the tested head: its state and
+// reason, and MovedTo, the head the pull request moved to where a CI check that would wait at the
+// tested head fails because no read of that head is coming.
+type FailingCheck struct {
+	Check   string
+	State   string
+	Reason  string
+	MovedTo string
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -195,6 +246,9 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// PullReadAt is when GitHub last answered a read of the task's own pull request at the head the
+	// record holds (record.PullRequest.StateReadAt): every move of that head clears it.
+	PullReadAt core.Time
 }
 
 type LineStep struct {
@@ -243,6 +297,15 @@ type Row struct {
 	Reason       string
 	ReviewedHead string
 	Reviews      []ReviewRead
+	// Serial is the check states serial of a tester's test record, where SerialKnown: the record
+	// carries one, 0 included, so the check states at the tested head decide the step and the row
+	// holds no verdict. ReturnTo is the step that tester's report named for a fail. TestedHead is
+	// the head the check states are read at: the commit the report named, else the head of the
+	// task's own pull request when the report was taken, "" where neither was known.
+	Serial      int64
+	SerialKnown bool
+	ReturnTo    int64
+	TestedHead  string
 }
 
 type Applied struct {
@@ -320,6 +383,26 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventTesting decides again the testing move of each task whose tester's report waits on the
+	// check states: its Testing names why (a cause of the Cause* words below).
+	EventTesting EventKind = "testing"
+)
+
+// The causes of a testing event.
+const (
+	// CauseState is a check.state_changed event of the issue, which the record holds before the
+	// event applies.
+	CauseState = "state"
+	// CauseHeadMove is a synchronize or a reopen that moved the head of a task's own pull request.
+	CauseHeadMove = "head-move"
+	// CauseHeadRead is a GitHub read of a pull request of the issue at the head the record holds.
+	CauseHeadRead = "head-read"
+	// CauseHeadUnread is the end, at its bound, of the read a testing move asked for
+	// (EffectReadTestedHead) with no read GitHub answered.
+	CauseHeadUnread = "head-unread"
+	// CauseWaitBound is the bound of a testing move's wait, StrandedReleaseWake after the tester's
+	// report (EffectWaitBound).
+	CauseWaitBound = "wait-bound"
 )
 
 type Event struct {
@@ -335,6 +418,36 @@ type Event struct {
 	AgentStart      Owe
 
 	Starting StartPlace
+
+	Testing TestingEvent
+}
+
+// TestingEvent is a testing event's Cause and, for CauseHeadUnread and CauseWaitBound, the wait
+// it ends (Wait), which acts only while the tester's report it was asked for still stands.
+type TestingEvent struct {
+	Cause string
+	Wait  TestingWait
+}
+
+// TestingWait names one tester's report a testing move waits on: the Task, the Entry of the
+// tester's run, the time the report was taken (Completed), its handoff Record, the serial it
+// carries, the head it tested (Tested), and the pull request (Repo, Number) a read of it is asked
+// of.
+type TestingWait struct {
+	Task      string
+	Entry     int64
+	Completed core.Time
+	Record    string
+	Serial    int64
+	Tested    string
+	Repo      string
+	Number    int64
+}
+
+// NewTesting decides again each testing move that waits on the check states, for cause, and for
+// a wait's end, the wait it ends.
+func NewTesting(at core.Time, cause string, wait TestingWait) Event {
+	return Event{Kind: EventTesting, At: at, Testing: TestingEvent{Cause: cause, Wait: wait}}
 }
 
 // StartPlace is the place of a task a start is about to begin at, on the line of the issue's plan
@@ -383,6 +496,11 @@ type Report struct {
 	// report that names no task reads.
 	OwnClaim bool
 	Read     AttestationRead
+	// Serial is the check states serial of the test record the route wrote for this report, where
+	// SerialKnown. It changes only what a taken report does, never whether it is taken: every
+	// refusal judges the report as sent, verdict and failed tasks included.
+	Serial      int64
+	SerialKnown bool
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -454,6 +572,14 @@ const (
 
 	EffectPost        EffectKind = "post"
 	EffectRoleMessage EffectKind = "role_message"
+
+	// EffectReadTestedHead asks for a read of the pull request a testing move waits on (Wait): the
+	// runner reads it once its bound passes with no read answered, and applies the end of the read
+	// (CauseHeadUnread) where none came.
+	EffectReadTestedHead EffectKind = "read_tested_head"
+	// EffectWaitBound asks for the bound of a testing move's wait (Wait), StrandedReleaseWake after
+	// the tester's report, at which the runner applies CauseWaitBound.
+	EffectWaitBound EffectKind = "wait_bound"
 )
 
 // EffectJudgeClose has the close of the issue judged again; it carries no payload.
@@ -498,6 +624,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Wait    TestingWait
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -569,18 +696,25 @@ const (
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
-// the Phase it left, and that step's Summary and Verdict, as the engine's move notice does.
+// the Phase it left, and that step's Summary and Verdict, as the engine's move notice does. The
+// tester's phase-finished notice of a testing move also names, as fields of what its Why says, the
+// tested Head, what a wait waits for (WaitsFor) and the checks whose states it waits for (Waiting),
+// and each check a move back fails on (Failing).
 type Notice struct {
-	To      string
-	Kind    string
-	Task    string
-	Place   int64
-	Why     string
-	Role    string
-	Phase   Phase
-	Summary string
-	Verdict string
-	Topic   string
+	To       string
+	Kind     string
+	Task     string
+	Place    int64
+	Why      string
+	Role     string
+	Phase    Phase
+	Summary  string
+	Verdict  string
+	Topic    string
+	Head     string
+	WaitsFor string
+	Waiting  []string
+	Failing  []FailingCheck
 }
 
 type Refusal struct {

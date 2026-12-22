@@ -358,7 +358,7 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	t.Parallel()
 	pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", intake.HandoffComplete{Generation: 1, Issue: spParent,
 		Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42",
-		HandoffRecord: "implement-1", HandoffVersion: 1}, phase.Testing, "the implementer completed implementing")
+		HandoffRecord: "implement-1", HandoffVersion: 1}, "", phase.Testing, "the implementer completed implementing")
 	pnChildMerged(t, pool, spChild, spParent, 51)
 	before, _ := owedCounts(admission)
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
@@ -551,6 +551,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.MergeQueueReadDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{},
 		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
 		intake.PullRequestBranchReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
+		intake.TestingHeadUnread{}, intake.TestingWaitBound{},
 		intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},

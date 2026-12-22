@@ -52,6 +52,12 @@ type CoreEvents interface {
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	// Testing applies the core's testing event under key to issue (workflow.NewTesting): the core
+	// decides again the move of each task of issue whose tester's report waits on the check states,
+	// for cause, and for the end of a wait it asked for (workflow.CauseHeadUnread,
+	// workflow.CauseWaitBound), wait names the report that wait was asked for. An issue the record
+	// does not hold decides nothing.
+	Testing(ctx context.Context, tx pgx.Tx, issue, key, cause string, wait record.TestingWait) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

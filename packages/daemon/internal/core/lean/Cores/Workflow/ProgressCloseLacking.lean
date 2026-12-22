@@ -145,7 +145,7 @@ theorem ok_settleFix (s : State) («at» : Core.Time) : Ok s (NewSettle «at») 
   have he : (NewSettle «at»).kind = EventSettle := rfl
   have h0 : Ok s (NewSettle «at») s.applied { s, effects := [], «at» := «at» } :=
     ok_initAt «at» (by rw [he]; decide)
-  exact Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
+  exact Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr (Or.inl he))
 
 /-- The state the settle's last pass reads keeps the input's ids, a line of an input task on each task, the plan's
 attests and the tree's lingers. -/

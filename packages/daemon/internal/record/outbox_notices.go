@@ -13,9 +13,12 @@ import (
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
-// review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
-// topic, which the architect asks for the decision.
+// worker's own summary, and a role of the deployment's the pass or fail of its step (StepVerdict);
+// from the tester's phase its reason names each check that does not pass at the tested head, or
+// what the move waits for, since the record keeps no tester verdict, and the notice carries what
+// its reason names as fields too (Head, WaitsFor, Waiting, Failing). A review-stuck notice's
+// summary names the fact that wrote it, and its topic is the reviewer's role topic, which the
+// architect asks for the decision.
 type Notice struct {
 	Kind NoticeKind `json:"kind"`
 	Role claim.Role `json:"role,omitempty"`
@@ -23,11 +26,24 @@ type Notice struct {
 	Claim      claim.Token    `json:"claim,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
-	Verdict    string         `json:"verdict,omitempty"`
 	Version    int            `json:"version,omitempty"`
 	Reason     string         `json:"reason,omitempty"`
 	Topic      string         `json:"topic,omitempty"`
 	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// StepVerdict is the pass or fail of a deployment role's completed step, never a tester's verdict.
+	StepVerdict string `json:"step_verdict,omitempty"`
+	// Head, WaitsFor, Waiting and Failing are what the tester's phase-finished notice of the
+	// testing move names in its Reason, as fields, and no other notice carries them
+	// (validateOutboxPayload): the tested head; on a wait, what the move waits for and the checks
+	// whose states it waits for; on a move back, each check that does not pass there, with its state
+	// and reason. The move writes the Reason and these from one value, so the architect reads each as
+	// a value and not only inside a sentence. A release before these keys decodes a notice strictly
+	// (DisallowUnknownFields), so the way back of 20261220145250_phase_verdict_gone deletes them from
+	// each queued notice before that release boots.
+	Head     string         `json:"head,omitempty"`
+	WaitsFor string         `json:"waits_for,omitempty"`
+	Waiting  []string       `json:"waiting,omitempty"`
+	Failing  []FailingCheck `json:"failing,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
@@ -226,6 +242,13 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
+// CarriesStepVerdict says whether n is a notice that carries its step's verdict (StepVerdict): a
+// deployment role's phase-finished notice of the phase step. validateOutboxPayload refuses a
+// StepVerdict on every other notice.
+func (n Notice) CarriesStepVerdict() bool {
+	return n.Kind == "phase-finished" && n.Phase == phase.Step && claim.IsDeploymentRole(n.Role)
+}
+
 // validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
 // owner notice without its obligation or without a recipient claim of issue's project, and a claim
 // on any other kind.
@@ -269,6 +292,38 @@ type NoticeGiveUp struct {
 	ID       int64  `json:"id"`
 	Consumer string `json:"consumer"`
 	Subject  string `json:"subject"`
+}
+
+// FailingCheck is one check that does not pass at the tested head, as the testing move judged the
+// state Dispatch published of it there: the check's id, its state, no or
+// unknown, and the reason of that state, "" where Dispatch gave none. It also records the new
+// head where moving away from the tested head is why the check no longer waits for CI. The
+// tester's phase-finished notice of a move back carries each (Notice.Failing), and the
+// implementer's task and that notice's reason name each as String writes it.
+type FailingCheck struct {
+	Check  string `json:"check"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	// MovedTo is the pull request's new head when the check would have waited for CI at the
+	// tested head, but Dispatch's CI reconcile pass no longer reads that head.
+	MovedTo string `json:"moved_to,omitempty"`
+}
+
+// String is the check as a task and a notice's reason name it: its id and its state, then its
+// reason in parentheses where it has one, and the moved-to head where the move stopped waiting
+// for CI.
+func (c FailingCheck) String() string {
+	if c.MovedTo != "" {
+		var separator string
+		if c.Reason != "" {
+			separator = "; "
+		}
+		return c.Check + ": " + c.State + " (" + c.Reason + separator + "the pull request moved to " + c.MovedTo + ")"
+	}
+	if c.Reason == "" {
+		return c.Check + ": " + c.State
+	}
+	return c.Check + ": " + c.State + " (" + c.Reason + ")"
 }
 
 // ProjectPause is what the controller is told when the operator pauses or resumes its project:

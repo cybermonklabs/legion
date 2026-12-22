@@ -3224,9 +3224,19 @@ export type LegionGrant = z.output<typeof LegionGrantResponse>;
  * the daemon adds to a fact route is caught by the golden drift test in `legion-api.test.ts`,
  * where each fact-route golden is `{}`, not at runtime. */
 export const LegionEmptyResponse = z.object({});
-/** `api.HandoffCompleteResponse`: an empty object. The merger merges and the daemon merges
- * nothing, so no completion has anything to answer with. */
-export const LegionHandoffCompleteResponse = z.object({});
+/** `api.HandoffCompleteResponse`. The merger merges and the daemon merges nothing, so a completion
+ * answers nothing but `notice` (entry 20261220145747 (testing-check-states)), which a taken
+ * completion carries where the daemon did not act on part of it, a stable `code` and a `message`
+ * saying why: `VERDICT_NOT_TAKEN` on a tester's completion whose `test` record carries a check
+ * states serial, whose check states decide the testing move. It is no refusal: the completion is
+ * recorded. A daemon below that entry, or one answering a plugin below it, writes no `notice`. The
+ * tool hands the answer to its agent whole, which is no read (`LEGION_ANSWER_READS`), so `code` and
+ * `message` stay optional, and a daemon that stops serving either is read rather than refused. */
+export const LegionHandoffCompleteResponse = z.object({
+  notice: z
+    .object({ code: nonEmptyString.optional(), message: nonEmptyString.optional() })
+    .optional(),
+});
 /** `api.WaveReleaseResponse`. A release is accepted whatever the children's links say, so
  * `released` is every issue the request named, each once, in the order the request first named it,
  * and the architect is never asked to send the request again; `started` and `held` then say what
@@ -3501,10 +3511,14 @@ export function legionHandoffReportRules(
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
  * `verdict` is `pass`
- * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
- * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
- * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
- * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
+ * or `fail` for the completion of the tester (`TESTER_VERDICT_REQUIRED`) and of a role of the
+ * deployment or of the issue's plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or
+ * `fail` for a check report (`CHECK_VERDICT_REQUIRED`), and the empty string for every other
+ * completion; it stays a string on the wire, as the Go field is. Where Dispatch's answer to the
+ * daemon's write of the tester's `test` record carries a check states serial, Dispatch's check
+ * states decide the testing move and the tester's verdict is not taken: the completion is still
+ * taken, and its answer says so in `notice` (`VERDICT_NOT_TAKEN`, entry 20261220145747
+ * (testing-check-states)). `wakeAt` is the check report's alone (contract 54): when the
  * checking agent asks to be woken for its next look, which a pending report on a look that is not
  * the check's last must name (`CHECK_WAKE_REQUIRED`) and which no other verdict and no phase
  * completion may carry (`CHECK_WAKE_UNEXPECTED`). It is a `LegionInstant`, not a `timestamp`:

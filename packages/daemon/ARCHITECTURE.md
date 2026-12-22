@@ -110,6 +110,20 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
 
+- Dispatch's `check.state_changed` events decide a tester's move out of testing where the tester's test record carries a check states serial; a record with no serial, as a Dispatch that stores no serial writes it, is decided by the tester's pass or fail.
+  The workflow core decides the move (`core/workflow/testing.go`) on what the record holds at the head the tester tested: the engine only holds each event's state, head set and serial and raises the core's testing event, and the daemon carries out the rows the core asks for.
+  The engine holds each event whether or not it has recorded the issue, so an issue's first testing move reads the states Dispatch published before its record.
+  So every issue of the project costs rows, recorded or not: one `check_state_sets` row per repository and head, one `check_states` row per repository, head and check, one `check_state_serials` row per serial, and one `check_state_cursors` row once the boot's catch-up has read it with no record.
+  Nothing prunes them.
+  The move reads nothing of Dispatch: it waits until the daemon holds every state event through the serial of the tester's test record, then for the tested head's set of checks, then for a conclusive state of each check it reads.
+  It decides that the pull request left the tested head only on a GitHub read answered after the tester's report, so a CI check that has not ended at the tested head waits for such a read: the report, or a head move while the move waits, queues a `testing_head_read` outbox row due 30 seconds later (`internal/daemon/testing_head_read.go`), which reads the pull request unless a read answered after the report is already recorded, up to five attempts, and at that bound the core holds the task in testing and tells the architect.
+  A report that waits also queues a `testing_wait_bound` row on the board lane, due `StrandedReleaseWake` (10 minutes) later, since a wait no event ends would hold the task with nobody told; a row on the role-message lane would hold the issue's pod for the whole bound.
+  At the bound, while that report still waits, the architect is told once where it waits; nothing moves, and an event that comes later decides as usual.
+  The core holds each bound it asked for and has not seen fire among its pending bounds, which the loader reads from the `testing_wait_bound` rows whose fact the outbox has not applied, and a fired bound drops its own entry whatever it decides.
+  A GitHub read sent before the tester's cleanup push and answered after its report can still show the head before the push, within the 30 seconds a read is bounded by; closing that window needs each read's request time kept beside the pull request's read time.
+  The boot's catch-up lists every issue of the project and reads each one's event log after its durable cursor, `issues.check_states_seq` for a recorded issue and `check_state_cursors` for one with no record, and passes over an issue whose cursor has reached the last sequence the listing names (`internal/daemon/check_states_catchup.go`).
+  Before the durable consumers start it reads only the recorded issues that are neither done nor lingering; it reads every other listed issue after they start, in the background.
+
 ### The pure cores and their runner
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import only `internal/core`, so each rule a core holds is a function of its state and event, tested and compared as one.

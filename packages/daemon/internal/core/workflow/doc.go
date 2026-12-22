@@ -43,10 +43,12 @@
 //     task_attestations (record.Store.Attestations): the input Task, the Attester task and the
 //     Position of its step, the Entry and join Attempt it was read on, the input's SourceHead, the
 //     ReadHead the step read, its Verdict ("pass", "fail" or "read", a reviewer's completed read
-//     that only its round's approval makes a pass) and its Report, the handoff record.
-//   - Told, by (Kind, Key): each message the attestation sends once already sent, from
+//     that only its round's approval makes a pass, or "", a tester's report on a serial record
+//     whose testing decision has not decided it) and its Report, the handoff record.
+//   - Told, by (Kind, Key): each message the core sends once already sent, from
 //     processed_events (record.Store.MarkProcessed) under the source the Kind names: an input's head
-//     told to the tasks that need it, and a rejection that returns nothing told to the reviewer.
+//     told to the tasks that need it, a rejection that returns nothing told to the reviewer, and,
+//     of the testing decision, a fail of work on main and a wait's bound told to the owner.
 //   - OutOfWorkflow: the issue is out of the workflow, record.InWorkflow false: its Dispatch status
 //     (issues.status) is one record.OutOfWorkflow names, or its phase is done.
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
@@ -227,6 +229,27 @@
 //     tree and generation). The runner may load it only for a Settle or a SettleStart, from the
 //     fact the settle follows, which alone knows whether it closed the linger.
 //
+// What the testing decision reads beside these (The testing decision, below):
+//
+//   - LeavesCI: the engine's Config.TestingLeavesCI, which the daemon wires off: the decision
+//     judges only the checks no CI job runs.
+//   - Tested, by Task: for each task whose tester's report waits on the check states, what the
+//     record holds at the head that report tested: its Repo, spelled as Dispatch keys its states,
+//     and Head; FenceReached, the record holds every check.state_changed event of the issue from
+//     serial 1 through the report's serial (record.Store.StatesFenceReached); SetKnown and Checks,
+//     whether a set of checks is held at the head, and that set in its order; and States, by Check,
+//     each state held there: State yes, no or unknown, its Reason, CICase, the case of the CI job
+//     that runs the check ("" for none), and Ended, whether that job is known to have ended there.
+//     The loader computes FenceReached and Ended, so the step reads no table and no CI case word.
+//   - Of each row: Serial, where SerialKnown, the check states serial of a tester's test record,
+//     0 included; ReturnTo, the step that tester's report named for a fail; and TestedHead, the head
+//     the states are read at (rule 17).
+//   - Of each task: PullReadAt, when GitHub last answered a read of its own pull request at the
+//     head the record holds (record.PullRequest.StateReadAt), which every move of that head clears.
+//   - WaitBounds: the wait of each testing_wait_bound row of the issue whose bound the daemon has
+//     not applied (record.Store.PendingTestingWaitBounds), in row order: the bounds the testing
+//     decision asked and that have not fired.
+//
 // No field lives only in memory.
 //
 // # Events
@@ -243,7 +266,9 @@
 //     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
 //     of the commit an attesting completion names (intake.AttestationRead: its Task, Position,
 //     Entry, join Attempt, the Head it read and the Inputs it proved that head holds, by key), Head
-//     "" no read.
+//     "" no read; and Serial, where SerialKnown, the check states serial of the test record the
+//     route wrote for the report, 0 included. The serial changes no refusal: every rule before rule
+//     17 judges r as sent, its Verdict and FailedTasks too. It changes only what a taken report does.
 //   - Delivered (NewDelivered): the task an owe effect owed was delivered; Effect names it.
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
@@ -271,6 +296,13 @@
 //     another head than a held completion's commit is told: true for an opened or a reopen other
 //     than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
+//   - Testing (NewTesting): something that can decide a tester's report that waits on the check
+//     states happened, and Testing.Cause names it: "state", a check.state_changed event of the
+//     issue, which the record holds before the event applies; "head-move", a synchronize or a
+//     reopen that moved the head of a task's own pull request; "head-read", a GitHub read of a pull
+//     request of the issue at the head the record holds; "head-unread", the end, at its bound, of a
+//     read_tested_head with no read GitHub answered; or "wait-bound", the bound of a wait_bound.
+//     The last two carry Testing.Wait, the wait the effect named.
 //
 // # Effects
 //
@@ -295,8 +327,12 @@
 //     move holds the start of the place it reaches, it tells To, with the Role and Phase each kind
 //     names: "retro-held", the hold before the retro (the implementer, retro, Why), after the move's
 //     phase-finished; or "awaiting-children", the wait on open children (the architect, the phase
-//     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
-//     an obligation.
+//     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. The
+//     tester's phase-finished notice of the testing decision holds no Verdict: its Why is the
+//     decision's words, Head the tested head, and a wait names WaitsFor, what it waits for, and
+//     Waiting, the checks whose states it waits for, and a return or a fail on main names Failing,
+//     each check that does not pass (Check, State, Reason, and MovedTo, the head the pull request
+//     moved to). None opens an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
 //     MovedBack, Report, Reason and Failed, Entry 0), at a move's entry or at an AwaitAgent's
 //     hand-off. AgentWait keeps its Generation, Since, logical Agent and actual ClaimAgent even if
@@ -369,6 +405,14 @@
 //     merge writes beside the move into verifying (its merge snapshot, the change it ends, the
 //     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
 //     the checks and the close-waits notice). It opens no wait.
+//   - read_tested_head: Wait names the tester's report a testing decision waits on (its Task, the
+//     Entry of the tester's run, Completed, Record, Serial and Tested head) and the pull request a
+//     read is asked of (Repo, Number): the runner reads that pull request once its bound passes with
+//     no read answered, and applies Testing "head-unread" with Wait where none came. It opens no
+//     wait.
+//   - wait_bound: Wait names the tester's report a testing decision waits on, as read_tested_head's
+//     does: the runner applies Testing "wait-bound" with Wait at its bound, StrandedReleaseWake after
+//     the report. It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
@@ -386,9 +430,12 @@
 // the release of its held retro, as an entry emits it, or the retro-held notice of a hold that
 // still holds it; then each carried join. A SettleStart emits, for each run it ends, in OpenRuns'
 // order, the withdrawal of the task still owed for that run and the run's end_step, and nothing
-// else. A report whose key the runner spent never reaches Step: the runner answers it
-// HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is refused 409
-// HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent.
+// else. A testing decision emits, where the move a report makes would, first the read_tested_head it
+// owes; then, where it waits, its wait_bound and its notice, and where it moves the task, that move's
+// effects. A Testing event emits each decision in task order, then, where a decision moved a task,
+// the attestation settle's effects. A report whose key the runner spent never reaches Step: the
+// runner answers it HANDOFF_ALREADY_RECORDED itself. A merger's repeat its receipt says was taken is
+// refused 409 HANDOFF_ALREADY_RECORDED by Step (rule 3), unspent.
 //
 // # Rules of Step
 //
@@ -574,9 +621,14 @@
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
 //     and FailedTasks, Completed t, and the Rating and Reason where r ends the retro; MovedAt is t;
 //     and the wait of a task still owed for entry, the run r reports on, closes as advanced. Where
-//     current and Attests, the evidence rule 14c read is kept, each attestation replacing the
-//     step's own of no later attempt or entry, and where r.Read read a head, T's JoinedHead is
-//     r.Commit and its JoinedInputs the read's inputs, T's own left out. Not current, the merger's
+//     r is the tester's and reported is testing, and r.SerialKnown (a report on a serial record), row
+//     takes no Verdict, and keeps r.Serial, SerialKnown, r.ReturnTo and TestedHead: r.Commit, else
+//     the head of T's own pull request while it is open, else ""; every other report leaves row no
+//     Serial, SerialKnown, ReturnTo or TestedHead. Where current and Attests, the evidence rule 14c
+//     read is kept, each attestation replacing the step's own of no later attempt or entry, with no
+//     verdict, pending the testing decision, where r is a report on a serial record; and where
+//     r.Read read a head, T's JoinedHead is r.Commit and its JoinedInputs the read's inputs, T's own
+//     left out. Not current, the merger's
 //     report at verifying while MergerOwed clears MergerOwed, Receipts gains (r.Claim, r.Commit,
 //     s.Generation, entry's Entry), and judge_close follows; a report of a run a move already ended
 //     writes that run's step record (report_step: entry's Task and Place, Role, row's Claim, entry's
@@ -592,7 +644,8 @@
 //     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
 //     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
 //     request event moves it on;
-//     testing and step move on at pass and return at fail;
+//     testing and step move on at pass and return at fail, but at testing a report on a serial
+//     record moves nothing itself: the testing decision decides it (below), for the cause report;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
@@ -731,9 +784,10 @@
 //     MergedIntoIssueBase), ChildrenWait holds no start, Tasks holds one task, and OpenChildren is
 //     not empty. T is awaiting_children there; ChildrenWait is T's, the place's phase, the reason
 //     (the review's approval or request for changes from reviewing, else the left role's completion
-//     of from, and the open children), t and the children's keys; ChildrenWaitedAt is t, and every
-//     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
-//     in place of the move's phase-finished.
+//     of from, but for a move of the testing decision its words, and the open children), t and the
+//     children's keys; ChildrenWaitedAt is t, and every run is BeforeWait; await_children names the
+//     start, its Reason the testing decision's words where that decision made the move, and notice
+//     (awaiting-children) tells Owner, for the same cause, in place of the move's phase-finished.
 //
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
@@ -854,6 +908,9 @@
 // Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
 // again). It runs no other pass of a Settle: no attestation settle, no release and no join.
 //
+// A Testing event at time t decides again each tester's report that waits on the check states
+// (The testing decision, below).
+//
 // # The review round
 //
 // The round of T, at time t, is open unless T stands at reviewing. It is judged on the reviewer's
@@ -934,6 +991,81 @@
 // The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
 // (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.
 //
+// # The testing decision
+//
+// A tester's report of T stands on the check states where T runs at a step of testing and waits
+// neither for its attestation nor for a verifying, which holds it in place of that wait while a
+// task of the state verifies, and that step's row is completed, SerialKnown and with no Verdict; it
+// waits on them where T, besides, waits on nothing (Wait ""). A decided report is never decided
+// again: a decision that moves T on or back takes T out of that step or enters it anew, and one the
+// merge's gate holds leaves T waiting for attestation.
+//
+// The decision of a standing report, for a cause (report, at rule 17, or a Testing event's), reads
+// the states at head, the row's TestedHead, by the first of these clauses that answers:
+//
+//   - head is "": at the report, notice (phase-finished) tells Owner, WaitsFor tested-head, that no
+//     head holds the states and nothing moves T, and Told marks it under "testing-wait-bound" for the
+//     report (its key, below), since no bound is asked of such a wait. Nothing else is emitted, and no
+//     later cause decides the report.
+//   - T waits for something of its own, its join: nothing is decided. At the report the decision
+//     emits wait_bound with the report's wait and adds it to WaitBounds, as a wait below does; at the
+//     first wait-bound of the report, notice (phase-finished) tells Owner, WaitsFor task-wait, what T
+//     waits for, in the bound's words, and Told marks it under "testing-wait-bound" for the report. No
+//     other cause tells. A wait for the agent reaches no report of its own: rule 9a refuses a report
+//     of a task that runs no step where it stands, which a wait for the agent leaves it.
+//   - Tested holds no entry of T at head, or its FenceReached is false: T waits for the fence.
+//   - SetKnown is false: T waits for the set.
+//   - The checks are judged, each of Checks in its order: a check with no state held waits; with
+//     LeavesCI, a check whose state names a CICase is not judged; yes passes; a check whose state
+//     names a CICase, whose job has not Ended and whose Reason is no_result or read_failed waits,
+//     but fails, naming former as its MovedTo, where observed (below); every other state fails. A
+//     check that waits makes T wait for the checks, naming each of those checks and whether its
+//     state is missing or its CI job has not ended, or for the head where a read is owed and the
+//     same judgement with former as MovedTo leaves no check waiting. Else a check that fails
+//     returns the work. Else every judged check passes.
+//
+// Before those clauses, where head is not "": former is the head of T's own pull request where it
+// is open at another head than head, and observed says PullReadAt is after the row's Completed, so
+// a read answered after the report shows the pull request left head; a recorded head alone proves
+// nothing, since the tester's own cleanup push can move it before its synchronize arrives. A read
+// is owed where former is set, observed is false and LeavesCI is false: at the report and at a
+// head-move, read_tested_head names the report's wait (T, the Entry of the tester's run, the row's
+// Completed, Record and Serial, head, and T's PullRepo and PullNumber).
+//
+// A wait moves nothing. At the report it emits wait_bound with the report's wait, adds that wait to
+// WaitBounds, and notice (phase-finished) tells Owner what T waits for (WaitsFor fence, set, checks
+// or head), the checks it waits on and head. Later only these tell: at a head-unread, a wait for the
+// head, told as head-unread; and at the first wait-bound of the report, any wait, Told marking it
+// under "testing-wait-bound" for the report (its key, below), a wait for the fence told as
+// fence-unmet and any other told with its own WaitsFor in the bound's words. Any other cause tells
+// nothing.
+// The key of a report is the issue, Generation, T and the row's Completed: it names no run's entry,
+// so a later run of the step, such as the agent's next hand-off, leaves the report and its bound
+// as they are.
+//
+// A pass and a return each first decide the evidence the report kept pending: every input passes
+// on a pass; on a return the inputs the row's FailedTasks names fail, or every input where it names
+// none, and the others pass. Then MovedAt is t, and T moves as a report's move does, carrying the
+// row's report with no verdict, its phase-finished notice naming none: a pass moves on (To move
+// on), and the ReturnTo the row names is not used; a return goes back (To return) to ReturnTo where
+// T's walk still takes it from T's place (rule 13), else by the walk's default, the decision's
+// words its reason and its notice's Why, the notice naming head and each failing check.
+//
+// No return takes work on main back. Where T's work is on main (onMain), or where T's step attests
+// inputs and every input the fail names (row's FailedTasks), or every input it attests where it
+// names none, is on main, the failing checks move nothing and end no run: notice (phase-finished)
+// tells Owner once, naming those inputs, head and each failing check, and Told marks it under
+// "testing-failure-on-main" for the report. A decision cannot refuse: this notice is the twin of
+// the refusal FAILED_INPUTS_ON_MAIN the same report with a fail verdict would get (rule 14c).
+//
+// A Testing event e at time t decides, in task order, each report that waits, for e's cause; a
+// head-unread or a wait-bound decides only the report its Wait names, while that report stands:
+// the same task, Completed, Record and Serial. Where a decision moved a
+// task, the attestations settle. A wait-bound also drops every entry of WaitBounds equal to its
+// Wait, whatever it decided and whether or not that report still stands: its timer fired, so that
+// bound is pending no more, and the bound of any other report stays; no decision at a wait-bound
+// asks a bound, so the drop is the event's last change. Otherwise the event changes nothing more,
+// and an event while no report waits changes nothing else.
 // # Placed
 //
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an

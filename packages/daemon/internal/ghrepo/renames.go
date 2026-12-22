@@ -185,6 +185,17 @@ func (r Renames) MovedTo(recorded Repository) (Repository, bool) {
 	return to, moved
 }
 
+// CanonicalKey is the key Dispatch keeps a repository's check states under: the `to` of the
+// configured pair whose `from` is name, else name itself, lower-cased either way, with a rename
+// or without one. It rewrites no recorded name.
+func (r Renames) CanonicalKey(name string) string {
+	key := strings.ToLower(name)
+	if to, moved := r.movedTo[key]; moved {
+		return strings.ToLower(to.String())
+	}
+	return key
+}
+
 // Under runs read for name and, when it answers the zero value with no error, again for the other
 // name of name's configured pair. It is the one place the order of a read keyed by a repository is
 // written: the name the fact carries, as the fact spells it, and then the pair's other name, since

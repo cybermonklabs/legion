@@ -98,7 +98,11 @@ interface Request {
 }
 
 async function daemon(
-  options: { readonly daemonContract?: number; readonly state?: unknown } = {},
+  options: {
+    readonly daemonContract?: number
+    readonly state?: unknown
+    readonly completed?: unknown
+  } = {},
 ): Promise<{
   readonly client: LegionDaemonClient
   readonly requests: Request[]
@@ -109,7 +113,8 @@ async function daemon(
   const answers: Record<string, unknown> = {
     "/legion/v1/state": state,
     "/legion/v1/grants": await daemonFixture("grant.json"),
-    "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
+    "/legion/v1/handoff/complete":
+      options.completed ?? (await daemonFixture("handoff-complete.json")),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
     "/legion/v1/reviews/submit": REVIEW_POSTED,
@@ -437,6 +442,47 @@ test("handoff_complete sends the report it is given and the commit the pane find
       },
     },
   ])
+})
+
+// A tester's completion on a test record that carries Dispatch's check states serial is taken with
+// its verdict not taken (contract entry 20261220145747 testing-check-states): the daemon's golden
+// answer carries the notice VERDICT_NOT_TAKEN, and the tool answers it whole, through the real
+// client and the contract's answer schema.
+test("handoff_complete answers the daemon's notice that the tester's verdict was not taken", async () => {
+  const notTaken = await daemonFixture("handoff-complete-verdict-not-taken.json")
+  expect(notTaken).toMatchObject({ notice: { code: "VERDICT_NOT_TAKEN" } })
+  const { client, requests } = await daemon({
+    state: {
+      issues: { "LEGION-208": { key: "LEGION-208", phase: "testing", completionPhase: "testing" } },
+    },
+    completed: notTaken,
+  })
+  const report = JSON.stringify({ head: "a".repeat(40), note: "Every check ran." })
+  const answer = await executeLegionTool(
+    {
+      daemon: client,
+      claim: () => ({ ...implementer, role: "tester" as const }),
+      env: paneEnv,
+      handoffReport: async (
+        _issue: HandoffRecordFields,
+        _role: LegionStepRole,
+        given: string | undefined,
+      ) => ({
+        commit: "a".repeat(40),
+        ...(given === undefined ? {} : { report: given }),
+      }),
+      branchHead: noBranchHead,
+    },
+    { op: "handoff_complete", summary: "Every check ran.", verdict: "pass", report },
+  )
+  expect(answer).toEqual(notTaken)
+  expect(requests.at(-1)?.body).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Every check ran.",
+    verdict: "pass",
+    commit: "a".repeat(40),
+    report,
+  })
 })
 
 // The review footer goes: the reviewer's review reaches GitHub through the daemon, which posts it

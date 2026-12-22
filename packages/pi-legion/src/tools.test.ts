@@ -3044,6 +3044,46 @@ test("a look's report sends check_opened_at and look_id as checkOpenedAt and loo
   }
 });
 
+// A tester's completion on a test record that carries Dispatch's check states serial is taken with
+// its verdict not taken (contract entry 20261220145747 testing-check-states). The daemon's answer,
+// its golden, carries the notice VERDICT_NOT_TAKEN, and the agent reads it whole, through the real
+// client and the contract's answer schema, which keeps the key.
+test("a tester's completion shows the agent the daemon's notice that its verdict was not taken", async () => {
+  const notTaken = daemonFixture("handoff-complete-verdict-not-taken.json");
+  expect(notTaken).toMatchObject({ notice: { code: "VERDICT_NOT_TAKEN" } });
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/issues/LEGION-208/record": {
+      status: 200,
+      body: { key: "LEGION-208", phase: "testing", completionPhase: "testing" },
+    },
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/handoff/complete": "handoff-complete-verdict-not-taken.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: paneReport(),
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("tester"),
+  });
+  await expect(
+    tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Every check ran.", verdict: "pass", report: REPORT },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(notTaken) }], details: notTaken });
+  expect(posted.at(-1)).toEqual([
+    "/legion/v1/handoff/complete",
+    { grantId: "grant-for-one-command", summary: "Every check ran.", verdict: "pass", commit: TIP, report: REPORT },
+  ]);
+});
+
 // c-tool (dispatch://INFRA-3518): a report that gives check_opened_at and no look_id is sent as
 // it is, because only the daemon knows the current look. Its 400 CHECK_LOOK_ID_REQUIRED names
 // that look, and the agent reads the daemon's code and sentence unchanged. The sentence is the one

@@ -19,11 +19,12 @@ import (
 // the source time of the report's event. The commit reaches it as the store keeps it.
 func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 	t.Parallel()
+	serial := int64(4)
 	fact := intake.HandoffComplete{Issue: issueKey, Role: claim.RoleTester, Claim: "tok-tester", Task: "a", Generation: 7, Serving: 6,
 		ClaimHolds: "it holds no task", OwnClaim: true,
 		Summary: "tested", Verdict: workflow.VerdictFail, Commit: "h1", GitHubUnread: true, HandoffRecord: "rec-test", HandoffVersion: 3,
 		Report: `{"head":"h1"}`, Session: "ses-tester", PlanRating: &record.PlanRating{Rating: 4, Reason: "it fit"}, MustRate: true,
-		ReturnTo: 2, Entry: 5, FailedTasks: []string{"b"}, Received: time.UnixMilli(1811840460000).UTC(),
+		ReturnTo: 2, Entry: 5, FailedTasks: []string{"b"}, Received: time.UnixMilli(1811840460000).UTC(), StatesSerial: &serial,
 		AttestationRead: &intake.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1", Inputs: map[string]string{"c": "h2", "b": "h0"}}}
 	// The issue is the apply's subject, and Received the source time of the report's event
 	// (workflowcore.Completion), which the runner stores beside its runner time: neither is a field of
@@ -39,7 +40,8 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 		ReturnTo: 2, FailedTasks: []string{"b"}, Body: `{"head":"h1"}`, Record: "rec-test", Version: 3,
 		Session: "ses-tester", GitHubUnread: true, Rating: 4, Reason: "it fit", MustRate: true, OwnClaim: true,
 		Read: workflow.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1",
-			Inputs: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "c", Head: "h2"}}}}
+			Inputs: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "c", Head: "h2"}}},
+		Serial: 4, SerialKnown: true}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[workflow.Report]()) {
 		if reflect.ValueOf(want).FieldByIndex(field.Index).IsZero() {
 			t.Fatalf("the report wanted leaves %s empty, so this test cannot see whether the conversion fills it", field.Name)

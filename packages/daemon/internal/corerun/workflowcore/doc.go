@@ -5,9 +5,11 @@
 // own (Engine), so every start, send, step record, issue write and read of the tree it makes is the
 // engine's. The completion route applies a report through Runner and answers AnswerOf of the
 // result; the engine's pull request handlers apply the core's pull_request event through
-// NewEvents; and the confirmed delivery of an owed task is applied as workflow.NewDelivered under
-// DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's settle to
-// it; any other apply opens and settles a fact of its own.
+// NewEvents, and its handlers of a check state, a head move or a read of a task's own pull request
+// in testing, and of the end of a wait a testing move asked for, the core's testing event
+// (Events.Testing); and the confirmed delivery of an owed task is applied as workflow.NewDelivered
+// under DeliveredKey. An apply inside a fact of the engine a handler opened leaves that fact's
+// settle to it; any other apply opens and settles a fact of its own.
 //
 // # What each State field is read from and written to
 //
@@ -50,12 +52,15 @@
 //   - Entries: each worker role's highest entry over its runs of every generation and its phases
 //     rows (record.RoleEntryRun, record.PhaseRowsEntry), which the next raise goes on from.
 //   - Rows: phases rows of a task's places, every handoff field, the whole review decision, the
-//     reviewed head and the reviews. A row's failed tasks and rating have no column: the evidence
-//     keeps the one, the rate_retro carrier writes the other.
+//     reviewed head, the reviews, the failed tasks, and a tester's check states serial, named return
+//     step and tested head. A row's rating has no column: the rate_retro carrier writes it.
 //   - Applied: none is loaded; the runner answers a spent key before the step. Owed: each open
 //     step obligation of the issue in the project's obligation table (core_obligation_tables, the
 //     one store of an obligation), in episode order, its claim read from the owe_task or owe_entry
 //     effect kept as the owed task's detail (owedOn). LastEffect: core_subjects.minted.
+//   - LeavesCI (Engine.TestingLeavesCI) and Tested: for each task whose tester's report waits on the
+//     check states, the states, the set and the fence the record holds at the head it tested, under
+//     the repository key Dispatch publishes (Engine.RepositoryRenames).
 //
 // # How each effect is carried
 //
@@ -75,7 +80,9 @@
 //     Engine.AwaitChildren, which tells no notice of its own.
 //   - stop, notice, post, role_message, tell: the engine's queue of each row (Engine.Enqueue), behind
 //     any start the apply queued; a notice carries the role and phase the core names, else its
-//     place's.
+//     place's, and the testing move's head, wait and checks the tester's notice names.
+//   - read_tested_head and wait_bound: a testing_head_read row and a testing_wait_bound row, each
+//     carrying the report the wait is of and dated by the engine (Engine.QueueTestingWait).
 //   - late_review, read_attestations, join: the reviewer's report to the input's worker; the ancestry
 //     read unless queued already; the join's task_branch row and the start it holds.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.

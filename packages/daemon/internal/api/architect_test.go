@@ -207,6 +207,10 @@ type statusRecorder struct {
 	// answer instead, Dispatch's trouble, and writes nothing.
 	written    []writtenHandoff
 	handoffErr error
+	// testSerial, when set, is the check states serial Dispatch stores on every test record this
+	// fake writes and answers as `check_states_serial`; nil answers none, as a Dispatch that stores
+	// no serial does.
+	testSerial *int64
 	// readFails names the issues whose detail read fails with the error given, as Dispatch's did
 	// for some children in a deployment; the listing still carries them unless listFails is set.
 	readFails map[string]error
@@ -665,6 +669,9 @@ func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffW
 	}
 	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
 		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
+	if write.Phase == "test" && r.testSerial != nil {
+		record.CheckStatesSerial = new(*r.testSerial)
+	}
 	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
 	return record, nil
 }

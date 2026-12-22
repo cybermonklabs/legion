@@ -1305,10 +1305,11 @@ type rateLimit struct {
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create; a task branch's create, merges, comparisons and pull request;
 // the read, comment and close of a task's pull request) spend REST core and secondary budgets.
-// A kind not named here is never deferred for a limit another row met. MergeQueueRead and
-// ConflictConfirm deliberately stay out: a deferral would spend a mergeStateLadderReads attempt
-// without making a read. Their failed reads wait for the longer of the runtime's wait and
-// GitHub's Retry-After, including a readBaseRules rate limit. A next change's branch move is
+// A kind not named here is never deferred for a limit another row met. MergeQueueRead,
+// ConflictConfirm and TestingHeadRead deliberately stay out: a deferral would spend a
+// mergeStateLadderReads attempt without making a read. Their failed reads wait for the longer of
+// the runtime's wait and GitHub's Retry-After, including a readBaseRules rate limit. A next
+// change's branch move is
 // GraphQL (ghbranch.Reset), and a limit fails its row, whose retry waits for Retry-After.
 // MergeRead counts attempts in its own progress, so a deferral spends none and a later shared
 // rate-limit deadline holds it.
@@ -1639,6 +1640,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
 		return r.conflictConfirm(ctx, row, value)
+	case record.TestingHeadRead:
+		return r.testingHeadRead(ctx, row, value)
+	case record.TestingWaitBound:
+		return r.testingWaitBound(ctx, row, value)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:

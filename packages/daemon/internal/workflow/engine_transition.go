@@ -537,12 +537,16 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 			return record.Notice{}
 		}
-		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
+		return record.Notice{Kind: "phase-finished", Phase: from, Summary: handoff.Summary}
 	case TriggerBackward:
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, reason)}
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}
 	}
-	return record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary, Verdict: handoff.Verdict}
+	notice := record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary}
+	if notice.CarriesStepVerdict() {
+		notice.StepVerdict = handoff.Verdict
+	}
+	return notice
 }

@@ -377,6 +377,9 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claims-page.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
+  // A tester's completion on a test record that carries a check states serial (contract entry
+  // 20261220145747 testing-check-states): taken, with the notice that its verdict was not taken.
+  "handoff-complete-verdict-not-taken.json": LegionHandoffCompleteResponse,
   // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
   "review-submit.json": LegionReviewSubmitResponse,
   "issue-status.json": LegionEmptyResponse,

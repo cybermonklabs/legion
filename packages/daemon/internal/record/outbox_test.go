@@ -118,7 +118,10 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		// The row an older daemon's rescue message queued, which still decodes and round-trips.
 		MessagePost{Body: "The full list is in this document: dispatch://LEGION-208/artifact/rescue-pod-9d3f0c7a",
 			Artifact: &MessageArtifact{Name: "rescue-pod-9d3f0c7a", Content: "```\nbranch legion/LEGION-208-rescue\n```\n"}},
-		Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass", Version: 4, Reason: ""},
+		Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Version: 4, Reason: "these checks do not pass at head: k1: no (fail)",
+			Head: "head", Failing: []FailingCheck{{Check: "k1", State: "no", Reason: "fail"}, {Check: "k2", State: "unknown"}}},
+		Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Reason: "the move waits for the states of k1 at head",
+			Head: "head", WaitsFor: "checks", Waiting: []string{"k1"}},
 		ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"},
 		Notice{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "died", Detail: "the implementer's process died while its task was outstanding",
@@ -295,6 +298,11 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		MergeQueueRead{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		MergeQueueRemoval{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		ConflictConfirm{Repo: "acme/gadgets", Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
+		// The read a testing move asks for, and the bound of its wait, which names no pull request
+		// where the task has none.
+		TestingHeadRead{TestingWait{Task: "default", Entry: 2, CompletedAt: now.Add(-time.Minute), Record: "test-1", Serial: 3, Tested: "c0de",
+			Repo: "acme/gadgets", Number: 42}},
+		TestingWaitBound{TestingWait{Task: "default", Entry: 2, CompletedAt: now.Add(-time.Minute), Record: "test-1", Serial: 0, Tested: "c0de"}},
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing,
 			Repo: "acme/gadgets", PullRequest: 42, Why: ConflictCheckNotGreen},
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
@@ -529,7 +537,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindTestingWaitBound, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
@@ -644,6 +652,12 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
 		// forward its fact queues is held.
 		OutboxKindConflictConfirm: "",
+		// The read of the pull request a testing move waits on reads it from GitHub and applies what
+		// it read as a fact, as the conflict's second read does, and starts no turn.
+		OutboxKindTestingHeadRead: "",
+		// The bound of a testing move's wait applies a fact, whose notice to the architect is a row of
+		// its own, and starts no turn.
+		OutboxKindTestingWaitBound: "",
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",
@@ -828,6 +842,12 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an update-stalled notice for an architect", payload: Notice{Kind: UpdateStalledNotice}, reason: "unknown notice kind"},
 		{name: "an architect's notice carrying an update round", payload: Notice{Kind: "held", Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "only the controller's update-stalled notice does"},
 		{name: "a failure record on a phase-finished notice", payload: Notice{Kind: "phase-finished", Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
+		{name: "a failing check on the reviewer's phase-finished notice", payload: Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing,
+			Failing: []FailingCheck{{Check: "k1", State: "no", Reason: "fail"}}}, reason: "only the tester's phase-finished notice of testing does"},
+		{name: "the checks a wait waits for on a held notice", payload: Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, WaitsFor: "checks", Waiting: []string{"k1"}},
+			reason: "only the tester's phase-finished notice of testing does"},
+		{name: "a tested head on the implementer's phase-finished notice", payload: Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing, Head: "head"},
+			reason: "only the tester's phase-finished notice of testing does"},
 		{name: "a failure record on a tick", payload: ControllerNotice{Kind: TickNotice, Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
 		{name: "a failure record on a held notice to the controller naming no cause", payload: ControllerNotice{Kind: "held", Failure: &NoticeFailure{Detail: "the pod did not start"}}, reason: "names the cause it failed under"},
 		{name: "a failure record naming no cause", payload: Notice{Kind: "worker-died", Failure: &NoticeFailure{Detail: "the pod did not start"}}, reason: "names the cause it failed under"},
@@ -966,6 +986,14 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a conflict confirm of no pull request", payload: ConflictConfirm{Head: "c0de", FirstReadAt: now}, reason: "a conflict confirm names the pull request it reads again and the head"},
 		{name: "a conflict confirm with no head", payload: ConflictConfirm{Number: 42, FirstReadAt: now}, reason: "a conflict confirm names the pull request it reads again and the head"},
 		{name: "a conflict confirm with no time of the first read", payload: ConflictConfirm{Number: 42, Head: "c0de"}, reason: "a conflict confirm names when the first read it reads again was made"},
+		{name: "a testing head read of no pull request", payload: TestingHeadRead{TestingWait{Record: "test-1", Tested: "c0de", CompletedAt: now}},
+			reason: "a testing head read names the pull request it reads"},
+		{name: "a testing head read of no report time", payload: TestingHeadRead{TestingWait{Record: "test-1", Tested: "c0de", Repo: "acme/gadgets", Number: 42}},
+			reason: "a testing head read names the tester's report it waits on"},
+		{name: "a testing wait bound of no test record", payload: TestingWaitBound{TestingWait{Tested: "c0de", CompletedAt: now}},
+			reason: "a testing wait bound names the tester's report it waits on"},
+		{name: "a testing wait bound of no tested head", payload: TestingWaitBound{TestingWait{Record: "test-1", CompletedAt: now}},
+			reason: "a testing wait bound names the tester's report it waits on"},
 		{name: "a forward read with no identity", payload: ForwardMergeRead{Generation: 1, Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
 		{name: "a forward read with no generation", payload: ForwardMergeRead{ID: "read", Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
 		{name: "a forward read with no pull request", payload: ForwardMergeRead{ID: "read", Generation: 1, Head: "d00d"}, reason: "a forward-merge read names its identity"},
@@ -1906,7 +1934,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	// reports a hold rather than a failure and names none, and the record is one field, which a
 	// Published that dropped it would drop for both kinds alike.
 	every := []Notice{
-		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass"},
+		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tests passed"},
 		{Kind: OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept LEGION-208.",
 			OwnerStep: &NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}},
 		// A core-obligation-owner notice is valid with its obligation and a recipient claim of the
@@ -1952,7 +1980,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-209 is done"},
 		{Kind: "child-status", Role: claim.RoleArchitect, Reason: "LEGION-209 is todo; it runs again under LEGION-208"},
 		{Kind: "children-first", Role: claim.RoleArchitect, Reason: "LEGION-208 starts no phase of its own while LEGION-209 is open under it"},
-		{Kind: "awaiting-children", Role: claim.RoleArchitect, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass",
+		{Kind: "awaiting-children", Role: claim.RoleArchitect, Phase: phase.Testing, Summary: "Tests passed",
 			Reason: "LEGION-208 is in awaiting_children, holding the start of reviewing: the tester completed testing"},
 		{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: "LEGION-209 has waited for its release since 2026-11-08T09:00:00Z"},
 		{Kind: "child-not-recorded", Role: claim.RoleArchitect, Reason: "LEGION-209 was not recorded under your tree: the review App is not installed on acme/gadgets; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name), then release it again."},
@@ -2635,5 +2663,72 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
 			}
 		})
+	}
+}
+
+// DecodeNotice decodes a notice's payload as the outbox decodes a queued one: a notice the release
+// before wrote naming the tester's verdict decodes with the key dropped and the rest of what it
+// says kept, one it wrote of a deployment step's pass or fail decodes with that verdict as its
+// StepVerdict, the tester's notice of the testing move decodes with its head and failing checks,
+// and a key no release wrote is refused by name.
+func TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, payload string
+		want          Notice
+	}{
+		{name: "the release before's notice with a verdict",
+			payload: `{"kind": "phase-finished", "role": "tester", "phase": "testing", "summary": "Every check passes.", "verdict": "pass", "version": 3}`,
+			want:    Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Every check passes.", Version: 3}},
+		{name: "the release before's notice of a deployment step with a verdict",
+			payload: `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check failed", "verdict": "fail"}`,
+			want:    Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check failed", StepVerdict: "fail"}},
+		{name: "a deployment step's notice with step_verdict",
+			payload: `{"kind": "phase-finished", "role": "checker", "phase": "step", "summary": "Check passed", "step_verdict": "pass"}`,
+			want:    Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Check passed", StepVerdict: "pass"}},
+		{name: "the tester's notice of a move back",
+			payload: `{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k1 does not pass", "head": "h1", "failing": [{"check": "k1", "state": "no", "reason": "fail"}]}`,
+			want: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Reason: "k1 does not pass", Head: "h1",
+				Failing: []FailingCheck{{Check: "k1", State: "no", Reason: "fail"}}}},
+	} {
+		got, err := DecodeNotice([]byte(tc.payload))
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("DecodeNotice of %s = %+v, %v; want %+v", tc.name, got, err, tc.want)
+		}
+	}
+	if got, err := DecodeNotice([]byte(`{"kind": "phase-finished", "role": "tester", "phase": "testing", "outcome": "pass"}`)); err == nil || !strings.Contains(err.Error(), `"outcome"`) {
+		t.Fatalf("DecodeNotice of a notice with a key no release wrote = %+v, %v; want it refused naming the key", got, err)
+	}
+}
+
+// A step_verdict belongs to the phase-finished notice of a step of a role the deployment defines,
+// and names pass or fail there. The outbox takes it on such a notice, queued or read back, and
+// refuses it on any other notice, the tester's included, so a tester's verdict cannot come back
+// under the new key.
+func TestOnlyADeploymentStepsNoticeCarriesAStepVerdict(t *testing.T) {
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	taken := Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "All clear.", StepVerdict: "pass"}
+	row, err := NewOutboxRow("LEG-1", taken, at)
+	must(t, err)
+	if decoded, err := DecodeOutboxPayload(OutboxRow{ID: 90, Kind: OutboxKindNotice, Payload: row.Payload}); err != nil || !reflect.DeepEqual(decoded, taken) {
+		t.Fatalf("DecodeOutboxPayload of a deployment step's notice = %+v, %v; want %+v", decoded, err, taken)
+	}
+	const reason = "only a deployment role's phase-finished notice of step carries step_verdict pass or fail"
+	for _, tc := range []struct {
+		name   string
+		notice Notice
+	}{
+		{name: "the tester's notice", notice: Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, StepVerdict: "pass"}},
+		{name: "a built-in role's notice of step", notice: Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Step, StepVerdict: "pass"}},
+		{name: "a deployment role's notice of another kind", notice: Notice{Kind: "held", Role: "checker", Phase: phase.Step, StepVerdict: "fail"}},
+		{name: "a word that is neither pass nor fail", notice: Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, StepVerdict: "pending"}},
+	} {
+		if _, err := NewOutboxRow("LEG-1", tc.notice, at); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("NewOutboxRow of %s with step_verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.StepVerdict, err, reason)
+		}
+		payload, err := json.Marshal(tc.notice)
+		must(t, err)
+		if _, err := DecodeOutboxPayload(OutboxRow{ID: 91, Kind: OutboxKindNotice, Payload: payload}); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Errorf("DecodeOutboxPayload of %s with step_verdict %q = %v, want a refusal naming %q", tc.name, tc.notice.StepVerdict, err, reason)
+		}
 	}
 }

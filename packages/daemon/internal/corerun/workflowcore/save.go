@@ -153,6 +153,11 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 			decision.PullRequest = prior.PullRequest
 		}
 		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
+		written.FailedTasks, written.ReturnTo, written.TestedHead = slices.Clone(row.FailedTasks), int(row.ReturnTo), row.TestedHead
+		written.StatesSerial = nil
+		if row.SerialKnown {
+			written.StatesSerial = new(row.Serial)
+		}
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}

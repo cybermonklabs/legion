@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+import Cores.Workflow.Testing
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
@@ -763,6 +764,93 @@ def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
       (!(reportedRun s r).2 || (reportedRun s r).1.role != r.role ||
         activePlace t (reportedRun s r).1.task (reportedRun s r).1.place))
 
+/-- Go's `decideTesting` (`testing.go`): the testing move of the task at `ti`, whose tester's report stands on the check
+states, for `cause`; a report taken while its task waits for something of its own, its join, decides nothing and asks
+its bound. A wait for the agent reaches no report of its own: rule 9a refuses a report of a task that runs no step
+where it stands, which a wait for the agent leaves it. It answers whether it moved the task. -/
+def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let (row, entry, ok) := standingTester st.s t
+  if !ok then
+    return (false, st)
+  let head := row.testedHead
+  if head == "" then
+    if cause == testingCauseReport then
+      return (false, tellTestingBoundOnce st t row entry { waitsFor := WaitsForTestedHead, record := row.record })
+    return (false, st)
+  if t.wait != "" then
+    if cause == testingCauseReport then
+      return (false, askTestingBound st (testingWaitOf t row entry head))
+    return (false, st)
+  let (former, observed) := formerHead t row head
+  let owesRead := former != "" && !observed && !st.s.leavesCI
+  let move := testingMoveOf st.s t row head
+  let mut st := st
+  if owesRead && (cause == testingCauseReport || cause == CauseHeadMove) then
+    st := (emit st { (default : Effect) with kind := EffectReadTestedHead, wait := testingWaitOf t row entry head }).2
+  if move.waitsFor != "" then
+    if cause == testingCauseReport then
+      st := askTestingBound st (testingWaitOf t row entry head)
+    return (false, testingWaits st t row entry cause move)
+  if move.failing.length > 0 then
+    let (failed, main) := failedOnMain st t row
+    if main then
+      return (false, tellTestingOnMain st t row entry move failed)
+  st := settleTesterEvidence st ti row entry (move.failing.length > 0)
+  let (word, _) := handoffOf Testing
+  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
+                             head := row.commit, verdict := "", summary := row.summary, body := row.report }
+  let (ended, worked) := endingOf st.s (st.s.tasks.getD ti default) Testing row entry
+  st := { st with s.movedAt := st.«at» }
+  if move.failing.length == 0 then
+    return (true, moveOn st ti carried ended worked)
+  let ended := { ended with why := move.sentence, head := move.head, failing := move.failing }
+  return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
+    worked)
+
+/-- Go's `testingEvent` (`testing.go`) for the task at `ti`: the end of a read and a wait's bound act only on the task
+their wait names, while that wait's report still stands (a later run of the step leaves the report as it is); a report
+stands through its task's wait for something of its own, its join, which no cause decides, and its bound then tells the
+owner once what the task waits for. Go writes this inline in `testingEvent`'s loop; the copy names it so that
+`TestingRules` can state it. -/
+def testingEventStep (st : Stepping) (ti : Nat) (e : TestingEvent) : Bool × Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let (row, entry, ok) := standingTester st.s t
+  if !ok then
+    return (false, st)
+  if e.cause == CauseHeadUnread || e.cause == CauseWaitBound then
+    let w := e.wait
+    if w.task != t.id || w.completed != row.completed || w.record != row.record || w.serial != row.serial then
+      return (false, st)
+  if t.wait != "" then
+    if e.cause == CauseWaitBound then
+      return (false, tellTestingBoundOnce st t row entry
+        { head := row.testedHead, waitsFor := WaitsForTaskWait, recorded := t.wait, bound := true })
+    return (false, st)
+  return decideTesting st ti e.cause
+
+/-- Go's `testingEvent` (`testing.go`) up to its drop: each task's step (`testingEventStep`) in task order, and the
+attestations settled where a decision moved a task. Go writes this inline in `testingEvent`; the copy names it so that
+`TestingRules.wait_bound_drops_its_wait` reads the drop alone. -/
+def testingDecisions (s : State) («at» : Core.Time) (e : TestingEvent) : Stepping := Id.run do
+  let mut st : Stepping := { s, effects := [], «at» }
+  let mut moved := false
+  for ti in [0:st.s.tasks.length] do
+    let (decided, next) := testingEventStep st ti e
+    st := next
+    if decided then
+      moved := true
+  if moved then
+    st := settleAttestations st
+  return st
+
+/-- Go's `testingEvent` (`testing.go`): the decisions (`testingDecisions`), then a wait's bound drops that wait from the
+pending bounds, last. -/
+def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect :=
+  let st := testingDecisions s «at» e
+  let st := if e.cause == CauseWaitBound then { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) } else st
+  (st.s, st.effects)
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -876,6 +964,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  let statesRecord := statesDecide r && reported == Testing
+  let (recorded, kept) := testerRecord t r reported row kept
+  row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -924,7 +1015,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
+    if stands == Testing && statesRecord then
+      st := (decideTesting st ti testingCauseReport).2
+    else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
@@ -986,21 +1079,23 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
-door), free or busy. Its guard is unchanged: the start's task runs at its place and the step there is
-the start's Role, Phase and Claim; where a valid core-owned wait of that task, place and Generation
-stands, nothing changes. Where the core already owes a start of that task at that place and role on
-that claim, nothing changes either: that owe is the live start, and judging it again would send the
-same work twice. Otherwise the core decides as a move's entry decides (`enter`): where no claim of
-the agent holds it and no earlier waiter does (`agentBusy`), it owes the start at once, as the
-release of its wait owes it (`agentAvailable`: `enterReady` with `fromAgentWait`); else it waits for
-the agent as before. -/
+door), free or busy. Its guard: the start's task runs at its place and waits neither for its attestation,
+which its own step no longer runs for, nor at a verifying, which holds it in place of that wait, and the
+step there is the start's Role, Phase and Claim; where a
+valid core-owned wait of that task, place and Generation stands, nothing changes. Where the core already
+owes a start of that task at that place and role on that claim, nothing changes either: that owe is the
+live start, and judging it again would send the same work twice. Otherwise the core decides as a move's
+entry decides (`enter`): where no claim of the agent holds it and no earlier waiter does (`agentBusy`), it
+owes the start at once, as the release of its wait owes it (`agentAvailable`: `enterReady` with
+`fromAgentWait`); else it waits for the agent as before. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
   if !ok then return (s, [])
   let t := s.tasks.getD ti default
   let (step, ok) := stepAt t start.place
-  if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
-      claimOf s t start.place != start.claim then
+  if !ok || t.«at» != start.place || t.state != TaskRunning || t.wait == WaitAttestation ||
+      t.wait == WaitVerifying || step.role != start.role ||
+      step.phase != start.phase || claimOf s t start.place != start.claim then
     return (s, [])
   let mut since := at_
   for w in s.agentWaiters do
@@ -1218,6 +1313,7 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventTesting then testingEvent s e.«at» e.testing
   else (s, [])
 
 end Workflow

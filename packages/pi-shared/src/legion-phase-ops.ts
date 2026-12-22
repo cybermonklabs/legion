@@ -617,6 +617,9 @@ export function legionToolDescription(host: {
     "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
     "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
+    "The tester completes testing with pass or fail every time (TESTER_VERDICT_REQUIRED). Where Dispatch stored a check states serial on the test record the daemon writes from your report, " +
+    "Dispatch's check states at the head you tested decide the move instead: the completion is taken, and its answer carries `notice` with the code VERDICT_NOT_TAKEN, which says your verdict was not taken. " +
+    "That notice is no refusal: do not complete again. " +
     "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +

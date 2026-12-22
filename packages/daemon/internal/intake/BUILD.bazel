@@ -276,7 +276,8 @@ go_test(
 
 # The decode test a check names, under one name at every head, under race as the check asks (a part
 # does not take its base's race), and its one run in a CI run: intake_test skips it. Its data is
-# intake_test's and the check.state_changed contract, so a change to the contract selects it.
+# intake_test's and the check.state_changed contract, so a change to the contract selects it. Its
+# check fails the part when a test it ran skipped for want of a database.
 # keep
 go_test_part(
     name = "intake_check_states_test",
@@ -285,6 +286,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    check = "//packages/daemon/internal/testpg/testdb:check-db-skips.py",
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",
 )

@@ -116,6 +116,25 @@ func (e Events) AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string
 	return heldApply(result, "hand on the agents "+issue+"'s fact freed")
 }
 
+// Testing applies the core's testing event under key to issue (workflow.NewTesting), in the fact's
+// transaction: the core decides again the move of each task of issue whose tester's report waits on
+// the check states, for cause, and for the end of a wait it asked for, only on the report wait names
+// (testingWait). An issue the record does not hold decides nothing, and neither does a record key
+// that is no issue key. Its source time is the engine's clock (Engine.Now).
+func (e Events) Testing(ctx context.Context, tx pgx.Tx, issue, key, cause string, wait record.TestingWait) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return err
+	}
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewTesting(TimeOf(e.core.flow.Now()), cause, testingWait(wait)))); err != nil {
+		return fmt.Errorf("decide the testing moves of %s again (%s): %w", issue, cause, err)
+	}
+	return nil
+}
+
 // SettleStart has the core end the issue's own runs that are over before a start of task's step at
 // place (place a record.TaskPlace, the step the start begins at), in the fact's transaction
 // (workflow.NewSettleStartAgain): the run of that place among them, whatever its generation and its

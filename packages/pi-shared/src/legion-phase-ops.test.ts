@@ -110,12 +110,16 @@ function runtime(
     completionPhases = {},
     retroReports = {},
     daemonContract = CONTRACT,
+    completed = daemonFixture("handoff-complete.json"),
   }: {
     ratingRefusal?: DaemonRefusal;
     report?: HandoffReport;
     completionPhases?: Readonly<Record<string, LegionPhase>>;
     retroReports?: Readonly<Record<string, boolean>>;
     daemonContract?: number | null;
+    /** The daemon's answer to a completion it takes: the golden empty object, unless a case names
+     * another. */
+    completed?: Record<string, unknown>;
   } = {}
 ) {
   const routes: string[] = [];
@@ -126,7 +130,7 @@ function runtime(
   const answers: Record<string, Record<string, unknown>> = {
     "/legion/v1/state": state,
     "/legion/v1/grants": daemonFixture("grant.json"),
-    "/legion/v1/handoff/complete": daemonFixture("handoff-complete.json"),
+    "/legion/v1/handoff/complete": completed,
     "/legion/v1/reviews/submit": REVIEW_ANSWER,
   };
   const stub = (async (input, init) => {
@@ -725,6 +729,33 @@ test("handoff_complete posts the report it is given, with the head it names as t
     commit: head,
     report,
   });
+});
+
+// A tester's completion on a test record that carries Dispatch's check states serial is taken with
+// its verdict not taken (contract entry 20261220145747 testing-check-states): the daemon's answer
+// carries the notice VERDICT_NOT_TAKEN, and the call hands it to the agent whole rather than
+// stripping a key it does not know.
+test("handoff_complete hands the agent the daemon's notice that the tester's verdict was not taken", async () => {
+  const tester: ClaimCapability = {
+    ...implementer,
+    role: "tester",
+    claimToken: "legion-legion-legion-208-tester",
+  };
+  const notTaken = daemonFixture("handoff-complete-verdict-not-taken.json");
+  const { ops, posted } = runtime(tester, stateAtPhase("testing"), {
+    completionPhases: { [tester.claimToken]: "testing" },
+    completed: notTaken,
+  });
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Tested.",
+      verdict: "pass",
+      report: IMPLEMENTED,
+    })
+  ).resolves.toEqual(notTaken);
+  expect(notTaken).toMatchObject({ notice: { code: "VERDICT_NOT_TAKEN" } });
+  expect(posted.at(-1)).toMatchObject({ summary: "Tested.", verdict: "pass" });
 });
 
 // The report is what Dispatch stores as the handoff record, so the tool holds it to the record's

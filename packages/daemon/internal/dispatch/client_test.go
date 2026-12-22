@@ -1538,6 +1538,76 @@ func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
 	}
 }
 
+// A test record carries the check states serial Dispatch stored on it, 0 among them, and a record
+// that carries none reads none: the absent member is not read as 0. The write's own answer carries
+// it, and so does the phase's newest record a write whose answer was lost reads back.
+func TestWriteHandoffAnswersTheTestRecordsCheckStatesSerial(t *testing.T) {
+	const daemon = "legion-daemon:LEGION"
+	const lostBody = `{"run":"lost"}`
+	serials := map[string]any{`{"run":"seven"}`: 7, `{"run":"zero"}`: 0, `{"run":"none"}`: nil, lostBody: 0}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		w.Header().Set(IdempotencyKeyHeader, r.Header.Get(IdempotencyKeyHeader))
+		answer := func(body string, version int) map[string]any {
+			record := map[string]any{"id": fmt.Sprintf("h-%d", version), "issue_key": "LEGION-6", "phase": "test", "version": version,
+				"author": map[string]any{"kind": "session", "id": daemon}, "step_session": "ses_tester_6", "body": body}
+			if serial := serials[body]; serial != nil {
+				record["check_states_serial"] = serial
+			}
+			return record
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/handoffs/test/latest" {
+			writeJSON(t, w, answer(lostBody, 9))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-6/handoffs/test" {
+			t.Fatalf("request = %s %s, want the test handoff write", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		decodeJSON(t, r, &body)
+		if body["body"] == lostBody {
+			writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
+			return
+		}
+		writeJSONStatus(t, w, http.StatusCreated, answer(body["body"].(string), 1))
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	write := func(body string) (Handoff, error) {
+		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "test", Session: "ses_tester_6", Body: body, Key: "legion-handoff-" + body})
+	}
+	author := HandoffAuthor{Kind: "session", ID: daemon}
+	for _, tc := range []struct {
+		body string
+		want Handoff
+	}{
+		{`{"run":"seven"}`, Handoff{ID: "h-1", IssueKey: "LEGION-6", Phase: "test", Version: 1, Author: author, StepSession: "ses_tester_6", CheckStatesSerial: new(int64(7))}},
+		{`{"run":"zero"}`, Handoff{ID: "h-1", IssueKey: "LEGION-6", Phase: "test", Version: 1, Author: author, StepSession: "ses_tester_6", CheckStatesSerial: new(int64(0))}},
+		{`{"run":"none"}`, Handoff{ID: "h-1", IssueKey: "LEGION-6", Phase: "test", Version: 1, Author: author, StepSession: "ses_tester_6"}},
+	} {
+		handoff, err := write(tc.body)
+		if err != nil {
+			t.Fatalf("write handoff %s: %v", tc.body, err)
+		}
+		if !reflect.DeepEqual(handoff, tc.want) {
+			t.Fatalf("handoff = %s, want %s", handoffText(handoff), handoffText(tc.want))
+		}
+	}
+	recovered, err := write(lostBody)
+	if want := (Handoff{ID: "h-9", IssueKey: "LEGION-6", Phase: "test", Version: 9, Author: author, StepSession: "ses_tester_6", CheckStatesSerial: new(int64(0))}); err != nil || !reflect.DeepEqual(recovered, want) {
+		t.Fatalf("a lost answer = %s, %v; want %s", handoffText(recovered), err, handoffText(want))
+	}
+}
+
+// handoffText is h as a failure names it, its serial by value, or none.
+func handoffText(h Handoff) string {
+	serial := "none"
+	if h.CheckStatesSerial != nil {
+		serial = fmt.Sprint(*h.CheckStatesSerial)
+	}
+	return fmt.Sprintf("%s %s %s v%d by %s %s, check states serial %s", h.ID, h.IssueKey, h.Phase, h.Version, h.Author.Kind, h.Author.ID, serial)
+}
+
 // An ask reads back with its state and who closed it, as GET /api/v1/asks/{id} answers it beside
 // the ask's thread, which this read leaves to AskThread (replies.go): a resolved ask names its
 // resolver, an answered one the person whose answer closed it, and an open one nobody. An answer

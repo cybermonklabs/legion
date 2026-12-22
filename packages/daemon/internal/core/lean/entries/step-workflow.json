@@ -658,6 +658,91 @@
       "test": "TestLean_AttestRules_report_names"
     },
     {
+      "name": "Workflow.TestingRules.testing_rule",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_testing_rule"
+    },
+    {
+      "name": "Workflow.TestingRules.testingMoveOf_rule",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_testingMoveOf_rule"
+    },
+    {
+      "name": "Workflow.TestingRules.judge_waits_missing",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_judge_waits_missing"
+    },
+    {
+      "name": "Workflow.TestingRules.judge_pass_iff_yes",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_judge_pass_iff_yes"
+    },
+    {
+      "name": "Workflow.TestingRules.judge_leavesCI_skips_ci",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_judge_leavesCI_skips_ci"
+    },
+    {
+      "name": "Workflow.TestingRules.judge_former_head_fails_not_ended",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_judge_former_head_fails_not_ended"
+    },
+    {
+      "name": "Workflow.TestingRules.fence_unmet_moves_nothing",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_fence_unmet_moves_nothing"
+    },
+    {
+      "name": "Workflow.TestingRules.early_fail_moves_nothing",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_early_fail_moves_nothing"
+    },
+    {
+      "name": "Workflow.TestingRules.tested_head_only",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_tested_head_only"
+    },
+    {
+      "name": "Workflow.TestingRules.report_asks_bound",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_report_asks_bound"
+    },
+    {
+      "name": "Workflow.TestingRules.bound_told_once",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_bound_told_once"
+    },
+    {
+      "name": "Workflow.TestingRules.serial_report_keeps_no_verdict",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_serial_report_keeps_no_verdict"
+    },
+    {
+      "name": "Workflow.TestingRules.report_holds_bound",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_report_holds_bound"
+    },
+    {
+      "name": "Workflow.TestingRules.no_head_marks_bound",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_no_head_marks_bound"
+    },
+    {
+      "name": "Workflow.TestingRules.wait_bound_drops_its_wait",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_wait_bound_drops_its_wait"
+    },
+    {
+      "name": "Workflow.TestingRules.task_wait_decides_nothing",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_task_wait_decides_nothing"
+    },
+    {
+      "name": "Workflow.TestingRules.task_wait_bound_marks",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_task_wait_bound_marks"
+    },
+    {
       "name": "Workflow.attestationRefused_copy",
       "module": "Cores.Workflow.ProofsBase",
       "test": "TestLean_attestationRefused_copy"
@@ -1756,6 +1841,31 @@
       "name": "Workflow.failedInput_get_put",
       "module": "Cores.Workflow.Codec",
       "test": "TestLean_failedInput_get_put"
+    },
+    {
+      "name": "Workflow.checkState_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_checkState_get_put"
+    },
+    {
+      "name": "Workflow.testedStates_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_testedStates_get_put"
+    },
+    {
+      "name": "Workflow.failingCheck_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_failingCheck_get_put"
+    },
+    {
+      "name": "Workflow.testingWait_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_testingWait_get_put"
+    },
+    {
+      "name": "Workflow.testingEvent_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_testingEvent_get_put"
     },
     {
       "name": "Workflow.open_once",
@@ -8945,6 +9055,146 @@
       "test": "TestLean_Faults_AttestNamesOnly_refutes",
       "valid": "Workflow.Faults.AttestNamesOnly.controls",
       "valid_test": "TestLean_Faults_AttestNamesOnly_controls"
+    },
+    {
+      "id": "testing-skips-missing",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingSkipsMissing",
+      "refutes": "Workflow.TestingRules.judge_waits_missing",
+      "witness": "Workflow.Faults.TestingSkipsMissing.refutes",
+      "test": "TestLean_Faults_TestingSkipsMissing_refutes",
+      "valid": "Workflow.Faults.TestingSkipsMissing.controls",
+      "valid_test": "TestLean_Faults_TestingSkipsMissing_controls"
+    },
+    {
+      "id": "testing-leaves-ci-on",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingLeavesCIOn",
+      "refutes": "Workflow.TestingRules.judge_pass_iff_yes",
+      "witness": "Workflow.Faults.TestingLeavesCIOn.refutes",
+      "test": "TestLean_Faults_TestingLeavesCIOn_refutes",
+      "valid": "Workflow.Faults.TestingLeavesCIOn.controls",
+      "valid_test": "TestLean_Faults_TestingLeavesCIOn_controls"
+    },
+    {
+      "id": "testing-below-fence",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingBelowFence",
+      "refutes": "Workflow.TestingRules.fence_unmet_moves_nothing",
+      "witness": "Workflow.Faults.TestingBelowFence.refutes",
+      "test": "TestLean_Faults_TestingBelowFence_refutes",
+      "valid": "Workflow.Faults.TestingBelowFence.controls",
+      "valid_test": "TestLean_Faults_TestingBelowFence_controls"
+    },
+    {
+      "id": "testing-pull-head",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingPullHead",
+      "refutes": "Workflow.TestingRules.tested_head_only",
+      "witness": "Workflow.Faults.TestingPullHead.refutes",
+      "test": "TestLean_Faults_TestingPullHead_refutes",
+      "valid": "Workflow.Faults.TestingPullHead.controls",
+      "valid_test": "TestLean_Faults_TestingPullHead_controls"
+    },
+    {
+      "id": "testing-fails-no-read",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingFailsNoRead",
+      "refutes": "Workflow.TestingRules.judge_former_head_fails_not_ended",
+      "witness": "Workflow.Faults.TestingFailsNoRead.refutes",
+      "test": "TestLean_Faults_TestingFailsNoRead_refutes",
+      "valid": "Workflow.Faults.TestingFailsNoRead.controls",
+      "valid_test": "TestLean_Faults_TestingFailsNoRead_controls"
+    },
+    {
+      "id": "testing-early-fail",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingEarlyFail",
+      "refutes": "Workflow.TestingRules.early_fail_moves_nothing",
+      "witness": "Workflow.Faults.TestingEarlyFail.refutes",
+      "test": "TestLean_Faults_TestingEarlyFail_refutes",
+      "valid": "Workflow.Faults.TestingEarlyFail.controls",
+      "valid_test": "TestLean_Faults_TestingEarlyFail_controls"
+    },
+    {
+      "id": "testing-keeps-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingKeepsPass",
+      "refutes": "Workflow.TestingRules.serial_report_keeps_no_verdict",
+      "witness": "Workflow.Faults.TestingKeepsPass.refutes",
+      "test": "TestLean_Faults_TestingKeepsPass_refutes",
+      "valid": "Workflow.Faults.TestingKeepsPass.controls",
+      "valid_test": "TestLean_Faults_TestingKeepsPass_controls"
+    },
+    {
+      "id": "testing-bound-twice",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingBoundTwice",
+      "refutes": "Workflow.TestingRules.bound_told_once",
+      "witness": "Workflow.Faults.TestingBoundTwice.refutes",
+      "test": "TestLean_Faults_TestingBoundTwice_refutes",
+      "valid": "Workflow.Faults.TestingBoundTwice.controls",
+      "valid_test": "TestLean_Faults_TestingBoundTwice_controls"
+    },
+    {
+      "id": "testing-no-bound",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingNoBound",
+      "refutes": "Workflow.TestingRules.report_asks_bound",
+      "witness": "Workflow.Faults.TestingNoBound.refutes",
+      "test": "TestLean_Faults_TestingNoBound_refutes",
+      "valid": "Workflow.Faults.TestingNoBound.controls",
+      "valid_test": "TestLean_Faults_TestingNoBound_controls"
+    },
+    {
+      "id": "testing-bound-not-held",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingBoundNotHeld",
+      "refutes": "Workflow.TestingRules.report_holds_bound",
+      "witness": "Workflow.Faults.TestingBoundNotHeld.refutes",
+      "test": "TestLean_Faults_TestingBoundNotHeld_refutes",
+      "valid": "Workflow.Faults.TestingBoundNotHeld.controls",
+      "valid_test": "TestLean_Faults_TestingBoundNotHeld_controls"
+    },
+    {
+      "id": "testing-no-head-unmarked",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingNoHeadUnmarked",
+      "refutes": "Workflow.TestingRules.no_head_marks_bound",
+      "witness": "Workflow.Faults.TestingNoHeadUnmarked.refutes",
+      "test": "TestLean_Faults_TestingNoHeadUnmarked_refutes",
+      "valid": "Workflow.Faults.TestingNoHeadUnmarked.controls",
+      "valid_test": "TestLean_Faults_TestingNoHeadUnmarked_controls"
+    },
+    {
+      "id": "testing-bound-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingBoundKept",
+      "refutes": "Workflow.TestingRules.wait_bound_drops_its_wait",
+      "witness": "Workflow.Faults.TestingBoundKept.refutes",
+      "test": "TestLean_Faults_TestingBoundKept_refutes",
+      "valid": "Workflow.Faults.TestingBoundKept.controls",
+      "valid_test": "TestLean_Faults_TestingBoundKept_controls"
+    },
+    {
+      "id": "testing-task-wait-ignored",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingTaskWaitIgnored",
+      "refutes": "Workflow.TestingRules.task_wait_decides_nothing",
+      "witness": "Workflow.Faults.TestingTaskWaitIgnored.refutes",
+      "test": "TestLean_Faults_TestingTaskWaitIgnored_refutes",
+      "valid": "Workflow.Faults.TestingTaskWaitIgnored.controls",
+      "valid_test": "TestLean_Faults_TestingTaskWaitIgnored_controls"
+    },
+    {
+      "id": "testing-task-wait-untold",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingTaskWaitUntold",
+      "refutes": "Workflow.TestingRules.task_wait_bound_marks",
+      "witness": "Workflow.Faults.TestingTaskWaitUntold.refutes",
+      "test": "TestLean_Faults_TestingTaskWaitUntold_refutes",
+      "valid": "Workflow.Faults.TestingTaskWaitUntold.controls",
+      "valid_test": "TestLean_Faults_TestingTaskWaitUntold_controls"
     },
     {
       "id": "round-stuck-opened",

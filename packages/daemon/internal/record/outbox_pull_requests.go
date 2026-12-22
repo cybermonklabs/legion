@@ -136,6 +136,51 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 // repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
+// TestingWait names one tester's report a testing move of the workflow core waits on
+// (workflow.TestingWait): the plan Task, the Entry of the tester's run, when the report was taken
+// (CompletedAt), its test Record and the check states Serial it carries, the head it tested
+// (Tested), and the task's own pull request (Repo, Number), "" and 0 where the task had none. The
+// core acts on the end of a wait only while that report still stands, so a row of an earlier report
+// moves nothing. CompletedAt is the core's time of the report, to the millisecond, which the jsonb of
+// a payload keeps whole.
+type TestingWait struct {
+	Task        string    `json:"task,omitempty"`
+	Entry       int64     `json:"entry"`
+	CompletedAt time.Time `json:"completed_at"`
+	Record      string    `json:"record"`
+	Serial      int64     `json:"serial"`
+	Tested      string    `json:"tested"`
+	Repo        string    `json:"repo,omitempty"`
+	Number      int       `json:"number,omitempty"`
+}
+
+// TestingHeadRead is the daemon's read from GitHub of the pull request a testing move waits on: the
+// tester tested TestingWait.Tested while the record held the pull request open at another head that
+// no read answered after the report (PullRequest.StateReadAt), and the move sends the work back for
+// that other head only on such a read. The step that decides the move at the report, or on a move
+// of the pull request's head, writes it due 30 seconds later (workflow's testingHeadReadAfter), so
+// the read the report or the head move already asks for decides first as a rule, and the row then
+// finishes with no read. A read that fails is made again a bounded number of times, and at the
+// bound the row applies intake.TestingHeadUnread, which tells the architect where the move still
+// waits for the head. It is a durable row so that a restart loses no read the move waits on.
+type TestingHeadRead struct {
+	TestingWait
+}
+
+func (TestingHeadRead) OutboxKind() OutboxKind { return OutboxKindTestingHeadRead }
+
+// TestingWaitBound is the bound of a testing move's wait for the report TestingWait names: the step
+// that takes the report writes it where the move waits, due StrandedReleaseWake later (workflow's
+// testingWaitBound), since a wait that no event of Dispatch or GitHub ends would otherwise hold the
+// task in testing with nobody told. Its one act is intake.TestingWaitBound, which tells the
+// architect once where that report still waits, and moves nothing. It is a durable row so that a
+// restart keeps the bound.
+type TestingWaitBound struct {
+	TestingWait
+}
+
+func (TestingWaitBound) OutboxKind() OutboxKind { return OutboxKindTestingWaitBound }
+
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
 // writes where the merger's ask ends the implementer's, the landed the landing of a new head

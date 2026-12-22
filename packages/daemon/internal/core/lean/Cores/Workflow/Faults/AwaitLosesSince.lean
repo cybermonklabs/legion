@@ -29,8 +29,8 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   if !ok then return (s, [])
   let t := s.tasks.getD ti default
   let (step, ok) := stepAt t start.place
-  if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
-      claimOf s t start.place != start.claim then
+  if !ok || t.«at» != start.place || t.state != TaskRunning || t.wait == WaitAttestation || step.role != start.role ||
+      step.phase != start.phase || claimOf s t start.place != start.claim then
     return (s, [])
   for w in s.agentWaiters do
     if w.generation != s.generation || w.task != t.id || w.place != t.«at» then
@@ -38,6 +38,11 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
     if w.episode != 0 && invalidAgentWait s w == "" then
       return (s, [])
   let mut st : Stepping := { s, effects := [], «at» := at_ }
+  if !startBusy s t step start.claim then
+    if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+      return (s, [])
+    st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
+    return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id
   st := waitAgent st t step start at_

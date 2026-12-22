@@ -308,7 +308,9 @@ type askReadResponse struct {
 // record's text, which a read of one record answers (the latest and the by-id routes) and a write's
 // answer leaves empty: what it says is the next role's to read, and the daemon reads it for one
 // thing only, to tell its own record from another of the same phase and session
-// (HTTPClient.WriteHandoff's recovery of a lost answer).
+// (HTTPClient.WriteHandoff's recovery of a lost answer). CheckStatesSerial is absent on every
+// record but a test record Dispatch stored a serial on, and handoff keeps it absent: a test record
+// that carries none is told from one whose serial is 0.
 type handoffResponse struct {
 	ID       string `json:"id"`
 	IssueKey string `json:"issue_key"`
@@ -318,17 +320,19 @@ type handoffResponse struct {
 	Body     string `json:"body"`
 	// StepSession is the session of the step the record reports, which Dispatch answers on a record
 	// the issue's own Legion daemon wrote and leaves out of one a session wrote of its own step.
-	StepSession string `json:"step_session"`
+	StepSession       string `json:"step_session"`
+	CheckStatesSerial *int64 `json:"check_states_serial"`
 }
 
 func (r handoffResponse) handoff() Handoff {
 	return Handoff{
-		ID:          r.ID,
-		IssueKey:    r.IssueKey,
-		Phase:       r.Phase,
-		Version:     r.Version,
-		Author:      HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
-		StepSession: r.StepSession,
+		ID:                r.ID,
+		IssueKey:          r.IssueKey,
+		Phase:             r.Phase,
+		Version:           r.Version,
+		Author:            HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		StepSession:       r.StepSession,
+		CheckStatesSerial: r.CheckStatesSerial,
 	}
 }
 

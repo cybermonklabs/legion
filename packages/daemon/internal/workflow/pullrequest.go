@@ -340,7 +340,9 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // (classify.AdvancePullRequestHead). A reopen keeps the record's merge forward too, and at a head
 // its open ask was not made of records the merge landing, as that synchronize would
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
-// it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
+// it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). Where the
+// task's own pull request reopens at another head while the task stands in testing, the move is
+// the workflow core's testing event of a head move (testingHeadMoved), as a synchronize's is. A new generation
 // deletes a pull request that is not open, and all of them with it. The pull request is the row of
 // its repository and its number (record.Store.PutPullRequest), so a pull request opened from a
 // branch replaces none, a merged one of an issue that waits to close on its merge among them, and
@@ -486,6 +488,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
 		}
+		if classify.MovesBy(*recorded, pr.HeadSHA) {
+			if err := e.testingHeadMoved(ctx, tx, s, "reopened", pr, recorded.HeadSHA, fact.UpdatedAt); err != nil {
+				return intake.Result{}, err
+			}
+		}
 	}
 	if s.at() != phase.Implementing {
 		// A reopen lands under whatever phase the task stands in, a reviewing round with an
@@ -568,7 +575,10 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
 // implementing the head is the workflow core's pull_request event (ownPullRequestReady): at the
 // commit the implementer's held completion reports it moves the task on, and a head it moves to at
-// any other commit moves nothing and is told to the architect.
+// any other commit moves nothing and is told to the architect. In testing a move of the head of the
+// task's own pull request is the workflow core's testing event of a head move (testingHeadMoved):
+// the core decides the tester's move again, and asks for a read of the pull request where it waits
+// on one.
 //
 // A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
 // (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
@@ -646,6 +656,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byDraft)
 		}
 		return intake.Result{}, nil
+	case s.at() == phase.Testing:
+		if !moved {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.testingHeadMoved(ctx, tx, s, "synchronize", *pr, prior.HeadSHA, fact.UpdatedAt)
 	case s.at() == phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 	}

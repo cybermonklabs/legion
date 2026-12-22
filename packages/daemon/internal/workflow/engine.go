@@ -114,6 +114,10 @@ type Config struct {
 	// transfer moved to while the records keep the name they were written under. The zero value,
 	// which answers exactly as a comparison without case does, while none is configured.
 	RepositoryRenames ghrepo.Renames
+	// TestingLeavesCI makes the workflow core's testing move judge only the checks that no CI job
+	// runs (the core's State.LeavesCI); off, it judges every check, those a CI job runs among them.
+	// The daemon wires it off (workflow_configuration.go).
+	TestingLeavesCI bool
 	// NoteUnread is told, inside the fact's transaction, of each issue the workflow did not record
 	// because its repository resolved Unread (left out for now, GitHub not answering its
 	// installation read, or its read of the repository's name and default branch): the daemon
@@ -338,6 +342,10 @@ func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.
 // are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
+// TestingLeavesCI is Config.TestingLeavesCI, which the workflow core's loader reads into
+// State.LeavesCI.
+func (e *Engine) TestingLeavesCI() bool { return e.cfg.TestingLeavesCI }
+
 // Deployment is the roles a step may name as this engine holds them (Config.Deployment, Legion's
 // own where its Config set none): the deployment the engine judges a lost role by (lostRole). The
 // daemon's outbox takes it from the running engine to judge each queued merge-forward message
@@ -471,6 +479,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
+	case intake.TestingHeadUnread:
+		return e.testingHeadUnread(ctx, tx, fact)
+	case intake.TestingWaitBound:
+		return e.testingWaitBoundDue(ctx, tx, fact)
 	case intake.ForwardMergeComputed:
 		return e.forwardMergeComputed(ctx, tx, fact)
 	case intake.PullRequestMissing:

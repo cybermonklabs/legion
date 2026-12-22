@@ -525,7 +525,7 @@ theorem passRecorded_line (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 theorem passRecorded_at (st : Stepping) (ti : Nat) :
@@ -533,7 +533,7 @@ theorem passRecorded_at (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 /-- A move held at the merge's gate is a move where the gate is read. -/

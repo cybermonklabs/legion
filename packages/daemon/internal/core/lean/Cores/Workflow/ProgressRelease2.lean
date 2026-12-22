@@ -332,10 +332,13 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
     rw [C5Frames.taskIndex_ids (C5Frames.map_id_set (by rw [hYid])), hYid, hid]
     exact Prod.ext rfl hf
   generalize hH0 : ({ released st i with s.tasks := st.s.tasks.set (heldIdx st i) Y } : Stepping) = H
+  -- `rfl` runs out of heartbeats on this equality of states; unfolding the writes first leaves two equal literals.
   have hHs : H.s = { st.s with
       lastEffect := st.s.lastEffect + 1,
       agentWaiters := st.s.agentWaiters.take i ++ st.s.agentWaiters.drop (i + 1),
-      tasks := st.s.tasks.set (heldIdx st i) Y } := by rw [← hH0]; rfl
+      tasks := st.s.tasks.set (heldIdx st i) Y } := by
+    rw [← hH0]
+    dsimp only [Close.released, removeAgentWait, emit]
   have hti' : taskIndex H.s.tasks Y.id = (heldIdx st i, true) := by rw [hHs]; exact hti
   obtain ⟨hK, hW, hO, hRA, hT⟩ := enterReady_agent_spec H Y (stepAt (heldT st i) (heldT st i).«at»).1
     (heldW st i).claim (heldW st i).start.reason (heldW st i).start.movedBack (heldW st i).start.report

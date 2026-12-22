@@ -77,9 +77,10 @@ type childrenHold struct {
 	// above it a blocked_by link of its own names (record.OpenChild, Engine.childrenOpen). A move
 	// names at least one.
 	Open []record.OpenChild
-	// Summary and Verdict are the worker's summary and the tester's verdict the replaced
-	// phase-finished notice carried, and empty where it carried none.
-	Summary, Verdict string
+	// Summary is the worker's summary the replaced phase-finished notice carried, and empty where
+	// it carried none. A notice carries no tester's verdict, and a deployment role's pass or fail
+	// is in Cause, from the replaced notice (heldCause).
+	Summary string
 	// Ended is the role whose phase the move ends and that is told so on the topic of the agent
 	// that worked that phase (record.PhaseEnded, its Claim): the worker the admission pass stops in
 	// the middle of its phase, and "" for a move the transition's guard holds.
@@ -504,17 +505,21 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	}
 	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: taskReported(moved.issue, at, report, taskReason), TaskPull: pull.snapshot(),
 		Cause: heldCause(trigger, from, ended, replaced, reason), Open: open,
-		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
+		Summary: replaced.Summary, Readmission: readmissionIn(ctx, issue.Key)})
 }
 
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause): the reason
 // the notice the move replaces carried — a worker's own move back, with the phase it asked for, the
 // role and its words (noticeFor) — and otherwise the completion or the review that raised the
-// start, with the review's own words where it asked for changes.
+// start, with the review's own words where it asked for changes, and a deployment role's pass or
+// fail, which its phase-finished notice names as step_verdict and the awaiting_children notice
+// carries in no field of its own.
 func heldCause(trigger TriggerKind, from phase.Phase, ended claim.Role, replaced record.Notice, reason string) string {
 	switch {
 	case replaced.Reason != "":
 		return replaced.Reason
+	case replaced.StepVerdict != "":
+		return fmt.Sprintf("the %s reported %s for its step", replaced.Role, replaced.StepVerdict)
 	case trigger == TriggerReviewApproved:
 		return "a review approved the head"
 	case trigger == TriggerReviewRejected && reason != "":
@@ -549,8 +554,9 @@ func openChildNames(open []record.OpenChild) string {
 // start's (returnClause over returns), each start named by its place (waitStart.named). returns is
 // the held start at its place on the walk of the issue's run and the start the return takes it to
 // where the pull request has not merged (Walk.childrenReturn of hold.Start: the first step after
-// the implementer's, record.ReturnStep), each with the role of its step. It carries the summary and
-// the verdict the phase-finished notice it replaces carried, and the phase the parent left. The
+// the implementer's, record.ReturnStep), each with the role of its step. It carries the summary
+// the phase-finished notice it replaces carried, and the phase the parent left; a deployment
+// role's pass or fail is in the held start's cause (heldCause). The
 // architect's levers are the children: the notice names no move of a child under another started
 // issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, returns childrenReturn) record.Notice {
@@ -562,7 +568,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, 
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%[2]s)."+
 		" %[3]s",
 		parent, waitingOnChildren, childrenLeave, back)
-	return record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: from, Summary: hold.Summary, Verdict: hold.Verdict, Reason: reason}
+	return record.Notice{Kind: AwaitingChildrenNoticeKind, Role: claim.RoleArchitect, Phase: from, Summary: hold.Summary, Reason: reason}
 }
 
 // StopForChildren is the admission pass's move of a started parent that an open Dispatch child

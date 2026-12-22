@@ -97,7 +97,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
+			SessionStoreFault SignOff TaskJoined TaskStopped TestingHeadUnread TestingWaitBound VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -413,11 +413,12 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		// A check's state at a head is held in the record and moves nothing (workflow's
-		// checkState), so the child that stands in testing keeps its step and its run.
+		// A check's state at a head is held in the record, and moves an issue only where it stands
+		// in testing with its tester's completion waiting on the states: the child held from testing
+		// does not, so it keeps its step and its run.
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
-				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
+				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail", Serial: 1}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
@@ -535,6 +536,9 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// A merge read's end with no answer names no issue here, so it moves nothing.
 		intake.MergeUnread{},
 		intake.ForwardMergeComputed{},
+		// The end of a testing move's read or the bound of its wait, which names no issue here, so
+		// it moves nothing.
+		intake.TestingHeadUnread{}, intake.TestingWaitBound{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # The tests record_check_states_test runs; record_test skips them.
 CHECK_STATES_TESTS = [
     "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
+    "TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices",
 ]
 
 go_library(
@@ -181,6 +182,7 @@ go_test(
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",
+        "carry_waiting_tester_test.go",
         "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
@@ -319,6 +321,7 @@ go_test(
         "session_claims_index_test.go",
         "session_held_test.go",
         "settled_heads_test.go",
+        "shared_counters_test.go",
         "shared_fixtures_test.go",
         "sign_off_payload_test.go",
         "sign_off_pending_test.go",
@@ -340,6 +343,7 @@ go_test(
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
+        "testing_wait_bounds_test.go",
         "tick_slots_notice_test.go",
         "todo_wake_test.go",
         "tree_generation_test.go",
@@ -400,9 +404,10 @@ go_test(
     ],
 )
 
-# The store test a check names, under one name at every head, and its one run in a CI run:
-# record_test skips it. Its deadline is 300 s, not record_test's 900. Its data is record_test's and
-# the check.state_changed contract, so a change to the contract selects it.
+# The store tests a check names, under one name at every head, and their one run in a CI run:
+# record_test skips them. Its deadline is 300 s, not record_test's 900. Its data is record_test's
+# and the check.state_changed contract, so a change to the contract selects it. Its check fails the
+# part when a test it ran skipped for want of a database.
 # keep
 go_test_part(
     name = "record_check_states_test",
@@ -411,6 +416,7 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    check = "//packages/daemon/internal/testpg/testdb:check-db-skips.py",
     data = [
         "//packages/contracts:check_state_contract",
         "//packages/contracts:files_fixtures_dispatch_results_any",

@@ -1,0 +1,103 @@
+-- 20261220145250_phase_verdict_gone.up.sql — where a tester's test record names a check states
+-- serial, the states Dispatch publishes of the issue's before_merge checks at the tested head
+-- decide the testing phase, the record keeps no verdict of that tester's, and the tester's row
+-- keeps the serial.
+--
+-- Every daemon of one database moves to this release, and back from it, together. This migration
+-- rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a
+-- form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no
+-- `step_verdict` field), and its ways back and those of 20261220145251_phase_return_to drop
+-- `phases.states_serial`, `phases.return_to` and `phases.failed_tasks`, which this release reads
+-- for every project. So this is not a rolling upgrade: stop every daemon of the database before
+-- the migration, and start the earlier release only after the full set of ways back has run.
+--
+-- phases.verdict stays, as the release before keeps it: a tester always sends pass or fail, and on
+-- a test record that carries no check states serial its verdict decides the testing move and its
+-- row keeps it; deployment roles keep theirs too. Only a tester's row whose test record carries a
+-- serial holds no verdict, since the check states decide that move and the workflow writes none
+-- there.
+--
+-- phases.states_serial is new: on the tester's row, the check states serial of the test record its
+-- completion wrote (record.PhaseRow.StatesSerial), through which the move waits until the daemon
+-- holds every state event of the issue (record.Store.StatesFenceReached), and 0 for a record written
+-- while its issue had no state event, which passes that fence at once. The column has no default:
+-- every row the table holds takes a null, no serial, since the release before decided each of them
+-- by its verdict, and this release names the column on every write of a phase row
+-- (record.Postgres.PutPhase), a null where the row holds no serial. Its check refuses a negative
+-- serial.
+--
+-- A deployment role's phase-finished notice of its step names its pass or fail under the key
+-- step_verdict, and the release before names it under verdict. So the migration moves the verdict
+-- of each queued phase-finished notice of the phase step, pass or fail, to step_verdict, and
+-- removes the old verdict key from every other queued notice: the tester's, which this release
+-- keeps none of, and the awaiting-children notice of a held step, whose reason still names the
+-- step's completion. The strict notice decoder reads the old key the same way for a notice replayed
+-- after a failure (record's releasedNotice).
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It keeps every verdict the release before reads. It reopens each tester's row
+-- that waits on the check states: one that holds a serial, whose completion stands (a handoff commit
+-- or a handoff record), and whose own task is running at that tester's step, or, for an issue
+-- without plan rows, whose issue stands in testing. Such a row holds no verdict, and the release
+-- before moves a tested step only at a completion with one and owes a completed row nothing
+-- (record.PhaseOwed), so without the reopening nothing would move the issue or prompt its tester
+-- under that release. The reopening empties the handoff that completion recorded — its commit, its
+-- record, that record's version, report and session, its summary, its review decision and its
+-- completion time — so that release owes the tester its phase again and the tester tests and
+-- completes again under it, with a verdict. Every other row keeps its handoff. The release before's
+-- core owes a task only through a step obligation of its own, which a reopened row does not open,
+-- so the same statement puts the reopened tester's claim one entry behind the tester's open run
+-- (claims.given_entry): the release before's admission pass sends a claim behind its run's entry
+-- that entry's task again (workflow's OwedEntry and SendOwedEntry), so the tester is owed its start
+-- again. The reopening runs only where a tester's row still holds a serial, read through the row's
+-- JSON, so a second run, after the drop, runs none of it, and none of its reads of the plan and the
+-- step runs is parsed where no row could be reopened.
+-- It drops states_serial, so that the roll-forward adds it again, null on every row, and no row the release
+-- before completed carries a serial of this release's. It deletes the keys head, waits_for, waiting
+-- and failing from each queued notice: this release's tester's phase-finished notice of the testing
+-- move carries under them what its reason names, the tested head, what a wait waits for and the
+-- checks it names (record.Notice's Head, WaitsFor, Waiting and Failing), and the release before
+-- decodes a notice strictly and has no field for any of them, so a queued notice that kept one would
+-- retry for ever under that release. No notice of the release before carries any of the four keys,
+-- and the notice keeps its reason, which names the same head and checks. It translates step_verdict
+-- back to the release before's verdict key. Last, it deletes this migration's row, so the
+-- roll-forward's Migrate runs this file again. It runs twice with no error.
+--
+-- begin;
+-- do $$
+-- begin
+--   if exists (select 1 from phases p where p.role = 'tester' and to_jsonb(p)->>'states_serial' is not null) then
+--     execute $reopen$
+--       with reopened as (update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '',
+--         handoff_session = '', summary = '', decision = null, completed_at = '0001-01-01 00:00:00+00'
+--         where p.role = 'tester' and p.states_serial is not null and (p.handoff_commit <> '' or p.handoff_record <> '')
+--         and exists (select 1 from issues i where i.key = p.issue and (
+--           (p.step_task = '' and i.phase = 'testing' and not exists
+--             (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation))
+--           or exists (select 1 from plan_tasks t
+--             join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position
+--             where t.issue = i.key and t.generation = i.generation and t.task = p.step_task
+--             and t.state = 'running' and t.running_kind = 'step' and t.position = p.step_place and s.role = 'tester')))
+--         returning p.issue, p.claim)
+--       update claims c set given_entry = least(coalesce(c.given_entry, 0), run.entry - 1)
+--         from reopened r, lateral (select max(s.entry) as entry from step_starts s
+--           where s.issue = r.issue and s.claim = r.claim and s.run = 'open') run
+--         where c.token = r.claim and c.role = 'tester' and run.entry > 0
+--     $reopen$;
+--   end if;
+-- end
+-- $$;
+-- alter table phases drop column if exists states_serial;
+-- update outbox set payload = payload - 'head' - 'waits_for' - 'waiting' - 'failing' where kind = 'notice';
+-- update outbox set payload = (payload - 'step_verdict') || jsonb_build_object('verdict', payload->'step_verdict')
+--   where kind = 'notice' and payload ? 'step_verdict';
+-- delete from schema_version where version = 20261220145250;
+-- commit;
+alter table phases add column states_serial bigint check (states_serial >= 0);
+update outbox set payload = (payload - 'verdict') || jsonb_build_object('step_verdict', payload->'verdict')
+  where kind = 'notice' and payload->>'kind' = 'phase-finished' and payload->>'phase' = 'step'
+  and payload->>'verdict' in ('pass', 'fail');
+update outbox set payload = payload - 'verdict' where kind = 'notice' and payload ? 'verdict';

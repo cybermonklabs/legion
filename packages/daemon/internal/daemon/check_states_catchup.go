@@ -78,7 +78,8 @@ func (p checkStatesProgress) cursor() int64 {
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
 // records, is not done and does not linger, before the durable consumers start. An issue in any
 // phase is read: the workflow's handler holds the state of an issue in any phase it records, and
-// moves none (workflow's checkState). A done or lingering issue has no head left to test. An issue
+// the workflow core decides from it only the move of a task that stands in testing (workflow's
+// checkState). A done or lingering issue has no head left to test. An issue
 // whose log, as the boot's listing read it, runs no further than its cursor has nothing to read
 // (listedSeqs) and is finished without a read; the others are read checkStatesReaders at a time.
 //

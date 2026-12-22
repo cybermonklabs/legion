@@ -56,6 +56,14 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
   rw [awaitAgent_ids s at_ start h.1.1]
   exact h.2.2
 
+/-- The `testing` event keeps the per-agent invariant: each write of its decisions keeps it (`testingKeeps`), and so do
+the settle of the attestations and the drop of a pending bound. -/
+theorem testingEvent_keeps_inv (s : State) (at_ : Core.Time) (e : TestingEvent) (h : AgentInv s) :
+    AgentInv (testingEvent s at_ e).1 :=
+  TestingFrame.testingEvent_keeps (fun q : Stepping => AgentInv q.s) (fun out => AgentInv out.1) s at_ e h
+    (fun st ti _ => StartAgentReport.testingKeeps st ti) (fun st hK => settleAttestations_keeps st hK)
+    (fun _ _ hK => StartAgentMove.Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hK) (fun _ hK => hK)
+
 /-- Every event the copy's `step` takes keeps the per-agent invariant, the merger's hand-off among them. -/
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step s e).1 := by
   unfold step
@@ -83,6 +91,9 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventTesting) = true
+  · rw [if_pos h9]; exact testingEvent_keeps_inv s e.«at» e.testing h
+  rw [if_neg h9]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the
@@ -109,5 +120,7 @@ theorem run_keeps_one_live_start (s : State) (es : List Event) (h : AgentInv s) 
 #guard_msgs in #print axioms run_keeps_one_live_start
 /-- info: 'Workflow.awaitAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms awaitAgent_keeps
+/-- info: 'Workflow.testingEvent_keeps_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms testingEvent_keeps_inv
 
 end Workflow

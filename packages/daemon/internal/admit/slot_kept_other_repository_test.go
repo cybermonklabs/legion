@@ -35,7 +35,7 @@ func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *t
 	approval.Repo = own
 	pwApplied(t, pool, admission, "github", "approval-"+work, approval)
 	standsIn(t, pool, work, phase.Accepting, "the approval of the own pull request moves it to acceptance")
-	assertLiveApproval(t, pool, work, record.SlotBinding{Tree: work, Generation: 1, Task: "default", PullRequest: 42, Head: "head-42",
+	assertLiveApproval(t, pool, work, record.SlotBinding{Tree: work, Generation: 1, Task: "default", PullRequest: 42, Head: pwHead,
 		ReviewEntry: 1, ApprovedAt: fixedNow})
 	assertSlots(t, pool, []record.Slot{kept})
 	assertBindingEndsStartHeld(t, pool, competitor)
@@ -58,8 +58,8 @@ func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *t
 	if pr := pullRequestOf(t, pool, deploy, 42); pr == nil || pr.Issue != work || pr.HeadSHA != "deploy-head-42" {
 		t.Fatalf("recorded %s#42 = %+v, want %s's linked pull request at deploy-head-42", deploy, pr, work)
 	}
-	if pr := pullRequestOf(t, pool, own, 42); pr == nil || pr.Issue != work || pr.HeadSHA != "head-42" {
-		t.Fatalf("%s#42 after the link = %+v, want %s's own at head-42", own, pr, work)
+	if pr := pullRequestOf(t, pool, own, 42); pr == nil || pr.Issue != work || pr.HeadSHA != pwHead {
+		t.Fatalf("%s#42 after the link = %+v, want %s's own at %s", own, pr, work, pwHead)
 	}
 	assertEndedApproval(t, pool, work, "the linked pull request of the bound number in another repository was recorded")
 	if got, _ := keptWorkerStart(t, pool, work, claim.RoleImplementer); got != id {

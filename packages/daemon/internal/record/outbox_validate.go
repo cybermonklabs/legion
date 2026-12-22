@@ -152,6 +152,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
 		}
+		if move := value.Head != "" || value.WaitsFor != "" || len(value.Waiting) > 0 || len(value.Failing) > 0; move && (value.Kind != "phase-finished" || value.Role != claim.RoleTester || value.Phase != phase.Testing) {
+			return fmt.Errorf("a %s notice carries the testing move's head, wait or checks; only the tester's phase-finished notice of testing does", value.Kind)
+		}
+		if value.StepVerdict != "" && (!value.CarriesStepVerdict() || (value.StepVerdict != "pass" && value.StepVerdict != "fail")) {
+			return fmt.Errorf("only a deployment role's phase-finished notice of step carries step_verdict pass or fail")
+		}
 		decision, spec := SpecDecision(value.Kind)
 		if !spec && !basisNoticeKind(value.Kind) && (value.Actor != "" || value.Ref != "") {
 			return fmt.Errorf("a %s notice carries an actor or a ref; only a spec decision's does, and a basis notice's", value.Kind)
@@ -562,6 +568,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.FirstReadAt.IsZero() {
 			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
 		}
+	case TestingHeadRead:
+		if value.Repo == "" || value.Number < 1 {
+			return fmt.Errorf("a testing head read names the pull request it reads; it names %q #%d", value.Repo, value.Number)
+		}
+		if err := validateTestingWait("testing head read", value.TestingWait); err != nil {
+			return err
+		}
+	case TestingWaitBound:
+		if err := validateTestingWait("testing wait bound", value.TestingWait); err != nil {
+			return err
+		}
 	case ForwardMergeRead:
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
@@ -855,6 +872,16 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 	}
 	if decision != nil && decision.ID == "" {
 		return fmt.Errorf("an agent-decision notice names its decision's id")
+	}
+	return nil
+}
+
+// validateTestingWait checks that a row of what, a row a testing move asked for, names the tester's
+// report it was asked for: its test record and serial, the head it tested and when it was taken.
+func validateTestingWait(what string, w TestingWait) error {
+	if w.Record == "" || w.Serial < 0 || w.Tested == "" || w.CompletedAt.IsZero() {
+		return fmt.Errorf("a %s names the tester's report it waits on: its test record, its check states serial from 0, the head it tested and when it was taken; it names %q, serial %d, at %q, taken at %s",
+			what, w.Record, w.Serial, w.Tested, w.CompletedAt)
 	}
 	return nil
 }

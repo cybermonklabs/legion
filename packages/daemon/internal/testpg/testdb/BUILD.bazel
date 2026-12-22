@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "testdb",
@@ -46,4 +47,31 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# The check of the daemon's check-state test targets (bazel/go/defs.bzl, `check`): it fails a
+# target whose test skipped because LEGION_TEST_PG_DSN is unset, the start of SkipMessage here.
+# keep
+exports_files(
+    ["check-db-skips.py"],
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# Job test-arm64: the check's unittest module. Its real-output case builds and runs a Go test
+# binary with the host go under the job's build cache (GOCACHE), which the sandbox mounts
+# read-only, so no-sandbox.
+# keep
+harness_test(
+    name = "check_db_skips_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/daemon/internal/testpg/testdb",
+        "check-db-skips_test",
+    ],
+    data = [
+        "check-db-skips.py",
+        "check-db-skips_test.py",
+        "testdb.go",
+    ],
+    tags = ["no-sandbox"],
 )

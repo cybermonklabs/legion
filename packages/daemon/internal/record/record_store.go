@@ -287,12 +287,22 @@ type Store interface {
 	// event delivered late, behind a newer one of the same check at the same head, changes nothing.
 	PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheckState) (bool, error)
 	// PutCheckSet keeps checks as the set of checks of issue at head of repo, behind the same
-	// guard as PutCheckState, and answers whether it changed the row. A nil set is a head with no
-	// check.
+	// guard as PutCheckState, and answers whether it changed the row. An empty set is a head with
+	// no check. A nil set is an event that told no set (intake.DispatchCheckState.Checks): it writes
+	// nothing, so the set held stays, and a head with none held still reads as none (HeadStates).
 	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
 	// HeadStates is what the store holds of issue's checks at head of repo: the head's set, nil
 	// where none is held, and the newest state of each check it holds a state of.
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
+	// PutCheckStateSerial records that the daemon applied the issue's state event of serial,
+	// whether or not it held a set or state from that event. It refuses a serial below 1.
+	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
+	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
+	// store holds: true where serial is 0, a handoff written while the issue had no state event, or
+	// where the daemon holds every serial of the issue from 1 through serial. A serial it never
+	// applied keeps the fence below it, the first serials of an issue the workflow recorded only
+	// after them among them, and so does an otherwise readable event with an unknown state word.
+	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry
 	// selects and moves that row rather than creating a second row beside it. A row of that step
@@ -809,12 +819,12 @@ type Store interface {
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
-	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (RoleRowNowRun, rowNowOrder). Each role keeps its claim and the handoff it last
-	// named, so a commit an earlier generation reported is never new again; each run keeps its
-	// entry, and the task of that entry goes with the generation (RunEntry.Task, RunEntry.Given).
-	// It answers each issue whose gate
+	// (DesignTold), each role's handoff, review rounds, check states serial, return step, failed
+	// inputs, deployment role verdict and summary, and the step each of its phases rows ran, a step
+	// of the last generation's plan, the rows of a role folded first into its row now (RoleRowNowRun,
+	// rowNowOrder). Each role keeps its claim and the handoff it last named, so a commit an earlier
+	// generation reported is never new again; each run keeps its entry, and the task of that entry
+	// goes with the generation (RunEntry.Task, RunEntry.Given). It answers each issue whose gate
 	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
 	// issue is the one those rows recorded, so the caller queues the empty set's publication for
 	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
@@ -1419,12 +1429,15 @@ type Store interface {
 	// RestartCaughtUp sets issue's catch-up cursor back to 0, so its next catch-up reads from its
 	// last handout: a re-admission's new generation, whose old generation's events are not its own.
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
-	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues the
-	// store records, by key: the sequence of the issue's Dispatch event log through which that
-	// catch-up has read its state events, 0 for an issue it has never read.
+	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues, by
+	// key, whether or not the store records the issue: the sequence of the issue's Dispatch event
+	// log through which that catch-up has read its state events, the greater of the issue's row
+	// (issues.check_states_seq) and its row of check_state_cursors, and 0 for an issue it has never
+	// read.
 	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
-	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq; it is never
-	// lowered.
+	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq: on the
+	// issue's row where the store records the issue, and on its row of check_state_cursors
+	// otherwise. It is never lowered.
 	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 	// PutAssignments records rows, the answers drawn for issue, and reports how many rows it
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row
@@ -1856,4 +1869,8 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+	// PendingTestingWaitBounds is the wait of each testing_wait_bound row of issue whose bound the
+	// daemon has not applied (no processed event of the outbox names TestingWaitBoundEventID of the
+	// row), oldest first: the workflow core's pending bounds (workflow.State.WaitBounds).
+	PendingTestingWaitBounds(ctx context.Context, tx pgx.Tx, issue string) ([]TestingWait, error)
 }

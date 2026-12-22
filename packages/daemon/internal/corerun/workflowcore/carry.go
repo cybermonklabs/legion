@@ -39,8 +39,10 @@ func (c Core) Carry(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 // carrier writes one kind of effect to its durable queue. An owed task's start is queued until the
 // move that owes it names the end of the run it left (end_step), since the engine's start ends that
 // run first, and a message the move tells waits behind that start, as the engine queued its notice
-// after its start: those carriers are early, and run before the apply's queued starts. Every other
-// carrier runs the queued starts first, so it sees them.
+// after its start: those carriers are early, and run before the apply's queued starts. So are the
+// read and the bound a testing move asks for: the core can ask for them beside a move, and they
+// read no start, so running the move's queued start for them would end the tester's run before
+// end_step names how it ended. Every other carrier runs the queued starts first, so it sees them.
 type carrier struct {
 	early bool
 	carry func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error
@@ -94,7 +96,7 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
-		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack)
+		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, f.Owe.MovedBack, f.Owe.Reason)
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)
@@ -112,6 +114,12 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectReadTestedHead: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		return c.flow.QueueTestingWait(ctx, tx, subject, record.TestingHeadRead{TestingWait: testingWaitOf(f.Wait)})
+	}},
+	workflow.EffectWaitBound: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		return c.flow.QueueTestingWait(ctx, tx, subject, record.TestingWaitBound{TestingWait: testingWaitOf(f.Wait)})
+	}},
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
@@ -122,6 +130,19 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
 	}
 	return c.oweTask(ctx, tx, subject, f)
+}
+
+// testingWaitOf is w, the report a testing move waits on, as the outbox row that ends its wait
+// carries it (record.TestingWait), and testingWait that row's wait as the core names it: the two
+// convert the report's time between runner time and the moment, to the millisecond either way.
+func testingWaitOf(w workflow.TestingWait) record.TestingWait {
+	return record.TestingWait{Task: w.Task, Entry: w.Entry, CompletedAt: clockOf(w.Completed), Record: w.Record, Serial: w.Serial, Tested: w.Tested,
+		Repo: w.Repo, Number: int(w.Number)}
+}
+
+func testingWait(w record.TestingWait) workflow.TestingWait {
+	return workflow.TestingWait{Task: w.Task, Entry: w.Entry, Completed: TimeOf(w.CompletedAt), Record: w.Record, Serial: w.Serial, Tested: w.Tested,
+		Repo: w.Repo, Number: int64(w.Number)}
 }
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
@@ -803,19 +824,28 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 
 // notice queues n to the architect that owns the issue (the outbox's notice routing reads that
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
-// the phase n names, else those of the place it is of, and its summary, verdict and topic.
+// the phase n names, else those of the place it is of, its summary, reason and topic, and the
+// testing move's tested head, wait, waiting checks and failing checks the tester's notice names. The
+// stored notice keeps a step's verdict only for a deployment role's step (StepVerdict): no tester's
+// verdict is told.
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {
 		return err
 	}
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
-		Verdict: n.Verdict, Reason: n.Why, Topic: n.Topic}
+		Reason: n.Why, Topic: n.Topic, Head: n.Head, WaitsFor: n.WaitsFor, Waiting: slices.Clone(n.Waiting)}
+	for _, f := range n.Failing {
+		told.Failing = append(told.Failing, record.FailingCheck(f))
+	}
 	if told.Role == "" {
 		told.Role = on.line.role(n.Place)
 	}
 	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
+	}
+	if told.CarriesStepVerdict() {
+		told.StepVerdict = n.Verdict
 	}
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }

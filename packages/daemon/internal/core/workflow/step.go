@@ -32,6 +32,8 @@ func Step(s State, e Event) (State, []Effect) {
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventTesting:
+		return testingEvent(s, e.At, e.Testing)
 	}
 	return s, nil
 }
@@ -183,6 +185,17 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
 	row.Record, row.Version, row.Report, row.Session = r.Record, r.Version, r.Body, r.Session
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
+	// A tester's report whose test record carries a serial holds no verdict: the check states at
+	// the tested head decide its step (decideTesting). Its evidence waits for that decision.
+	statesRecord := statesDecide(r) && reported == Testing
+	row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = 0, false, 0, ""
+	if statesRecord {
+		row.Verdict = ""
+		row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = r.Serial, true, r.ReturnTo, TestedHeadOf(t, r)
+		for i := range kept {
+			kept[i].Verdict = ""
+		}
+	}
 	if endsRetro {
 		row.Rating, row.Reason = r.Rating, r.Reason
 	}
@@ -241,10 +254,12 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		if stands == StepPhase {
 			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
 		}
-		switch r.Verdict {
-		case VerdictPass:
+		switch {
+		case stands == Testing && statesRecord:
+			st.decideTesting(ti, causeReport)
+		case r.Verdict == VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
-		case VerdictFail:
+		case r.Verdict == VerdictFail:
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
 	case Reviewing:

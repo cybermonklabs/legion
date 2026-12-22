@@ -283,8 +283,8 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				t.Fatalf("awaiting-children notices = %+v, want one", told)
 			}
 			notice := told[0]
-			if notice.Role != claim.RoleArchitect || notice.Phase != tc.from || notice.Summary != tc.handoff.Summary || notice.Verdict != tc.handoff.Verdict {
-				t.Fatalf("the notice = %+v, want it to the architect, of %s, carrying summary %q and verdict %q", notice, tc.from, tc.handoff.Summary, tc.handoff.Verdict)
+			if notice.Role != claim.RoleArchitect || notice.Phase != tc.from || notice.Summary != tc.handoff.Summary || notice.StepVerdict != "" {
+				t.Fatalf("the notice = %+v, want it to the architect, of %s, carrying summary %q and no verdict", notice, tc.from, tc.handoff.Summary)
 			}
 			for _, want := range append([]string{
 				cwParent + " is in awaiting_children",

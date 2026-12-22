@@ -400,7 +400,7 @@ func runStatements(where, phases string) []string {
 		// commit and history go with the step's report: the new generation reads the whole change.
 		// Legacy worker-entry columns are cleared as the release that wrote them cleared them.
 		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', " +
-			"backward_moves = '{}'::jsonb, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
+			"backward_moves = '{}'::jsonb, states_serial = null, return_to = 0, failed_tasks = '{}', tested_head = '', verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }

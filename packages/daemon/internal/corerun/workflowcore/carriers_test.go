@@ -136,15 +136,19 @@ func TestAPostARoleMessageAndATellReachTheirRows(t *testing.T) {
 	}
 }
 
-// A notice carries the role, the phase, the summary, the verdict and the topic the core names.
+// A notice carries the role, the phase, the summary and the topic the core names, and a deployment
+// role's step verdict as step_verdict; a tester's verdict is never stored.
 func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
 	r.carry("notices", nil,
 		workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: workflow.NoticePhaseFinished, Task: "default", Place: 3,
-			Role: "tester", Phase: workflow.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}})
+			Role: "tester", Phase: workflow.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}},
+		workflow.Effect{Kind: workflow.EffectNotice, Notice: workflow.Notice{Kind: workflow.NoticePhaseFinished, Task: "default", Place: 3,
+			Role: "auditor", Phase: workflow.StepPhase, Summary: "audited", Verdict: "fail", Topic: "notifications.role.a"}})
 	want := []record.Notice{
-		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "tests pass", Verdict: "pass", Topic: "notifications.role.t"}}
+		{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "tests pass", Topic: "notifications.role.t"},
+		{Kind: "phase-finished", Role: "auditor", Phase: phase.Step, Summary: "audited", StepVerdict: "fail", Topic: "notifications.role.a"}}
 	if got := payloads[record.Notice](r, "notice"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the issue's notices = %+v, want %+v", got, want)
 	}

@@ -88,7 +88,30 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), LeavesCI: g.flag(),
+		Tested: codecList(g, (*codecGen).testedStates), WaitBounds: codecList(g, (*codecGen).testingWait)}
+}
+
+func (g *codecGen) testedStates() workflow.TestedStates {
+	return workflow.TestedStates{Task: g.text(), Repo: g.text(), Head: g.text(), FenceReached: g.flag(), SetKnown: g.flag(),
+		Checks: codecList(g, (*codecGen).text), States: codecList(g, (*codecGen).checkState)}
+}
+
+func (g *codecGen) checkState() workflow.CheckState {
+	return workflow.CheckState{Check: g.text(), State: g.text(), Reason: g.text(), CICase: g.text(), Ended: g.flag()}
+}
+
+func (g *codecGen) failingCheck() workflow.FailingCheck {
+	return workflow.FailingCheck{Check: g.text(), State: g.text(), Reason: g.text(), MovedTo: g.text()}
+}
+
+func (g *codecGen) testingWait() workflow.TestingWait {
+	return workflow.TestingWait{Task: g.text(), Entry: g.num(), Completed: core.Time(g.num()), Record: g.text(),
+		Serial: g.num(), Tested: g.text(), Repo: g.text(), Number: g.num()}
+}
+
+func (g *codecGen) testingEvent() workflow.TestingEvent {
+	return workflow.TestingEvent{Cause: g.text(), Wait: g.testingWait()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -164,7 +187,8 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		PullReadAt: core.Time(g.num())}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -187,7 +211,8 @@ func (g *codecGen) row() workflow.Row {
 		Verdict: g.text(), Summary: g.text(), Record: g.text(), Version: g.num(), Report: g.text(),
 		Session: g.text(), Completed: core.Time(g.num()), FailedTasks: codecList(g, (*codecGen).text),
 		Decision: g.reviewDecision(), Rating: g.num(), Reason: g.text(), ReviewedHead: g.text(),
-		Reviews: codecList(g, (*codecGen).reviewRead)}
+		Reviews: codecList(g, (*codecGen).reviewRead), Serial: g.num(), SerialKnown: g.flag(), ReturnTo: g.num(),
+		TestedHead: g.text()}
 }
 
 func (g *codecGen) reviewRead() workflow.ReviewRead {
@@ -221,7 +246,7 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num()}
+		AgentGeneration: g.num(), Testing: g.testingEvent()}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
@@ -238,7 +263,7 @@ func (g *codecGen) report() workflow.Report {
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
 		Record: g.text(), Version: g.num(), Session: g.text(),
 		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), MustRate: g.flag(), OwnClaim: g.flag(),
-		Read: g.attestationRead()}
+		Read: g.attestationRead(), Serial: g.num(), SerialKnown: g.flag()}
 }
 
 func (g *codecGen) attestationRead() workflow.AttestationRead {
@@ -254,7 +279,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
+		Wait: g.testingWait()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -307,7 +333,9 @@ func (g *codecGen) handoff() workflow.Handoff {
 
 func (g *codecGen) notice() workflow.Notice {
 	return workflow.Notice{To: g.text(), Kind: g.text(), Task: g.text(), Place: g.num(), Why: g.text(),
-		Role: g.text(), Phase: workflow.Phase(g.text()), Summary: g.text(), Verdict: g.text(), Topic: g.text()}
+		Role: g.text(), Phase: workflow.Phase(g.text()), Summary: g.text(), Verdict: g.text(), Topic: g.text(),
+		Head: g.text(), WaitsFor: g.text(), Waiting: codecList(g, (*codecGen).text),
+		Failing: codecList(g, (*codecGen).failingCheck)}
 }
 
 func (g *codecGen) refusal() workflow.Refusal {
@@ -419,6 +447,16 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
+		{"CheckState", codecRoundTrip(leancopy.KindCheckState, (*codecGen).checkState, leancopy.PutCheckState,
+			leancopy.GetCheckState, leancopy.MarkCheckState)},
+		{"TestedStates", codecRoundTrip(leancopy.KindTestedStates, (*codecGen).testedStates, leancopy.PutTestedStates,
+			leancopy.GetTestedStates, leancopy.MarkTestedStates)},
+		{"FailingCheck", codecRoundTrip(leancopy.KindFailingCheck, (*codecGen).failingCheck, leancopy.PutFailingCheck,
+			leancopy.GetFailingCheck, leancopy.MarkFailingCheck)},
+		{"TestingEvent", codecRoundTrip(leancopy.KindTestingEvent, (*codecGen).testingEvent, leancopy.PutTestingEvent,
+			leancopy.GetTestingEvent, leancopy.MarkTestingEvent)},
+		{"TestingWait", codecRoundTrip(leancopy.KindTestingWait, (*codecGen).testingWait, leancopy.PutTestingWait,
+			leancopy.GetTestingWait, leancopy.MarkTestingWait)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

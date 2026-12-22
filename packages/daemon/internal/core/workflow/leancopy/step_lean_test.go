@@ -383,9 +383,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the merged gate's and the testing move's, each
+// on a stream of its own, and the tasks of each start given their own pull requests and on-main facts
+// (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -394,13 +394,252 @@ func seedRuns(seed uint64) []seedRun {
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
+	testStart, testEvents := generateTesting(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"testing", testStart, testEvents})
+}
+
+// generateTesting draws, on a stream of its own, a tester's step that Dispatch's check states decide:
+// task a of the default line at its testing step, or task c of caseAttesting, which attests inputs a
+// and b, either of them on main by chance. Either the tester reports at 200, its test record carrying
+// a serial (0 included) or none, naming the tested commit, another or none, with or without a step to
+// return to; or the start holds the tester's row already completed at 200 and waiting on the states,
+// its evidence pending, the once-only notices of its report told or not. The task's own pull request
+// is open, merged, closed or unknown, at the tested head, another or none, last read before or after
+// the report, and its work may be on main; the task may wait on something else. The record holds the
+// states at the tested head or another, or none: the fence reached or not, the set known or not, each
+// check yes, no, unknown or not held, with a CI case or none, its job ended or not; the move may leave
+// CI checks out. The state may hold the bound of this report's wait pending, the bound of an earlier
+// report of the same step (stale), both or neither. The testing events after are of every cause,
+// each end of a wait naming the report, the earlier one or another.
+func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6546))
+	pick := func(words ...string) string { return words[r.IntN(len(words))] }
+	pick64 := func(values ...int64) int64 { return values[r.IntN(len(values))] }
+	const at = core.Time(200)
+	attesting := r.IntN(3) == 0
+	s, ti, commit := caseAt(3, r.IntN(2) == 0), 0, "h2"
+	if attesting {
+		s, ti, commit = caseAttesting(), 2, "c1"
+		for i := range 2 {
+			s.Tasks[i].PassedHeadOnMain = r.IntN(3) == 0
+		}
+	}
+	s.LeavesCI = r.IntN(3) == 0
+	t := &s.Tasks[ti]
+	t.PullState = pick(workflow.PullRequestOpen, workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestClosed, "")
+	t.PullHead = pick(commit, commit, "h9", "")
+	if r.IntN(4) == 0 {
+		t.PullState, t.PullHead = workflow.PullRequestOpen, "h9"
+	}
+	if r.IntN(4) != 0 {
+		t.PullRepo, t.PullNumber = genRepo, 42
+	}
+	t.PullMergedIntoIssueBase = r.IntN(4) == 0
+	t.PassedHeadOnMain = r.IntN(8) == 0
+	t.PullReadAt = core.Time(pick64(0, 150, 250))
+	if r.IntN(5) == 0 {
+		t.Wait = pick(workflow.WaitAttestation, workflow.WaitAgent, workflow.WaitJoin, workflow.WaitVerifying)
+	}
+
+	rep := caseReport("tester-"+t.ID, workflow.Tester, 1, pick(workflow.VerdictPass, workflow.VerdictFail), "tests", caseTestBody)
+	rep.Task, rep.Commit = t.ID, pick(commit, commit, commit, "", "h7")
+	if attesting {
+		rep.Read = workflow.AttestationRead{Task: "c", Position: 1, Entry: 1, Attempt: 1, Head: "c1",
+			Inputs: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
+		if rep.Verdict == workflow.VerdictFail && r.IntN(4) != 0 {
+			rep.FailedTasks = [][]string{{"a"}, {"b"}, {"a", "b"}}[r.IntN(3)]
+		}
+	}
+	rep.SerialKnown = r.IntN(6) != 0
+	rep.Serial = pick64(0, 1, 7)
+	rep.ReturnTo = pick64(0, 0, 0, 1, 2)
+	testedHead := rep.Commit
+	if testedHead == "" && t.PullState == workflow.PullRequestOpen {
+		testedHead = t.PullHead
+	}
+
+	reports := r.IntN(2) == 0
+	if !reports {
+		row := workflow.Row{Task: t.ID, Place: t.At, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Commit: rep.Commit,
+			Summary: "tests", Record: rep.Record, Version: 1, Report: caseTestBody, Session: "s-tester", Completed: at,
+			FailedTasks: rep.FailedTasks, Serial: rep.Serial, SerialKnown: r.IntN(8) != 0, ReturnTo: pick64(0, 1, 2, 3),
+			TestedHead: pick(testedHead, testedHead, testedHead, "", "h9")}
+		if r.IntN(8) == 0 {
+			row.Verdict = workflow.VerdictPass
+		}
+		s.Rows = append(s.Rows, row)
+		if attesting {
+			for i, in := range rep.Read.Inputs {
+				a := workflow.Attestation{Task: in.Key, Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: in.Head, ReadHead: "c1"}
+				if i == 1 && r.IntN(3) == 0 {
+					a.Verdict = workflow.VerdictPass
+				}
+				s.Evidence = append(s.Evidence, a)
+			}
+		}
+		if r.IntN(4) == 0 {
+			s.Told = append(s.Told, workflow.Told{Kind: pick(workflow.ToldTestingBound, workflow.ToldTestingOnMain),
+				Key: fmt.Sprintf("%s:%d:%s:%d", s.Issue, s.Generation, t.ID, at)})
+		}
+		if r.IntN(4) == 0 {
+			s.Runs = append(s.Runs, caseRun(t.ID, t.At, workflow.Tester, 2))
+		}
+		testedHead = row.TestedHead
+	}
+
+	if r.IntN(8) != 0 {
+		checks := []string{"e2e", "lint", "unit"}[:1+r.IntN(3)]
+		var states []workflow.CheckState
+		for _, check := range checks {
+			if r.IntN(6) == 0 {
+				continue
+			}
+			state := workflow.CheckState{Check: check, State: pick("yes", "yes", "yes", "no", "unknown")}
+			if state.State != "yes" {
+				state.Reason = pick("", "no_result", "no_result", "read_failed", "failed")
+			}
+			if r.IntN(2) == 0 {
+				state.CICase, state.Ended = "ci-"+check, r.IntN(3) == 0
+			}
+			if r.IntN(4) == 0 {
+				state = workflow.CheckState{Check: check, State: "unknown", Reason: pick("no_result", "read_failed"), CICase: "ci-" + check}
+			}
+			states = append(states, state)
+		}
+		s.Tested = append(s.Tested, workflow.TestedStates{Task: t.ID, Repo: genRepo, Head: pick(testedHead, testedHead, testedHead, "h9"),
+			FenceReached: r.IntN(5) != 0, SetKnown: r.IntN(6) != 0, Checks: checks, States: states})
+		if r.IntN(6) == 0 {
+			s.Tested = append(s.Tested, workflow.TestedStates{Task: "zz", Repo: genRepo, Head: testedHead, FenceReached: true,
+				SetKnown: true, Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "yes"}}})
+		}
+	}
+
+	// A child of the issue open by chance holds a return of the default line at its implementation step.
+	if r.IntN(6) == 0 {
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-9", Status: "open"}}
+	}
+
+	// One attesting run in four fails only work on main through its inputs: both stand on main, c's
+	// own work does not, and the states at the tested head hold a failing check.
+	if attesting && r.IntN(4) == 0 {
+		s.Tasks[0].PassedHeadOnMain, s.Tasks[1].PassedHeadOnMain = true, true
+		t.PullState, t.PullHead, t.PassedHeadOnMain, t.Wait = workflow.PullRequestOpen, commit, false, ""
+		rep.Verdict, rep.FailedTasks, rep.SerialKnown, rep.Commit = workflow.VerdictPass, nil, true, commit
+		testedHead = commit
+		if !reports {
+			row := &s.Rows[len(s.Rows)-1]
+			row.Verdict, row.SerialKnown, row.TestedHead, row.Commit, row.FailedTasks = "", true, commit, commit, nil
+			s.Told = nil
+		}
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "no", Reason: "failed"}}}}
+	}
+
+	// One attesting run in four whose report already waits has a later run of the tester's step, and
+	// the states at the tested head pass: the decision at the first event settles the report's pending
+	// rows, which name the earlier entry.
+	firstCause := ""
+	if attesting && !reports && r.IntN(4) == 0 {
+		t.PullState, t.PullHead, t.PullReadAt, t.Wait = workflow.PullRequestOpen, commit, 0, ""
+		row := &s.Rows[len(s.Rows)-1]
+		row.Verdict, row.SerialKnown, row.TestedHead = "", true, commit
+		testedHead = commit
+		if !slices.ContainsFunc(s.Runs, func(run workflow.Run) bool { return run.Task == t.ID && run.Entry == 2 }) {
+			s.Runs = append(s.Runs, caseRun(t.ID, t.At, workflow.Tester, 2))
+		}
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "yes"}}}}
+		firstCause = workflow.CauseState
+	}
+
+	// One attesting run in three whose report already waits, of the rest, named no commit, and the pull
+	// request moved after the report, which a read shows: the states at the head the report tested pass,
+	// and the pass records that head, not the pull head now.
+	if attesting && !reports && firstCause == "" && r.IntN(3) == 0 {
+		t.PullState, t.PullHead, t.PullReadAt, t.Wait = workflow.PullRequestOpen, "h9", 250, ""
+		row := &s.Rows[len(s.Rows)-1]
+		row.Commit, row.Verdict, row.SerialKnown, row.TestedHead = "", "", true, commit
+		testedHead = commit
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"unit"}, States: []workflow.CheckState{{Check: "unit", State: "yes"}}}}
+		firstCause = workflow.CauseState
+	}
+
+	// One run in three, of the rest, waits for two checks at the tested head: one whose state the set
+	// holds no longer ends its CI job, and one with no state at all.
+	if firstCause == "" && r.IntN(3) == 0 {
+		s.LeavesCI, t.PullState, t.PullHead, t.PullReadAt, t.Wait = false, workflow.PullRequestOpen, commit, 0, ""
+		if !reports {
+			row := &s.Rows[len(s.Rows)-1]
+			row.Verdict, row.SerialKnown, row.TestedHead = "", true, commit
+		} else {
+			rep.SerialKnown, rep.Commit = true, commit
+		}
+		testedHead = commit
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"ci", "lint"}, States: []workflow.CheckState{
+				{Check: "ci", State: "unknown", Reason: "no_result", CICase: "ci-ci"}}}}
+		firstCause = workflow.CauseState
+	}
+
+	// One attesting run in five, of the rest, holds c at its gate for its attestation, and the engine
+	// hands it its own step's start first: nothing changes.
+	var events []workflow.Event
+	if attesting && firstCause == "" && r.IntN(5) == 0 {
+		t.Wait = workflow.WaitAttestation
+		events = append(events, workflow.NewAwaitAgent(at-10, workflow.Owe{Claim: genClaim(workflow.Tester),
+			Role: workflow.Tester, Task: t.ID, Place: t.At, Phase: workflow.Testing}))
+	}
+	if reports {
+		events = append(events, workflow.NewReport(at, rep))
+	}
+	wait := workflow.TestingWait{Task: t.ID, Entry: 1, Completed: at, Record: rep.Record, Serial: rep.Serial, Tested: testedHead,
+		Repo: t.PullRepo, Number: t.PullNumber}
+	stale := wait
+	stale.Completed, stale.Record = at-50, "rec-old"
+	switch r.IntN(4) {
+	case 0:
+		s.WaitBounds = []workflow.TestingWait{wait}
+	case 1:
+		s.WaitBounds = []workflow.TestingWait{stale, wait}
+	case 2:
+		s.WaitBounds = []workflow.TestingWait{stale}
+	}
+	when := at
+	for range 1 + r.IntN(4) {
+		when += core.Time(1 + r.IntN(20))
+		cause := pick(workflow.CauseState, workflow.CauseHeadMove, workflow.CauseHeadRead, workflow.CauseHeadUnread,
+			workflow.CauseHeadUnread, workflow.CauseWaitBound, workflow.CauseWaitBound, "other")
+		if firstCause != "" {
+			cause, firstCause = firstCause, ""
+		}
+		var w workflow.TestingWait
+		if cause == workflow.CauseHeadUnread || cause == workflow.CauseWaitBound {
+			w = wait
+			switch r.IntN(10) {
+			case 0:
+				w.Task = "zz"
+			case 1:
+				w.Entry++
+			case 2:
+				w.Completed--
+			case 3:
+				w.Record = "rec-old"
+			case 4:
+				w.Serial++
+			case 5, 6:
+				w = stale
+			}
+		}
+		events = append(events, workflow.NewTesting(when, cause, w))
+	}
+	return s, events
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -2295,8 +2534,243 @@ var stepRules = []string{
 	"one run-end pass ends two runs of one place at generation 0",
 	"one run-end pass ends two runs of one place at a nonzero generation",
 	"settle before a relaunch keeps the owed start of the run it starts again",
-	"settle before a relaunch at another role withdraws the run's owed start",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"testing: a report on a serial record keeps no verdict", "testing: a report on a record with no serial moves on its verdict",
+	"testing: read of the tested head asked", "testing: bound of the wait asked",
+	"testing: told it waits for fence", "testing: told it waits for set", "testing: told it waits for checks",
+	"testing: told it waits for head", "testing: told it waits for head-unread", "testing: told it waits for fence-unmet",
+	"testing: told it waits for tested-head", "testing: told at the bound of its wait", "testing: a bound already told tells nothing",
+	"testing: fail of its own work on main told once", "testing: fail of inputs on main told once",
+	"testing: the states pass the step", "testing: the states return the work",
+	"testing: the states return to the step the report named", "testing: the states fail a CI check at a former head",
+	"testing: pending evidence settled", "testing: a stale wait's end changes nothing",
+	"testing: an event with no waiting tester changes nothing", "testing: a return held on open children names the failing checks",
+	"testing: a report's wait joins the pending bounds", "testing: a report with no tested head marks its bound told",
+	"testing: a wait-bound drops its pending bound", "testing: a wait-bound with no pending entry drops nothing",
+	"testing: another report's bound stays pending at a wait-bound",
+	"testing: a wait-bound after a later run of the step still decides its report",
+	"testing: a report taken while its task waits asks its bound", "testing: a wait-bound while the task waits tells the task-wait",
+	"testing: a states decision settles pending evidence of an earlier entry",
+	"testing: a states pass with no commit records the tested head, not the moved pull head",
+	"testing: a task held at a verifying is no standing report",
+	"testing: a wait for the checks names a missing state and a not-ended CI job",
+	"await agent: a start handed to a task that waits for its attestation changes nothing",
+}
+
+// genWaitingTester is the core's waitingTester read from s: t runs at a step of testing and waits on
+// nothing else, and that step's row is completed with a serial and no verdict; the run is the
+// latest of that row's role at the place.
+func genWaitingTester(s workflow.State, t workflow.Task) (workflow.Row, workflow.Run, bool) {
+	if t.State != workflow.TaskRunning || t.Wait != "" || t.At < 1 || t.At > int64(len(t.Line)) ||
+		t.Line[t.At-1].Phase != workflow.Testing {
+		return workflow.Row{}, workflow.Run{}, false
+	}
+	row, held := genRowOf(s.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role})
+	if !held || row.Completed == 0 || !row.SerialKnown || row.Verdict != "" {
+		return workflow.Row{}, workflow.Run{}, false
+	}
+	var entry workflow.Run
+	if i, ran := genLatest(s.Runs, t.ID, t.At, row.Role); ran {
+		entry = s.Runs[i]
+	}
+	return row, entry, true
+}
+
+// testingReached notes the testing move's rules a report or a testing event reaches, as Go answers them.
+func testingReached(seen map[string]bool, before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
+	testing := e.Kind == workflow.EventTesting || e.Kind == workflow.EventReport && e.Report.Role == workflow.Tester
+	if !testing {
+		return
+	}
+	boundsReached(seen, before, e, after, effects)
+	for _, t := range before.Tasks {
+		if t.Wait != workflow.WaitVerifying || t.State != workflow.TaskRunning || t.At < 1 || t.At > int64(len(t.Line)) ||
+			t.Line[t.At-1].Phase != workflow.Testing {
+			continue
+		}
+		row, held := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: t.At, Role: t.Line[t.At-1].Role})
+		if !held || row.Completed == 0 || !row.SerialKnown || row.Verdict != "" {
+			continue
+		}
+		if moved, there := genTask(after.Tasks, t.ID); there && moved.At == t.At && moved.Wait == t.Wait &&
+			moved.State == t.State && !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+			return f.Kind == workflow.EffectEndStep && f.Step.Task == t.ID
+		}) {
+			seen["testing: a task held at a verifying is no standing report"] = true
+		}
+	}
+	ended := false
+	for _, f := range effects {
+		switch f.Kind {
+		case workflow.EffectReadTestedHead:
+			seen["testing: read of the tested head asked"] = true
+		case workflow.EffectWaitBound:
+			seen["testing: bound of the wait asked"] = true
+		case workflow.EffectEndStep:
+			ended = true
+		case "await_children":
+			if f.Owe.Reason != "" {
+				seen["testing: a return held on open children names the failing checks"] = true
+			}
+		case workflow.EffectNotice:
+			n := f.Notice
+			if n.WaitsFor != "" {
+				seen["testing: told it waits for "+n.WaitsFor] = true
+				if n.WaitsFor == workflow.WaitsForChecks && strings.Contains(n.Why, "(state missing)") &&
+					strings.Contains(n.Why, "(CI job not ended)") {
+					seen["testing: a wait for the checks names a missing state and a not-ended CI job"] = true
+				}
+			}
+			if strings.HasPrefix(n.Why, "at the bound of its wait") {
+				seen["testing: told at the bound of its wait"] = true
+			}
+			if slices.ContainsFunc(n.Failing, func(c workflow.FailingCheck) bool { return c.MovedTo != "" }) {
+				seen["testing: the states fail a CI check at a former head"] = true
+			}
+		}
+	}
+	for _, f := range effects {
+		if f.Kind != workflow.EffectNotice || len(f.Notice.Failing) == 0 || ended {
+			continue
+		}
+		if strings.Contains(f.Notice.Why, "the work of every input the fail names") {
+			seen["testing: fail of inputs on main told once"] = true
+		} else {
+			seen["testing: fail of its own work on main told once"] = true
+		}
+	}
+	if len(after.Evidence) == len(before.Evidence) {
+		for i, a := range before.Evidence {
+			if a.Verdict == "" && after.Evidence[i].Verdict != "" {
+				seen["testing: pending evidence settled"] = true
+				if latest, ran := genLatest(before.Runs, a.Attester, a.Position, workflow.Tester); ran &&
+					before.Runs[latest].Entry > a.Entry && e.Kind == workflow.EventTesting {
+					seen["testing: a states decision settles pending evidence of an earlier entry"] = true
+				}
+			}
+		}
+	}
+	if e.Kind == workflow.EventReport {
+		rep := e.Report
+		t, ok := genTask(after.Tasks, rep.Task)
+		if !ok || slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectRefuse }) {
+			return
+		}
+		for _, row := range after.Rows {
+			if row.Task == t.ID && row.Role == workflow.Tester && row.Completed == e.At {
+				switch {
+				case rep.SerialKnown && row.SerialKnown && row.Verdict == "" && rep.Verdict != "":
+					seen["testing: a report on a serial record keeps no verdict"] = true
+				case !rep.SerialKnown && !row.SerialKnown && ended:
+					seen["testing: a report on a record with no serial moves on its verdict"] = true
+				}
+			}
+		}
+	}
+	for _, f := range effects {
+		if f.Kind != workflow.EffectEndStep || f.Step.Role != workflow.Tester {
+			continue
+		}
+		t, ok := genTask(before.Tasks, f.Step.Task)
+		if !ok {
+			continue
+		}
+		row, _, waiting := genWaitingTester(before, t)
+		if !waiting && e.Kind == workflow.EventReport && e.Report.SerialKnown {
+			row, waiting = workflow.Row{ReturnTo: e.Report.ReturnTo}, true
+		}
+		if !waiting {
+			continue
+		}
+		switch f.Step.Result {
+		case workflow.ResultPassed:
+			seen["testing: the states pass the step"] = true
+			if moved, held := genTask(after.Tasks, t.ID); held && row.Commit == "" && row.TestedHead != "" &&
+				t.PullHead != row.TestedHead && moved.JoinedHead == row.TestedHead {
+				seen["testing: a states pass with no commit records the tested head, not the moved pull head"] = true
+			}
+		case workflow.ResultFailed:
+			seen["testing: the states return the work"] = true
+			if row.ReturnTo > 0 && f.Step.ReturnedTo == row.ReturnTo {
+				seen["testing: the states return to the step the report named"] = true
+			}
+		}
+	}
+	if e.Kind != workflow.EventTesting || len(effects) > 0 {
+		return
+	}
+	waiters := 0
+	for _, t := range before.Tasks {
+		row, _, ok := genWaitingTester(before, t)
+		if !ok {
+			continue
+		}
+		waiters++
+		w := e.Testing.Wait
+		bound := e.Testing.Cause == workflow.CauseHeadUnread || e.Testing.Cause == workflow.CauseWaitBound
+		matches := w.Task == t.ID && w.Completed == row.Completed && w.Record == row.Record && w.Serial == row.Serial
+		if bound && !matches {
+			seen["testing: a stale wait's end changes nothing"] = true
+		}
+		key := fmt.Sprintf("%s:%d:%s:%d", before.Issue, before.Generation, t.ID, row.Completed)
+		if e.Testing.Cause == workflow.CauseWaitBound && matches &&
+			slices.Contains(before.Told, workflow.Told{Kind: workflow.ToldTestingBound, Key: key}) {
+			seen["testing: a bound already told tells nothing"] = true
+		}
+	}
+	if waiters == 0 {
+		seen["testing: an event with no waiting tester changes nothing"] = true
+	}
+}
+
+// boundsReached notes the rules of the pending bounds (State.WaitBounds) a tester's report or a testing
+// event reaches.
+func boundsReached(seen map[string]bool, before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
+	if e.Kind == workflow.EventReport {
+		task, held := genTask(before.Tasks, e.Report.Task)
+		for _, f := range effects {
+			if f.Kind == workflow.EffectWaitBound && len(after.WaitBounds) == len(before.WaitBounds)+1 &&
+				after.WaitBounds[len(after.WaitBounds)-1] == f.Wait {
+				seen["testing: a report's wait joins the pending bounds"] = true
+				if held && task.Wait != "" && task.Wait != workflow.WaitAttestation &&
+					task.Wait != workflow.WaitVerifying {
+					seen["testing: a report taken while its task waits asks its bound"] = true
+				}
+			}
+			if f.Kind == workflow.EffectNotice && f.Notice.WaitsFor == workflow.WaitsForTestedHead &&
+				slices.ContainsFunc(after.Told, func(m workflow.Told) bool { return m.Kind == workflow.ToldTestingBound }) {
+				seen["testing: a report with no tested head marks its bound told"] = true
+			}
+		}
+		return
+	}
+	if e.Testing.Cause != workflow.CauseWaitBound {
+		return
+	}
+	for _, f := range effects {
+		if f.Kind == workflow.EffectNotice && f.Notice.WaitsFor == workflow.WaitsForTaskWait {
+			seen["testing: a wait-bound while the task waits tells the task-wait"] = true
+		}
+	}
+	w := e.Testing.Wait
+	switch {
+	case slices.Contains(before.WaitBounds, w) && !slices.Contains(after.WaitBounds, w):
+		seen["testing: a wait-bound drops its pending bound"] = true
+	case !slices.Contains(before.WaitBounds, w) && slices.Equal(before.WaitBounds, after.WaitBounds):
+		seen["testing: a wait-bound with no pending entry drops nothing"] = true
+	}
+	for _, other := range before.WaitBounds {
+		if other != w && slices.Contains(after.WaitBounds, other) {
+			seen["testing: another report's bound stays pending at a wait-bound"] = true
+		}
+	}
+	for _, t := range before.Tasks {
+		row, entry, ok := genWaitingTester(before, t)
+		if ok && w.Task == t.ID && w.Completed == row.Completed && w.Record == row.Record && w.Serial == row.Serial &&
+			w.Entry != entry.Entry && len(effects) > 0 {
+			seen["testing: a wait-bound after a later run of the step still decides its report"] = true
+		}
+	}
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2625,6 +3099,13 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				seen["null-mergeable stuck words naming a year before year 1"] = true
 			case since < 0:
 				seen["null-mergeable stuck words naming a day before 1970-01-01"] = true
+			}
+		}
+		testingReached(seen, before, e, after, effects)
+		if e.Kind == workflow.EventAwaitAgent {
+			if t, held := genTask(before.Tasks, e.AgentStart.Task); held && t.Wait == workflow.WaitAttestation &&
+				t.At == e.AgentStart.Place && t.State == workflow.TaskRunning && len(effects) == 0 {
+				seen["await agent: a start handed to a task that waits for its attestation changes nothing"] = true
 			}
 		}
 		switch e.Kind {

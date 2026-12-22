@@ -116,6 +116,7 @@ go_library(
         "contract_20261220042206_verifying-wait.go",
         "contract_20261220050634_held-root-close.go",
         "contract_20261220062702_plan-sinks-hold.go",
+        "contract_20261220145747_testing-check-states.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
         "contract_20261221081853_child-start-after-signoff.go",
@@ -221,6 +222,12 @@ go_library(
 # data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
+# The dedicated check-states unit runs these tests; the leg runs every other test.
+CHECK_STATES_TESTS = [
+    "TestTheTesterMoveReadsNothingOfDispatchButTheHandoff",
+    "TestAVerdictOnARecordWithASerialIsNotTaken",
+]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -241,6 +248,7 @@ go_test(
         "backward_return_to_test.go",
         "cause_times_test.go",
         "check_role_retry_test.go",
+        "check_states_test.go",
         "child_status_record_test.go",
         "claim_plan_task_refused_test.go",
         "claim_retry_step_test.go",
@@ -321,20 +329,24 @@ go_test(
         "handoff_kept_review_test.go",
         "handoff_keyed_step_role_test.go",
         "handoff_left_pull_request_test.go",
+        "handoff_left_step_test.go",
         "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
         "handoff_own_step_return_test.go",
         "handoff_plan_role_verdict_test.go",
         "handoff_rating_test.go",
         "handoff_rename_test.go",
+        "handoff_resend_after_states_test.go",
         "handoff_retro_beside_merge_test.go",
         "handoff_retro_rating_test.go",
         "handoff_retro_test.go",
         "handoff_return_late_test.go",
         "handoff_return_test.go",
+        "handoff_stopped_task_test.go",
         "handoff_task_key_test.go",
         "handoff_tasks_test.go",
         "handoff_test.go",
+        "handoff_verdict_test.go",
         "harness_test.go",
         "hash_gate_test.go",
         "held_test.go",
@@ -451,10 +463,10 @@ go_test(
         "why_state_test.go",
         "worker_claim_test.go",
     ],
-    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
+    # The census and check-states tests run in their dedicated units.
     args = [
         "-test.skip",
-        anchored(PLAN_ROUTE_CENSUS),
+        anchored(PLAN_ROUTE_CENSUS + CHECK_STATES_TESTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
@@ -484,6 +496,7 @@ go_test(
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",
+        "//packages/daemon/internal/checkstatetest",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock/clocktest",
@@ -598,6 +611,19 @@ go_test_part(
         "no-sandbox",
         "requires-network",
     ],
+)
+
+# The check-states job's plain unit runs the tests excluded from api_test. Its check fails the
+# unit when a test it ran skipped for want of a database.
+# keep
+go_test_part(
+    name = "api_check_states_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CHECK_STATES_TESTS),
+    ],
+    check = "//packages/daemon/internal/testpg/testdb:check-db-skips.py",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

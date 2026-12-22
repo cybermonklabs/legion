@@ -185,6 +185,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
 	}
+	s.LeavesCI = c.flow.TestingLeavesCI()
+	if s.Tested, err = c.tested(ctx, tx, *issue, s, e); err != nil {
+		return workflow.State{}, err
+	}
+	bounds, err := c.store.PendingTestingWaitBounds(ctx, tx, issue.Key)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	for _, w := range bounds {
+		s.WaitBounds = append(s.WaitBounds, testingWait(w))
+	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
@@ -328,6 +339,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.PullReadAt = TimeOf(pr.StateReadAt)
 	}
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, t.State == workflow.TaskHeldForChildren); err != nil {
 		return workflow.Task{}, err
@@ -503,10 +515,12 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 	}
 }
 
-// toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
-// input's head told to the tasks that need it, and a rejection that returns nothing told to the
-// reviewer (workflow's tellRejection).
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
+// toldKinds are the kinds of what the core tells once, each a source of processed_events: an
+// input's head told to the tasks that need it, a rejection that returns nothing told to the
+// reviewer (workflow's tellRejection), check states that fail work already on main, and a testing
+// move that still waits at its bound.
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldTestingOnMain,
+	workflow.ToldTestingBound}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {
@@ -605,7 +619,11 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
 		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
 		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
-		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
+		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews),
+		FailedTasks: slices.Clone(row.FailedTasks), ReturnTo: int64(row.ReturnTo), TestedHead: row.TestedHead}
+	if row.StatesSerial != nil {
+		read.Serial, read.SerialKnown = *row.StatesSerial, true
+	}
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
 }
 

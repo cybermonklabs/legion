@@ -7,7 +7,8 @@ The earlier acceptance's B1 was that a valid report on an attesting plan had no 
 that every report falls under one of the hypotheses of the attesting clauses of `ValidReportAdvancesAt`
 (`Proofs.lean:7056-7083`): `PassingStep` (clauses 24 and 34, split by `GateLets` and its negation `GateHoldsAny`),
 `HeldImplementation` (27), `StillAttest` (28), a stuck round at reviewing (29), `FailedAttest` (31 to 33, split by
-`NormalReturnAttest` and `EmptyFailedAttest`, `fail_split`), `ReviewAttestRefused` (35) and `ReviewRejectRefused` (36).
+`NormalReturnAttest` and `EmptyFailedAttest`, `fail_split`), `ReviewAttestRefused` (35) and `ReviewRejectRefused` (36),
+or is a tester's report the testing decision decides (`Decides`), which no clause of the statement reads.
 With `LateReviewed` (clause 20) this covers every valid report on an attesting plan. What each clause pins is the
 frame question of `StuckForgesApproval.lean`, `StillDropsMergerOwed.lean` and `StuckForgetsHeldStart.lean`.
 -/
@@ -20,7 +21,7 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
     PassingStep s t r ∨ HeldImplementation s r ∨ StillAttest s t r ∨
     (Case.stands s r = Reviewing ∧
       (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome = .roundStuck) ∨
-    FailedAttest s t r ∨ ReviewAttestRefused s t r ∨ ReviewRejectRefused s t r := by
+    FailedAttest s t r ∨ ReviewAttestRefused s t r ∨ ReviewRejectRefused s t r ∨ Decides s r := by
   by_cases hP : Case.stands s r = Planning ∨ Case.stands s r = Retro
   · rcases hP with h | h
     · exact Or.inl (Or.inl h)
@@ -32,11 +33,13 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
       · exact Or.inr (Or.inr (Or.inl (Or.inl ⟨hI, hl, hh⟩)))
       · exact Or.inl (Or.inr (Or.inr (Or.inl ⟨hI, hl, hh⟩)))
   by_cases hT : Case.stands s r = Testing ∨ Case.stands s r = StepPhase
-  · by_cases hp : r.verdict = VerdictPass
-    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, hp⟩))))
+  · by_cases hd : Decides s r
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr hd))))))
+    by_cases hp : r.verdict = VerdictPass
+    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inl ⟨hT, hp, hd⟩))))
     by_cases hf : r.verdict = VerdictFail
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inl ⟨hT, hf⟩)))))
-    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl ⟨hT, hp, hf⟩))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inl ⟨hT, hf, hd⟩)))))
+    · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inl ⟨hT, hp, hf, hd⟩))))
   by_cases hR : Case.stands s r = Reviewing
   · cases ho : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).outcome
     · exact Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho⟩)))))
@@ -44,7 +47,7 @@ theorem partition (s : State) (t : Core.Time) (r : Report) :
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, ha⟩)))))
       · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, ha⟩))))
     · cases hj : (reviewRejects s t r).1
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, RoundRules.rule_outcome ho, hj⟩))))))
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (Or.inr ⟨hR, RoundRules.rule_outcome ho, hj⟩)))))
     · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hR, rfl⟩)))
   · refine Or.inr (Or.inr (Or.inl (Or.inr (Or.inr (Or.inr ?_)))))

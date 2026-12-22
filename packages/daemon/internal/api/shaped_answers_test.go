@@ -1487,6 +1487,18 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
 					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
 				}
+			case AnswerHandoffComplete:
+				// The testing-check-states entry added `notice` to the completion's answer: a caller
+				// below the entry is served the answer without it, and a caller at the entry the body
+				// the route built.
+				completed := HandoffCompleteResponse{Notice: verdictNotTaken("LEGION-208", "handoff-LEGION-208-test-v1", 7, "pass")}
+				below := entryNumber(testingCheckStatesContract) - 1
+				if shaped, _ := shapeAnswer(AnswerHandoffComplete, completed, below, below); !reflect.DeepEqual(shaped, any(HandoffCompleteResponse{})) {
+					t.Errorf("a completion's answer was shaped to %+v below the testing-check-states entry, want it without `notice`, which testingCheckStatesContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerHandoffComplete, completed, entryNumber(testingCheckStatesContract), entryNumber(testingCheckStatesContract)); !reflect.DeepEqual(shaped, any(completed)) {
+					t.Errorf("a completion's answer was shaped to %+v at the testing-check-states entry's number, want the body it was given", shaped)
+				}
 			case AnswerOwed:
 				// The step-run waits entry added `wait` to the owed answer: a caller below the entry
 				// is served the answer without it, and a caller at the entry the body the route built.
@@ -1508,11 +1520,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The eight rows that shape a body of their own panic on a body of another type, as a row that
+// The nine rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction, AnswerOwed, AnswerHandoffComplete} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {

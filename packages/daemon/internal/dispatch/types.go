@@ -1180,14 +1180,20 @@ func artifactNotFound(refusal *Error) bool {
 // Handoff is one phase handoff record Dispatch keeps on an issue, as the daemon wrote it for a
 // completion: the issue carrying it, its phase word (plan, implement, test or review;
 // phase.Handoff), its version among that phase's records, the actor that wrote it, and the session
-// of the step it reports.
+// of the step it reports. CheckStatesSerial is a test record's `check_states_serial`: the issue's
+// check states serial Dispatch stored once each state the tester's results changed was published,
+// so every check.state_changed event those results caused carries a serial at or below it, and 0
+// for an issue with no state event yet. It is nil where Dispatch answers none: every other phase's
+// record, and a test record a Dispatch that publishes no check states wrote, whose completion the
+// testing move takes by the tester's verdict instead (api's TESTER_VERDICT_REQUIRED).
 type Handoff struct {
-	ID          string
-	IssueKey    string
-	Phase       string
-	Version     int
-	Author      HandoffAuthor
-	StepSession string
+	ID                string
+	IssueKey          string
+	Phase             string
+	Version           int
+	Author            HandoffAuthor
+	StepSession       string
+	CheckStatesSerial *int64
 }
 
 // HandoffAuthor is the actor that wrote a handoff record: Kind is `session`, ID the session that

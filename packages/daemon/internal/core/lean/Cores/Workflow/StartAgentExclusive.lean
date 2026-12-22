@@ -654,7 +654,7 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   have hstep : stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = (step, true) := by
     rw [hT.2.2.1]; exact hT.2.1
   have hclaim : claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = start.claim := by
-    rw [hT.2.2.1]; exact hT.2.2.2.2.2.2
+    rw [hT.2.2.1]; exact hT.2.2.2.2.2.2.1
   have hfree : agentBusyUnder s (s.tasks.getD ti default) step start.claim
       (startIdentity s (s.tasks.getD ti default) step start.claim) = false := hF
   have hsame : ∀ u ∈ s.tasks, u.id = (s.tasks.getD ti default).id → u = s.tasks.getD ti default :=

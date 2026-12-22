@@ -438,9 +438,12 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the standing of the work there, with the start's pull request and the fact's re-admission; the
 // issue is written where its tasks put it, the pod's backstops cancelled and the merge forward
 // dropped as awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack
-// whether it went back. The core tells the awaiting-children notice itself, so this tells none.
+// whether it went back. reason is the cause the core named for a move the check states decided, the
+// failing checks at the tested head, "" for any other move: no tester's verdict says it, so it is
+// both what the held start was for and the reason of the task it comes back with. The core tells
+// the awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	movedBack bool,
+	movedBack bool, reason string,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -465,8 +468,12 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 			trigger = TriggerReviewRejected
 		}
 	}
-	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, ""), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
+	replaced := record.Notice{Reason: reason}
+	if from == phase.Step && claim.IsDeploymentRole(handoff.Role) {
+		replaced.Role, replaced.StepVerdict = handoff.Role, handoff.Verdict
+	}
+	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start, Task: task(s.issue, at, handoff, reason), TaskPull: pull.snapshot(),
+		Cause: heldCause(trigger, from, handoff.Role, replaced, ""), Open: open, Summary: handoff.Summary,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 

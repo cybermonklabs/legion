@@ -1,0 +1,5 @@
+kind: Fixed
+body: A report of the step that a stop of its task ended is refused 409 TASK_STOPPED again, before the daemon writes its handoff record, as release v30.25.4 refused it. Since the workflow core landed, the daemon answered it 409 HANDOFF_NOT_CURRENT_PHASE. A tester's completion sent again after its move sent the task back is answered 409 HANDOFF_ALREADY_RECORDED by the key it was taken under, and a tester's completion of a step its task has left is refused before any test record is written, so neither leaves a second test record as the phase's newest.
+time: 2026-12-20T18:57:50.440387978Z
+custom:
+    Issue: pr11250

@@ -25,8 +25,8 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   if !ok then return (s, [])
   let t := s.tasks.getD ti default
   let (step, ok) := stepAt t start.place
-  if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
-      claimOf s t start.place != start.claim then
+  if !ok || t.«at» != start.place || t.state != TaskRunning || t.wait == WaitAttestation || step.role != start.role ||
+      step.phase != start.phase || claimOf s t start.place != start.claim then
     return (s, [])
   let mut since := at_
   for w in s.agentWaiters do

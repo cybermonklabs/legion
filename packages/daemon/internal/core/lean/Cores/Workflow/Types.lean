@@ -248,6 +248,9 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- When GitHub last answered a read of the task's own pull request at the head the record holds
+  (`record.PullRequest.StateReadAt`): every move of that head clears it. -/
+  pullReadAt : Core.Time := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -290,6 +293,14 @@ structure Row where
   reason : String
   reviewedHead : String
   reviews : List ReviewRead
+  /-- The check states serial of a tester's test record, where `serialKnown` (0 included): the check states at the
+  tested head decide the step and the row holds no verdict. `returnTo` is the step that tester's report named for a
+  fail; `testedHead` the head the states are read at, "" where the report named no commit and the task's own pull
+  request named no head when it was taken. -/
+  serial : Int64 := 0
+  serialKnown : Bool := false
+  returnTo : Int64 := 0
+  testedHead : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Applied where
@@ -398,6 +409,49 @@ structure RoleEntry where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.CheckState`: one check's state at a head as Dispatch published it, the case of the CI job that runs the
+check ("" for a check no CI job runs), and whether that job is known to have ended there. -/
+structure CheckState where
+  check : String
+  state : String
+  reason : String
+  ciCase : String
+  ended : Bool
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.TestedStates`: what the record holds of the issue's check states at the head a waiting tester's report
+tested. -/
+structure TestedStates where
+  task : String
+  repo : String
+  head : String
+  fenceReached : Bool
+  setKnown : Bool
+  checks : List String
+  states : List CheckState
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.FailingCheck`: one check the testing move finds not passing at the tested head. -/
+structure FailingCheck where
+  check : String
+  state : String
+  reason : String
+  movedTo : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.TestingWait`: the tester's report a testing move waits on, and the pull request a read of it is asked
+of. -/
+structure TestingWait where
+  task : String
+  entry : Int64
+  completed : Core.Time
+  record : String
+  serial : Int64
+  tested : String
+  repo : String
+  number : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -435,6 +489,11 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  leavesCI : Bool := false
+  tested : List TestedStates := []
+  /-- The bounds of testing moves' waits that are pending: each report whose move asked its bound and whose bound
+  event has not been applied, in the order they were asked. -/
+  waitBounds : List TestingWait := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
@@ -449,6 +508,13 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+def EventTesting : EventKind := "testing"
+
+def CauseState : String := "state"
+def CauseHeadMove : String := "head-move"
+def CauseHeadRead : String := "head-read"
+def CauseHeadUnread : String := "head-unread"
+def CauseWaitBound : String := "wait-bound"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
@@ -500,6 +566,8 @@ structure Report where
   mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
+  serial : Int64 := 0
+  serialKnown : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step
@@ -517,6 +585,12 @@ structure PullRequestEvent where
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.TestingEvent`: a testing event's cause and, for the end of a read and a wait's bound, the wait it ends. -/
+structure TestingEvent where
+  cause : String
+  wait : TestingWait
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -527,6 +601,7 @@ structure Event where
   agentGeneration : Int64 := 0
   agentStart : Owe := default
   starting : StartPlace := default
+  testing : TestingEvent := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -575,6 +650,11 @@ def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) 
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
 
+/-- `workflow.NewTesting`. -/
+def NewTesting (at_ : Core.Time) (cause : String) (wait : TestingWait) : Event :=
+  { kind := EventTesting, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, testing := { cause, wait } }
+
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -599,6 +679,8 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
+def EffectReadTestedHead : EffectKind := "read_tested_head"
+def EffectWaitBound : EffectKind := "wait_bound"
 
 structure PullRequestKey where
   repo : String
@@ -621,6 +703,10 @@ structure Notice where
   summary : String
   verdict : String
   topic : String
+  head : String := ""
+  waitsFor : String := ""
+  waiting : List String := []
+  failing : List FailingCheck := []
   deriving DecidableEq, Repr, Inhabited
 
 structure Refusal where
@@ -712,6 +798,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  wait : TestingWait := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

@@ -289,6 +289,11 @@ func recordedContractAtOrBelow(n int) int {
 // (entryNumber(stepRunWaitsContract)). It follows strip, and placedByPod places the caller of the
 // owed answer by its pod.
 //
+// The handoff completion's row takes off `notice`, the one key the testing-check-states entry
+// (contract_20261220145747_testing-check-states.go) added to the completion's answer, below that
+// entry's number (entryNumber(testingCheckStatesContract)). It follows strip, and placedByPod
+// places the caller of an answer that carries the key by its pod.
+//
 // On the other side, a caller below fixAttemptsContract is served the two keys that contract
 // removed, each as a stand-in, the one row of the numbered entries' stand-ins (standIns). A
 // settings key no reader types is owed neither a stand-in nor a band, whatever a contract did to
@@ -409,6 +414,18 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			action.PhaseNotRestarted = ""
 		}
 		return action, took
+	case AnswerHandoffComplete:
+		// The row of the testing-check-states entry. The completion's answer stands among the
+		// numbered entries' identity answers, and this case, which shapeAnswer reads first, takes
+		// `notice` off a caller below that entry.
+		completed, isCompleted := body.(HandoffCompleteResponse)
+		if !isCompleted {
+			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
+		}
+		if strip < entryNumber(testingCheckStatesContract) {
+			completed.Notice = nil
+		}
+		return completed, took
 	case answerUnparsed:
 		// The identity too, and for a reason of its own: no plugin parses these bodies, so no
 		// contract describes a shape for them (writeUnparsedAnswer).
@@ -441,6 +458,8 @@ func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 // have rows of their own in shapeAnswer now. AnswerPlanRegister keeps its row here although the
 // running-step and several-tasks entries later added `running`, `needs` and `added` to it: its case
 // of shapeAnswer, which runs before the identity check, takes each off a caller below its entry.
+// AnswerHandoffComplete keeps its row for the same reason since the testing-check-states entry
+// added `notice` to it.
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
 	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
@@ -2819,10 +2838,11 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted`, and false
-// for every other answer. Those answers' shapes moved at pauseContract, at OwnerPlanContract, at
-// the replaces entry, at the claim start entry, at the watched-workflows entry and at the
-// repository-role entry, and their writers answer from no snapshot of their own, so writeAnswer
+// `repositorySkills`, for an agent action's answer that carries `phaseNotRestarted`, and for a
+// handoff completion's answer that carries `notice`, and false for every other answer. Those
+// answers' shapes moved at pauseContract, at OwnerPlanContract, at the replaces entry, at the
+// claim start entry, at the watched-workflows entry, at the repository-role entry and at the
+// testing-check-states entry, and their writers answer from no snapshot of their own, so writeAnswer
 // reads the claims for them (placingClaims). A registration
 // that carries no such key is the same body at every contract, so it reads none. Every other
 // answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
@@ -2850,6 +2870,9 @@ func placedByPod(id AnswerID, body any) bool {
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
 		return isAction && action.PhaseNotRestarted != ""
+	case AnswerHandoffComplete:
+		completed, isCompleted := body.(HandoffCompleteResponse)
+		return isCompleted && completed.Notice != nil
 	default:
 		return false
 	}
