@@ -9,11 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The lines the close_wait_publish executor logs: a version of close-wait.md the daemon's write
@@ -99,10 +98,7 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		return nil
 	}
 	// A failure here fails the run, and the row writes the same version again before it clears.
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.TransactScoped(ctx, r.pool, "clear what close-wait.md showed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.ClearWaitShown(ctx, tx, row.Issue, shown)
 	}); err != nil {
 		return fmt.Errorf("take what close-wait.md of %s showed once out of its stored wait: %w", row.Issue, err)

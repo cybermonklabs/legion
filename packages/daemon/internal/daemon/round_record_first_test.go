@@ -92,13 +92,13 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 					rig.s.reconcilePodUpdates(sweepCtx, claims)
 				}
 			}()
-			t.Cleanup(func() { letGo(); <-swept })
+			t.Cleanup(func() { letGo(); testwait.Receive(t, "the sweep to end", swept) })
 			rig.awaitRecordWriteHeld()
 			if tc.turn {
 				rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: rig.tokens[claim.RoleImplementer]})
 			}
 			letGo()
-			<-swept
+			testwait.Receive(t, "the sweep to end", swept)
 
 			if !tc.turn {
 				if made := rig.replacements(); len(made) != 1 {
