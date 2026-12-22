@@ -79,14 +79,14 @@ type SignInRule interface {
 	// WriteSignIn records a sign-in under this rule (auth.PeopleStore.SignIn or .SignInSubject),
 	// given the subject this rule's own Subject method already resolved and the ID token's
 	// hostedDomain; the store dates it by the database's clock. outlives is the question a
-	// sign-in of another account asks first (auth.OutlivingAsk); a rule that holds nobody never
+	// sign-in of another account asks first (auth.SignInOutlivingAsk); a rule that holds nobody never
 	// asks it.
-	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk) error
+	WriteSignIn(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk) error
 	// WriteVerifiedSignIn records a sign-in under this rule as WriteSignIn does and, in the same
 	// transaction, binds principal, the account the issuer's verified ID token names, to email's
 	// browsers (auth.PrincipalStore.SignInPrincipal or .SignInSubjectPrincipal), answering the
 	// binding's run for the browser's principal cookie.
-	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.OutlivingAsk, principal auth.Principal) (string, error)
+	WriteVerifiedSignIn(ctx context.Context, people auth.PrincipalStore, email, subject, refreshToken, name, hostedDomain string, outlives auth.SignInOutlivingAsk, principal auth.Principal) (string, error)
 	// WriteConfirm records a refresh that confirmed email's membership under this rule
 	// (auth.PeopleStore.Confirm or .ConfirmSubject), given the subject this rule's own
 	// ConfirmSubject method already resolved, the stored token the refresh read

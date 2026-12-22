@@ -180,7 +180,7 @@ func (s *memoryPeopleStore) SignIn(_ context.Context, email, refreshToken, name 
 	return nil
 }
 
-func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, _ string, _ auth.OutlivingAsk) (bool, error) {
+func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name, _ string, _ auth.SignInOutlivingAsk) (bool, error) {
 	defer s.runAfterSignIn()
 	s.mu.Lock()
 	defer s.mu.Unlock()

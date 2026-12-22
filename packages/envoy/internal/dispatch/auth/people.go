@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // PersonMembership is what Dispatch holds to confirm that a person signed in through the sign-in
@@ -65,6 +67,10 @@ const (
 // nothing, and its answer is no.
 type OutlivingAsk func(ctx context.Context, email string) (bool, error)
 
+// SignInOutlivingAsk uses the transaction that holds the person's row; acquiring
+// another connection here can stall all sign-ins on a busy pool.
+type SignInOutlivingAsk func(ctx context.Context, tx pgx.Tx, email string) (bool, error)
+
 // PeopleStore persists the people who have signed in to Dispatch, keyed by lowercase email: the
 // assignee picker's options, and each sign-in's membership. Every sign-in and confirmation is
 // dated by the store's own clock (the database's now()), not by the caller's.
@@ -86,7 +92,7 @@ type PeopleStore interface {
 	// such a sign-in recorded): it then asks outlives while it holds email's row, and when the answer
 	// is yes or the question fails it records a hold for the earlier account in the same
 	// transaction, answering held true.
-	SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives OutlivingAsk) (held bool, err error)
+	SignInSubject(ctx context.Context, email, subject, refreshToken, name, hostedDomain string, outlives SignInOutlivingAsk) (held bool, err error)
 	// Membership reads email's membership; found is false for a person who never signed in, whose
 	// membership is empty but for ReadAt.
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)

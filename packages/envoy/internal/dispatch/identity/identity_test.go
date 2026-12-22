@@ -106,7 +106,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ strin
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _, _ string, _ auth.OutlivingAsk) (bool, error) {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _, _ string, _ auth.SignInOutlivingAsk) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
