@@ -756,10 +756,12 @@ go_test_part(
     ],
     deadline = 480,
     shared_inner = True,
+    size = "large",
     tags = [
         "cpu:4",
         "resources:memory:2500",
     ],
+    timeout = "long",
 )
 
 # keep
