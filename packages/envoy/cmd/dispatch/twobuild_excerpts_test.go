@@ -148,6 +148,24 @@ func (s *excerptSide) stop(t *testing.T) {
 	s.process = nil
 }
 
+// When the release has no test wake, its boot pass can drain the work instead. Keep the database
+// and every owed row, clearing only the period marker so startup can take the real leased pass.
+func (s *excerptSide) releaseForIndex(t *testing.T, release func(), sameSource bool) {
+	t.Helper()
+	if sameSource {
+		release()
+		return
+	}
+	s.stop(t)
+	if _, err := s.database.Pool.Exec(testwait.Context(t), `
+		delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')
+	`, docs.BlockIndexLease); err != nil {
+		t.Fatalf("%s: free the block-index pass for startup: %v", s.name, err)
+	}
+	release()
+	s.start(t)
+}
+
 // rebuildRefs runs s.binary's `rebuild-refs` subcommand against s.database with referenceServerURL.
 func (s *excerptSide) rebuildRefs(t *testing.T) string {
 	t.Helper()
@@ -970,6 +988,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
+	_, currentCommit := twoBuildCurrentSource(t)
+	sameSource := prevBuild.commit == currentCommit
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", currBinary, "")
@@ -1218,8 +1238,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "same.md",
 	})
 
-	releasePrev()
 	releaseCurr()
+	prev.releaseForIndex(t, releasePrev, sameSource)
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID}, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
@@ -1347,8 +1367,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantNodeKind:    "artifact",
 		wantExcerptText: "rebuilt.md",
 	})
-	releasePrev()
 	releaseCurr()
+	prev.releaseForIndex(t, releasePrev, sameSource)
 	waitForExcerptSettlement(t, prev.name, prev.database, []string{notesPrev.ID, heavyPrev.ID, samePrev.ID, rebuiltPrev.ID}, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, []string{notesCurr.ID, heavyCurr.ID, sameCurr.ID, rebuiltCurr.ID}, curr.process)
 	compareAcrossSides(t, prev, curr, crossSideCheck{
