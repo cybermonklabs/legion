@@ -20,10 +20,10 @@ unctl() { git apply -R zz-tester-controls/$1.patch; }
 t v2tree-head ./internal/dispatch/api '^TestEveryV2IssueListReadAnswersTheComponentsReasonTree$'
 t stream-head ./internal/dispatch/api '^TestEveryStreamedListingAnswersTheUnpagedStatementsBytes$'
 t accessor-head ./internal/dispatch/store '^TestEveryGoReaderOfVersionTextGoesThroughTheAccessor$'
-t listseed-head ./internal/dispatch/store/storetest/listseed/... '.'
+t seed-head ./loadtest '^TestTheListSeedWritesTheSizesItIsAsked$'
 t d7-head ./cmd/dispatch '^TestTheSharedV1ReadsAnswerTheBaseBytes$'
-t v1cmp-head ./cmd/dispatch '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$/^production$'
+t v1cmp-head ./cmd/dispatch '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$'
 ctl v2tree && { t v2tree-ctl ./internal/dispatch/api '^TestEveryV2IssueListReadAnswersTheComponentsReasonTree$'; unctl v2tree; }
-ctl streamtree && { t stream-ctl ./internal/dispatch/api '^TestEveryStreamedListingAnswersTheUnpagedStatementsBytes$'; t v1cmp-ctl ./cmd/dispatch '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$/^production$'; unctl streamtree; }
+ctl streamtree && { t stream-ctl ./internal/dispatch/api '^TestEveryStreamedListingAnswersTheUnpagedStatementsBytes$'; t v1cmp-ctl ./cmd/dispatch '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$'; unctl streamtree; }
 ctl listseed-direct && { t accessor-ctl ./internal/dispatch/store '^TestEveryGoReaderOfVersionTextGoesThroughTheAccessor$'; unctl listseed-direct; }
 exit 0
