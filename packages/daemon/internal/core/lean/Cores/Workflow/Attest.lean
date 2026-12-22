@@ -47,6 +47,18 @@ def implements (t : Task) : Bool :=
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
 
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- Go's `WaitsAtMergeGate` (`workflow/attest.go:911–918`). -/
+def waitsAtMergeGate (t : Task) : Bool :=
+  t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
+    decide (t.«at» < Int64.ofNat t.line.length)
+
+/-- A named attestation can read an input's passed head before its merge takes it (`workflow/attest.go:189–192`). -/
+def inputPassed (t : Task) : Bool :=
+  stepsPassed t || (t.state == TaskRunning && waitsAtMergeGate t)
+
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
 
@@ -92,11 +104,36 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMain t
+  inputPassed t && !onMain t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
   if ok then (tasks.getD i default, true) else (default, false)
+
+/-- The head read by each auxiliary input is still the input task's current passed head
+(`workflow/auxiliary.go:90–95`). -/
+def auxiliaryInputsCurrent (s : State) (read : AuxiliaryRead) : Bool :=
+  (read.inputs.getD []).all fun i =>
+    let (t, found) := taskOf s.tasks i.key
+    found && i.head == t.passedHead
+
+/-- The auxiliary arm of `invalidAgentWait` (`workflow/agent_wait.go:160–175`). An ordinary
+step place cannot be the owner's retro, so its claim is the step's claim. -/
+def auxiliaryWaitCurrent (s : State) (w : AgentWaiter) (read : AuxiliaryRead) : Bool :=
+  let (t, found) := taskOf s.tasks w.task
+  let (step, _) := stepAt t w.place
+  w.generation == s.generation && found && isStepPlace t w.place && step.attests &&
+    step.role == w.role && step.claim == w.claim && auxiliaryInputsCurrent s read &&
+    !s.lingers && !s.outOfWorkflow
+
+/-- Go's `auxiliaryPending` (`workflow/auxiliary.go:57–65`). Place zero reads any place. -/
+def auxiliaryPending (s : State) (task : String) (place : Int64) : Bool :=
+  s.agentWaiters.any (fun w =>
+    w.task == task && (place == 0 || w.place == place) &&
+      w.start.auxiliaryRead.any (auxiliaryWaitCurrent s w)) ||
+    s.owed.any (fun o => o.auxiliary && o.task == task && (place == 0 || o.place == place)) ||
+    s.openRuns.any (fun r => r.auxiliary && r.generation == s.generation &&
+      r.task == task && (place == 0 || r.place == place))
 
 /-- Go's `visit` of `implementationInputs`, over `(seen, found)`. -/
 def visitInputs (tasks : List Task) : Nat → String → List String × List String → List String × List String
@@ -715,6 +752,13 @@ pull request merged at that head proves where the branch stood, not what it hold
 def ownHeadCovered (t : Task) : Bool :=
   t.joinedHead != "" && headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead
 
+/-- Go's `attestationCovered` (`workflow/attest.go:1444–1449`). -/
+def attestationCovered (s : State) (t : Task) (place : Int64) (id : String) : Bool :=
+  let (input, _) := taskOf s.tasks id
+  let (a, ok) := evidenceOf s.evidence id t.id place
+  ok && input.passedHead != "" && (id == t.id || inputPassed input) &&
+    a.sourceHead == input.passedHead && a.verdict == VerdictPass && a.readHead != ""
+
 def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   let mut p : Int64 := 1
   for _ in t.line do
@@ -774,6 +818,14 @@ def visitReads (tasks : List Task) («to» : String) : Nat → String → List S
 
 def reads (tasks : List Task) («from» «to» : String) : Bool :=
   (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
+
+/-- A merge only asks for attestation evidence for inputs it reads (`workflow/attest.go:1451–1466`). -/
+def gateAttestationsCovered (s : State) (merger : Task) : Bool :=
+  s.tasks.all fun attester =>
+    (List.range attester.line.length).all fun i =>
+      let place := Int64.ofNat (i + 1)
+      !isStepPlace attester place || (attestedInputs s attester place).all fun id =>
+        !reads s.tasks merger.id id || attestationCovered s attester place id
 
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
@@ -927,31 +979,19 @@ def finishRounds : Nat → Stepping → Stepping
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
-
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
-/-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
-complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
-the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
-`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
-coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
-own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
-(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
-asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
-`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
-def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
-  let mut st := finishAttested st
-  let t := st.s.tasks.getD ti default
-  st := if onMain t then st else queueAttestationRead st st.s t
-  for u in st.s.tasks do
-    if u.id != t.id && !inputDone u then
-      return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+/-- The merge gate (`workflow/attest.go:888–909`): finish attested tasks, ask for the
+merger's ancestry read if it is not on main, and check only the tasks it reads. -/
+def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let finished := finishAttested st
+  let t := finished.s.tasks.getD ti default
+  let st := if onMain t then finished else queueAttestationRead finished finished.s t
+  let waiting := st.s.tasks.any fun u => u.id != t.id && !inputDone u && reads st.s.tasks t.id u.id
+  (!waiting && !auxiliaryPending st.s t.id 0 && (onMain t ||
+    (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+      gateAttestationsCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
