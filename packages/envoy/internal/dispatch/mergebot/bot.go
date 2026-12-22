@@ -396,8 +396,8 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
-		// A stage, drain or land bot built without its staging or tree store stays dormant, as
-		// stageStep and treeStep do, rather than calling a method of a nil interface.
+		// A stage, drain or land bot built without its staging store stays dormant, as stageStep
+		// does, rather than calling a method of a nil interface.
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
 			if err != nil {
@@ -553,7 +553,8 @@ func SameGroup(a, b Group) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
 		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
-			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
+			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
 		})
 }
 

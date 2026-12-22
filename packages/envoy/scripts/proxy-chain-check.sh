@@ -325,6 +325,14 @@ ca_post() { # <path> [body]
 # policy_of is the ca stand's policy a profiles file gives: the names of its hosts.
 policy_of() { jq -c -f "$SCRIPT_DIR/lib/ca-policy.jq" "$1"; }
 
+# wider_profiles prints the profiles file k27's step 6 rolls a broker onto: the stack's, with
+# t.airlock.test added to the stest kind's hosts, at the generation after the stack's, as a changed
+# profiles file must be. The broker runs on the stack's database, whose head the stack's broker
+# committed at the stack's generation, and refuses to start on another file at that generation.
+wider_profiles() { # <the stack's profiles file>
+	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["t.airlock.test"] | .generation = ((.generation // 0) + 1)' "$1"
+}
+
 # --- One call through the proxy, verified at a moment ----------------------------------------
 
 # The client a call at a moved clock runs under agent-secrets: openssl s_client through the proxy
@@ -503,9 +511,13 @@ check_k27() {
 	stop_broker "$second_pid"
 	stop_broker "$again_pid"
 
-	# Step 6: add a host, apply the stand-in's policy first, roll, call the new host.
+	# Step 6: add a host, apply the stand-in's policy first, roll, call the new host. The early
+	# broker's first load commits the wider file's generation as the head and the rolled broker
+	# adopts it; from then on the stack's own broker, at the stack's generation, answers 503
+	# POLICY_STALE to every request and release, so the call to the new host goes through the rolled
+	# broker and no step after it calls the stack's.
 	local wider="$WORK_DIR/profiles-with-t.json"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["t.airlock.test"]' "$AIRLOCK_PROFILES_FILE" >"$wider"
+	wider_profiles "$AIRLOCK_PROFILES_FILE" >"$wider"
 	# The order matters: a broker rolled onto the wider file before the policy names the new host
 	# is refused its intermediate and is not ready.
 	start_extra_broker early BROKER_PROFILES_FILE="$wider"
@@ -515,7 +527,7 @@ check_k27() {
 	early_health="$(healthz "$early_api")"
 	early_code="$(jq -r '.code // ""' "$WORK_DIR/healthz.body" 2>/dev/null || true)"
 	early_failure="$(last_failure "$early_log")"
-	observe "step 6: a broker rolled onto the wider file before the policy was applied: GET /healthz $early_health $early_code, its refusal: $(cut -c1-220 <<<"$early_failure")"
+	observe "step 6: a broker rolled onto the wider file, at profile generation $(jq -c '.generation' "$wider") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE"), before the policy was applied: GET /healthz $early_health $early_code, its refusal: $(cut -c1-220 <<<"$early_failure")"
 	stop_broker "$early_pid"
 	ca_post /policy "$(policy_of "$wider")" || true
 	start_extra_broker rolled BROKER_PROFILES_FILE="$wider"

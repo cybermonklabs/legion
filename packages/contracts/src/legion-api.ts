@@ -1320,9 +1320,13 @@ const legionIssue = z.object({
    * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
    * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
    * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children. A caller whose contract (the one it states, else its pod's
-   * lowest) is below 219 is served an issue held for either of those two with no `holdReason`
-   * (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
+   * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
+   * not merged and its plan has two or more tasks with every stored needs array empty (and no one
+   * of them at its merge with every other done), which no writer of this release stores, until
+   * its architect registers a version that records them. A caller whose contract (the one it states,
+   * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
+   * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
+   * beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
    * the daemon keeps unknown rather than naming a phase for it. The linger suppression is
@@ -1333,13 +1337,13 @@ const legionIssue = z.object({
    * stopped wherever the record knows it, whatever its tree is doing. A caller in a pod whose
    * plugin declares a contract below 75 is served every issue without `heldFrom` (the daemon's
    * `withoutRecordFields`), so every reader takes it as optional. */
-  holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
+  holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
-   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
-   * own suppression readable — a held issue of a lingering tree is served no reason, so without
-   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
-   * tell which. */
+   * only a root carries a linger, and a re-admission or a request on the root clears it. It is
+   * what keeps `holdReason`'s own suppression readable — a held issue of a lingering tree is
+   * served no reason, so without this an absent reason means either no reason or a tree that
+   * lingers, and a reader cannot tell which. */
   lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
@@ -1640,7 +1644,8 @@ const legionBlockedIssue = z.object({
 });
 
 /**
- * `record.HeldReason` — the words of `admission.held`, in `record.HeldReasons`' order.
+ * `admission.held` reasons in the daemon's order. The reader also accepts `accepted_ancestor`
+ * from older daemons that held a child after its ancestor signed off.
  * `children_before_retro` and `task_stopped` came with contract 219; a caller below it is served
  * each such row as `unclassified` with no `heldBy` (the daemon's value strip
  * `withoutUnadmittedHeldWords`). `awaiting_children` came with entry 20261125161152 (gate-basis); a caller below it is
@@ -2507,10 +2512,10 @@ export type LegionReadyRequestBody = z.output<typeof LegionReadyRequest>;
  * that run when no later turn's report has reached the daemon before it
  * (`claim.TurnOutcomeRequest`). `code` is the class the producer gave a refused turn with the
  * host's own classifier (Oh My Pi's `isCyberPolicyRefusal`, the reading that sets a prompt
- * result's `code`): `cyber_policy` alone, OpenAI's refusal of the session's content, which fails
- * nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309 failed an
- * `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before contract entry
- * 20261125174608 (cyber-policy) refuses a body that carries it. */
+ * result's `code`): `cyber_policy` alone, OpenAI's refusal of the content of the one request it
+ * answers, which fails nothing, whatever its status, a 4xx among them (a daemon before LINUX-2309
+ * failed an `unprompted` turn's claim for it under cause `cyber_policy`). A daemon before
+ * contract entry 20261125174608 (cyber-policy) refuses a body that carries it. */
 const turnOutcomeFields = {
   generation: z.number().int().positive(),
   sequence: z.number().int().positive(),
@@ -2847,8 +2852,8 @@ export const LegionControllerSecretResponse = z.object({
 });
 
 /** `api.ControllerCredentialResponse`, the answer of `POST /legion/v1/controller/github-credential`:
- * the review App's read-only token for every GitHub owner that App is installed on, and for each
- * owner a configured rename moved a repository away from, each rendered as the two
+ * the review App's read-only installation token for each installed owner, and any configured
+ * rename alias. Each token reaches every repository its installation holds, rendered as the two
  * files gh reads (`ghconfig.Rendered`) and keyed by lowercased owner, the owner whose directory
  * `GH_CONFIG_DIR` names, the soonest of the tokens' expiries, `renames`, the configured pairs the
  * bundle routes a moved repository by, each `<owner>/<name>` as GitHub spells it, which a project
@@ -3004,10 +3009,13 @@ export const LegionPodUpdateResponse = z.object({
 });
 
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
- * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
- * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
- * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
- * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
+ * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
+ * (controller-notice-key); a release before published `legion-outbox:<id>`, which the route still
+ * reads as the row of that id). It takes a controller grant alone (`CONTROLLER_REQUIRED`); a key
+ * that is no outbox key is `INVALID_KEY`, and one under which the daemon published no notice to
+ * this project's controller, one that names the row's id with another created_at, or one it no
+ * longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
   key: nonEmptyString,
@@ -3958,7 +3966,10 @@ export const LegionReviewAssignRequest = z.strictObject({
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
- * (`ISSUE_ALREADY_RELEASED` otherwise). */
+ * (`ISSUE_ALREADY_RELEASED` otherwise). Since contract entry 20261219151642 (plan-before-adoption)
+ * it may also be one the daemon records in another tree that the architect's `release_children`
+ * would adopt into a run starting at a first step, as Dispatch's parent chain shows: the plan
+ * waits for that step, as for an issue not recorded (`ISSUE_OUTSIDE_TREE` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3992,7 +4003,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the whole commit id of the pull request's head when the role saw it (COMMIT_ID_PATTERN,
+ * either length from the sha256-defect-heads entry on), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

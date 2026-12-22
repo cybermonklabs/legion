@@ -25,8 +25,10 @@ type PublishedNotice struct {
 // RetainControllerNotice records notice, the payload the outbox publishes for its controller
 // notice row id of issue, for project, the daemon's Dispatch project key, at at, in a transaction
 // of its own, before the publish, so the controller's read-back of a delivery always finds it. A
-// row the record holds already, an earlier attempt's, takes at as its newest publish. The same
-// transaction deletes the project's records published longer than
+// row the record holds already, an earlier attempt's, takes at and notice as its newest publish's:
+// a row an earlier release published names the key of that release in its payload, and its next
+// publish names the key of this one (record.OutboxPublishKey), which the read-back compares. The
+// same transaction deletes the project's records published longer than
 // PublishedControllerNoticeRetention before at.
 func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id int64, issue string, notice []byte, at time.Time) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -36,7 +38,7 @@ func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id
 		}
 		if _, err := tx.Exec(ctx, `insert into published_controller_notices (id, project, issue, payload, published_at)
 			values ($1, $2, $3, $4::jsonb, $5)
-			on conflict (id) do update set published_at = excluded.published_at`,
+			on conflict (id) do update set payload = excluded.payload, published_at = excluded.published_at`,
 			id, project, issue, string(notice), at); err != nil {
 			return fmt.Errorf("record the controller notice of outbox row %d for %s: %w", id, issue, err)
 		}
@@ -47,8 +49,12 @@ func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id
 // PublishedControllerNotice is the controller notice the daemon of project published under outbox
 // row id within PublishedControllerNoticeRetention before now, and false where it published none
 // for project's controller: a row of another project's daemon in a store they share, and one past
-// its retention, are none.
-func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, now time.Time) (PublishedNotice, bool, error) {
+// its retention, are none. key is the dedupe key the controller read the notice's delivery under
+// where that key names the row's created_at as well as its id (record.OutboxPublishKey), and the
+// notice is the row's only where its payload names that key: a key with the row's id and another
+// time is a row of another store, restored or cloned, whose ids count on from the same number. An
+// empty key, for a key of a release before that names the id alone, reads the row of that id.
+func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, key string, now time.Time) (PublishedNotice, bool, error) {
 	type found struct {
 		notice PublishedNotice
 		ok     bool
@@ -56,8 +62,8 @@ func PublishedControllerNotice(ctx context.Context, pool TxPool, project string,
 	read, err := ReadOnly(ctx, pool, "read a published controller notice", func(ctx context.Context, tx pgx.Tx) (found, error) {
 		var issue, payload string
 		err := tx.QueryRow(ctx, `select issue, payload::text from published_controller_notices
-			where id = $1 and project = $2 and published_at >= $3`,
-			id, project, now.Add(-PublishedControllerNoticeRetention)).Scan(&issue, &payload)
+			where id = $1 and project = $2 and published_at >= $3 and ($4 = '' or payload->>'key' = $4)`,
+			id, project, now.Add(-PublishedControllerNoticeRetention), key).Scan(&issue, &payload)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return found{}, nil

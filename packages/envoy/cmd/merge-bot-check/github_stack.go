@@ -144,17 +144,6 @@ func (w *writeRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// requiredChecks answers every check main's rules require.
-func requiredChecks(rules []branchRule) []requiredCheck {
-	var checks []requiredCheck
-	for _, rule := range rules {
-		if rule.Type == "required_status_checks" {
-			checks = append(checks, rule.Parameters.RequiredChecks...)
-		}
-	}
-	return checks
-}
-
 // landGroup opens the group with the author's client, stages it, then merges it as the route does:
 // the plain pull request with PUT .../merge, then the stack with one squash merge-async call on its
 // top layer. A fault run plants o.fault on the way.
