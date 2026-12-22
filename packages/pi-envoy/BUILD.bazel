@@ -60,15 +60,24 @@ _SAME_TEST_SCRIPT = same_test_script(
 # without it. The tool is x86_64 alone, so each lane carries that tag.
 _ANSWERS_OMP = [
     "extensions/session-answers-omp.test.ts",
+    "extensions/session-answers-compaction-omp.test.ts",
+    "extensions/session-answers-copies-omp.test.ts",
+    "extensions/session-answers-deadline-omp.test.ts",
+    "extensions/session-answers-prefix-omp.test.ts",
+    "extensions/session-answers-private-turns-omp.test.ts",
+    "extensions/session-answers-resume-omp.test.ts",
     "extensions/stale-asks-omp.test.ts",
+    "extensions/stale-asks-lifecycle-omp.test.ts",
     "extensions/ask-nudge-omp.test.ts",
     "extensions/dispatch-first-omp.test.ts",
     "extensions/worker-thread-session-omp.test.ts",
 ]
 
 _DELIVERY_OMP = [
+    "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
+    "extensions/session-surface-context-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/tmux-place-omp.test.ts",
 ]
@@ -125,8 +134,7 @@ bun_test(
 # person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
 # the binary in a tmux of its own: the declared tmux tool, which names its wrapper in
 # LEGION_TEST_TMUX, the tmux the case runs and links first on the pane's PATH for the session.
-# session-surface-omp.test.ts needs a process where no file mocked the `nats` package before it, as
-# envoy.test.ts does; this lane holds no such file.
+# These files run in separate Bun workers, without the NATS package mock in envoy.test.ts.
 bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",

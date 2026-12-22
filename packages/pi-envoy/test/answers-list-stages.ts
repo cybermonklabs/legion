@@ -1,5 +1,5 @@
 // What the list of what people wrote to a session must be at each stage of a real Oh My Pi case
-// (`extensions/card-delivery-omp.test.ts`), and what the host wrote while it got there:
+// (`extensions/card-answer-lists-omp.test.ts`), and what the host wrote while it got there:
 //
 // - the items the stand-in Dispatch serves, in the answers route's own shape (`List`, `itemRows` and
 //   `place` in packages/envoy/internal/dispatch/sessionanswers/sessionanswers.go), which the

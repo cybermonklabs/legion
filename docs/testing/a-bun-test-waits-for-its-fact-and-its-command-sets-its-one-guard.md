@@ -57,7 +57,8 @@
   It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout` from a preload holds only for the first file of a non-parallel (shared-process) `bun test`:
   a two-file run with `setDefaultTimeout(20000)` in a preload passed the first file's 8 s row and timed the second file's out at 5000 ms, and a `setDefaultTimeout` inside a `beforeEach` changes nothing, because a row's guard is fixed when the row is registered.
   Under `--parallel` each file is its own process and reloads the preload, so a preload's `setDefaultTimeout` does hold there.
-  So `packages/test-fixtures` and `packages/pi-envoy`, which run non-parallel, keep `--timeout` in their `test` scripts, and a plain `bun test` in them (no `--timeout`) gives each row Bun's 5000 ms default, not the script's guard.
+  `packages/test-fixtures` and `packages/pi-envoy` keep `--timeout` in their test scripts for non-parallel runs; a bare `bun test` keeps Bun's 5000 ms default.
+  Pi Envoy's Oh My Pi lanes use `--parallel=4`; `packages/pi-envoy/test/omp-worker-guard.ts` sets the same 266000 ms guard in their workers with both `setDefaultTimeout` and `declareGuard`.
   `packages/pi-legion`'s `test` script runs two commands.
   The first, `test:main`, runs `--parallel=4`, so it sets the guard through a preload instead (`test-timeout-preload.ts`):
   inside a `--test-worker` it calls `setDefaultTimeout` beside `@legion/test-fixtures/deadline`'s `declareGuard`, so Bun's kill and the shared wait's deadline are one length for every worker.
