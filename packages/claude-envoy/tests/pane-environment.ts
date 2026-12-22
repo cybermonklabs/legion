@@ -42,8 +42,9 @@ const paneVariables = [
 // XDG_CONFIG_HOME, the DISPATCH_ and ENVOY_ names and cipher-client's alike: this resets what the
 // rows set, and keeps those two, which the preload leaves, from picking the caller's own envoy.json.
 // A test that spawns a subprocess with a literal env needs none of this. A row waits for the
-// Dispatch work it starts before it ends: work that runs after the row's end runs under the values
-// the file started with again, not the row's.
+// Dispatch work it starts before it ends: work that outlives its row runs under the file's own
+// values between rows, which afterEach restores, and under the next row's values once that row
+// starts, since its beforeEach resets them.
 //
 // Set and delete the variables themselves; never replace `process.env` with a copy to restore it.
 // That swaps the runtime's environment object for a plain one, so later writes reach neither the

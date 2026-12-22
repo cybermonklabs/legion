@@ -1,10 +1,13 @@
 package modelreplay
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -20,18 +23,20 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 	} {
 		t.Run(tool.name, func(t *testing.T) {
 			installed := Quint(t)
-			var replaced string
+			var replaced, replacement string
 			if tool.name == "Quint executable" {
 				bin := t.TempDir()
 				replaced = filepath.Join(bin, "quint")
 				writeProgram(t, replaced, fmt.Sprintf("#!/bin/sh\nexec %q \"$@\"\n", installed.binary))
 				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				replacement = fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary)
 			} else {
 				home := t.TempDir()
 				rel := filepath.Join("rust-evaluator-v"+installed.evaluator, "quint_evaluator")
 				replaced = filepath.Join(home, rel)
 				copyExecutable(t, filepath.Join(installed.home, rel), replaced)
 				t.Setenv("QUINT_HOME", home)
+				replacement = "#!/bin/sh\nexit 29\n"
 			}
 			opts := RunOptions{Main: "packages/envoy/modelreplay/testdata/counter.qnt", Seed: "0x1234", Traces: 1, Samples: 1, Steps: 4}
 			t.Setenv(TraceCacheEnv, t.TempDir())
@@ -39,11 +44,7 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 			if len(first) != 1 {
 				t.Fatalf("initial tool produced %d traces, want one", len(first))
 			}
-			if tool.name == "Quint executable" {
-				replaceProgram(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
-			} else {
-				replaceProgram(t, replaced, "#!/bin/sh\nexit 29\n")
-			}
+			writeProgram(t, replaced, replacement)
 			// A replaced file has a new identity, so the next cached call hashes it again.
 			changed := Quint(t)
 			cachedFailure := runFailure(t, changed, opts)
@@ -70,6 +71,45 @@ func copyExecutable(t *testing.T, from, to string) {
 	}
 	if err := testexec.WriteFile(to, content, 0o755); err != nil {
 		t.Fatalf("copy executable: %v", err)
+	}
+}
+
+func TestWriteProgramReplacesARunningProgram(t *testing.T) {
+	t.Parallel()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The copy is named sleep: a multi-call sleep (uutils, BusyBox) runs the program its name
+	// names, and under another name it exits at once, which the probe below would read as a kernel
+	// that opens a running program for writing.
+	path := filepath.Join(t.TempDir(), "sleep")
+	copyExecutable(t, sleep, path)
+	running := exec.Command(path, "60")
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = running.Process.Kill()
+		_ = running.Wait()
+	})
+	// The replacement can meet ETXTBSY only where the kernel refuses to open a running program for
+	// writing; gVisor, for one, lets it open. CI's runners run Linux, which refuses, so there the
+	// test fails rather than skip, since go test without -v shows no skip.
+	if file, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		_ = file.Close()
+		const blind = "this kernel opens a running program for writing, so no replacement here can meet ETXTBSY"
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(blind + "; CI's runners run Linux, which refuses it, so this runner is broken")
+		}
+		t.Skip(blind)
+	} else if !errors.Is(err, syscall.ETXTBSY) {
+		t.Fatal(err)
+	}
+	writeProgram(t, path, "#!/bin/sh\nexit 29\n")
+	var exit *exec.ExitError
+	if err := exec.Command(path).Run(); !errors.As(err, &exit) || exit.ExitCode() != 29 {
+		t.Fatalf("the replacement at %s ran with %v, want exit status 29", path, err)
 	}
 }
 
