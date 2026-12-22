@@ -125,73 +125,11 @@ theorem returnAttested_no_external_failure (st : Stepping) (ti : Nat) (c : Hando
   split
   · rfl
   · rcases h with h | h
-    · simp [h]
-    · simp [h, holdInputs, returnInputs]
-
-/--
-What `returnAttested` answers. The three readings `Proofs.lean` needs of its answer: it returns
-nothing on a plan that does not attest, on an implementing task, or where the step attests no input;
-it returns on an attesting plan's non-implementing task that attests inputs wherever some input failed,
-whatever state each failed input is in (LEGION's decision of 2026-12-16 16:46Z: no failure of inputs
-falls to `returnPlace`, so the task never runs again at the same failing head); and where no input
-failed it returns nothing and leaves the step as it was, so the failure falls to `returnPlace`
-(LEGION's decision of 2026-12-16 11:25Z).
--/
-theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
-    let T := st.s.tasks.getD ti default
-    let failed := failedInputs st.s T T.«at»
-      (entryRun st.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
-    ((st.s.attests = false ∨ implements T = true ∨ attestedInputs st.s T T.«at» = []) →
-      returnAttested st ti c = (false, st)) ∧
-    (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed ≠ [] →
-      (returnAttested st ti c).1 = true) ∧
-    (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
-      returnAttested st ti c = (false, st)) := by
-  unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
-  refine ⟨fun h => ?_, fun ha hi hne hfn => ?_, fun ha hi hne hf => ?_⟩
-  · have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-        (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true := by
-      rcases h with h | h | h
-      · simp only [h, Bool.not_false, Bool.true_or]
-      · simp only [h, Bool.or_true, Bool.true_or]
-      · simp only [h, List.length_nil, beq_self_eq_true, Bool.or_true]
-    simp only [hg, ↓reduceIte]
-    rfl
-  all_goals
-    have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
-        (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = false := by
-      have hl : ((attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) =
-          false := by
-        simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-        exact hne
-      simp only [ha, hi, hl, Bool.not_true, Bool.or_self, Bool.false_or]
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-  · have hfe : ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
-        false := by
-      simp only [beq_eq_false_iff_ne, ne_eq, List.length_eq_zero_iff]
-      exact hfn
-    simp only [hfe, Bool.false_eq_true, ↓reduceIte]
-    rfl
-  · have hfe : ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
-        (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
-          (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry).length == 0) =
-        true := by
-      simp only [hf, List.length_nil, beq_self_eq_true]
-    simp only [hfe, ↓reduceIte]
-    rfl
+    · rw [h] <;> rfl
+    · rw [h] <;> simp [holdInputs, returnInputs]
 
 /-- info: 'Workflow.rejectedAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejectedAttestation_shape
-
-/--
-info: 'Workflow.returnAttested_answers' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms returnAttested_answers
-
-
 /-! ## The failed input an `owe_task` carries -/
 
 theorem take_set_ge {α : Type} [Inhabited α] : ∀ (l : List α) (n i : Nat) (x : α), n ≤ i →

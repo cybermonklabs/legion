@@ -68,12 +68,18 @@ theorem rejectedAttestation_rule : RejectionRule rejectedAttestation := by
   rename_i hm
   have hm' : onMain t = false := by simpa using hm
   split
-  · rename_i hi
-    exact fun _ => ⟨hm', Or.inl hi⟩
-  split
-  · rename_i hn
-    refine fun _ => ⟨hm', Or.inr fun hall => hall.1 ?_⟩
-    simpa [List.length_eq_zero_iff] using hn
+  · rename_i hfast
+    have hor : attestedInputs st.s t t.«at» = [] ∨ attestedInputs st.s t t.«at» = [t.id] := by
+      cases he : attestedInputs st.s t t.«at» <;> simp_all
+    refine fun _ => ⟨hm', ?_⟩
+    rcases hor with h | h
+    · exact Or.inr fun hall => hall.1 h
+    · left
+      cases hi : implements t
+      · have hs : t.id ∈ attestationTargets st.s.tasks t := attestedInputs_target_mem (by simp [h])
+        have hs' : t.id ∈ integrationAttestationTargets st.s.tasks t := by simpa [attestationTargets, hi] using hs
+        exact absurd rfl (integrationAttestationTargets_selected hs').2.1
+      · rfl
   split
   · rename_i hf
     refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
