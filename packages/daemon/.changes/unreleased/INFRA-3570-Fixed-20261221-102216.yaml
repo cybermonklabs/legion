@@ -2,9 +2,10 @@ kind: Fixed
 custom:
   Issue: INFRA-3570
 body: |-
-  A parent with no ready or running task writes no Dispatch status while a descendant remains
-  open, including one in backlog or icebox, and no set-back writes one either. Legion writes done
-  after the last descendant closes and the parent's checks pass, including when Dispatch repaired a
+  Legion does not advance the status of a parent with no ready or running task while a descendant
+  remains open, including one in backlog or icebox. If a session or the controller writes a status
+  the workflow does not accept, Legion restores the status it kept before that write. Legion writes
+  done after the last descendant closes and the parent's checks pass, including when Dispatch repaired a
   parent recorded at phase done. A merged issue now keeps its board status until the first read of
   its checks and descendants, which writes testing once no descendant is open. A child moved away
   from a waiting parent asks for that parent's read at once. The controller's periodic report lists

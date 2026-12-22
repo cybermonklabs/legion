@@ -431,8 +431,8 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 // in the tree it would end or park, so the tree's architect is told who wrote what when the status
 // is set back. Either way the workflow does not react: the observation is recorded with the
 // status kept (keepStatus), and the daemon re-asserts its own status through the outbox. In
-// verifying it re-asserts only where the parent decision writes a status (observeVerifyingStatus);
-// otherwise the record keeps the status Dispatch shows. A person's move and the daemon's own write
+// verifying it uses testing if the parent decision allows it, and otherwise restores the
+// status the workflow kept (verifyingSetBack). A person's move and the daemon's own write
 // carry no session (intake.DispatchIssue.ActorSession): they are the workflow's to act on. A move
 // out of the workflow of an issue whose merged work's close waits never reaches here: closeWaitDoor
 // judges each one a session writes.
@@ -476,15 +476,16 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		}
 	}
 	if issue.Phase == phase.Verifying {
-		status, err := e.observeVerifyingStatus(ctx, tx, issue, fact)
-		if err != nil || status == "" || agent {
+		issue.Status, err = e.verifyingSetBack(ctx, tx, issue)
+		if err != nil {
 			return true, err
 		}
-		return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, status)})
 	}
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
+	}
+	if issue.Phase == phase.Verifying && issue.Status == fact.Status {
+		return true, nil
 	}
 	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
 		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
@@ -498,6 +499,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
 }
 
+// observeVerifyingStatus takes an authorized resume, not a write the workflow needs to undo.
 func (e *Engine) observeVerifyingStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (string, error) {
 	status, err := e.storedVerifyingStatus(ctx, tx, issue)
 	if err != nil {

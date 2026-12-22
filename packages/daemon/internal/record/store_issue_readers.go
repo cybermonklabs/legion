@@ -66,8 +66,9 @@ type ParentWait struct {
 func (s *Postgres) ParentWaits(ctx context.Context, tx pgx.Tx, project string) ([]ParentWait, error) {
 	// Neither phase can have running steps (RunningOf). A repaired parent can still be
 	// in phase done with status in_progress, outside the issues_live index.
+	// Dispatch can still show a rejected park or close while its set-back waits to run.
 	rows, err := tx.Query(ctx, `select key, close_wait->'childWaitSince' from issues
-		where project = $1 and dispatch_status <> all($2::text[])
+		where project = $1 and status <> all($2::text[])
 			and (phase = $3 or (phase = $4 and close_wait->'reopenedParent' = 'true'::jsonb))
 			and close_wait->>'childWaitSince' is not null
 		order by key`, project, OutOfWorkflowStatuses, string(phase.Verifying), string(phase.Done))

@@ -46,6 +46,14 @@ func (e *Engine) storedVerifyingStatus(ctx context.Context, tx pgx.Tx, issue rec
 	return "", nil
 }
 
+func (e *Engine) verifyingSetBack(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	status, err := e.storedVerifyingStatus(ctx, tx, issue)
+	if err != nil || status != "" {
+		return status, err
+	}
+	return issue.Status, nil
+}
+
 func writesVerifyingStatus(decision coreworkflow.ParentStatusDecision) bool {
 	return decision == coreworkflow.ParentStatusExecution || decision == coreworkflow.ParentStatusWaitForChecks
 }

@@ -1971,8 +1971,8 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 }
 
 // The set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at
-// the status the issue held before the write, or, in verifying, the status the parent decision
-// allows (storedVerifyingStatus). When its architect's done moves a held child into verifying
+// the status the issue held before the write, unless the parent decision allows testing
+// (verifyingSetBack). When its architect's done moves a held child into verifying
 // (stoppedMergeVerifies), the move keeps that done and queues a read, not a set-back.
 // If the read allows testing, it queues a re-assertion over done (applyVerifyingStatus).
 // An ordinary write would finish unwritten where Dispatch refuses it ISSUE_CHANGED for an event
@@ -2022,22 +2022,15 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 		}
 	}
 	if issue.Phase == phase.Verifying {
-		setBack, err = e.storedVerifyingStatus(ctx, tx, *issue)
+		setBack, err = e.verifyingSetBack(ctx, tx, *issue)
 		if err != nil {
 			return err
 		}
-		next := setBack
-		if next == "" {
-			next = fact.Status
-		}
-		if next != issue.Status {
-			issue.Status = next
+		if setBack != issue.Status {
+			issue.Status = setBack
 			if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 				return err
 			}
-		}
-		if setBack == "" {
-			return e.judgeClose(ctx, tx, *issue)
 		}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {

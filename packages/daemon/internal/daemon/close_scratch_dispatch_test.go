@@ -216,6 +216,7 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: issue, Phase: phase.Merging, Generation: 1,
 			Status: shown, DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
+			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
 			Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue), HeadSHA: "head"})
