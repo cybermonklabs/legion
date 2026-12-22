@@ -257,7 +257,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	// pre-access-filter baseline, not a verbatim statement from main.
 	withoutAccess := strings.ReplaceAll(statement, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or ")
 	baseline := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, withoutAccess, settings, arguments...)
-	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
 	for _, candidate := range []struct {
 		name string
 		plan json.RawMessage
