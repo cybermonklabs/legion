@@ -59,8 +59,9 @@ func (w retryWorker) step() record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: w.place}
 }
 
-// runningRetryTasks puts two tasks at distinct saved entries. A retired claim can still own the
-// open run of its step: an operator stop stopped the process, not the workflow task.
+// runningRetryTasks puts two tasks at distinct saved entries, beside a waiting task c that needs
+// both and so is the plan's one sink (record.SinksHold holds a plan of two sinks). A retired claim
+// can still own the open run of its step: an operator stop stopped the process, not the workflow task.
 func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, retryWorker, retryWorker) {
 	t.Helper()
 	h, facts := retryHarness(t)
@@ -88,6 +89,7 @@ func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, re
 		{Issue: retryIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 		{Issue: retryIssue, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-2"},
 		{Issue: retryIssue, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: b.agent},
+		{Issue: retryIssue, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-3"},
 	}
 	if sameRole {
 		steps = append(steps, record.PlanStep{Issue: retryIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: a.agent})
@@ -97,6 +99,7 @@ func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, re
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{
 			{Issue: retryIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
 			{Issue: retryIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+			{Issue: retryIssue, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
 		}, steps); err != nil {
 			return err
 		}
