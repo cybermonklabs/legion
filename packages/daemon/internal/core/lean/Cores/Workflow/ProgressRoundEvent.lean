@@ -1192,6 +1192,8 @@ theorem roundEvent_keeps (hA : SiteA) (hC : SiteC) (hBr : SiteBReturn) (hBs : Si
 #guard_msgs in #print axioms putStart_keeps
 /-- info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerunAgain_keeps
+/-- info: 'Workflow.ProgressRoundEvent.rerunAgain_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerunAgain_keeps_of
 /-- info: 'Workflow.ProgressRoundEvent.resetOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetOn_keeps
 /-- info: 'Workflow.ProgressRoundEvent.changeOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
