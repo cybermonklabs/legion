@@ -255,7 +255,7 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	t.Parallel()
 	const privRole, otherRole = "legion-priv-priv-1-tester", "legion-other-other-1-tester"
-	github := contracts.GithubRepositoryPrefix("acme", "pub") + ".pull_request.opened"
+	github := contracts.GithubRepositoryPrefix("acme", "pub") + ".pr.1"
 	githubTopics := []string{contracts.GithubRepositoryPrefix("acme", "pub") + ".>"}
 	githubEvent := func(repo string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, _ string) contracts.Envelope {
