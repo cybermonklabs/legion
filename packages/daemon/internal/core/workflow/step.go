@@ -655,8 +655,8 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 // branch-ranked row) is named and merged to main, so the merge taken is t's own, never that of the
 // pull request the loader gives the state for the event's task. A link or the boot that holds the
 // issue's close (CloseHeld) holds only the take that would enter verifying (lastToFinish), where the
-// core owes the merger and the issue waits in merging; an earlier take ends only its task
-// (s5-plan.md:58-60,66). It reads neither onMain nor TakenMerge (S5, INFRA-3570). A merge into
+// core owes the merger and the issue waits in merging; an earlier take ends only its task. It reads
+// neither onMain nor TakenMerge. A merge into
 // another issue's branch starts no merger and takes nothing (startsNoMerger): the task stands at its
 // merge, as enter leaves it.
 func takesMergeAtMove(s State, t Task) bool {

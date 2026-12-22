@@ -123,7 +123,9 @@ The merge gate admits the merge only when `c`'s tester and reviewer certified ea
 The driver asks the old workflow package's attestation predicate `workflow.TaskAttested`, which `packages/daemon/internal/workflow/attestation_gate.go` exports for this proof alone; the daemon decides with the workflow core's own predicate (`taskAttested` in `packages/daemon/internal/core/workflow/attest.go`).
 The driver judges the merge gate, the workflow core's `mergeAttested`, by its effect: before the gate opens, no merge of `c` starts, no merger is launched and no merger claim is made; once `c`'s recorded place is its retro or its merge, or `c` is done, exactly one of each follows.
 The core reads the gate only for the task that merges, at its last step (`passAttested` in `packages/daemon/internal/core/workflow/attest.go`), and it sends `c` back to its first attesting step whenever `c`'s join is no longer current or its work was rejected (`settlePass`), so this walk never brings `c` to its gate with an input unattested.
-`joined-merge-never` shows the gate's closed side, and `joined-merge-rejoin` shows that `joined-review-sequence`'s read fails when `c` is rejoined at its merge once `a`'s fix passes: the issue stands in merging before `c`'s corrected test passed.
+`joined-merge-never` exercises a gate that never opens.
+`joined-merge-rejoin` sends `c` to its merge before its corrected test.
+The walk fails `joined-review-sequence` when it sees the early merge, before it plays the merger's prompt.
 The old issue keeps the rules before task attestations, and records no certificate.
 
 ## Controls

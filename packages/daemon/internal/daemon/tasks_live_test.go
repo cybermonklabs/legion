@@ -101,7 +101,7 @@ var tasksControls = map[string]string{
 	// joined head lacks b's work.
 	"joined-first-need-only": "joined-initial-ancestry",
 	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
-	// (workflow's returnAttested), so b returns beside a.
+	// (the workflow core's returnAttested), so b returns beside a.
 	"joined-return-both": "joined-only-a-returned",
 	// c's tester's working copy stands at the first joined head for its second run, which lacks
 	// a's fix.
@@ -131,9 +131,8 @@ var tasksControls = map[string]string{
 	// tasks.sh: the merge gate (the workflow core's mergeAttested) asks every task of the plan to be
 	// done, the task that merges too, which is not done before it merges, so the gate stays closed.
 	"joined-merge-never": "joined-merge-ready",
-	// tasks.sh: a rejoined attester that merges is rejoined at its merge, not at its first attesting
-	// step (the workflow core's rejoinAttester), so once a's fix passes the issue stands in merging
-	// before c's corrected test passed.
+	// tasks.sh: c rejoins at its merge instead of its test. The walk stops at the early merger
+	// prompt rather than playing it.
 	"joined-merge-rejoin": "joined-review-sequence",
 	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
 	// (workflow's handRetroTask), the move into merging written as before.
@@ -244,7 +243,8 @@ func newTasksLive(t *testing.T) *tasksLive {
 	proof := newLiveProof(t, "scripts/e2e/tasks.sh")
 	control := liveControlOf(t, tasksControlEnv, tasksControls)
 	root := liveCLICheckout(t)
-	return &tasksLive{test: t, proof: proof, dispatch: startHandoffDispatch(t, root).scratchDispatch, root: root, runsControl: control}
+	dispatch := startHandoffDispatch(t, root, createsStagedAttests...).scratchDispatch
+	return &tasksLive{test: t, proof: proof, dispatch: dispatch, root: root, runsControl: control}
 }
 
 // tasksAtOneTime is the check tasks-at-one-time, on the spec's example plan (examplePlan):
@@ -726,9 +726,6 @@ type liveTasksRun struct {
 func newLiveTasksRun(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, boot func(*tasksRig)) *liveTasksRun {
 	t.Helper()
 	r := newTasksPodRig(t, &proof, false)
-	dispatch.stop()
-	dispatch.env = append(dispatch.env, createsStagedAttests...)
-	dispatch.start()
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, issues, config.Project{}, nil)
 	boot(r)
 	r.registerArchitects()

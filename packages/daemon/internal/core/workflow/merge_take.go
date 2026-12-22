@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// S5 (INFRA-3570): the core decides the take of a merge GitHub already made, of the pull request the
+// The core decides the take of a merge GitHub already made, of the pull request the
 // task's own run selected, at each door that can reach it: the move into merging (enterReady), the
 // engine's observation of the merge (merge, merge_batch) and the core's recheck of a task at its
 // merge place (merge_recheck). It also orders the early own merge notice and the implementing gate
@@ -117,11 +117,8 @@ func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// issueFinal is Step at the issue-final decision (merge_final), which the engine asks where no merge
-// candidate remains (s5-plan.md:74,103): no take is left to move the issue, since each selected task
-// that merged took its merge early, and the last unfinished one was cancelled. It decides as
-// issueFinalDecision does. No state changes: the runner writes the issue's own state, which the next
-// load reads.
+// A plan can finish after its last merge. The final decision lets that plan enter verifying
+// without recording a second merge. The runner persists the move for the next load.
 func issueFinal(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.issueFinalDecision()

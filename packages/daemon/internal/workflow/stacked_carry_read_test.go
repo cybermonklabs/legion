@@ -84,8 +84,8 @@ func TestAChildMergedIntoANeededBranchAfterTheJoinIsNotCarried(t *testing.T) {
 }
 
 // A stacked carry read decides a wait on a branch of another task of the issue by GitHub's compare
-// alone, whatever the plan records of that task (readStackedCarry, stackedCarryRead; LEGION
-// 2026-12-21 00:27Z), and the merge of the task that merges opens no check it is not shown to
+// alone, whatever the plan records of that task (readStackedCarry, stackedCarryRead), and the
+// merge of the task that merges opens no check it is not shown to
 // carry. ACME-0's plan holds z, the task that merges, on legion/ACME-0, which needs b on
 // legion/ACME-0.b, which needs c on legion/ACME-0.c; ACME-1, a child of ACME-0, merges #43 into a
 // branch of that plan and closes, and z's #45, at head-45, merges into main. Each case:

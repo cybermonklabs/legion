@@ -5,15 +5,8 @@ import (
 	"testing"
 )
 
-// Supported takes a plan with several tasks that each merge by itself, whatever their number: a
-// needed task that says it merges beside the task that needs it, and two tasks that no task needs.
-// Each such task merges as its own pull request (Merging), and a plan of one merging task is taken
-// as before.
-//
-// The fault it catches is a refusal of a plan for the count of its merging tasks or of its tasks
-// that no task needs (its controls: Supported with the release before's manySinks check, under
-// which "two tasks that no task needs" is refused, and with its manyMerges check, under which both
-// that row and "a needed task merges explicitly" are refused).
+// Independent tasks distinguish refusing a second merge from selecting only one merge.
+// The dependent cases check that a needed task can opt in without merging by default.
 func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	t.Parallel()
 	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")

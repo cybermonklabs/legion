@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// S5 (INFRA-3570, s5-plan.md:74): a version of the plan that cancels the last unfinished task asks
+// A version of the plan that cancels the last unfinished task asks
 // the workflow core's issue-final decision itself. Task a takes its own merge early, while b, which
 // never started (s5UnstartedB), is unfinished; the owner stops b and gives version 2 of the plan,
 // which holds a alone. No link holds the close and no boot is awaited, so the version enters the

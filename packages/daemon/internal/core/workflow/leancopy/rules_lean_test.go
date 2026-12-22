@@ -2094,7 +2094,7 @@ func TestLean_GateRules_mergeAttested_reads(t *testing.T) {
 	r3gWorkflowGateRules.Check(t, "Workflow.SettleAttest.mergeAttested_reads")
 }
 
-// INFRA-6532 S4: the owner's sign-off on a plan that does not attest, decided by the core's settle.
+// The owner's sign-off on a plan that does not attest, decided by the core's settle.
 
 var s4SignOffRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRules",
 	"Workflow.SignOffRules.signOffs_settled", "Workflow.SignOffRules.signOffsFor_copy",
@@ -2284,7 +2284,7 @@ func TestLean_Faults_SignOffMutants_refutes_attestingLeft(t *testing.T) {
 	s4FaultsSignOffMutants.Check(t, "Workflow.Faults.SignOffMutants.refutes_attestingLeft")
 }
 
-// INFRA-6532 S4, LEGION 2026-12-16: the attestation settle tells no phase-finished notice of a sign-off.
+// The attestation settle tells no phase-finished notice of a sign-off.
 
 var s4FaultsAttestSignOffTold = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestSignOffTold",
 	"Workflow.Faults.AttestSignOffTold.differs", "Workflow.Faults.AttestSignOffTold.refutes",
@@ -2302,7 +2302,7 @@ func TestLean_Faults_AttestSignOffTold_copy_meets(t *testing.T) {
 	s4FaultsAttestSignOffTold.Check(t, "Workflow.Faults.AttestSignOffTold.copy_meets")
 }
 
-// INFRA-6532 S4: the owner's sign-off as an event of the core (sign_off), its refusal and its move.
+// The owner's sign-off as an event of the core (sign_off), its refusal and its move.
 
 var s4SignOffEvent = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffEvent",
 	"Workflow.SignOffEvent.judged_of_refused", "Workflow.SignOffEvent.judged_of_accepted",
@@ -2467,7 +2467,7 @@ func TestLean_Faults_SignOffMovesHeld_copy_meets(t *testing.T) {
 	s4FaultsSignOffMovesHeld.Check(t, "Workflow.Faults.SignOffMovesHeld.copy_meets")
 }
 
-// INFRA-6532 S4: the start a sign-off's move enters names the place of the step the owner accepted (Owe.accepted).
+// The start a sign-off's move enters names the place of the step the owner accepted (Owe.accepted).
 
 var s4AcceptedPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.AcceptedPlace",
 	"Workflow.AcceptedPlace.markAccepted_names", "Workflow.AcceptedPlace.signOffOne_names",
@@ -4458,7 +4458,7 @@ func TestLean_Witnesses_MarkReadByAttester_rejoin_control(t *testing.T) {
 	witnessesMarkReadByAttester.Check(t, "Workflow.Witnesses.MarkReadByAttester.rejoin_control")
 }
 
-// INFRA-6532 S4, the visit guard: a sign-off is of one visit. The plant without the guard moves a task returned or
+// The visit guard: a sign-off is of one visit. The plant without the guard moves a task returned or
 // rejoined into an acceptance its owner signed off on an earlier visit.
 var faultsSignOffStaleVisit = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffStaleVisit",
 	"Workflow.Faults.SignOffStaleVisit.copy_meets",
@@ -4502,7 +4502,7 @@ func TestLean_Faults_SignOffStaleVisit_control_rejoin(t *testing.T) {
 	faultsSignOffStaleVisit.Check(t, "Workflow.Faults.SignOffStaleVisit.control_rejoin")
 }
 
-// INFRA-3570 S4, the acceptance report guard: a worker's report never completes an acceptance's row. Plant A refuses
+// The acceptance report guard: a worker's report never completes an acceptance's row. Plant A refuses
 // the architect's role only; plant B reads the reporting task's own place, not the row the report resolved; plant C
 // reads the reported phase, which on the fallback is the run's recorded phase.
 var faultsAcceptanceReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AcceptanceReport",

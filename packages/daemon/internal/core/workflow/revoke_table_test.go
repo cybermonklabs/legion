@@ -183,7 +183,7 @@ func TestRevokeTable_UnmergedInputTold(t *testing.T) {
 // An input whose work was on main by a fact that has since fallen (WasOnMain) is told to nobody, as
 // merged work is (TestRevokeTable_MergedInputToldToNobody): no failure returns it (revocable reads
 // neverReturns), so a tell of its failed head would ask d to wait for a repair that never comes. The
-// tell reads neverReturns too (CHECK's ruling of 2026-12-22 16:13Z). The control is a never on main,
+// tell reads neverReturns too. The control is a never on main,
 // told to d and returned as before (TestRevokeTable_UnmergedInputTold).
 //
 // The fault it catches: the tell reading only today's on-main facts, so d hears that a failed while a

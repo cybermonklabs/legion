@@ -24,8 +24,8 @@ type CoreEvents interface {
 	// completion is told to the architect. at is GitHub's clock of the fact, the event's source
 	// time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
-	// Merge applies the core's pull_request event of a merge under key to issue for task (S5,
-	// INFRA-3570), cause one of coreworkflow's merge causes: the observation of a merge outside a
+	// Merge applies the core's pull_request event of a merge under key to issue for task, cause one
+	// of coreworkflow's merge causes: the observation of a merge outside a
 	// batch (CauseMerge) or at a batch's trigger (CauseMergeBatch), that batch's flush
 	// (CauseMergeBatchRound), the recheck of task at its merge place (CauseMergeRecheck; task "" of
 	// a run with no plan rows among them), the engine's own entry of task into its merge

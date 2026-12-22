@@ -106,7 +106,7 @@ func s5WriteTake(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree s5TakeTr
 	return got
 }
 
-// S5 (INFRA-3570): the workflow core alone decides whether the take of a task's merge is the issue's
+// The workflow core alone decides whether the take of a task's merge is the issue's
 // last, and the writer of the take applies that decision (takeCarried) and does not judge it again
 // from the plan. A take before the issue's last (final false) ends its task alone, done at its merge,
 // and writes no own state of the issue's, even where the plan as the record holds it after the take
@@ -155,7 +155,7 @@ func TestAnEarlyTakeWritesNoOwnStateWhereThePlanWouldVerify(t *testing.T) {
 	}
 }
 
-// S5 (INFRA-3570): a take of a task's merge before the issue's last starts each task whose needs
+// A take of a task's merge before the issue's last starts each task whose needs
 // that merge made done once. In a tree that runs the take's writer starts it (writeTake's
 // startReady); in a lingering tree no task starts. The apply's settle starts nothing
 // more for the take: Save queues no move past a task's last step for a take (queueReady, runReady).
@@ -206,10 +206,10 @@ func TestAnEarlyTakeStartsEachTaskItMadeReadyOnce(t *testing.T) {
 	}
 }
 
-// S5 (INFRA-3570): the core's final take of a task's merge ends the issue's open next change, as
-// the core decided the take is the issue's last (lastToFinish, which counts a passed task): the
-// change is cleared and each reason it carries is marked merged (changeMerged), whatever the plan
-// holds besides the task that merged. Here a, which needs b and merges, stands at its merge on the
+// The writer applies the core's final decision without recomputing it from the plan. A passed
+// sibling in this fixture makes that distinction visible: the decision ends the open change and
+// marks each reason it carries merged (changeMerged) regardless of the sibling's state.
+// Here a, which needs b and merges, stands at its merge on the
 // issue's own branch, and b, which a needs and so merges nothing, stands passed at its step; the
 // issue works its next change, which carries a defect. GitHub's merge of a's pull request is the
 // core's final take: a done at its merge, the issue in verifying, the change cleared and its defect
@@ -267,7 +267,7 @@ func TestAFinalTakeOverAPassedSiblingEndsTheOpenChange(t *testing.T) {
 	}
 }
 
-// S5 (INFRA-3570): the core's final take ends the work of every task, so in either tree its one tail
+// The core's final take ends the work of every task, so in either tree its one tail
 // (verifyingEntered, the tail of the issue-final move with no take too) drops the merge forward and
 // the forward read the record holds for the pull request of each task of the issue
 // (clearMergeForward). Here b stands done at its merge with its own pull request #45 merged and a

@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// S5 (INFRA-3570): each automatic take of a merge, which the workflow core chooses and the engine
+// Each automatic take of a merge, which the workflow core chooses and the engine
 // writes (Engine.TakeMerge, takeCarried), ends only its own task where that merge is before the
-// last (several merges, PLANS D2), and lets the issue enter verifying only at the last selected
+// last (several merges), and lets the issue enter verifying only at the last selected
 // task's merge. The tests below cover the engine's doors to the core's take: the entry into merging
 // (the core's entry take, and the engine-written entry it hands the core: startMove,
 // handMergeEntry), the take of a lingering tree's member (writeTake in a lingering tree), the link recheck

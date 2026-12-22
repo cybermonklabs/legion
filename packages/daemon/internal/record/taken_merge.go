@@ -12,7 +12,7 @@ import (
 )
 
 // TakenMergeSource is the source of processed_events that keeps each task's witness on an issue's
-// generation that its work is on main (the workflow core's Task.TakenMerge, S5 INFRA-3570): the merge
+// generation that its work is on main (the workflow core's Task.TakenMerge): the merge
 // it took, or the earlier merge of its own pull request to main. One mark per task and
 // generation, keyed <issue>:<generation>:<task>:<repo>#<number>. It is the one durable copy of that
 // evidence: a carried run keeps its marks in the generation it is carried to (CarryPlan), and a

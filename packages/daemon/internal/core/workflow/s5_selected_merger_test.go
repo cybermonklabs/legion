@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// S5 (INFRA-3570): whether a merge starts a merger, and so waits for the merger's one agent and
+// Whether a merge starts a merger, and so waits for the merger's one agent and
 // reserves it while its merger works (D4), reads the pull request the task's run selected
 // (selectedPull), the one the move into merging decides on (enterReady), never the task's
 // branch-ranked row where the two differ. Task a stands at its merge, b's implementer passes into its

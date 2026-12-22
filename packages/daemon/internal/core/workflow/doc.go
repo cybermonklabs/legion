@@ -89,8 +89,8 @@
 //     the merge);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
 //     branch, the fact the loader reads with each task. PullRepo and PullNumber name that
-//     branch-ranked pull request (record.PullRequest.Repo and Number). DepartingPull (S5,
-//     INFRA-3570) is the pull request the run at the task's present place selected (Known: its
+//     branch-ranked pull request (record.PullRequest.Repo and Number). DepartingPull is the pull
+//     request the run at the task's present place selected (Known: its
 //     Key, State and MergedIntoIssueBase, or its recorded absence, the zero Key), projected per
 //     task: the departing step's open run's before the merge, the merge run's at it, open or ended;
 //     Known false leaves the branch-ranked fields. The merge reads the selected pull request
@@ -310,7 +310,7 @@
 //     open at another head than a held completion's commit is told: true for an opened or a reopen
 //     other than the one the completion route applies for its own read
 //     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
-//     for a merge and a close. Cause is "" for that event, or a cause of a merge (S5): merge, the
+//     for a merge and a close. Cause is "" for that event, or a cause of a merge: merge, the
 //     engine's observation of a merge outside a batch; merge_batch, that observation at a batch's
 //     trigger; merge_batch_round, the implementing gate of a merge_batch whose effects held the
 //     early own merge notice, at the batch's flush; merge_recheck, the recheck of Task at its merge
@@ -811,7 +811,7 @@
 // task held for its children drops DepartingPull and ranks afresh), never the pull request
 // PullRequest holds. It takes a merge already made where that pull request is named (a repository
 // and a positive number) and merged to main, unless CloseHeld holds the take that would leave no
-// other task unfinished (lastToFinish; s5-plan.md:58-60,66: a link or boot hold holds only the
+// other task unfinished (lastToFinish: a link or boot hold holds only the
 // issue-final take) (takesMergeAtMove; where CloseHeld holds it, the merger is owed as at any
 // place, and after the move's phase-finished notice tell_close_holds has the runner tell the owner
 // what holds the close, through the engine's tellHolds, and T keeps that pull request as TakenMerge
@@ -868,8 +868,8 @@
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
 // decided, or its join is no longer current, or where it waits for attestation before its first
 // join (no JoinedHead, and no run of its own at its first attesting place: a request for changes
-// sent an input back before its step ever ran) and its work does not stand, its join then Carried
-// (LEGION 2026-12-19 11:30:16Z). The rejoin enters
+// sent an input back before its step ever ran) and its work does not stand, its join then Carried.
+// The rejoin enters
 // that place, so its role's row there loses its round as an entry's does (Commit, Summary, Record,
 // Version, Report, Session, FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead
 // and Reviews, and of its
@@ -921,7 +921,7 @@
 // another head, where p.Tells and PullRequest is open, tell the worker how to recover. While
 // the tree lingers, nothing ends a hold. Anything else changes nothing more.
 //
-// A PullRequest event p of a merge cause (S5, INFRA-3570) at time t, of task T that p.Task names
+// A PullRequest event p of a merge cause at time t, of task T that p.Task names
 // (task "" of a run with no plan rows among them):
 //
 //   - Where T stands at its merge place (running there, or held there for a cause other than its
@@ -945,9 +945,9 @@
 //   - merge_entry: where T stands at its merge place, p's pull request (the zero pull request for a
 //     known absence) becomes T's selection (DepartingPull, Known), decided as merge_recheck decides
 //     it; where nothing is taken, the engine starts the merger.
-//   - merge_final, the issue-final decision the engine asks where no task stands at its merge
-//     (s5-plan.md:74,103), which names no task: where OwnState is "", every task is finished
-//     (stepsPassed) and a task stands done at a merge step of its line holding a TakenMerge
+//   - merge_final names no task. Where OwnState is "", no task is verifying, every task is done
+//     (isDone, not a pass that still waits for attestation), and a task stands done at a merge
+//     step of its line holding a TakenMerge
 //     (tookMergeAtMergePlace; a witness alone, kept where a task stood elsewhere, is no take),
 //     enter_verifying names the last such task in plan order, or, where CloseHeld holds the move,
 //     merge_waiting. Nothing else follows, and no state changes.

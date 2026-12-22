@@ -496,15 +496,14 @@ export const PHASE_OP_SENTENCES = {
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
     "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
     "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children) or " +
-    "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
-    "every other done, so no task of it would merge). A failed claim carries `failure`: the " +
+    "`plan-sinks` (the current plan version was stored before Legion recorded its dependencies, so Legion cannot tell which tasks " +
+    "need each other or merge on their own). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
     "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
     "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
     "first step (a task that never started waits for its gate and its line, as any task does before its first step), a root held " +
-    "`children` stays held until none of those holds it any longer, and a root held `plan-sinks` stays held: a todo does not end that hold, " +
-    "and only a later version of its plan does, since every version intake takes records the needs of two or more tasks or holds one " +
-    "task. " +
+    "`children` stays held until none of those holds it any longer, and a root held `plan-sinks` stays held until its architect " +
+    "registers a newer plan version. " +
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",
@@ -694,8 +693,7 @@ export function legionToolDescription(host: {
     `after this completion's grant was minted, and nothing was recorded: ${GRANT_SUPERSEDED_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later refused start of your step supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
-    "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
-    "merge with every other done, so Legion holds the issue and steps none of " +
+    "PLAN_SINKS_HELD (the plan version in force was stored without recorded dependencies, so Legion holds the issue and steps none of " +
     `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +

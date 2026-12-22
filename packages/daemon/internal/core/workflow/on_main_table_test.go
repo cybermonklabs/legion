@@ -132,7 +132,7 @@ func TestOnMainTable(t *testing.T) {
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
 		// returnsLacking: c passed, and its read of its own head lacks its input a. The return reconciles
-		// c's current head, which is not on main, so it reads onMain alone (CHECK 2026-12-22 16:48Z: a
+		// c's current head, which is not on main, so it reads onMain alone (a
 		// send-back asks whether the head it sends back is on main), and WasOnMain alone returns c as
 		// the control does, as it returns m from its merge's gate in the case above.
 		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",
@@ -178,7 +178,7 @@ func TestOnMainTable(t *testing.T) {
 
 // The late review (tellLateReview) tells the worker of an input's last implementation step that the
 // review failed the work it took back, so it tells no input whose work no return takes back
-// (neverReturns, CHECK's ruling of 2026-12-22 16:13Z): one on main, or one whose work was on main by
+// (neverReturns): one on main, or one whose work was on main by
 // a fact that has since fallen (WasOnMain alone), which no failure returned. c's late review fails a,
 // its own pull request open, and b, returned and running again: b is told in each case, and a only
 // where its work was never on main, the control.
@@ -213,9 +213,9 @@ func TestALateReviewTellsNoInputWhoseWorkWasOnMain(t *testing.T) {
 	}
 }
 
-// A rejection at the new head of a task whose work was on main returns the task as today (CHECK
-// 2026-12-22 16:48Z: a rejection of a new head not on main returns; only a rejection of the head
-// that was on main never returns). m stands at its review on a plan that does not attest, its own
+// A rejection at the new head of a task whose work was on main returns the task (a rejection of a
+// new head not on main returns; only a rejection of the head that was on main never returns). m
+// stands at its review on a plan that does not attest, its own
 // pull request open at m1, its reviewer's report at m1 approved and the linked pull request #13
 // requesting changes. With the on-main fact (m1 on main) the rejection returns nothing and tells
 // the reviewer the failure is main's (rejectedAttestation and rejectionTell); with WasOnMain alone

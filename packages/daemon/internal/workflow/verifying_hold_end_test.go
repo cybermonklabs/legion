@@ -12,8 +12,7 @@ import (
 )
 
 // When the last pull request that holds the close of an issue in verifying stops holding it, with
-// no newer merge of the set, the checks are read again at once (dispatch://INFRA-5910 D4, D6;
-// decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64, part (b)). The
+// no newer merge of the set, the checks are read again at once. The
 // issue opens its production check at the take of #42. Its later open link to acme/deploy#6990
 // holds the close but does not change that check. Removing the link or closing #6990 unmerged
 // queues a fresh read due now. That read keeps the same production check.

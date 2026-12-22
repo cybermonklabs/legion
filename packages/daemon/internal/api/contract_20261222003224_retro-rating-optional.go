@@ -10,13 +10,10 @@ package api
 // report of the retro beside the merge already did: the Legion plugin attaches the commit its
 // workspace stands on to a completion with no rating (its step path), and the agent cannot take
 // that commit away. So three codes no longer occur: `400 PLAN_RATING_REQUIRED`, `400
-// PLAN_RATING_UNEXPECTED` and `400 RETRO_COMMIT_UNEXPECTED`. The contract a claim's plugin declared
-// decides nothing of the rating any more: 168's rule that a plugin at 168 or later must rate, and
-// its constant `api.PlanRatingContract`, are gone. Why: each refusal guarded a case nobody had
-// seen, and it cost a retro its completion (dispatch://INFRA-3570, cd-retro-rating). A rating of the
-// wrong form is still refused `400 PLAN_RATING_INPUT` on every route before anything is recorded,
-// the first rating still stands on a retry (`409 HANDOFF_ALREADY_RECORDED`), and a retro's task
-// still asks for a rating with its reason.
+// PLAN_RATING_UNEXPECTED` and `400 RETRO_COMMIT_UNEXPECTED`. The claim's plugin contract does
+// not determine whether a rating is required. A malformed rating is refused with
+// `400 PLAN_RATING_INPUT` before anything is recorded, and a retry cannot change a recorded
+// rating (`409 HANDOFF_ALREADY_RECORDED`). A retro's task still asks for a rating and its reason.
 //
 // No shape moves, so the entry adds no row to a table the daemon serves from: the request and the
 // answer keep their schemas, and the codes are values of a refusal's `code`, which no reader

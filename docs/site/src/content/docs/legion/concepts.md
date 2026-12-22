@@ -888,16 +888,15 @@ Legion uses GitHub's own review mechanisms rather than labels:
 
 ## The merge
 
-When the issue's steps have passed — in the default steps, the tester has passed, the reviewer has
-approved and the architect has accepted — the merger, which the last step's pass starts together
-with the retro and which waits for no retro, reads each pull request of the issue and merges the
-task's own and each linked one that is not a draft on GitHub and whose approval stands at its
-head, as the implement App and at the head it read, which it names as
-the head GitHub must match (`gh pr merge <n> --squash --match-head-commit <head>`). On a base with
-a merge queue it enqueues the pull request instead, with GraphQL `enqueuePullRequest` and the same
-head as `expectedHeadOid`, and watches the pull request until GitHub merges it or takes it out of
-the queue. Merging at a named head is how bors and Prow's Tide merge only what they tested: a push
-that lands under the merger is refused instead of merged unseen.
+When a merging task passes its last step, Legion starts its merger alongside its retro.
+The merger does not wait for the retro.
+It merges the task's own pull request and any linked pull requests marked for it to merge, using the implement App and the head it read (`gh pr merge <n> --squash --match-head-commit <head>`).
+On a base with a merge queue, it enqueues the pull request with GraphQL `enqueuePullRequest` and the head as `expectedHeadOid`, then waits for GitHub to merge it or remove it from the queue.
+Pinning the head prevents the merger from merging a new push it has not read.
+
+An issue can have several merging tasks.
+Each early merge finishes only its task; sibling tasks continue and their open pull requests stay open.
+The issue enters `verifying` when its tasks are finished and nothing holds the final move.
 
 The merge carries a message the merger writes itself,
 `--subject '<pull request title> (#<n>)' --body ''`. GitHub's own default
@@ -934,17 +933,13 @@ When a merge fails, the decision is the merger's, on GitHub's own answer: wait f
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
-On a repository that deletes a merged branch, GitHub points a pull request whose base is another
-Legion issue's branch at the default branch by itself when the base merges. A merge into such a
-base, by a person or by a merger, closes nothing and moves no phase:
-the daemon records the merge and tells the architect that owns the issue (the architect above a
-child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge. The merge that carries the change to the default
-branch or to a branch that is not another issue's closes the open pull requests of the issue's
-other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A wait on the branch of another task of the other issue is carried by the merge of that
-issue's task that merges into the default branch only where GitHub shows that task's branch
+On a repository that deletes a merged branch, GitHub points a pull request whose base is another Legion issue's branch at the default branch when the base merges.
+A merge into another issue's branch closes nothing and moves no phase.
+Legion records the merge and tells the architect in a `pr-merged-into-base` notice that names the pull request and its base.
+The parent architect can then close the child with `done`, or a person can close the root, without waiting for the base to merge.
+A production check, where the project runs one, waits for the change to reach the default branch or another branch that is not an issue's branch.
+A wait on the branch of another task of the other issue is carried by the merge of that
+issue's task into the default branch only where GitHub shows that task's branch
 holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
 that branch with the head of the merged pull request, whose tree the merge puts on the default
 branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
@@ -954,7 +949,7 @@ confirm the change reached the default branch. A merge into the join branch made
 request's own head leaves the wait on that head, which a later merge of it carries. A path into
 another issue's join branch made of another branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
-no production check, records no wait and closes no other task's pull request, and the
+no production check and records no wait, and the
 `pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
 on its own, since nothing Legion records merges the join into that branch again unless the task's
 join row runs again (a retry, a repair or a later join), and Legion opens no production check when
@@ -1000,12 +995,11 @@ It makes no push, dequeue, enqueue or backward move for it.
 A removal that GitHub makes later is handled as above.
 The daemon adds no read, wake or timer for it.
 
-The daemon's own reading of the merged pull request, by GitHub's webhook or by its own read,
-records the merge, whether the merger's completion arrived before that or after it.
+The daemon records the merge when it reads it from GitHub, whether the merger's completion arrived before that or after it.
 A task with a pull request of its own must wait for that pull request to merge.
-If the task has no implementation step and no pull request of its own, a linked merge can satisfy that wait.
+If the plan has just one merging task and neither the task nor its merge run selects a pull request, a linked merge can satisfy that wait.
 The daemon can take that linked merge when the task enters `merging` or when the merge arrives.
-The issue moves to `verifying` once no linked pull request holds it.
+Other unfinished tasks and linked pull requests that hold the final move still keep the issue out of `verifying`.
 During startup, the daemon waits until it has read the issue's links.
 [The close](#the-close) says what it waits for.
 

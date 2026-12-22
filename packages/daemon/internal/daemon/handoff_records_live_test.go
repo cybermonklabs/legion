@@ -1247,9 +1247,9 @@ type handoffDispatch struct {
 // startHandoffDispatch starts the run's Dispatch server from root's packages/envoy on a database
 // of its own. Dispatch's own log goes beside the daemon's in the evidence directory when the
 // script names one.
-func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
+func startHandoffDispatch(t *testing.T, root string, env ...string) *handoffDispatch {
 	t.Helper()
-	options := scratchDispatchOptions{root: root}
+	options := scratchDispatchOptions{root: root, env: env}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}

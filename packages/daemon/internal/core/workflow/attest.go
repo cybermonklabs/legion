@@ -281,8 +281,8 @@ func onMainByOwnPullRequest(t Task) bool {
 
 // takenOwnMerge says whether t holds a witness that its work is on main (TakenMerge names a pull
 // request, by a repository and a positive number): the merge it took, or the merge to main of its own
-// pull request before its take (keepWitness). It is S5's witness that the task's work is on
-// main after its branch ranks another row (INFRA-3570).
+// pull request before its take (keepWitness). It is the witness that the task's work is on main
+// after its branch ranks another row.
 func takenOwnMerge(t Task) bool {
 	return t.TakenMerge.Repo != "" && t.TakenMerge.Number > 0
 }
@@ -292,8 +292,7 @@ func takenOwnMerge(t Task) bool {
 // (onMainByOwnPullRequest), its last passed head is an ancestor of the head of the issue's base
 // branch (PassedHeadOnMain, the fact the loader reads with each task), or it holds a witness of a
 // merge of its own pull request to main (takenOwnMerge). Every rule of merged work reads this one
-// fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z, INFRA-3570); no
-// take reads it.
+// fact; no take reads it.
 func onMain(t Task) bool {
 	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain || takenOwnMerge(t)
 }
@@ -312,18 +311,9 @@ func passedAt(t Task, head string) Task {
 	return t
 }
 
-// neverReturns says whether no return takes t's work back (R7): its work is on main (onMain), or
-// was before a fact that showed it fell (WasOnMain). The return rule reads it where the rule would
-// send back the work that was on main: a move back of t is refused (backwardGuard), and so is a
-// current failure of another task's report that names only such tasks (onMainFailure); a failure
-// that names t among others leaves it (revocable). So do the tells that would name a return of t:
-// the tell of its failed head to the tasks that need it (returnAttested) and the late review's
-// (tellLateReview). A rule that sends back only t's current head, which is not the head that was on
-// main, reads onMain alone (CHECK 2026-12-22 16:48Z and 17:10Z): the settle's return of a task
-// whose read lacks an input (returnsLacking), a rejection of its review (rejectedAttestation,
-// rejectionTell) and its own failing report (ownOnMainFailure, and onMainFailure for t itself); so
-// does every other rule of merged work, the settle's rejoin of a task that implements nothing
-// (rejoinsUnread) among them.
+// neverReturns protects work that reached main, even if a later observation no longer proves it.
+// A report on the task's current head instead uses onMain: that head can contain newer work that
+// has not reached main.
 func neverReturns(t Task) bool {
 	return onMain(t) || t.WasOnMain
 }
@@ -350,17 +340,9 @@ func inputDone(need Task) bool {
 	return isDone(need) || standsOnMain(need)
 }
 
-// onMainFailure says whether a failure that own's report makes names at least one task (failed, the
-// tasks attestationReport settles on: the tasks the report names, or the one input of a failure that
-// names none) and no return takes back the work of any task it names, an implementing task failed by
-// its own tester or reviewer included. Such a failure is main's: no return can take that work back,
-// so a current report of it is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision
-// of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any current failure that names only merged work is
-// refused. Another task's work is read by neverReturns; own's work by onMain alone, since its own
-// failing report at its current head concerns new work, not the head that was on main (CHECK
-// 2026-12-22 17:10Z, as ownOnMainFailure). A late report (attestationOf's late) is not refused: it
-// is taken as main takes it, keeping no evidence (LEGION 2026-12-18 17:14Z; main 689380f4
-// workflow/attestation.go:43-45).
+// A report that fails only work on main cannot trigger a repair, so refuse it without recording
+// evidence. For the reporting task use its current head (onMain); for another task preserve its
+// earlier observation (neverReturns). A late report is acknowledged without keeping evidence.
 func onMainFailure(s State, own string, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
@@ -380,16 +362,9 @@ func returnsTask(t Task, row Row, r Report) bool {
 		at == Reviewing && row.Decision.State == DecisionChangesRequested
 }
 
-// ownOnMainFailure says whether t's work is on main (onMain: its own pull request merged to main,
-// among the ways) and the current report r would send it back (returnsTask). LEGION's rule of
-// 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main,
-// except to close it; a failure that would send it back is refused, whether or not the plan attests
-// and whatever inputs the failure names. LEGION confirmed on 2026-12-18 00:00Z that this holds for
-// an integration task whose failure names inputs not merged: their work is on main through the
-// merged task's head, so R7's refusal applies as written. It reads onMain, not neverReturns: a
-// task's own failing report at its current head concerns new work, not work on main, so a task
-// whose work was on main by a fact that has since fallen (WasOnMain) returns (CHECK 2026-12-22
-// 17:10Z).
+// A task's own failure concerns its current head, so an older on-main observation does not bar a
+// return. If the current head is on main, its joined inputs went with it even if they did not
+// merge separately.
 func ownOnMainFailure(t Task, row Row, r Report) bool {
 	return onMain(t) && returnsTask(t, row, r)
 }
@@ -1013,8 +988,7 @@ func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 // tellLateReview sends the report of a late review of the task at index ti to the worker of the
 // implementation step of each input its evidence of entry failed: the worker that took the work
 // back before the report existed. An input whose work no return takes back (neverReturns: on main,
-// or WasOnMain) was never returned: its worker hears nothing (LEGION 2026-12-17 22:48Z, (i)(b),
-// INFRA-3570; CHECK 2026-12-22 16:13Z for WasOnMain).
+// or WasOnMain) was never returned: its worker hears nothing.
 func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row) {
 	t := st.s.Tasks[ti]
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
@@ -1500,9 +1474,8 @@ func (st *stepping) settlePass() {
 // acceptedMove marks the move of task t out of its step of phase p, whose effects began at owed: a
 // move out of the owner's acceptance is a sign-off, whose start of the step it enters (its owe_task,
 // or the await_agent that holds it where the agent is busy) names the place of the step it accepted,
-// the place before the acceptance (Owe.Accepted; INFRA-6532 S4, LEGION 2026-12-18 00:59Z and 01:16Z;
-// the copy's acceptedMove and markAccepted). Any other move is left, and the held start the state
-// keeps for a busy agent keeps 0.
+// the place before the acceptance (Owe.Accepted; the copy's acceptedMove and markAccepted). Any
+// other move is left, and the held start the state keeps for a busy agent keeps 0.
 func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
 	if p != Accepting {
 		return

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// S5 (INFRA-3570): a run with no plan rows is its one task "", on today's line (the engine's
+// A run with no plan rows is its one task "", on today's line (the engine's
 // noPlanScope, the workflow core's load), and the recheck of that task's merge (recheckMerges)
 // names task "". LEGION-208 stands in merging, its own #42 open, and its run's plan rows are
 // deleted, so the run holds none. #42 merges to main while a hold of the issue's close stands:

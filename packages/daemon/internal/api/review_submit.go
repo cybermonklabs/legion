@@ -354,7 +354,7 @@ func (s *server) assignedReview(ctx context.Context, tx pgx.Tx, issue, repo stri
 // head the record holds where req names none: the head it merged at. That verdict is the
 // reviewer's on the code main took, and it reaches the workflow as a verdict of an open pull
 // request's head does. The approval decides the round, which moves the task to its merge step,
-// where the workflow core takes the merge already made (S5, INFRA-3570). The request for changes is
+// where the workflow core takes the merge already made. The request for changes is
 // the failure of work on main, which the workflow refuses: nothing goes back, the reviewer is told
 // once that the failure is main's, and the step stays open for its approval (workflow's
 // rejectedAttestation). A comment on it, a verdict of another head, and any review of a pull request

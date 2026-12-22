@@ -167,10 +167,8 @@
 #   joined-merge-never         (source edit) the merge gate asks every task of the plan to be done,
 #                              the task that merges too, which is not done before it merges:
 #                              joined-merge-ready fails on the gate, which never admits the merge;
-#   joined-merge-rejoin        (source edit) a rejoined attester that merges is rejoined at its
-#                              merge, not at its first attesting step: joined-review-sequence fails
-#                              once a's fix passes, the issue standing in merging before c's
-#                              corrected test passed;
+#   joined-merge-rejoin        (source edit) c rejoins at its merge before its corrected test:
+#                              joined-review-sequence fails when the driver sees the early merger;
 #   joined-retro-start-lost    (source edit) the owner's retro beside the merge of a plan of several
 #                              tasks is never enqueued: joined-retro-start fails, once the driver has
 #                              drained the daemon's work, on no retro given;
@@ -238,16 +236,14 @@ control_edit() {
       # only once it is done, as under the rules before task attestations, not at the pass of its
       # own steps, so c, whose attestation alone makes a and b done, never starts.
       edit_file=packages/daemon/internal/workflow/tasks.go edit_function=needsDone
-      edit_old=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {'
-      edit_new=$'\t\tif row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone {'
+      edit_old=$'\t\tif !ok || !stored.TaskAttestations && row.State != record.TaskDone || stored.TaskAttestations && !stored.PassedFor(task.Task, row) {'
+      edit_new=$'\t\tif !ok || row.State != record.TaskDone {'
       ;;
     joined-return-both)
-      # workflow's returnAttested, the return of the inputs a failed step of a task that attests
-      # them names (failedInputs): once one input failed, every input the step attests returns,
-      # so b returns beside a.
-      edit_file=packages/daemon/internal/workflow/attestation.go edit_function=returnAttested
-      edit_old=$'\tif len(failed) == 0 {'
-      edit_new=$'\tif len(failed) > 0 {\n\t\tfailed = s.plan.AttestedInputs(task.Task, task.Place.Position)\n\t} else {'
+      # Return every attested input when c fails a, so b also runs again.
+      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=returnAttested
+      edit_old=$'\tfailed := failedInputs(st.s, t, t.At, entry.Entry)\n\tif len(failed) == 0 {\n\t\treturn false\n\t}\n'
+      edit_new=$'\tfailed := failedInputs(st.s, t, t.At, entry.Entry)\n\tif len(failed) == 0 {\n\t\treturn false\n\t}\n\tif failed[0] != t.ID {\n\t\tfailed = attestedInputs(st.s, t, t.At)\n\t}\n'
       ;;
     joined-tester-new-session)
       # workflow's started, which writes every start of a phase worker (startRequest builds it): a
@@ -271,12 +267,10 @@ control_edit() {
       edit_new=$'\t\tif !implements(t) && row.Verdict != VerdictFail && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {'
       ;;
     joined-review-rejoin)
-      # the workflow core's rejoinAttester, which sends a task that attests back to its first
-      # attesting step: it goes back to the step after it, so c's reviewer is given once a's fix
-      # passes, before c's corrected test passed.
+      # Skip the selected rejoin step so c starts its reviewer before its corrected test passes.
       edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=rejoinAttester
-      edit_old=$'\tplace := firstAttesting(t)\n\tstep, ok := stepAt(t, place)\n'
-      edit_new=$'\tplace := firstAttesting(t) + 1\n\tstep, ok := stepAt(t, place)\n'
+      edit_old=$'\tif last != 0 && t.At <= last && !restore {\n\t\tplace = t.At\n\t}\n\tstep, ok := stepAt(t, place)\n'
+      edit_new=$'\tif last != 0 && t.At <= last && !restore {\n\t\tplace = t.At\n\t}\n\tplace++\n\tstep, ok := stepAt(t, place)\n'
       ;;
     joined-own-pass-is-attested)
       # the old workflow package's attesterCovered, under its taskAttested, which the driver asks
@@ -303,12 +297,10 @@ control_edit() {
       edit_new=$'\t\tif !inputDone(u) {'
       ;;
     joined-merge-rejoin)
-      # the workflow core's rejoinAttester: a task that merges is rejoined at its merge, not at its
-      # first attesting step, so once a's fix passes c joins again at its merge and its merge
-      # starts before c's corrected test passed.
+      # Rejoin c at its merge so it starts before its corrected test passes.
       edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=rejoinAttester
-      edit_old=$'\tplace := firstAttesting(t)\n\tstep, ok := stepAt(t, place)\n'
-      edit_new=$'\tplace := firstAttesting(t)\n\tif Merges(t) {\n\t\tplace = int64(len(t.Line))\n\t}\n\tstep, ok := stepAt(t, place)\n'
+      edit_old=$'\tif last != 0 && t.At <= last && !restore {\n\t\tplace = t.At\n\t}\n\tstep, ok := stepAt(t, place)\n'
+      edit_new=$'\tif last != 0 && t.At <= last && !restore {\n\t\tplace = t.At\n\t}\n\tif Merges(t) {\n\t\tplace = int64(len(t.Line))\n\t}\n\tstep, ok := stepAt(t, place)\n'
       ;;
     joined-retro-start-lost)
       # workflow's handRetroTask, which enqueues the start of a retro of no phase: the owner's

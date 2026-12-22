@@ -592,14 +592,14 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // sweepMerged takes every merge of the project's issues that GitHub already reported while a task
 // awaited it at its merge place (booted): for each issue in the workflow, not in verifying, the
 // workflow core rechecks the merge of each task standing at its merge, in the plan's task order
-// (recheckMerges, S5 INFRA-3570), on that task's own selected pull request, the one its merger's run
+// (recheckMerges), on that task's own selected pull request, the one its merger's run
 // names, ended or not, and before any run the one its branch ranks, or, for the plan's one task that
 // merges where it has no own pull request and its merge run names none, the newest linked merge of
 // the run (linkedMergeOfTask); a merged pull request of another task of its plan takes nothing for
 // it. A release before left such a task in merging, waiting for
 // the issues beneath it, and so does a merge this process applied before its boot's fact
 // (AwaitBoot): the core takes each, the task done and, at the last take, the issue into verifying,
-// whose close waits for those issues as a term (takeCarried; D16, door 4). Where no task stands at
+// whose close waits for those issues as a term (takeCarried). Where no task stands at
 // its merge, the core's issue-final decision moves an issue whose selected tasks are all finished,
 // one of them having taken its merge, into verifying (recheckMerges): such an issue, its last
 // selected task cancelled after an early take while the boot held its close, has no own state and

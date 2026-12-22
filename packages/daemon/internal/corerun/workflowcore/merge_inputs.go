@@ -11,7 +11,7 @@ import (
 )
 
 // mergeInputs gives each task of tasks, one per line of lines, what the core's take of its merge
-// reads (S5, INFRA-3570): its witness on the issue's generation that its work is on main
+// reads: its witness on the issue's generation that its work is on main
 // (TakenMerge, record.TakenMerges); the phase it stands at as the record holds it
 // (MergeNoticePhase, record.StandingOfTask; the issue's own phase for a run with no plan rows),
 // which only the words of the early merge notice read; and

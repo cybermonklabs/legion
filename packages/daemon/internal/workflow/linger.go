@@ -687,6 +687,8 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // named by a run. A sole merge task with no implementation or own pull request can instead take
 // a linked merge without a run naming it (allowUnnamedLinks). Other rows of a task count only
 // where its own row counts and a run named the row.
+// Keep the run's selection authoritative: an unrelated merge on the same task branch must not
+// create a production check that the issue would then have to wait for.
 func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string, allowUnnamedLinks bool) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
@@ -1106,31 +1108,9 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
-// recheckMerges has the workflow core recheck the merge of each task of issue that awaits it at its
-// merge place (TaskScope.awaitsMerge, a hold from merging among them), in the plan's task order, each
-// in its own merge_recheck (S5, INFRA-3570: Events.Merge) that names that task, task "" of a run with
-// no plan rows among them, on the record the recheck before it left: the core reads that task's own
-// selected pull request and the holds of the issue's close, takes the merge or holds the issue's last
-// take, and the engine judges neither. Where the task is the plan's one task that merges, with no own
-// pull request and none its merge run names, the recheck hands the core the newest linked merge of
-// the run as that task's selection instead (linkedSelection), in a merge_entry that carries no entry
-// of the engine's own (handedEntryOf), so the core takes or holds it as it does a selected merge.
-// applied, the pull request
-// whose fact asks (nil for none), breaks the tie of the merge the close reads at a take
-// (appliedMergeOf). A merge the core held still completes an incomplete merge snapshot from the row
-// of the pull request the core held (mergeRow of record.MergeDecision.Merge, read as the take reads
-// it; completeSnapshotFromRow), as its take would, so every reading of the close at that merge reads
-// the merge the close will read. Where no task of an issue still in the workflow awaits its merge,
-// the core makes its issue-final decision instead, in one merge_final, which names no task
-// (s5-plan.md:74): the issue enters verifying with no take where every selected task is finished
-// and no hold stands, or is held where a hold stands. The engine asks it only where it can decide
-// anything (finalMayDecide); an issue whose tasks still work asks the core nothing and loads no
-// core, at a link change as anywhere. It answers moved where the core took a merge
-// or moved the issue into verifying, the links of the set that hold the close where it held one,
-// and waits where only this process's boot held it. An issue whose status moved it out of the
-// workflow short of its close (movedOutOfWorkflow) is rechecked not at all: the core takes no merge
-// of it and makes no issue-final decision, so no link change, version or boot enters it into
-// verifying and writes testing over that move.
+// Recheck each waiting task before asking the core whether the issue can enter verifying.
+// Each take changes the record that the next task reads. Keep a held merge's snapshot complete
+// so the close checks read the same merge before and after the hold clears.
 func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	if movedOutOfWorkflow(issue) {
 		return judgedMerge{}, nil

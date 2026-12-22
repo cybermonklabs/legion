@@ -125,7 +125,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 }
 
 // keepAcceptedRows keeps, for each start of the step that names the place of the step an owner's
-// sign-off accepted (Owe.Accepted, the core's own mark: INFRA-6532 S4), the record row of that step
+// sign-off accepted (Owe.Accepted, the core's own mark), the record row of that step
 // as the apply's load read it (starts.phaseRows), before Save writes any row (acceptedRowOf): the
 // start after the sign-off is told that row, as the engine's own sign-off told the row it read
 // before its move (phaseRowOn), and the entry's row Save writes may stand where that row stood, the

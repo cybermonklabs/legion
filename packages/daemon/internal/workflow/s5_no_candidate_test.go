@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// S5 (INFRA-3570, s5-plan.md:74,103,105,173): once no task of an issue stands at its merge, the
+// Once no task of an issue stands at its merge, the
 // workflow core's issue-final decision alone moves the issue into verifying. Task a takes its own
 // merge early, while b, which never started (s5UnstartedB), is unfinished, and the owner cancels b:
 // b's stop, before a's merge, and version 2 of the plan, which holds a alone. b holds no

@@ -406,8 +406,8 @@ func (j *joinedRun) onlyAReturned() {
 // reviewer may start, and no merge of c, merger launch or merger claim may follow
 // (joined-stale-rejected's judgment, failAs). a's implementer then commits its fix and passes its
 // own step, and no reviewer or merge may start before c's corrected test passes
-// (joined-review-sequence's judgment). The walk drains the daemon's work until c's tester, or else
-// its reviewer, is given its step again; a reviewer's step there fails joined-review-sequence.
+// (joined-review-sequence's judgment). Stop at c's next test, review or merge prompt. An early
+// review or merge fails the sequence check before the walk plays that prompt.
 // Before c's corrected test passes, no merge of c may have started, the earlier join lacking a's
 // fix (joined-merge-gated's judgment, fixGated). The head c's tester's working copy stands at
 // (copyAt) must then hold a's fix commit and b's final commit, and the tester passes there
@@ -445,7 +445,7 @@ func (j *joinedRun) fixAncestry() {
 		held[string(j.tokenOf(j.key, role))+" "] = role
 	}
 	c, step, given := j.drainUntilOr("c's tester's step again", func(s taskStep) bool {
-		return s.task == "c" && (s.phase == string(phase.Testing) || s.phase == string(phase.Reviewing))
+		return s.task == "c" && (s.phase == string(phase.Testing) || s.phase == string(phase.Reviewing) || s.phase == string(phase.Merging))
 	}, func(queued []string) {
 		for _, w := range queued {
 			for prefix, role := range held {
@@ -462,7 +462,7 @@ func (j *joinedRun) fixAncestry() {
 		j.t.Fatalf("c's tester was not given its step again once a's fix %s passed and the daemon had no more work for %s", j.fixA, j.key)
 	}
 	if step.phase != string(phase.Testing) {
-		j.failAs("joined-review-sequence", "once a's fix %s passed, the daemon gave c's %s step %d to %s before c's tester was given its step again, so before c's corrected test passed; want no reviewer start in this interval",
+		j.failAs("joined-review-sequence", "once a's fix %s passed, the daemon gave c's %s step %d to %s before c's tester was given its step again, so before c's corrected test passed; want no reviewer or merge start in this interval",
 			j.fixA, step.phase, step.place, c.token)
 	}
 	j.retester = c

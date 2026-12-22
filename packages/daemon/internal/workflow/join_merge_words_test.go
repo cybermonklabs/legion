@@ -223,7 +223,7 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 
 // The merge of the task that merges into the issue's default branch carries a production check
 // that waits for the branch of another task of the issue where GitHub shows that merge holding the
-// change (openStackedChecks, readStackedCarry, stackedCarryRead; LEGION 2026-12-21 00:27Z). ACME-0
+// change (openStackedChecks, readStackedCarry, stackedCarryRead). ACME-0
 // runs a plan of four tasks: z, the task that merges, on legion/ACME-0, needs b, and b, on
 // legion/ACME-0.b, needs a and c, so its pull request #44 is based on its join branch
 // legion/ACME-0.b.join (record.StoredPlan.BaseOf). ACME-1, a child of ACME-0, merges #43 into

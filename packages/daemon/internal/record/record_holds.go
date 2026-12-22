@@ -109,7 +109,7 @@ func (p *StoredPlan) NeedsUnrecorded() bool {
 // plan's unrecorded needs (HoldPlanSinks), and answers the plan's tasks, each needed by no task: a
 // version stored before intake recorded needs (StoredPlan.NeedsUnrecorded) with no one task that
 // takes the issue's merge (HeldPlanTakesMerge), of an issue whose change has not merged
-// (ChangeMerged), at merging included (LEGION's ruling of 2026-12-20). A plan intake took is never
+// (ChangeMerged), at merging included. A plan intake took is never
 // held, whatever number of its tasks merge. Such a plan of which one task stands at its merge and
 // every other is done gives that one the issue's merge, so its issue is not held and a merged pull
 // request of it moves the issue on; an issue in verifying or at done is left as it stands.

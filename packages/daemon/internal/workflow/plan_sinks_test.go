@@ -537,7 +537,7 @@ func heldForSinks(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when st
 
 // (a) Two tasks of a plan stored before needs were recorded, each at its merge: neither takes the
 // issue's merge (record.HeldPlanTakesMerge), so the issue is held at merging, its architect told,
-// and no merger starts (LEGION's ruling of 2026-12-20).
+// and no merger starts.
 func TestTwoTasksThatNoTaskNeedsAtTheirMergesStartNoMerger(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})

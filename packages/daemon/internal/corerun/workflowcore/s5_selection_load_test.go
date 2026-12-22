@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// S5 (INFRA-3570): the selection a task's merge reads (DepartingPull) is, before its merge, the
+// The selection a task's merge reads (DepartingPull) is, before its merge, the
 // selection of the open run of the step it stands at, the one the move into merging carries to the
 // merger (the engine's startPullFrom), and where that step has no open run nothing, so the core
 // ranks the task's branch as the engine's startPull ranks it for the merger. A run that ended there

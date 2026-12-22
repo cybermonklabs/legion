@@ -237,7 +237,7 @@ type Task struct {
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
 	Forward Forward
-	// DepartingPull is S5's (INFRA-3570): the pull request the run at the task's present place
+	// DepartingPull is the pull request the run at the task's present place
 	// selected, as the loader projects it per task (Known), its recorded absence among them (Known,
 	// the zero Key and an empty State). At the step before the merge it is the selection of that
 	// step's open run, which the move into merging carries; a step whose run ended has none. At the
@@ -608,7 +608,7 @@ const EventPullRequest EventKind = "pull_request"
 // PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
 // applied after its handler's write of the record. Whether the pull request is the task's own is
 // the core's judgement, from State.PullRequest (State.OwnsPullRequest). Cause is "" for the
-// implementing gate's own event, or one of the causes of a merge (S5, INFRA-3570).
+// implementing gate's own event, or one of the causes of a merge.
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
@@ -616,7 +616,7 @@ type PullRequestEvent struct {
 	Cause       string
 }
 
-// The causes of a pull_request event of a merge (S5, INFRA-3570): merge, the engine's observation of
+// The causes of a pull_request event of a merge: merge, the engine's observation of
 // a merge outside a batch; merge_batch, that observation at its trigger inside a batch; and
 // merge_batch_round, the implementing gate of a merge_batch whose effects held the early own merge
 // notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of the
@@ -776,9 +776,8 @@ type Owe struct {
 	// the owner's acceptance emits for the step it enters (the owe_task, or the await_agent that
 	// holds it where the agent is busy): the sign-off pass's move (settleSignOffs) and the
 	// attestation settle's move out of an acceptance. It is the place before the acceptance, so 0
-	// where the acceptance is the line's first place, and 0 on every other start (INFRA-6532 S4;
-	// LEGION 2026-12-18 00:59Z and 01:16Z; the copy's acceptedMove). The carrier reads it, so the
-	// engine no longer infers a sign-off from the state's shape.
+	// where the acceptance is the line's first place, and 0 on every other start (the copy's
+	// acceptedMove). The carrier reads it, so the engine infers no sign-off from the state's shape.
 	Accepted int64
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it

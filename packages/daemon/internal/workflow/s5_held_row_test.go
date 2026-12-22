@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// S5 (INFRA-3570): where a link holds the issue-final take of a task's merge, the recheck of that
+// Where a link holds the issue-final take of a task's merge, the recheck of that
 // merge still completes the issue's merge snapshot from the row of the pull request the workflow
 // core selected and held (record.MergeDecision.Merge), read as the take reads it
 // (Engine.TakeMerge: under its repository, then the configured rename's other name), and never

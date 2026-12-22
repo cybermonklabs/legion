@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// S5 (INFRA-3570): the boot's sweep takes the merge of a task at its merge through the pull request
+// The boot's sweep takes the merge of a task at its merge through the pull request
 // the task's merge run selected, the one the workflow core's loader reads (DepartingPull,
 // corerun/workflowcore's mergeInputs), and not through the one the task's branch ranks.
 

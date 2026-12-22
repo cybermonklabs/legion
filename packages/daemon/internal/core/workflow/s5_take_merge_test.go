@@ -7,14 +7,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// S5 (INFRA-3570): the core takes, once, the merge GitHub already made of the pull request its task's
+// The core takes, once, the merge GitHub already made of the pull request its task's
 // own run selected (Task.DepartingPull, else the task's branch-ranked row), and keeps the taken
 // merge as evidence that the task's work is on main (Task.TakenMerge).
-//
-// The several-merge base's early-versus-final split (an early take marks only its task done; only
-// the issue-final take enters verifying, and only it waits for a link or boot hold) is its commit
-// 3's. Until it lands every take here stands its task in verifying and CloseHeld holds every take,
-// so these tests read a taken task through isDone and hold only the issue-final shape.
 
 var s5Key7 = PullRequestKey{Repo: "o/r", Number: 7}
 
@@ -207,7 +202,7 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		s5RequireNoTake(t, effects)
 	})
 
-	// s5-plan.md:58-60,66: a link or boot hold holds the issue-final take, never an early take that
+	// A link or boot hold holds the issue-final take, never an early take that
 	// ends only its task.
 	t.Run("a close hold does not hold an early take", func(t *testing.T) {
 		t.Parallel()
@@ -246,7 +241,7 @@ func s5NoPlanRowsStanding() State {
 	})
 }
 
-// S5 (INFRA-3570): the recheck of a task at its merge (merge_recheck) names the task, and the task
+// The recheck of a task at its merge (merge_recheck) names the task, and the task
 // of a run with no plan rows is "", as the engine's recheckMerges names it (TaskScope.taskID). That
 // recheck is the task's own: with no hold of the issue's close it takes the merge the task's merge
 // run selected, o/r#7, and the task, the issue's last, stands in verifying; while a hold stands it
@@ -297,8 +292,7 @@ func TestARecheckOfTheTaskOfARunWithNoPlanRowsDecidesItsMerge(t *testing.T) {
 // The engine's handed merge entry (merge_entry) comes right after its own move wrote the task into
 // its merge, with no merger started and no merge run open there: it carries the row that move
 // selected, the zero pull request for a known absence. The core decides on that row alone, as a
-// recheck decides on the merge run's (s5-plan.md:66: "A handed entry supplies its previously selected
-// row").
+// recheck decides on the merge run's.
 func TestAHandedMergeEntryTakesOnlyTheRowItCarries(t *testing.T) {
 	t.Parallel()
 	entered := func(change func(*State)) State {

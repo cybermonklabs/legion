@@ -265,25 +265,23 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // The core refuses it while any issue beneath the one being accepted whose work has still to
 // happen is in the workflow (record.WorkBeneath, the core's Beneath), with
 // SIGNOFF_CHILD_IN_WORKFLOW naming them, since a parent is accepted only once the work of every
-// issue beneath it has happened (dispatch://INFRA-980): a child that waits in verifying has merged
-// its work and holds no sign-off (D10), though the issue's own close waits for it. It is accepted
-// on a head that need not carry its children's merges, once each check a role runs has a pass at
-// that head whose observed line names a base commit that carries every needed child's merge, and no
-// base carries that merge before the child merges: accepted first, the parent would reach retro and
-// the merge with no check of it run on its children's work, which is what dispatch://INFRA-980
-// forbids. The acceptance was held this way once before (dispatch://INFRA-229) and the hold was
-// taken off because a parent's approved pull request then waited outside the merge queue and went
-// stale against its base. Now no phase of a parent starts while an open child stands under it, and
-// the admission pass that sees one moves a parent in accepting to awaiting_children, where it holds
-// no slot and from which it usually comes back at the step after its latest implementation,
-// testing on today's line, whose round runs on its head merged with the base's tip once that tip
-// carries the children's merges (dispatch://INFRA-3320 R9, R12). So the refusal is the backstop
-// for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
-// has merged, which the wait leaves where it stands.
+// issue beneath it has happened: a child that waits in verifying has merged its work and holds no
+// sign-off, though the issue's own close waits for it. It is accepted on a head that need not
+// carry its children's merges, once each check a role runs has a pass at that head whose observed
+// line names a base commit that carries every needed child's merge, and no base carries that merge
+// before the child merges: accepted first, the parent would reach retro and the merge with no
+// check of it run on its children's work. Held here alone, a parent's approved pull request would
+// wait outside the merge queue and go stale against its base; instead, no phase of a parent starts
+// while an open child stands under it, and the admission pass that sees one moves a parent in
+// accepting to awaiting_children, where it holds no slot and from which it usually comes back at
+// the step after its latest implementation, testing on today's line, whose round runs on its head
+// merged with the base's tip once that tip carries the children's merges. So the refusal is the
+// backstop for a sign-off that comes before that pass, and the hold itself for a parent whose pull
+// request has merged, which the wait leaves where it stands.
 //
 // Past that, the core refuses it while a root whose step rests on the issue's approval is still in
 // the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is
-// open (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (dispatch://INFRA-3320 R8).
+// open (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order.
 // The issue's wait in awaiting_children is read first, before any task. Then the core refuses
 // SIGNOFF_OUTSIDE_ACCEPTING if no task stands at accepting, TASK_REQUIRED if more than one stands
 // there and none is named, or TASK_NOT_AT_PHASE if the named task is not at accepting or the run
