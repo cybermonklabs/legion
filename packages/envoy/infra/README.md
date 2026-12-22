@@ -2194,15 +2194,18 @@ Dispatch refuses a close over an open descendant and a create or move that would
 Reopening an issue also reopens its closed ancestors in listed projects.
 At startup, Dispatch [repairs existing trees](../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links.
 
-List a project only after each Legion daemon that writes to it can read the rule's refusals.
+List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting, and stop the processes with the earlier list before adding a project (see [The pods](#the-pods)).
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
 Remove any `parentStatusRule` input and any nonempty `DISPATCH_PARENT_STATUS_RULE` value before deploying an image that reads the project list.
 
-Dispatch takes a Legion issue's status write, the removal of its `legion` label and its move out
-from under every labelled issue from every credential that may write the project, and the
+Removing a Legion issue's `legion` label needs a person or the project's proven controller in
+every project, and in a listed project a Legion child's status write and a Legion root's move to
+Backlog need the authority that [Statuses](../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses)
+describes. Dispatch takes a Legion issue's other status writes and its move out from under every
+labelled issue from every credential that may write the project, and the
 component renders no `DISPATCH_LEGION_STATUS_SCOPE`. An `envoy-dispatch` that no longer reads
 that variable refuses to start where it is set, either value included (`removedSettings` in
 `packages/envoy/cmd/dispatch/settings.go`), so a stack whose pod template still renders it moves
@@ -4162,7 +4165,10 @@ ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `git
 Each alarm pages the alarm topic (`alarmTopicArn`, or `<N>-alarms`) on one matching line in five minutes (`Sum` over 300 s at least 1,
 missing data not breaching) and sends the OK transition there too, so the channel sees the signal
 stop: `<N>-publish-failure` (a JetStream publish that did not complete), `<N>-webhook-refused` (a
-delivery NATS can never take, answered 422), `<N>-reconnect-hooks-stalled` (a KV watch rebuild that
+delivery NATS can never take, answered 422; also a held CI refusal, a run or suite that names no
+pull request refused by a record of its commit that it would take past its bound, logged and
+counted the same way, though the refusal alone does not fail the delivery),
+`<N>-reconnect-hooks-stalled` (a KV watch rebuild that
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
 the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
@@ -4181,7 +4187,11 @@ That WARN raises the alarm for one five-minute period; it clears even while the 
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. Each description names `logGroupName` as the log
+pages once per task, and again after a restart. A held CI refusal alone does not fail its
+delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
+envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
+is logged with the `redelivery` prefix and not counted. A later delivery that the same record
+refuses is a new delivery, counted again. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
 deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
 and that Slack retries an event three times.

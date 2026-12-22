@@ -88,7 +88,7 @@ def incompleteSubtreeBytes (kind : UInt32) (b : ByteArray) : Option ByteArray :=
     | _ => none
   pure (encode (incomplete childDone subtreeDone.toInt subtreeTotal.toInt))
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindReadForward`. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -135,6 +135,8 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 40 => marked AgentOccupant b
   | 41 => marked AgentWaiter b
   | 42 => marked AgentWaitIdentity b
+  | 43 => marked Forward b
+  | 44 => marked ReadForward b
   | _ => none
 
 end Workflow.Link

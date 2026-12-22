@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // Beneath is the members of issue's tree that lie under it. For a tree root that is every other
@@ -63,16 +64,12 @@ func byKey(members []Issue) map[string]Issue {
 	return indexed
 }
 
-// OpenBeneath is the sorted keys of the issues Beneath issue that are still in the workflow
-// (InWorkflow), or whose verification a controller parked (VerificationParked), and nothing at all
-// when none is. The close of a tree that never started a phase
-// (workflow's closeRootRefusal) is refused while it is not empty, and the close of an issue whose
-// pull request merged waits in verifying until it empties (CloseFacts.Beneath, through workflow's
-// closeMerged and the close wait). An architect's sign-off, its acceptance of the step before it
-// (workflow's signOff), reads WorkBeneath instead: this set less each issue in verifying, whose
-// work has already merged.
+// OpenBeneath lists the sorted keys of members that still hold the close. A member in
+// verifying holds it regardless of its recorded status: its work has merged but its close
+// has not finished. Acceptance uses WorkBeneath instead because it needs the merged work,
+// not the outcome of the member's checks.
 func OpenBeneath(issue Issue, members []Issue) []string {
-	return keysBeneath(issue, members, func(member Issue) bool { return InWorkflow(member) || VerificationParked(member) })
+	return keysBeneath(issue, members, func(member Issue) bool { return InWorkflow(member) || member.Phase == phase.Verifying })
 }
 
 // WorkBeneath is the issues beneath issue whose work has still to happen: OpenBeneath less the

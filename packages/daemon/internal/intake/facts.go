@@ -1063,8 +1063,8 @@ type DispatchClaim struct {
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
-// DispatchChildRemoved names the former parent first. Unlike an issue update, the removal
-// event carries no ancestor chain.
+// DispatchChildRemoved cues close reads on the old side of a reparent; the child's issue update
+// cues the new side. CloseIssues starts with the nearest former ancestor in this daemon's project.
 type DispatchChildRemoved struct {
 	CloseIssues []string
 }
@@ -3376,9 +3376,10 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), or one that moves the merge away from a running task
-// (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
-// the sentence alone reads every reason the list holds.
+// its text (plan.RunningChange), one that moves the merge away from a running task
+// (MergeMovedFromRunningTask), or one with a task no step attests that is new or newly so
+// (plan.Unattested, plan.UnattestedSince). The message holds every reason given, in its order, so a
+// reader of the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
