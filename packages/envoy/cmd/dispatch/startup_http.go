@@ -387,13 +387,19 @@ func (state *startupState) serve() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
+	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
+	// optional indexes with every other migration before readiness let this process in.
 	deferredIndexesDone := make(chan struct{})
-	go func() {
-		defer close(deferredIndexesDone)
-		if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("dispatch: apply deferred index migrations", "error", err)
-		}
-	}()
+	if boot.MigrateStep {
+		close(deferredIndexesDone)
+	} else {
+		go func() {
+			defer close(deferredIndexesDone)
+			if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("dispatch: apply deferred index migrations", "error", err)
+			}
+		}()
+	}
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
