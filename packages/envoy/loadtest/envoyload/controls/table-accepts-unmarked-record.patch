@@ -1,0 +1,15 @@
+Control table-accepts-unmarked-record of the fan-out table: a record without the deciding mark
+(native.deciding) is read as a deciding record.
+It must fail the unmarked row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/deciding_mark' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -201,5 +201,6 @@
+ 	var errs []error
+-	if !r.deciding {
++	// Control table-accepts-unmarked-record: a record without the deciding mark is read.
++	if false {
+ 		errs = append(errs, errors.New("it is no deciding record: its run file does not set native.deciding"))
+ 	}
+ 	for _, p := range r.phases {

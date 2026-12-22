@@ -1,0 +1,15 @@
+Control selection-stops-at-32 of the results table's selection: an arm with no passing count in
+the bracket 1 to 32 reports that no count passes, never testing the steps 40 to 128.
+It must fail the 64 row of TestTheResultsTableSelectsEachArmsCountByTheExtensionRule:
+  go -C packages/envoy test -count=1 -run '^TestTheResultsTableSelectsEachArmsCountByTheExtensionRule$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -428,5 +428,7 @@
+ 		lastFailing = n
+ 	}
++	// Control selection-stops-at-32: no step above the bracket is tested.
++	return FanoutSelection{Next: []uint32{}, NoTestedCountUpTo128Passes: true}
+ 	for _, n := range fanoutSteps {
+ 		pass, ok := verdicts[n]
+ 		if !ok {

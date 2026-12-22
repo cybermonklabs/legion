@@ -1,0 +1,15 @@
+Control table-accepts-control-allowing-deletes of the fan-out table: a record whose ENVOY_CONTROL,
+as the native setup read it back, allows deletes, purges or per-message TTLs is read.
+It must fail the ENVOY_CONTROL row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/ENVOY_CONTROL' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -217,5 +217,6 @@
+ 	for setting, deny := range map[string]bool{"deny_delete": true, "deny_purge": true, "allow_msg_ttl": false} {
+-		if value, _ := r.control[setting].(bool); value != deny {
++		// Control table-accepts-control-allowing-deletes: ENVOY_CONTROL's read-back settings are not read.
++		if value, _ := r.control[setting].(bool); false && value != deny {
+ 			errs = append(errs, fmt.Errorf("its ENVOY_CONTROL, as the native setup read it back, allows deletes (%s %v)", setting, r.control[setting]))
+ 		}
+ 	}

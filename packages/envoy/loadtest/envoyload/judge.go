@@ -829,18 +829,24 @@ const judgeUsage = `usage: loadgen envoy-judge -check <check id>
   (-record <results.json> [-job-record <job.json>] |
    -bucket <bucket> -results-folder <folder> -run <run id> -job-record <job.json>)
   [-copy <kind>] [-json]
-  or: loadgen envoy-judge -make-control-record [-out-dir <dir>]`
+  or: loadgen envoy-judge -make-control-record [-out-dir <dir>]
+  or: loadgen envoy-judge fanout-table (<results.json>... | -make-record <scan|router> [-out-dir <dir>] | -select <verdicts.json>)`
 
 // RunJudgeCommand is `loadgen envoy-judge`: it judges one check from a committed record (-record)
 // or from the newest attempt of a run in storage, read with the metadata credential once the saved
 // manager Job record (-job-record) shows the Job ended. It prints a verdict for every required
 // clause and fails unless the check passed. -make-control-record judges nothing: it writes the
 // record made for h-v-api-audit's control and its two copies (MakeAPIAuditControlRecords).
+// `envoy-judge fanout-table` judges nothing either: it writes the fan-out benchmark's results
+// table (runFanoutTableCommand), whose records and flags the check's flag set would refuse.
 func RunJudgeCommand(args []string) error {
 	return runJudgeCommand(context.Background(), args, os.Stdout)
 }
 
 func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "fanout-table" {
+		return runFanoutTableCommand(args[1:], out)
+	}
 	fs := flag.NewFlagSet("envoy-judge", flag.ContinueOnError)
 	check := fs.String("check", "", "the check id (required)")
 	record := fs.String("record", "", "judge this end record file in place of a run in storage")

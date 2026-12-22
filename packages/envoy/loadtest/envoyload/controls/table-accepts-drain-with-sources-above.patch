@@ -1,0 +1,14 @@
+Control table-accepts-drain-with-sources-above of the fan-out table: a record whose drain_finished
+is true while sources stay above the committed checkpoints is read.
+It must fail the drain row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/drain_finished' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -221,4 +221,5 @@
+ 	}
+-	if r.fill != nil && r.fill.DrainFinished && r.fill.SourcesAbove > 0 {
++	// Control table-accepts-drain-with-sources-above: a finished drain is read whatever stays above the checkpoints.
++	if false {
+ 		errs = append(errs, fmt.Errorf("drain_finished is true while %d sources stay above the committed checkpoints", r.fill.SourcesAbove))
+ 	}

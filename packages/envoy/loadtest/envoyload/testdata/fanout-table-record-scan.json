@@ -1,0 +1,3739 @@
+{
+  "schema": 1,
+  "run_id": "fanout-table-scan",
+  "status": "complete",
+  "failures": [],
+  "attempt": {
+    "pod_uid": "fanout-table-scan",
+    "started_at": "2026-12-21T12:00:00Z",
+    "ended_at": "2026-12-21T12:56:00Z",
+    "deadline_at": "2026-12-21T16:00:00Z"
+  },
+  "job": {
+    "namespace": "builds",
+    "name": "envoy-harness-fanout-table-scan",
+    "uid": "fanout-table-scan",
+    "pod_name": "envoy-harness-fanout-table-scan-0"
+  },
+  "run": {
+    "file": "runs/native/scan/load-p2-s20903.yaml",
+    "file_sha256": "a79e0877ace8a308f4bb3bfdb297981e8881a04ae8c7d50055bdb8d1a0efa697",
+    "checks": [
+      "fanout-v-bench-run"
+    ],
+    "variant": "normal",
+    "effective": {
+      "audit": null,
+      "builds": [
+        {
+          "before_counters": false,
+          "commit": "benchmark",
+          "controls": [],
+          "digest": "",
+          "flags": {},
+          "ldflags": [],
+          "program": "fanoutproto",
+          "relay_log_setting": "",
+          "settings": {
+            "ENVOY_FANOUT_BATCH": "256"
+          },
+          "tags": []
+        },
+        {
+          "before_counters": false,
+          "commit": "",
+          "controls": [],
+          "digest": "",
+          "flags": {},
+          "ldflags": [],
+          "program": "nats-server",
+          "relay_log_setting": "",
+          "settings": {},
+          "tags": [],
+          "version": "2.15.4"
+        }
+      ],
+      "checks": [
+        "fanout-v-bench-run"
+      ],
+      "corpus": null,
+      "dispatch": "",
+      "driver": "native",
+      "executor": "load",
+      "expect_fail": [],
+      "external_test": null,
+      "harness": {
+        "commit": "",
+        "controls": []
+      },
+      "knobs": {},
+      "must_pass": false,
+      "native": {
+        "deciding": true,
+        "layout": "scan",
+        "partitions": 2,
+        "stopped_replicas": 1
+      },
+      "nats": {
+        "memory": "",
+        "sized_from": null
+      },
+      "observer_server": "",
+      "observers": [],
+      "phases": [
+        {
+          "axes": {},
+          "decision_trace": "off",
+          "duration": "15m0s",
+          "events": [],
+          "fault": null,
+          "name": "one-times",
+          "profile": "",
+          "ramp": "2m0s",
+          "replay_rate_per_s": null,
+          "scale": "1",
+          "step_duration": "",
+          "steps": []
+        },
+        {
+          "axes": {},
+          "decision_trace": "off",
+          "duration": "15m0s",
+          "events": [],
+          "fault": null,
+          "name": "ten-times",
+          "profile": "",
+          "ramp": "2m0s",
+          "replay_rate_per_s": null,
+          "scale": "10",
+          "step_duration": "",
+          "steps": []
+        },
+        {
+          "axes": {},
+          "decision_trace": "on",
+          "duration": "11m0s",
+          "events": [
+            {
+              "at": "0s",
+              "drain_bound": "10m",
+              "event": "fill_mailboxes",
+              "hold": "1m"
+            }
+          ],
+          "fault": null,
+          "name": "full-store",
+          "profile": "",
+          "ramp": "0s",
+          "replay_rate_per_s": null,
+          "scale": "1",
+          "step_duration": "",
+          "steps": []
+        }
+      ],
+      "programs": [
+        {
+          "edge": false,
+          "generations": [],
+          "machine_id": "",
+          "mode": "",
+          "program": "fanoutproto"
+        }
+      ],
+      "results_folder": "",
+      "rule_overrides": [],
+      "seed": 20903,
+      "session_assignment": [],
+      "settle": {
+        "bound": "2m"
+      },
+      "variant": ""
+    },
+    "observers": [
+      "core"
+    ],
+    "observers_override": null,
+    "expect_fail": [],
+    "must_pass": true,
+    "knobs": {}
+  },
+  "harness": {
+    "commit": "0000000000000000000000000000000000000000",
+    "controls": [],
+    "loadgen_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "go_version": "go1.26"
+  },
+  "builds": [],
+  "execution": {
+    "executor": "load"
+  },
+  "load_offered": true,
+  "cluster": {
+    "accounts": [
+      {
+        "jetstream": true,
+        "name": "NOTIFICATIONS"
+      }
+    ],
+    "chart_archive": {
+      "path": "infra/internal/natschart/nats-2.15.1.tgz",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "fanout_max_unsettled": {
+      "0": 256,
+      "1": 256
+    },
+    "native_setup": {
+      "changes": [],
+      "fanout_grant": {
+        "publish": [],
+        "subscribe": []
+      },
+      "layout": "scan",
+      "partitions": 2,
+      "stream_limits": {
+        "Mailboxes": 1000000000,
+        "Notifications": 2000000000,
+        "Control": 397410304
+      },
+      "streams": {
+        "ENVOY_CONTROL": {
+          "name": "ENVOY_CONTROL",
+          "subjects": [
+            "notifications.envoy.control.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 397410304,
+          "discard": "new",
+          "max_age": 172800000000000,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 120000000000,
+          "deny_delete": true,
+          "deny_purge": true,
+          "compression": "none",
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "metadata": {
+            "envoy_stream_id": "control"
+          },
+          "allow_msg_ttl": false
+        },
+        "ENVOY_MAILBOXES": {
+          "name": "ENVOY_MAILBOXES",
+          "subjects": [
+            "notifications.envoy.mailbox.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 0,
+          "discard": "new",
+          "max_age": 0,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 259200000000000,
+          "deny_purge": true,
+          "compression": "none",
+          "republish": {
+            "src": "notifications.envoy.mailbox.session.\u003e",
+            "dest": "envoy.live.session.\u003e"
+          },
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "allow_msg_ttl": true
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "name": "ENVOY_NOTIFICATIONS",
+          "subjects": [
+            "notifications.agent.\u003e",
+            "notifications.dispatch.\u003e",
+            "notifications.github.\u003e",
+            "notifications.slack.\u003e",
+            "notifications.legion.\u003e",
+            "notifications.ghostwispr.\u003e",
+            "notifications.whatsapp.\u003e",
+            "notifications.team.\u003e",
+            "notifications.envoy.exceptions.notifications.agent.\u003e",
+            "notifications.envoy.exceptions.notifications.team.\u003e",
+            "notifications.envoy.kept.\u003e",
+            "notifications.envoy.resume.\u003e",
+            "notifications.envoy.takeover.\u003e",
+            "notifications.envoy.fanout.owner.\u003e",
+            "notifications.envoy.context.\u003e",
+            "notifications.envoy.retire.\u003e",
+            "notifications.envoy.authority.repository.\u003e",
+            "notifications.envoy.authority.pass",
+            "notifications.envoy.authority.index",
+            "notifications.envoy.deadletter.\u003e",
+            "notifications.envoy.agentinput.cut",
+            "private.*.notifications.legion.*.wake",
+            "notifications.load.\u003e"
+          ],
+          "retention": "limits",
+          "max_consumers": 0,
+          "max_msgs": 0,
+          "max_bytes": 2000000000,
+          "discard": "new",
+          "max_age": 259200000000000,
+          "max_msgs_per_subject": 0,
+          "storage": "file",
+          "num_replicas": 3,
+          "duplicate_window": 259200000000000,
+          "deny_delete": true,
+          "deny_purge": true,
+          "compression": "none",
+          "allow_direct": false,
+          "mirror_direct": false,
+          "consumer_limits": {},
+          "metadata": {
+            "envoy_stream_id": "notifications"
+          },
+          "allow_msg_ttl": false
+        }
+      }
+    },
+    "nats_server_version": "2.15.4",
+    "servers": [
+      {
+        "client_port": 4222,
+        "monitor_port": 8222,
+        "name": "nats-0",
+        "prof_port": 6060,
+        "server_id": "NFANOUTTABLE0"
+      },
+      {
+        "client_port": 4223,
+        "monitor_port": 8223,
+        "name": "nats-1",
+        "prof_port": 6061,
+        "server_id": "NFANOUTTABLE1"
+      },
+      {
+        "client_port": 4224,
+        "monitor_port": 8224,
+        "name": "nats-2",
+        "prof_port": 6062,
+        "server_id": "NFANOUTTABLE2"
+      }
+    ],
+    "streams": []
+  },
+  "programs": [],
+  "programs_not_run": [],
+  "routes": [],
+  "not_run": [],
+  "phases": [
+    {
+      "answers": {
+        "send_direct": {
+          "count": 200,
+          "p50_ms": 6,
+          "p99_ms": 24,
+          "max_ms": 54,
+          "by_status": {
+            "ok": 200
+          }
+        },
+        "send_role": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        },
+        "publish": {
+          "count": 1000,
+          "p50_ms": 4,
+          "p99_ms": 16,
+          "max_ms": 36,
+          "by_status": {
+            "ok": 1000
+          }
+        },
+        "webhook": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        }
+      },
+      "comparison_cut_at": "2026-12-21T12:23:00Z",
+      "counts": {
+        "stored": 1000,
+        "eligible": 4000,
+        "delivered": 4000,
+        "delivered_twice": 0,
+        "lost": 0,
+        "withheld": 0,
+        "absent": 0,
+        "gaps": 0,
+        "storage_to_receipt": {
+          "count": 4000,
+          "p50_ms": 18,
+          "p99_ms": 140,
+          "max_ms": 400
+        }
+      },
+      "decision_trace": {
+        "intended": "off",
+        "observed": "off"
+      },
+      "ended_at": "2026-12-21T12:22:00Z",
+      "events": [],
+      "fanout_streams": {
+        "ENVOY_CONTROL": {
+          "bytes": 63520,
+          "messages": 32,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        },
+        "ENVOY_MAILBOXES": {
+          "bytes": 5451960,
+          "messages": 3082,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "bytes": 1202180,
+          "messages": 1007,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:23:00Z"
+        }
+      },
+      "fault": null,
+      "kv_writes_per_s": {
+        "envoy_fanout": 4,
+        "envoy_session_positions": 30
+      },
+      "lost_copies": {
+        "stored": 0,
+        "absent": 0,
+        "unreadable": 0
+      },
+      "lost_deliveries": [],
+      "name": "one-times",
+      "offered": {
+        "live_sessions": 400,
+        "session_starts_and_ends_per_min": {
+          "starts": 0,
+          "ends": 0
+        },
+        "stored_per_s_by_family": {
+          "topic": 4
+        },
+        "recipients_per_message_by_kind": {
+          "session": 4
+        },
+        "registrations_per_s": 0,
+        "topics_per_session": 3,
+        "roles_held": 0,
+        "role_sends_per_s": 0,
+        "webhook_deliveries_per_s": {},
+        "burst": 0,
+        "question_map_per_s": 0,
+        "keep_alives_per_s": 0
+      },
+      "prepared_at": "2026-12-21T12:04:30Z",
+      "profile": {
+        "axes": {},
+        "provisional": false,
+        "scale": "1",
+        "seed": 20903,
+        "steps": null,
+        "version": "measured-synthetic"
+      },
+      "ramp_end_at": "2026-12-21T12:07:00Z",
+      "replay_rate_per_s": null,
+      "settled_at": "2026-12-21T12:23:00Z",
+      "started_at": "2026-12-21T12:05:00Z",
+      "step": 0,
+      "stored_kinds": {
+        "full_store_from": null,
+        "stores": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "filter": null,
+            "last_seq": 3089,
+            "read": 3082,
+            "started_at": "2026-12-21T12:23:00Z",
+            "ended_at": "2026-12-21T12:23:01Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout",
+            "filter": null,
+            "last_seq": 63,
+            "read": 56,
+            "started_at": "2026-12-21T12:23:01Z",
+            "ended_at": "2026-12-21T12:23:02Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout_liveness",
+            "filter": null,
+            "last_seq": 9,
+            "read": 2,
+            "started_at": "2026-12-21T12:23:02Z",
+            "ended_at": "2026-12-21T12:23:03Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_session_positions",
+            "filter": null,
+            "last_seq": 47,
+            "read": 40,
+            "started_at": "2026-12-21T12:23:03Z",
+            "ended_at": "2026-12-21T12:23:04Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_presence",
+            "filter": null,
+            "last_seq": 27,
+            "read": 20,
+            "started_at": "2026-12-21T12:23:04Z",
+            "ended_at": "2026-12-21T12:23:05Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_CONTROL",
+            "filter": null,
+            "last_seq": 39,
+            "read": 32,
+            "started_at": "2026-12-21T12:23:05Z",
+            "ended_at": "2026-12-21T12:23:06Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "filter": [
+              "notifications.envoy.authority.index",
+              "notifications.envoy.authority.pass",
+              "notifications.envoy.authority.repository.*.*",
+              "notifications.envoy.fanout.owner.*",
+              "notifications.envoy.retire.*",
+              "notifications.legion.*.wake",
+              "private.*.notifications.legion.*.wake"
+            ],
+            "last_seq": 14,
+            "read": 7,
+            "started_at": "2026-12-21T12:23:06Z",
+            "ended_at": "2026-12-21T12:23:07Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          }
+        ],
+        "kinds": [
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 2,
+              "bytes": 760
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 2,
+              "bytes": 760
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 40,
+              "bytes": 15200
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "nonce key",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 4,
+              "bytes": 1520
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "purge marker",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 8,
+              "bytes": 3040
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 2,
+              "bytes": 192
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 2,
+              "bytes": 760
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 2,
+              "bytes": 760
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "context_unknown",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "rebuild_complete",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "registration",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 40,
+              "bytes": 15200
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "repository_withheld",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "retention",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "stream_replaced",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "term",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 40,
+              "bytes": 36000
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 3000,
+              "bytes": 5400000
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "burst copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "late copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 380
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 140
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 380
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 140
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.index",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 380
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.retire.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.fence.0",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 380
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "pass copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 30,
+              "bytes": 63000
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 1,
+              "bytes": 140
+            }
+          },
+          {
+            "store": "KV_envoy_session_positions",
+            "form": "n.\u003cpkey\u003e",
+            "kind": "receipt",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 40,
+              "bytes": 8400
+            }
+          },
+          {
+            "store": "KV_envoy_presence",
+            "form": "\u003csid\u003e.\u003cinstance\u003e",
+            "kind": "presence",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 20,
+              "bytes": 8400
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "private.\u003cproject\u003e.notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "readiness",
+            "kind": "readiness report",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          }
+        ]
+      },
+      "stream_bytes_per_delivered": 1900,
+      "stream_bytes_read": 7600000
+    },
+    {
+      "answers": {
+        "send_direct": {
+          "count": 200,
+          "p50_ms": 6,
+          "p99_ms": 24,
+          "max_ms": 54,
+          "by_status": {
+            "ok": 200
+          }
+        },
+        "send_role": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        },
+        "publish": {
+          "count": 10000,
+          "p50_ms": 4,
+          "p99_ms": 16,
+          "max_ms": 36,
+          "by_status": {
+            "ok": 10000
+          }
+        },
+        "webhook": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        }
+      },
+      "comparison_cut_at": "2026-12-21T12:42:00Z",
+      "counts": {
+        "stored": 10000,
+        "eligible": 40000,
+        "delivered": 40000,
+        "delivered_twice": 0,
+        "lost": 0,
+        "withheld": 0,
+        "absent": 0,
+        "gaps": 0,
+        "storage_to_receipt": {
+          "count": 40000,
+          "p50_ms": 18,
+          "p99_ms": 140,
+          "max_ms": 400
+        }
+      },
+      "decision_trace": {
+        "intended": "off",
+        "observed": "off"
+      },
+      "ended_at": "2026-12-21T12:41:00Z",
+      "events": [],
+      "fanout_streams": {
+        "ENVOY_CONTROL": {
+          "bytes": 698720,
+          "messages": 352,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:42:00Z"
+        },
+        "ENVOY_MAILBOXES": {
+          "bytes": 59971560,
+          "messages": 33902,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:42:00Z"
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "bytes": 12023980,
+          "messages": 10077,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:42:00Z"
+        }
+      },
+      "fault": null,
+      "kv_writes_per_s": {
+        "envoy_fanout": 4,
+        "envoy_session_positions": 30
+      },
+      "lost_copies": {
+        "stored": 0,
+        "absent": 0,
+        "unreadable": 0
+      },
+      "lost_deliveries": [],
+      "name": "ten-times",
+      "offered": {
+        "live_sessions": 400,
+        "session_starts_and_ends_per_min": {
+          "starts": 0,
+          "ends": 0
+        },
+        "stored_per_s_by_family": {
+          "topic": 4
+        },
+        "recipients_per_message_by_kind": {
+          "session": 4
+        },
+        "registrations_per_s": 0,
+        "topics_per_session": 3,
+        "roles_held": 0,
+        "role_sends_per_s": 0,
+        "webhook_deliveries_per_s": {},
+        "burst": 0,
+        "question_map_per_s": 0,
+        "keep_alives_per_s": 0
+      },
+      "prepared_at": "2026-12-21T12:23:30Z",
+      "profile": {
+        "axes": {},
+        "provisional": false,
+        "scale": "10",
+        "seed": 20903,
+        "steps": null,
+        "version": "measured-synthetic"
+      },
+      "ramp_end_at": "2026-12-21T12:26:00Z",
+      "replay_rate_per_s": null,
+      "settled_at": "2026-12-21T12:42:00Z",
+      "started_at": "2026-12-21T12:24:00Z",
+      "step": 0,
+      "stored_kinds": {
+        "full_store_from": null,
+        "stores": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "filter": null,
+            "last_seq": 33909,
+            "read": 33902,
+            "started_at": "2026-12-21T12:42:00Z",
+            "ended_at": "2026-12-21T12:42:01Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout",
+            "filter": null,
+            "last_seq": 623,
+            "read": 616,
+            "started_at": "2026-12-21T12:42:01Z",
+            "ended_at": "2026-12-21T12:42:02Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout_liveness",
+            "filter": null,
+            "last_seq": 29,
+            "read": 22,
+            "started_at": "2026-12-21T12:42:02Z",
+            "ended_at": "2026-12-21T12:42:03Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_session_positions",
+            "filter": null,
+            "last_seq": 447,
+            "read": 440,
+            "started_at": "2026-12-21T12:42:03Z",
+            "ended_at": "2026-12-21T12:42:04Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_presence",
+            "filter": null,
+            "last_seq": 227,
+            "read": 220,
+            "started_at": "2026-12-21T12:42:04Z",
+            "ended_at": "2026-12-21T12:42:05Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_CONTROL",
+            "filter": null,
+            "last_seq": 359,
+            "read": 352,
+            "started_at": "2026-12-21T12:42:05Z",
+            "ended_at": "2026-12-21T12:42:06Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "filter": [
+              "notifications.envoy.authority.index",
+              "notifications.envoy.authority.pass",
+              "notifications.envoy.authority.repository.*.*",
+              "notifications.envoy.fanout.owner.*",
+              "notifications.envoy.retire.*",
+              "notifications.legion.*.wake",
+              "private.*.notifications.legion.*.wake"
+            ],
+            "last_seq": 84,
+            "read": 77,
+            "started_at": "2026-12-21T12:42:06Z",
+            "ended_at": "2026-12-21T12:42:07Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          }
+        ],
+        "kinds": [
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "nonce key",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 44,
+              "bytes": 16720
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "purge marker",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 88,
+              "bytes": 33440
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 2112
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "context_unknown",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "rebuild_complete",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "registration",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "repository_withheld",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "retention",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "stream_replaced",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "term",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 396000
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 33000,
+              "bytes": 59400000
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "burst copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "late copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.index",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.retire.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.fence.0",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "pass copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 330,
+              "bytes": 693000
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540
+            }
+          },
+          {
+            "store": "KV_envoy_session_positions",
+            "form": "n.\u003cpkey\u003e",
+            "kind": "receipt",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 92400
+            }
+          },
+          {
+            "store": "KV_envoy_presence",
+            "form": "\u003csid\u003e.\u003cinstance\u003e",
+            "kind": "presence",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 220,
+              "bytes": 92400
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "private.\u003cproject\u003e.notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "readiness",
+            "kind": "readiness report",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          }
+        ]
+      },
+      "stream_bytes_per_delivered": 1900,
+      "stream_bytes_read": 76000000
+    },
+    {
+      "answers": {
+        "send_direct": {
+          "count": 200,
+          "p50_ms": 6,
+          "p99_ms": 24,
+          "max_ms": 54,
+          "by_status": {
+            "ok": 200
+          }
+        },
+        "send_role": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        },
+        "publish": {
+          "count": 1500,
+          "p50_ms": 4,
+          "p99_ms": 16,
+          "max_ms": 36,
+          "by_status": {
+            "ok": 1500
+          }
+        },
+        "webhook": {
+          "count": 0,
+          "p50_ms": null,
+          "p99_ms": null,
+          "max_ms": null,
+          "by_status": {}
+        }
+      },
+      "comparison_cut_at": "2026-12-21T12:55:00Z",
+      "counts": {
+        "stored": 1500,
+        "eligible": 6000,
+        "delivered": 6000,
+        "delivered_twice": 0,
+        "lost": 0,
+        "owed": 0,
+        "withheld": 0,
+        "absent": 0,
+        "gaps": 0,
+        "storage_to_receipt": {
+          "count": 6000,
+          "p50_ms": 18,
+          "p99_ms": 140,
+          "max_ms": 400
+        }
+      },
+      "decision_trace": {
+        "intended": "on",
+        "observed": "on"
+      },
+      "ended_at": "2026-12-21T12:54:00Z",
+      "events": [
+        "fill_mailboxes"
+      ],
+      "fanout_streams": {
+        "ENVOY_CONTROL": {
+          "bytes": 744920,
+          "messages": 374,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:55:00Z"
+        },
+        "ENVOY_MAILBOXES": {
+          "bytes": 65277960,
+          "messages": 36850,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:55:00Z"
+        },
+        "ENVOY_NOTIFICATIONS": {
+          "bytes": 1824360,
+          "messages": 1578,
+          "max_bytes": 1000000000,
+          "read_at": "2026-12-21T12:55:00Z"
+        }
+      },
+      "fault": null,
+      "kv_writes_per_s": {
+        "envoy_fanout": 4,
+        "envoy_session_positions": 30
+      },
+      "lost_copies": {
+        "stored": 0,
+        "absent": 0,
+        "unreadable": 0
+      },
+      "lost_deliveries": [],
+      "name": "full-store",
+      "offered": {
+        "live_sessions": 400,
+        "session_starts_and_ends_per_min": {
+          "starts": 0,
+          "ends": 0
+        },
+        "stored_per_s_by_family": {
+          "topic": 4
+        },
+        "recipients_per_message_by_kind": {
+          "session": 4
+        },
+        "registrations_per_s": 0,
+        "topics_per_session": 3,
+        "roles_held": 0,
+        "role_sends_per_s": 0,
+        "webhook_deliveries_per_s": {},
+        "burst": 0,
+        "question_map_per_s": 0,
+        "keep_alives_per_s": 0
+      },
+      "prepared_at": "2026-12-21T12:42:30Z",
+      "profile": {
+        "axes": {},
+        "provisional": false,
+        "scale": "1",
+        "seed": 20903,
+        "steps": null,
+        "version": "measured-synthetic"
+      },
+      "ramp_end_at": "2026-12-21T12:43:00Z",
+      "replay_rate_per_s": null,
+      "settled_at": "2026-12-21T12:55:00Z",
+      "started_at": "2026-12-21T12:43:00Z",
+      "step": 0,
+      "stored_kinds": {
+        "full_store_from": "2026-12-21T12:43:00Z",
+        "stores": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "filter": null,
+            "last_seq": 36857,
+            "read": 36850,
+            "started_at": "2026-12-21T12:55:00Z",
+            "ended_at": "2026-12-21T12:55:01Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout",
+            "filter": null,
+            "last_seq": 633,
+            "read": 626,
+            "started_at": "2026-12-21T12:55:01Z",
+            "ended_at": "2026-12-21T12:55:02Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_fanout_liveness",
+            "filter": null,
+            "last_seq": 31,
+            "read": 24,
+            "started_at": "2026-12-21T12:55:02Z",
+            "ended_at": "2026-12-21T12:55:03Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_session_positions",
+            "filter": null,
+            "last_seq": 477,
+            "read": 470,
+            "started_at": "2026-12-21T12:55:03Z",
+            "ended_at": "2026-12-21T12:55:04Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "KV_envoy_presence",
+            "filter": null,
+            "last_seq": 237,
+            "read": 230,
+            "started_at": "2026-12-21T12:55:04Z",
+            "ended_at": "2026-12-21T12:55:05Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_CONTROL",
+            "filter": null,
+            "last_seq": 381,
+            "read": 374,
+            "started_at": "2026-12-21T12:55:05Z",
+            "ended_at": "2026-12-21T12:55:06Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "filter": [
+              "notifications.envoy.authority.index",
+              "notifications.envoy.authority.pass",
+              "notifications.envoy.authority.repository.*.*",
+              "notifications.envoy.fanout.owner.*",
+              "notifications.envoy.retire.*",
+              "notifications.legion.*.wake",
+              "private.*.notifications.legion.*.wake"
+            ],
+            "last_seq": 85,
+            "read": 78,
+            "started_at": "2026-12-21T12:55:06Z",
+            "ended_at": "2026-12-21T12:55:07Z",
+            "no_kind": {
+              "inside": {
+                "count": 0,
+                "bytes": 0
+              },
+              "outside": {
+                "count": 0,
+                "bytes": 0
+              }
+            },
+            "no_kind_subjects": []
+          }
+        ],
+        "kinds": [
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.\u003cpartition\u003e",
+            "inside": {
+              "count": 2,
+              "bytes": 760
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "nonce key",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 44,
+              "bytes": 16720
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "nonce.\u003cpartition\u003e.\u003ccopy id\u003e",
+            "kind": "purge marker",
+            "inside": {
+              "count": 8,
+              "bytes": 3040
+            },
+            "outside": {
+              "count": 88,
+              "bytes": 33440
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "checkpoint.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "\u003cpartition\u003e",
+            "inside": {
+              "count": 2,
+              "bytes": 192
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 2112
+            }
+          },
+          {
+            "store": "KV_envoy_fanout_liveness",
+            "form": "router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
+            "inside": {
+              "count": 1,
+              "bytes": 380
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.fanout.owner.router",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 22,
+              "bytes": 8360
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "context_unknown",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "rebuild_complete",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "registration",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 167200
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "repository_withheld",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "retention",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "stream_replaced",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "term",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 396000
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "copy",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 33000,
+              "bytes": 59400000
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "burst copy",
+            "inside": {
+              "count": 2048,
+              "bytes": 3686400
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_MAILBOXES",
+            "form": "notifications.envoy.mailbox.session.\u003csid\u003e.\u003cctx\u003e",
+            "kind": "late copy",
+            "inside": {
+              "count": 900,
+              "bytes": 1620000
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.repository.\u003cowner\u003e.\u003crepo\u003e",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.authority.index",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.envoy.retire.\u003cpartition\u003e",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.fence.0",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 4180
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "pass copy",
+            "inside": {
+              "count": 22,
+              "bytes": 46200
+            },
+            "outside": {
+              "count": 330,
+              "bytes": 693000
+            }
+          },
+          {
+            "store": "ENVOY_CONTROL",
+            "form": "notifications.envoy.control.fanout.pass",
+            "kind": "validation record",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 11,
+              "bytes": 1540
+            }
+          },
+          {
+            "store": "KV_envoy_session_positions",
+            "form": "n.\u003cpkey\u003e",
+            "kind": "receipt",
+            "inside": {
+              "count": 30,
+              "bytes": 6300
+            },
+            "outside": {
+              "count": 440,
+              "bytes": 92400
+            }
+          },
+          {
+            "store": "KV_envoy_presence",
+            "form": "\u003csid\u003e.\u003cinstance\u003e",
+            "kind": "presence",
+            "inside": {
+              "count": 10,
+              "bytes": 4200
+            },
+            "outside": {
+              "count": 220,
+              "bytes": 92400
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "ENVOY_NOTIFICATIONS",
+            "form": "private.\u003cproject\u003e.notifications.legion.\u003ctoken\u003e.wake",
+            "kind": "wake",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          },
+          {
+            "store": "KV_envoy_fanout",
+            "form": "readiness",
+            "kind": "readiness report",
+            "inside": {
+              "count": 0,
+              "bytes": 0
+            },
+            "outside": {
+              "count": 0,
+              "bytes": 0
+            }
+          }
+        ]
+      },
+      "stream_bytes_per_delivered": 1900,
+      "stream_bytes_read": 11400000
+    }
+  ],
+  "steps": [
+    {
+      "phase": "one-times",
+      "index": 0,
+      "load_factor": 1,
+      "started_at": "2026-12-21T12:05:00Z",
+      "ended_at": "2026-12-21T12:22:00Z",
+      "collection": {
+        "earliest_start": "2026-12-21T12:23:00Z",
+        "latest_completion": "2026-12-21T12:23:03Z",
+        "span_s": 3,
+        "within_5s": true
+      },
+      "servers": [
+        {
+          "server": "nats-0",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/one-times-0/nats-0/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/one-times-0/nats-0/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/one-times-0/nats-0/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:00Z",
+              "completed_at": "2026-12-21T12:23:01Z",
+              "object": {
+                "object": "steps/one-times-0/nats-0/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/one-times-0/nats-0/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/one-times-0/nats-0/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:00Z",
+            "completed_at": "2026-12-21T12:23:01Z",
+            "object": {
+              "object": "steps/one-times-0/nats-0/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 3221225472,
+          "memory_stat_values": {
+            "anon": 1610612736
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-1",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/one-times-0/nats-1/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/one-times-0/nats-1/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/one-times-0/nats-1/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:01Z",
+              "completed_at": "2026-12-21T12:23:02Z",
+              "object": {
+                "object": "steps/one-times-0/nats-1/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/one-times-0/nats-1/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/one-times-0/nats-1/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:01Z",
+            "completed_at": "2026-12-21T12:23:02Z",
+            "object": {
+              "object": "steps/one-times-0/nats-1/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 3221225472,
+          "memory_stat_values": {
+            "anon": 1610612736
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-2",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/one-times-0/nats-2/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/one-times-0/nats-2/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/one-times-0/nats-2/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:23:02Z",
+              "completed_at": "2026-12-21T12:23:03Z",
+              "object": {
+                "object": "steps/one-times-0/nats-2/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/one-times-0/nats-2/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/one-times-0/nats-2/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:23:02Z",
+            "completed_at": "2026-12-21T12:23:03Z",
+            "object": {
+              "object": "steps/one-times-0/nats-2/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 3221225472,
+          "memory_stat_values": {
+            "anon": 1610612736
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        }
+      ],
+      "publish_ack": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "fetch": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "including_audit_advisories": false,
+      "failures": []
+    },
+    {
+      "phase": "ten-times",
+      "index": 0,
+      "load_factor": 10,
+      "started_at": "2026-12-21T12:24:00Z",
+      "ended_at": "2026-12-21T12:41:00Z",
+      "collection": {
+        "earliest_start": "2026-12-21T12:42:00Z",
+        "latest_completion": "2026-12-21T12:42:03Z",
+        "span_s": 3,
+        "within_5s": true
+      },
+      "servers": [
+        {
+          "server": "nats-0",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:42:00Z",
+            "completed_at": "2026-12-21T12:42:01Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-0/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:42:00Z",
+            "completed_at": "2026-12-21T12:42:01Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-0/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:42:00Z",
+            "completed_at": "2026-12-21T12:42:01Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-0/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:42:00Z",
+              "completed_at": "2026-12-21T12:42:01Z",
+              "object": {
+                "object": "steps/ten-times-0/nats-0/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:42:00Z",
+            "completed_at": "2026-12-21T12:42:01Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-0/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:42:00Z",
+            "completed_at": "2026-12-21T12:42:01Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-0/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:42:00Z",
+            "completed_at": "2026-12-21T12:42:01Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-0/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 6442450944,
+          "memory_stat_values": {
+            "anon": 3221225472
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-1",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:42:01Z",
+            "completed_at": "2026-12-21T12:42:02Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-1/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:42:01Z",
+            "completed_at": "2026-12-21T12:42:02Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-1/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:42:01Z",
+            "completed_at": "2026-12-21T12:42:02Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-1/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:42:01Z",
+              "completed_at": "2026-12-21T12:42:02Z",
+              "object": {
+                "object": "steps/ten-times-0/nats-1/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:42:01Z",
+            "completed_at": "2026-12-21T12:42:02Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-1/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:42:01Z",
+            "completed_at": "2026-12-21T12:42:02Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-1/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:42:01Z",
+            "completed_at": "2026-12-21T12:42:02Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-1/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 6442450944,
+          "memory_stat_values": {
+            "anon": 3221225472
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-2",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:42:02Z",
+            "completed_at": "2026-12-21T12:42:03Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-2/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:42:02Z",
+            "completed_at": "2026-12-21T12:42:03Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-2/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:42:02Z",
+            "completed_at": "2026-12-21T12:42:03Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-2/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:42:02Z",
+              "completed_at": "2026-12-21T12:42:03Z",
+              "object": {
+                "object": "steps/ten-times-0/nats-2/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:42:02Z",
+            "completed_at": "2026-12-21T12:42:03Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-2/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:42:02Z",
+            "completed_at": "2026-12-21T12:42:03Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-2/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:42:02Z",
+            "completed_at": "2026-12-21T12:42:03Z",
+            "object": {
+              "object": "steps/ten-times-0/nats-2/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 6442450944,
+          "memory_stat_values": {
+            "anon": 3221225472
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        }
+      ],
+      "publish_ack": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "fetch": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "including_audit_advisories": false,
+      "failures": []
+    },
+    {
+      "phase": "full-store",
+      "index": 0,
+      "load_factor": 1,
+      "started_at": "2026-12-21T12:43:00Z",
+      "ended_at": "2026-12-21T12:54:00Z",
+      "collection": {
+        "earliest_start": "2026-12-21T12:55:00Z",
+        "latest_completion": "2026-12-21T12:55:03Z",
+        "span_s": 3,
+        "within_5s": true
+      },
+      "servers": [
+        {
+          "server": "nats-0",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:55:00Z",
+            "completed_at": "2026-12-21T12:55:01Z",
+            "object": {
+              "object": "steps/full-store-0/nats-0/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:55:00Z",
+            "completed_at": "2026-12-21T12:55:01Z",
+            "object": {
+              "object": "steps/full-store-0/nats-0/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:55:00Z",
+            "completed_at": "2026-12-21T12:55:01Z",
+            "object": {
+              "object": "steps/full-store-0/nats-0/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:55:00Z",
+              "completed_at": "2026-12-21T12:55:01Z",
+              "object": {
+                "object": "steps/full-store-0/nats-0/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:55:00Z",
+            "completed_at": "2026-12-21T12:55:01Z",
+            "object": {
+              "object": "steps/full-store-0/nats-0/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:55:00Z",
+            "completed_at": "2026-12-21T12:55:01Z",
+            "object": {
+              "object": "steps/full-store-0/nats-0/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:55:00Z",
+            "completed_at": "2026-12-21T12:55:01Z",
+            "object": {
+              "object": "steps/full-store-0/nats-0/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 4294967296,
+          "memory_stat_values": {
+            "anon": 2147483648
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-1",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:55:01Z",
+            "completed_at": "2026-12-21T12:55:02Z",
+            "object": {
+              "object": "steps/full-store-0/nats-1/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:55:01Z",
+            "completed_at": "2026-12-21T12:55:02Z",
+            "object": {
+              "object": "steps/full-store-0/nats-1/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:55:01Z",
+            "completed_at": "2026-12-21T12:55:02Z",
+            "object": {
+              "object": "steps/full-store-0/nats-1/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:55:01Z",
+              "completed_at": "2026-12-21T12:55:02Z",
+              "object": {
+                "object": "steps/full-store-0/nats-1/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:55:01Z",
+            "completed_at": "2026-12-21T12:55:02Z",
+            "object": {
+              "object": "steps/full-store-0/nats-1/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:55:01Z",
+            "completed_at": "2026-12-21T12:55:02Z",
+            "object": {
+              "object": "steps/full-store-0/nats-1/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:55:01Z",
+            "completed_at": "2026-12-21T12:55:02Z",
+            "object": {
+              "object": "steps/full-store-0/nats-1/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 4294967296,
+          "memory_stat_values": {
+            "anon": 2147483648
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        },
+        {
+          "server": "nats-2",
+          "heap_profile": {
+            "started_at": "2026-12-21T12:55:02Z",
+            "completed_at": "2026-12-21T12:55:03Z",
+            "object": {
+              "object": "steps/full-store-0/nats-2/heap",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "heap_debug1": {
+            "started_at": "2026-12-21T12:55:02Z",
+            "completed_at": "2026-12-21T12:55:03Z",
+            "object": {
+              "object": "steps/full-store-0/nats-2/heap-debug1",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "varz": {
+            "started_at": "2026-12-21T12:55:02Z",
+            "completed_at": "2026-12-21T12:55:03Z",
+            "object": {
+              "object": "steps/full-store-0/nats-2/varz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "jsz_pages": [
+            {
+              "started_at": "2026-12-21T12:55:02Z",
+              "completed_at": "2026-12-21T12:55:03Z",
+              "object": {
+                "object": "steps/full-store-0/nats-2/jsz-0",
+                "bytes": 64,
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "object_generation": "1"
+              },
+              "error": null
+            }
+          ],
+          "raftz": {
+            "started_at": "2026-12-21T12:55:02Z",
+            "completed_at": "2026-12-21T12:55:03Z",
+            "object": {
+              "object": "steps/full-store-0/nats-2/raftz",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current": {
+            "started_at": "2026-12-21T12:55:02Z",
+            "completed_at": "2026-12-21T12:55:03Z",
+            "object": {
+              "object": "steps/full-store-0/nats-2/memory.current",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_stat": {
+            "started_at": "2026-12-21T12:55:02Z",
+            "completed_at": "2026-12-21T12:55:03Z",
+            "object": {
+              "object": "steps/full-store-0/nats-2/memory.stat",
+              "bytes": 64,
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "object_generation": "1"
+            },
+            "error": null
+          },
+          "memory_current_bytes": 4294967296,
+          "memory_stat_values": {
+            "anon": 2147483648
+          },
+          "memstats": null,
+          "memstats_sum_holds": null
+        }
+      ],
+      "publish_ack": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "fetch": {
+        "count": 0,
+        "p50_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "including_audit_advisories": false,
+      "failures": []
+    }
+  ],
+  "consumer_reads": {
+    "interval_s": 10,
+    "reads": 0,
+    "missed": 0,
+    "first_at": null,
+    "last_at": null,
+    "max_gap_s": 0
+  },
+  "processes": [
+    {
+      "name": "fanoutproto-0",
+      "kind": "program",
+      "instance_id": "fanoutproto-0",
+      "memory_source": "cgroup",
+      "replica_container": {
+        "read_at": "2026-12-21T12:56:00Z",
+        "memory_current": 943718400,
+        "memory_max": "8589934592",
+        "memory_events": {
+          "oom": 0
+        },
+        "cpu_max": {
+          "quota_usec": 200000,
+          "period_usec": 100000
+        },
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "one-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 943718400,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          },
+          {
+            "phase": "ten-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:26:00Z",
+            "to": "2026-12-21T12:41:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 2147483648,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          },
+          {
+            "phase": "full-store",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:43:00Z",
+            "to": "2026-12-21T12:54:00Z",
+            "samples": 66,
+            "peak_memory_bytes": 1073741824,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          }
+        ]
+      },
+      "peak_memory_bytes": 2147483648,
+      "end_memory_bytes": 943718400,
+      "peak_cpu_cores": 1.1,
+      "end_cpu_cores": 0.2,
+      "cpu_seconds": 1500
+    },
+    {
+      "name": "fanoutproto-1",
+      "kind": "program",
+      "instance_id": "fanoutproto-1",
+      "memory_source": "cgroup",
+      "replica_container": {
+        "read_at": "2026-12-21T12:56:00Z",
+        "memory_current": 943718400,
+        "memory_max": "8589934592",
+        "memory_events": {
+          "oom": 0
+        },
+        "cpu_max": {
+          "quota_usec": 200000,
+          "period_usec": 100000
+        },
+        "lost_at": null,
+        "windows": [
+          {
+            "phase": "one-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:07:00Z",
+            "to": "2026-12-21T12:22:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 943718400,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          },
+          {
+            "phase": "ten-times",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:26:00Z",
+            "to": "2026-12-21T12:41:00Z",
+            "samples": 90,
+            "peak_memory_bytes": 2147483648,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          },
+          {
+            "phase": "full-store",
+            "step": 0,
+            "kind": "steady",
+            "fault": null,
+            "from": "2026-12-21T12:43:00Z",
+            "to": "2026-12-21T12:54:00Z",
+            "samples": 66,
+            "peak_memory_bytes": 1073741824,
+            "peak_cpu_cores": 0.6,
+            "mean_cpu_cores": 0.4
+          }
+        ]
+      },
+      "peak_memory_bytes": 2147483648,
+      "end_memory_bytes": 943718400,
+      "peak_cpu_cores": 1.1,
+      "end_cpu_cores": 0.2,
+      "cpu_seconds": 1500
+    }
+  ],
+  "events": {
+    "fill_mailboxes": [
+      {
+        "at_s": 0,
+        "backlog_at_drain": {
+          "0": 1024,
+          "1": 1024
+        },
+        "batch": 256,
+        "burst": {
+          "0": 1024,
+          "1": 1024
+        },
+        "burst_sources": 1948,
+        "checkpoint_commits_per_s": {
+          "0": 6,
+          "1": 5
+        },
+        "discard": "new",
+        "drain": {
+          "ended_at": "2026-12-21T12:47:01Z",
+          "finished": true,
+          "checkpoints": {
+            "0": 48000,
+            "1": 48000
+          },
+          "router": null
+        },
+        "drain_finished": true,
+        "ended_at": "2026-12-21T12:43:01Z",
+        "error": null,
+        "evidence": [],
+        "gone": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "gone": [],
+            "excused": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "gone": [],
+            "excused": []
+          }
+        ],
+        "guard": "passed",
+        "last_source": 48000,
+        "lowered_at": "2026-12-21T12:43:01Z",
+        "lowered_to": 167772160,
+        "m": 6,
+        "max_bytes": 1000000000,
+        "not_run_route": null,
+        "outcome": "made",
+        "params": {
+          "drain_bound": "10m",
+          "hold": "1m"
+        },
+        "phase": "full-store",
+        "raised_at": "2026-12-21T12:44:01Z",
+        "sources_above_checkpoints": 0,
+        "started_at": "2026-12-21T12:43:00Z",
+        "streams_after": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "read_at": "2026-12-21T12:55:00Z",
+            "first_seq": 1,
+            "last_seq": 90000,
+            "deleted": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "read_at": "2026-12-21T12:55:00Z",
+            "first_seq": 1,
+            "last_seq": 48000,
+            "deleted": []
+          }
+        ],
+        "streams_before": [
+          {
+            "stream": "ENVOY_MAILBOXES",
+            "read_at": "2026-12-21T12:43:00Z",
+            "first_seq": 1,
+            "last_seq": 90000,
+            "deleted": []
+          },
+          {
+            "stream": "ENVOY_NOTIFICATIONS",
+            "read_at": "2026-12-21T12:43:00Z",
+            "first_seq": 1,
+            "last_seq": 48000,
+            "deleted": []
+          }
+        ],
+        "traced_deletes": [],
+        "window_max_above_checkpoint": {
+          "0": 256,
+          "1": 256
+        }
+      }
+    ]
+  },
+  "faults": {},
+  "drives": {},
+  "replay": null,
+  "evaluator": null,
+  "audit": null,
+  "event_parts": [],
+  "process_output": [],
+  "finalization": {
+    "workload_cut_at": "2026-12-21T12:56:00Z",
+    "stop_started_at": "2026-12-21T12:56:00Z",
+    "bound_s": 120,
+    "completed_at": "2026-12-21T12:56:10Z",
+    "timed_out": false,
+    "order": [
+      {
+        "step": "stop",
+        "at": "2026-12-21T12:56:00Z"
+      }
+    ]
+  },
+  "finalizers": []
+}

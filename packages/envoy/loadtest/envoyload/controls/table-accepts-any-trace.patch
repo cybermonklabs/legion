@@ -1,0 +1,15 @@
+Control table-accepts-any-trace of the fan-out table: a record whose decision trace was observed
+on, or not observed off, in a measured one-times or ten-times phase is read.
+It must fail TestTheFanoutTableRefusesADecidingRecordWhoseTraceWasOnInAMeasuredWindow:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableRefusesADecidingRecordWhoseTraceWasOnInAMeasuredWindow$' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -212,5 +212,6 @@
+ 		}
+-		if observed != "off" {
++		// Control table-accepts-any-trace: a trace observed on or unknown in a measured phase is read.
++		if false {
+ 			errs = append(errs, fmt.Errorf("its decision trace was observed %s in the measured phase %s", observed, p.Name))
+ 		}
+ 	}

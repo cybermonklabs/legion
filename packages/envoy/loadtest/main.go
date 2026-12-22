@@ -139,6 +139,9 @@ commands:
                    -run <run id> -job-record <job.json>) [-copy <kind>] [-json]: judge each clause of a
                    check from a run's end record, read once the saved manager Job record shows the Job
                    ended; exit 1 unless the check passed (envoyload/judge.go)
+                   or fanout-table <results.json>... | fanout-table -make-record <scan|router> |
+                   fanout-table -select <verdicts.json>: the fan-out benchmark's results table, raw
+                   values with no mark, and an arm's partition count (envoyload/fanout_table.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `

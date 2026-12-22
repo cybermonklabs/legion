@@ -1,0 +1,15 @@
+Control table-accepts-message-of-no-kind of the fan-out table: a record whose stored kinds hold a
+message of no kind, in or outside the full-store phase, is read.
+It must fail the no-kind row of TestTheFanoutTableReadsEachCriterionFromItsPhase:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTableReadsEachCriterionFromItsPhase$/no_kind' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -233,5 +233,6 @@
+ 			}
+-			if n := s.NoKind.Inside.Count + s.NoKind.Outside.Count; n > 0 {
++			// Control table-accepts-message-of-no-kind: a stored message of no kind is read.
++			if n := s.NoKind.Inside.Count + s.NoKind.Outside.Count; false && n > 0 {
+ 				errs = append(errs, fmt.Errorf("step %s/%d holds %d stored message of no kind in %s (%s)", p.Name, p.Step, n, s.Stream, strings.Join(s.NoKindSubjects, ", ")))
+ 			}
+ 		}
