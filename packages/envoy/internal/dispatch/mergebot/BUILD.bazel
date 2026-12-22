@@ -65,6 +65,7 @@ go_library(
 
 go_test(
     name = "mergebot_test",
+    size = "medium",  # keep
     srcs = [
         "added_build_test.go",
         "allocation_isolation_test.go",
@@ -83,6 +84,7 @@ go_test(
         "cause_retry_test.go",
         "cause_test.go",
         "check_producers_test.go",
+        "consumer_export_test.go",
         "consumer_parking_test.go",
         "consumer_stream_test.go",
         "consumer_test.go",
@@ -185,6 +187,7 @@ go_test(
     data = glob(["testdata/**"]),  # keep
     embed = [":mergebot"],
     services = ["postgres"],  # keep
+    shards = 2,  # keep
     # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
     # declared files (source_tree), not the live checkout.
     tools = ["source_tree"],  # keep
