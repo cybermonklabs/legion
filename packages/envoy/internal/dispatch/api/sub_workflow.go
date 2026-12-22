@@ -142,16 +142,8 @@ func (s *server) subWorkflowViewSource(ctx context.Context, input subWorkflowBin
 	if title == "" {
 		return "", "", errorf(apicode.InvalidBody, "task %s has no text for its view title", input.Task)
 	}
-	units := 0
-	for index, r := range title {
-		units++
-		if r > 0xffff {
-			units++
-		}
-		if units > contracts.IssueTitleMax {
-			title = strings.TrimSpace(title[:index])
-			break
-		}
+	if head, cut := dispatchtext.HeadUnits16(title, contracts.IssueTitleMax); cut {
+		title = strings.TrimSpace(head)
 	}
 	doc := refs.ArtifactRef(&input.Parent, artifact.Project, nil, artifact.Slug, artifact.Kind, artifact.Primary)
 	var requirements strings.Builder
@@ -161,10 +153,8 @@ func (s *server) subWorkflowViewSource(ctx context.Context, input subWorkflowBin
 			continue
 		}
 		for _, link := range strings.Fields(attribute.Value) {
-			if ref, ok := dispatchtext.CanonicalBlockRef(link); ok {
-				if address, ok := dispatchtext.FormatBlockRef(ref); ok {
-					fmt.Fprintf(&requirements, "\n- <%s>\n", address)
-				}
+			if _, ok := dispatchtext.CanonicalBlockRef(link); ok {
+				fmt.Fprintf(&requirements, "\n- <%s>\n", link)
 			}
 		}
 	}
@@ -187,9 +177,7 @@ func prepareSubWorkflowBinding(ctx context.Context, tx pgx.Tx, b *workflowstore.
 	}
 	superseded := plan != nil && plan.Generation > b.Generation
 	if plan != nil && plan.Generation == b.Generation && plan.Document != nil && plan.Document.Version > b.Version {
-		superseded = !slices.ContainsFunc(plan.Tasks, func(task workflowstore.PlanTask) bool {
-			return task.ID == b.Task && task.BlockID == b.BlockID && task.Owner != "" && task.Issue == ""
-		})
+		superseded = b.PublishedTask(plan) == nil
 	}
 	if superseded {
 		return false, errorf(apicode.SubWorkflowBindingConflict, "the newest plan of %s supersedes task %s's declaration", b.Parent, b.Task)

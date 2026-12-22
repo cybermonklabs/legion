@@ -1,12 +1,9 @@
 package record
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
-	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -40,22 +37,6 @@ type SubWorkflowInclusionRequest struct {
 }
 
 func (SubWorkflowInclusionRequest) OutboxKind() OutboxKind { return OutboxKindSubWorkflowInclusion }
-
-func EnqueueSubWorkflowBind(ctx context.Context, tx pgx.Tx, store Store, payload SubWorkflowBindRequest, at time.Time) error {
-	row, err := NewOutboxRow(payload.Issue, payload, at)
-	if err != nil {
-		return err
-	}
-	return store.Enqueue(ctx, tx, row)
-}
-
-func EnqueueSubWorkflowInclusion(ctx context.Context, tx pgx.Tx, store Store, payload SubWorkflowInclusionRequest, at time.Time) error {
-	row, err := NewOutboxRow(payload.Issue, payload, at)
-	if err != nil {
-		return err
-	}
-	return store.Enqueue(ctx, tx, row)
-}
 
 func validateQueuedPayload(issue string, payload OutboxPayload) error {
 	switch p := payload.(type) {

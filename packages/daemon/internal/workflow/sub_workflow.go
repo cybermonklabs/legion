@@ -46,19 +46,15 @@ func (e *Engine) subWorkflowMergeTaken(ctx context.Context, tx pgx.Tx, s TaskSco
 			children = append(children, b.Child)
 		}
 		if len(children) != 0 {
-			if err := e.enqueueSubWorkflowInclusion(ctx, tx, s.issue.Key, s.issue.Generation, pr.Repo, pr.Number, pr.HeadSHA, pr.MergeSHA, children); err != nil {
+			if err := e.enqueue(ctx, tx, s.issue.Key, record.SubWorkflowInclusionRequest{
+				Issue: s.issue.Key, Generation: s.issue.Generation, Repo: pr.Repo, Number: pr.Number,
+				Head: pr.HeadSHA, MergeCommit: pr.MergeSHA, Children: children,
+			}); err != nil {
 				return err
 			}
 		}
 	}
 	return e.subWorkflowChanged(ctx, tx, s.issue.Key)
-}
-
-func (e *Engine) enqueueSubWorkflowInclusion(ctx context.Context, tx pgx.Tx, parent string, generation uint64,
-	repo string, number int, head, commit string, children []string) error {
-	return record.EnqueueSubWorkflowInclusion(ctx, tx, e.store, record.SubWorkflowInclusionRequest{
-		Issue: parent, Generation: generation, Repo: repo, Number: number, Head: head, MergeCommit: commit, Children: children,
-	}, e.now())
 }
 
 func (e *Engine) subWorkflowCloseFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, view *closeView) error {
@@ -383,10 +379,10 @@ func (e *Engine) queueSubWorkflowView(ctx context.Context, tx pgx.Tx, version re
 	if err != nil || queued {
 		return err
 	}
-	return record.EnqueueSubWorkflowBind(ctx, tx, e.store, record.SubWorkflowBindRequest{
+	return e.enqueue(ctx, tx, version.Issue, record.SubWorkflowBindRequest{
 		Issue: version.Issue, Generation: version.Generation, Task: task, BlockID: block,
 		ArtifactID: version.ArtifactID, Version: version.Version,
-	}, e.now())
+	})
 }
 
 // SubWorkflowMilestone snapshots only planned steps, so a merge or retro start does not
@@ -562,8 +558,10 @@ func (e *Engine) subWorkflowReported(ctx context.Context, tx pgx.Tx, f intake.Su
 	if !slices.ContainsFunc(merges, func(m record.SubWorkflowMerge) bool { return m.Generation == f.Generation && len(m.RequiredHeads) > 0 }) {
 		for _, merge := range merges {
 			if len(merge.RequiredHeads) == 0 {
-				if err := e.enqueueSubWorkflowInclusion(ctx, tx, m.Binding.Issue, m.Binding.Generation,
-					merge.Repo, merge.Number, merge.Head, merge.MergeCommit, []string{f.Issue}); err != nil {
+				if err := e.enqueue(ctx, tx, m.Binding.Issue, record.SubWorkflowInclusionRequest{
+					Issue: m.Binding.Issue, Generation: m.Binding.Generation, Repo: merge.Repo, Number: merge.Number,
+					Head: merge.Head, MergeCommit: merge.MergeCommit, Children: []string{f.Issue},
+				}); err != nil {
 					return intake.Result{}, err
 				}
 			}

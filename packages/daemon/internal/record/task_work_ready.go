@@ -24,7 +24,7 @@ func TaskWorkReady(stored *StoredPlan, task string, bindings map[string]SubWorkf
 // (not the binding on disk), a report is usable for readiness only when the child's required
 // merges have landed as well. A child can report before its merger starts.
 func TaskBindings(ctx context.Context, tx pgx.Tx, records Store, stored *StoredPlan) (map[string]SubWorkflow, error) {
-	if stored == nil || !stored.hasSubWorkflowInputs() && !hasInlineGroups(stored) {
+	if stored == nil || !hasSubOwnerTasks(stored) {
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, subWorkflowInForce+` where b.issue = $1 and b.generation = $2`, stored.Version.Issue, int64(stored.Version.Generation))
@@ -55,7 +55,7 @@ func TaskBindings(ctx context.Context, tx pgx.Tx, records Store, stored *StoredP
 	return bindings, nil
 }
 
-func hasInlineGroups(stored *StoredPlan) bool {
+func hasSubOwnerTasks(stored *StoredPlan) bool {
 	for _, task := range stored.Tasks {
 		if task.Owner != "" {
 			return true

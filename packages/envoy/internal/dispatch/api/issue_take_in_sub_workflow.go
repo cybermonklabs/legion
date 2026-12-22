@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type subWorkflowTakeInChild struct {
@@ -38,7 +39,7 @@ type subWorkflowTakeInTerms struct {
 	Children   []subWorkflowTakeInChild `json:"children"`
 }
 
-var subWorkflowManagerRole = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+var subWorkflowManagerRole = regexp.MustCompile(legionclaim.RolePattern)
 
 func (s *server) takeInSubWorkflow(w http.ResponseWriter, r *http.Request, writer issueWriter, body issueTakeInInput) {
 	key := r.PathValue("key")
