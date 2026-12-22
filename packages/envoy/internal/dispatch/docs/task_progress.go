@@ -257,7 +257,7 @@ pass:
 				return false
 			}
 			s.log().Error("dispatch: reconcile issue task progress; the batch wrote nothing and is retried smaller",
-				"code", store.SQLState(err), "error", err, "after", after, "page", page, "issues", batch.keys)
+				"code", store.ReadSQLState(err).Code(), "error", err, "after", after, "page", page, "issues", batch.keys)
 			page = max(1, page/2)
 		case len(batch.keys) == page:
 			counted += len(batch.written)
@@ -433,15 +433,14 @@ const taskProgressRemaining = `select exists(select 1 from issues i where ` + Ta
 
 // publishTaskProgress is a batch's publish, in a transaction of its own: it tries the owner lock of
 // each counted issue without waiting (store.TryLockOwners, the advisory form of `for no key update
-// skip locked`, which beside an earlier build in the fleet tries the owners' rows that way too), so
-// an issue another writer holds is left drift for the next pass; then writes the counts and stamps
-// of the issues it took in one statement (taskProgressPublish), which leaves out an issue whose
-// version moved, or whose count another writer recorded, after the snapshot; then reads whether
-// drift remains anywhere (taskProgressRemaining); and commits. After its begin it runs those four
-// statements, and one more where TryLockOwners takes owner rows beside an earlier build. It
-// answers the keys it wrote. The write is a try (store.TryWriteRows): a lock it would wait for,
-// a row a writer holds without the owner lock or a table a migration holds, rolls the publish
-// back, is logged with the issues, and leaves the batch drift for the next pass.
+// skip locked`), so an issue another writer holds is left drift for the next pass; then writes the
+// counts and stamps of the issues it took in one statement (taskProgressPublish), which leaves out
+// an issue whose version moved, or whose count another writer recorded, after the snapshot; then
+// reads whether drift remains anywhere (taskProgressRemaining); and commits. After its begin it
+// runs those four statements. It answers the keys it wrote. The write is a try
+// (store.TryWriteRows): a lock it would wait for, a row a writer holds without the owner lock or a
+// table a migration holds, rolls the publish back, is logged with the issues, and leaves the batch
+// drift for the next pass.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))

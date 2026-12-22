@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -17,12 +18,14 @@ var _ = declareRoute(routeDecl{
 		"config_fingerprint?} directly to this route. generation is an integer of 1 or more; each of the three is " +
 		"optional, and a value that breaks its rule is 400 DEPLOY_INPUT.\n\n" +
 		"Use owner/repo for repo. Dispatch converts it to lowercase.\n\n" +
-		fmt.Sprintf("program must match %s. commit must have %d lowercase hexadecimal characters.\n\n",
-			deployProgram.String(), resultCommitHexLength) +
+		fmt.Sprintf("program must match %s. commit must have %s.\n\n",
+			deployProgram.String(), commitid.Words) +
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
 		"400 DEPLOY_INPUT.\n\n" +
 		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +
-		"failed GitHub read does not prove absence.\n\n" +
+		"failed GitHub read does not prove absence. A repeat, the program's current commit again or a stored " +
+		"generation at its own commit, is answered from the stored row with no GitHub read, even where GitHub " +
+		"no longer holds the commit.\n\n" +
 		"recorded_by comes from the credential, not the request body. An unbound personal token records its " +
 		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
 		"keeps that session as the writer. This field records audit attribution and does not grant person " +

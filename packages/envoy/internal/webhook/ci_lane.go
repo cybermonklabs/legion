@@ -21,12 +21,17 @@ type CILane interface {
 }
 
 // GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record, and publishes workflow_run on the GitHub lane alone.
+// as any other event it does not record, publishes workflow_run on the GitHub lane alone,
+// publishes no copy of a CI delivery (WithCICopies, WithStatusApp), and tells no merge-state
+// observer.
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
-	ciLane    CILane
-	ciCounted *metrics.Counter
+	ciLane     CILane
+	ciCounted  *metrics.Counter
+	ciCopies   bool
+	statusApp  string
+	mergeState MergeStateObserver
 }
 
 // WithCILane has GitHubHandler publish each CI-lane delivery, workflow_job or workflow_run, of
@@ -104,17 +109,17 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
-	failed := func(err error) {
+	failed := func(err error, topic string) {
 		result, _, _ := failureOutcome(err)
 		count(strings.ReplaceAll(result, " ", "_"))
-		failures.deliveryFailed(w, delivery, githubPublishAction, err)
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, topic})
 	}
 	if !githubDeliveryGUID(delivery) {
-		failed(errCILaneNoGUID)
+		failed(errCILaneNoGUID, "")
 		return false
 	}
 	if _, ok := payload[event].(map[string]any); !ok {
-		failed(errCILaneNoObject)
+		failed(errCILaneNoObject, "")
 		return false
 	}
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
@@ -127,7 +132,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		ack, err = o.ciLane.PublishCI(ctx, item)
 	}
 	if err != nil {
-		failed(err)
+		failed(err, item.Topic)
 		return false
 	}
 	if ack.Duplicate && !ack.Resent {

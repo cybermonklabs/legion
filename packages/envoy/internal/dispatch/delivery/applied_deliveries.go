@@ -40,6 +40,23 @@ const (
 // days of deliveries the redelivery sweep asks GitHub for (redeliver/index.go keeps 72 hours).
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
+// PullRequestEventsArrive reports whether the delivery intake applied a GitHub pull_request
+// delivery's head (applied_deliveries, effect pull_request_head) within the last
+// CommitPullHeldMost, by the database's clock. Only the intake records an applied delivery, so
+// Dispatch's own read-throughs cannot make the evidence.
+func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
+	var arrive bool
+	if err := q.QueryRow(ctx, `
+		select exists (
+			select 1 from applied_deliveries
+			where effect = $1 and applied_at > now() - $2::interval
+		)
+	`, effectPullRequestHead, CommitPullHeldMost).Scan(&arrive); err != nil {
+		return false, fmt.Errorf("read whether GitHub's pull request deliveries arrive: %w", err)
+	}
+	return arrive, nil
+}
+
 type deliveryIDKey struct{}
 
 // withDeliveryID is ctx carrying the GitHub delivery whose envelope the intake handles: every

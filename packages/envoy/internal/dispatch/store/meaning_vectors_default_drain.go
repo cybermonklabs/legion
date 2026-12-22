@@ -159,7 +159,7 @@ func meaningVectorsDefaultDrainStopped(ctx context.Context, step string, err err
 	if ctx.Err() != nil {
 		return err
 	}
-	switch code := SQLState(err); {
+	switch code := ReadSQLState(err).Code(); {
 	case IsLockNotAvailable(err):
 		slog.Info(meaningVectorsDefaultDrainStoppedLine, "step", step, "reason", "a lock another transaction holds", "error", err)
 		return nil

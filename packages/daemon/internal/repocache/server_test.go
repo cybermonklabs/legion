@@ -544,21 +544,44 @@ func TestTheCachesClonesHistoryStaysPacked(t *testing.T) {
 	}
 }
 
-// A tar asked for while a fetch runs waits for the fetch and streams the state it left, and
-// /healthz keeps answering ready meanwhile: the kubelet's readiness probe never waits on a fetch.
+// A tar asked for while a fetch runs waits for the fetch, and /healthz keeps answering ready
+// meanwhile: the kubelet's readiness probe never waits on a fetch. Once the fetch ends the tar
+// streams the snapshot the cache checked before, with its digest, as every tar does until the
+// check of what the fetch brought ends; after that, a tar streams what the fetch brought.
 func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
 	opts.Refresh = 50 * time.Millisecond
 	c := start(t, opts)
-	c.ready(t)
-	moved := advance(t, remote, "moved")
+	before := c.ready(t).Head
+	// The hold is armed before the remote moves, so no refresh fetches and checks what moved it
+	// before the held fetch, which brings it.
 	started, release := run.hold()
 	defer release()
+	moved := advance(t, remote, "moved")
 	<-started
+	// The check of what the held fetch brings waits until the tar below is read, so the tar is
+	// taken before any switch to the new snapshot, whenever it reaches the lock.
+	checking, checked := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letCheck := func() { once.Do(func() { close(checked) }) }
+	t.Cleanup(letCheck)
+	run.instead("--objects", func(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+		close(checking)
+		select {
+		case <-checked:
+		case <-ctx.Done():
+			return workspace.Result{}, ctx.Err()
+		}
+		return run.runner.Run(ctx, command)
+	})
 
-	streamed := make(chan []byte, 1)
+	type answer struct {
+		body    []byte
+		vouched string
+	}
+	streamed := make(chan answer, 1)
 	request, err := http.NewRequest(http.MethodGet, c.url+"/tar", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -568,12 +591,12 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Error(err)
-			streamed <- nil
+			streamed <- answer{}
 			return
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(response.Body)
-		streamed <- body
+		streamed <- answer{body, response.Header.Get(workspace.VerifiedHistoryHeader)}
 	}()
 	select {
 	case <-streamed:
@@ -584,16 +607,27 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 		t.Fatalf("/healthz during the fetch answers %d %+v, want ready", status, health)
 	}
 	release()
-	var body []byte
+	var got answer
 	select {
-	case body = <-streamed:
+	case got = <-streamed:
 	case <-time.After(testTimeout):
 		t.Fatal("the tar never streamed once the fetch ended")
 	}
-	unpacked, _ := unpack(t, bytes.NewReader(body))
+	unpacked, _ := unpack(t, bytes.NewReader(got.body))
 	indexed(t, unpacked)
-	if got := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); got != moved {
-		t.Errorf("the tar's main is %s, want what the fetch brought, %s", got, moved)
+	if head := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); head != before || got.vouched == "" {
+		t.Errorf("the tar after the fetch streamed main at %s vouched for %q, want the snapshot checked before the fetch, %s, with its digest", head, got.vouched, before)
+	}
+	testwait.Receive(t, "the check of what the fetch brought", checking)
+	letCheck()
+	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLine(c.log.all(), c.dir(), "since ") })
+	status, after := c.getTar(t)
+	if status != http.StatusOK {
+		t.Fatalf("/tar after the check answers %d", status)
+	}
+	unpacked, _ = unpack(t, bytes.NewReader(after))
+	if head := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); head != moved {
+		t.Errorf("the tar's main after the check is %s, want what the fetch brought, %s", head, moved)
 	}
 }
 
@@ -782,7 +816,7 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	}
 	release()
 
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "fetch failed; serving the clone as it was: ")
 	}) {
 		t.Fatalf("no failed fetch was logged: %q", c.log.all())
@@ -1321,7 +1355,7 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	removal := func(path string) string {
 		return "removed the partial pack " + filepath.Base(path) + ", which a killed git left"
 	}
-	settled := testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	settled := testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		lines := c.log.all()
 		for _, path := range partials {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || !logged(lines, removal(path)) {
@@ -2404,23 +2438,6 @@ func TestCachePreservesAUnicodeWhitespaceDefaultBranch(t *testing.T) {
 	}
 }
 
-func TestCacheRepacksAfterTheDefaultBranchHistoryIsRewritten(t *testing.T) {
-	remote := newRemote(t)
-	old := advance(t, remote, "old")
-	run := newTestRunner(t, remote)
-	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
-	c := start(t, opts)
-	if health := c.ready(t); health.Head != old {
-		t.Fatalf("the cache serves %s, want %s before rewriting the default branch", health.Head, old)
-	}
-	rewritten := forcePushMain(t, remote)
-
-	c.waitFor(t, "at the rewritten default branch", func(_ int, health Health) bool { return health.Head == rewritten })
-	narrowedBytes(t, c.log.all(), c.dir())
-	assertTarObjectsAreOnMain(t, c)
-}
-
 // A force-push of the default branch makes the next refresh narrow again, and its repack holds the
 // write lock /tar waits on. While it runs the cache answers unready, so a pod waits for it instead
 // of stalling on /tar, and once it ends the cache serves the rewritten branch alone. The refresh
@@ -2705,7 +2722,7 @@ func TestCacheKeepsAnUnnarrowableOldVolumeUnavailable(t *testing.T) {
 
 	c := start(t, opts)
 	testwait.Receive(t, "the failed narrowing repack", repack)
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "cache remains unavailable: ")
 	}) {
 		t.Fatalf("the failed narrowing did not name why the cache stayed unavailable: %q", c.log.all())

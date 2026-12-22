@@ -281,11 +281,11 @@ func (s *Store) fillEmbeddingProjectKeys(ctx context.Context, size int) (int64, 
 		switch {
 		case errors.Is(err, errEmbeddingProjectKeyBatchPassedBound) && size > 1:
 			size = max(size/2, 1)
-			slog.Info(embeddingProjectKeyHalvedLine, "batch", size, "code", SQLState(err), "error", err)
+			slog.Info(embeddingProjectKeyHalvedLine, "batch", size, "code", ReadSQLState(err).Code(), "error", err)
 			continue
 		case errors.Is(err, errEmbeddingProjectKeyBatchPassedBound):
 			// One row is the floor: a batch of none reads no row, which records the pass finished.
-			slog.Info(embeddingProjectKeyFloorLine, "code", SQLState(err), "error", err)
+			slog.Info(embeddingProjectKeyFloorLine, "code", ReadSQLState(err).Code(), "error", err)
 			stalled = true
 		case err != nil:
 			return labelled, err

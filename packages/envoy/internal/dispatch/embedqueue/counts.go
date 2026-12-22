@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -1161,17 +1160,24 @@ func (d CountsDeps) fill(ctx context.Context) error {
 		return errFillMadeToFail
 	}
 	if err := d.recountGroups(fillCtx, c, deadline, true); err != nil {
-		var pgErr *pgconn.PgError
 		// The deadline is read on d's clock too, not only from fillCtx: a transaction that finds it
 		// passed answers context.DeadlineExceeded at once (countsTransaction), and the pass can end
 		// on that before fillCtx's own timer has fired.
-		if ctx.Err() == nil && (!c.Now().Before(deadline) || errors.Is(fillCtx.Err(), context.DeadlineExceeded) || errors.As(err, &pgErr) && pgErr.Code == "57014") {
+		if ctx.Err() == nil && !c.Now().Before(deadline) {
 			return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
 		}
-		return err
+		return fillFailed(ctx, fillCtx, bound, err)
 	}
 	d.log().Info("dispatch embedqueue: coverage counts filled", "elapsed_ms", c.Now().Sub(started).Milliseconds())
 	return nil
+}
+
+// fillFailed marks a fill timeout only while the counts loop is still running.
+func fillFailed(ctx, fillCtx context.Context, bound time.Duration, err error) error {
+	if ctx.Err() == nil && (errors.Is(fillCtx.Err(), context.DeadlineExceeded) || store.ReadCancellation(ctx, err) == store.TimedOut) {
+		return fmt.Errorf("%w (%s): %w", errFillTimedOut, bound, err)
+	}
+	return err
 }
 
 // CountsDeps are what the counts loop runs with.

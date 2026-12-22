@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -592,7 +593,8 @@ func TestAShutdownSettlementsCursorLockTryHandsItsTransactionBack(t *testing.T) 
 			}
 			var after string
 			switch err := tx.QueryRow(ctx, `show lock_timeout`).Scan(&after); {
-			case errors.As(err, &refused) && refused.Code == "25P02":
+			case store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction):
+				refused = store.ReadSQLState(err).PgError()
 				t.Fatalf("the transaction refused its next statement with SQLSTATE %s (%s): the try's failure aborted it",
 					refused.Code, refused.Message)
 			case err != nil:
@@ -602,7 +604,8 @@ func TestAShutdownSettlementsCursorLockTryHandsItsTransactionBack(t *testing.T) 
 			}
 			var snapshot string
 			switch err := tx.QueryRow(ctx, `select pg_export_snapshot()`).Scan(&snapshot); {
-			case errors.As(err, &refused) && refused.Code == "25001":
+			case store.ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction):
+				refused = store.ReadSQLState(err).PgError()
 				t.Errorf("pg_export_snapshot() after the try failed with SQLSTATE %s (%s): the transaction is inside a subtransaction",
 					refused.Code, refused.Message)
 			case err != nil:

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -37,13 +35,6 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 		}
 	})
 	return service
-}
-
-// sessionsNamed is a count of the test database's sessions under one application_name, with the
-// error of the read that counted them.
-type sessionsNamed struct {
-	count int
-	err   error
 }
 
 // requireDueAt waits until what is armed on fake for due, moves fake to a nanosecond short of due,
@@ -151,20 +142,6 @@ func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
 	}
 }
 
-// VerifyMark's wait for a mark, where Deps.Clock is set, is a timer on that clock, which fires once
-// the clock reaches the wait and not before (marks_test.go holds the wall timer's).
-func TestTheMarkWaitRunsOnDepsClock(t *testing.T) {
-	t.Parallel()
-	const wait = 300 * time.Millisecond
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	due := fake.Now().Add(wait)
-	fired, stop := markTimerOn(fake)(wait)
-	defer stop()
-	requireDueAt(t, fake, "VerifyMark's wait", due)
-	fake.Advance(time.Nanosecond)
-	testwait.Receive(t, "VerifyMark's wait to fire once the fake reached it", fired)
-}
-
 // The compaction queue's waits run on the clock it is started on: a noted room is checked
 // firstCheck after its note on that clock, and not before.
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
@@ -257,28 +234,6 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	}
 }
 
-// What asked for a catch-up carries to the next catch-up of the room to start, as a set, and is
-// taken by that one alone; a catch-up this process asked for itself carries nothing, and a
-// service without the hooks carries nothing at all.
-func TestACatchUpCauseCarriesToTheNextCatchUpOfItsRoom(t *testing.T) {
-	t.Parallel()
-	hooks := newTestHooks()
-	hooks.carryCatchUpCause("doc", catchUpAsked)
-	hooks.carryCatchUpCause("doc", catchUpNotified)
-	hooks.carryCatchUpCause("doc", catchUpSwept)
-	if got := hooks.takeCatchUpCauses("doc"); got != catchUpNotified|catchUpSwept {
-		t.Fatalf("the next catch-up took causes %b, want the notification's and the sweep's", got)
-	}
-	if got := hooks.takeCatchUpCauses("doc"); got != catchUpAsked {
-		t.Fatalf("the catch-up after it took causes %b, want none: the first took them", got)
-	}
-	var off *testHooks
-	off.carryCatchUpCause("doc", catchUpNotified)
-	if got := off.takeCatchUpCauses("doc"); got != catchUpAsked {
-		t.Fatalf("a service without the hooks carried causes %b", got)
-	}
-}
-
 // A settlement's transaction names itself in pg_stat_activity where the test hooks are on, for as
 // long as it runs, with its invocation's name: SettlementApplicationName, the service's boot id
 // and the invocation's seq (store.TestHookName); and the hook after it (afterSettleTransaction)
@@ -354,41 +309,6 @@ func TestASettlementUnderTheHooksNamesItsTransactionAndRunsItsHookOnceItEnds(t *
 		t.Fatalf("when the hook after the settlement's transaction ran, %s", failure)
 	}
 	testwait.Receive(t, "the settlement to return", settled)
-}
-
-// A reconciliation pass on a fake clock, however far the fake stands from the wall clock, answers
-// its next run on the wall clock, the one its loop arms a timer on (duty.RunWoken): the wait to
-// the one retry owed, judged at the fake's reading, from the wall clock's present. A due time on
-// the fake's own timeline, years behind the wall, would read to the loop as long past.
-func TestAnExcerptPassOnAFakeClockAnswersItsRetryOnTheWallClock(t *testing.T) {
-	t.Parallel()
-	// A moment of the wall clock before this row was written: any due time on the wall clock is
-	// after it, and any on the fake's 2020 timeline is years before.
-	wallFloor := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
-	database := storetest.Open(t)
-	ctx := context.Background()
-	document := owedDocuments(t, database, 1)[0]
-	deps := testServiceDeps(database)
-	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
-	service := newSeamService(t, deps)
-	deferred := service.excerptMoment()
-	drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 1, deferred)
-	if err != nil || len(drifted) != 1 || drifted[0].FromID != document {
-		t.Fatalf("the drift lists %+v (%v), want the one owed document %s", drifted, err, document)
-	}
-	if err := refs.DeferExcerptsAt(ctx, database.Pool, document, drifted[0].Version, time.Minute, referenceExcerptRetryCeiling, deferred); err != nil {
-		t.Fatalf("defer the owed document: %v", err)
-	}
-	var retry time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
-		t.Fatalf("read the owed document's retry: %v", err)
-	}
-	wait := retry.Sub(*deferred)
-	if due := service.reconcileExcerptPass(ctx, referenceExcerptSchedule); due.Before(wallFloor.Add(wait)) {
-		t.Fatalf("the pass answers its next run at %v, before %v, a moment of the wall clock's before this row was written, plus the retry's wait of %v: the due time is on the fake's timeline",
-			due, wallFloor, wait)
-	}
 }
 
 // Shutdown's drain ends at Deps.ShutdownDrainDeadline, a wall-clock moment, on the wall clock

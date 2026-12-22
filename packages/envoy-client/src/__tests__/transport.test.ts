@@ -27,7 +27,7 @@ import {
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
-import { machineID } from "../machine";
+import { machineID, machineLabel } from "../machine";
 import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
@@ -149,9 +149,40 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       client_instance_id: "0f8c2b1a4d6e7f90",
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("posts both wire subjects for a configured short team wildcard", async () => {
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: ["team.bridge.>"],
+      port: 0,
+      title: "Envoy QA",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(recorded.requests).toHaveLength(1);
+    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
+      "notifications.team.bridge",
+      "notifications.team.bridge.>",
+    ]);
   });
 
   test("a subscription without a client instance id carries no client_instance_id", async () => {
@@ -189,9 +220,51 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("a subscription carries the launch's machine label beside its host, and no key without one", async () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const register = () =>
+      client.subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: ["notifications.agent.ses_sender"],
+        port: 0,
+        title: "Envoy QA",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+      });
+    const saved = process.env.ENVOY_MACHINE_LABEL;
+    try {
+      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      await register();
+      delete process.env.ENVOY_MACHINE_LABEL;
+      await register();
+    } finally {
+      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
+      else process.env.ENVOY_MACHINE_LABEL = saved;
+    }
+
+    expect(recorded.requests).toHaveLength(2);
+    const [labelled, unlabelled] = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
+    expect(labelled?.machine_label).toBe("example-devpods");
+    expect(labelled?.host).toBe(machineID());
+    expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
   test("a subscription carries the session's tmux place, and no key when it has none", async () => {
@@ -381,6 +454,42 @@ describe("EnvoyClient", () => {
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
+    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
+    expect(await recorded.requests[1]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [base, wildcard],
+    });
+  });
+
+  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
+    const short = "github.acme.widgets.pr.7.>";
+    const wildcard = "notifications.github.acme.widgets.pr.7.>";
+    const base = "notifications.github.acme.widgets.pr.7";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: [base, wildcard],
+        delivery: CONSUMER,
+      }),
+      new Response("ok"),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const interest = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [short],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
+
+    expect(interest.topics).toEqual([base, wildcard]);
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
@@ -3748,17 +3857,20 @@ describe("an envelope that carries the role field", () => {
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // Commit 9d258a95ea added `role` to `EnvelopeSchema` and changed nothing else in it, so the
-  // schema without that key is the one every build released before it parses with, and the one a
-  // send's and a publish's answer extend there (`EnvelopeResponseSchema`, `PublishResponseSchema`).
-  // `z.object` strips a key it does not name, and `.extend` keeps that.
-  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ role: true });
+  // Commit 9d258a95ea added `role` to `EnvelopeSchema`, and `source_dedupe_key` came after it, so
+  // the schema without those two keys is the one every build released before `role` parses with,
+  // and the one a send's and a publish's answer extend there (`EnvelopeResponseSchema`,
+  // `PublishResponseSchema`). `z.object` strips a key it does not name, and `.extend` keeps that.
+  test("released builds (EnvelopeSchema before role): role and source_dedupe_key are dropped, and every other field reads as before", () => {
+    const released = EnvelopeSchema.omit({ role: true, source_dedupe_key: true });
     const read = released.parse(withRole);
+    const { source_dedupe_key, ...withoutEither } = withoutRole;
 
+    expect(source_dedupe_key).toBeDefined();
     expect("role" in read).toBe(false);
+    expect("source_dedupe_key" in read).toBe(false);
     expect(read).toEqual(released.parse(withoutRole));
-    expect(read).toEqual(withoutRole);
+    expect(read).toEqual(withoutEither);
   });
 
   /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */

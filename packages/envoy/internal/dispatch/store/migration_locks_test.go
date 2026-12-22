@@ -7,13 +7,14 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
@@ -32,7 +33,7 @@ import (
 // because a sample of the production database's locks found graph_edges with no holder in 66.5% of
 // samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
-	// Not parallel: it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
+	t.Parallel()
 	ctx := context.Background()
 
 	older := readOlderMigrations(t, "testdata/older_migrations.txt")
@@ -65,10 +66,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	// The comment of 20261125125702_after_merge_states.up.sql was corrected after the fixture's
-	// commit: it printed the drops and the delete of its down file as separate statements to copy
-	// (INFRA-7885). A database of the older release recorded the identity the fixture lists and
-	// applied that text, and the runner accepts that row against the corrected file, through the
-	// file's replaces line (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
+	// commit: it printed the drops and the delete of its down file as separate statements to copy.
+	// A database of the older release recorded the identity the fixture lists and applied that text,
+	// and the runner accepts that row against the corrected file, through the file's replaces line
+	// (pgmigrate.Reconcile), so it applies the file nowhere. The test prepares
 	// the file with the rest rather than selecting it: selected, it would be missing from the
 	// preparation when 20261203074731_deploy_fan_out, which the fixture lists unchanged, alters its
 	// deploys. olderFixtureKeeps keeps it as it keeps every file whose replaces lines accept the
@@ -242,6 +243,89 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261221131500_related_rows_by_key": {},
 		"20261221200000_meaning_walk_within": {},
+		// Main's migrations that the merge brings in, which the older release's fixture does not keep
+		// either, so they run here as pending. The backlink counts' triggers and the merge bot's claims
+		// take SHARE ROW EXCLUSIVE on the table they trigger on or name; the commit-SHA checks drop and
+		// add a CHECK NOT VALID, a catalog change under ACCESS EXCLUSIVE; the text trees' check and
+		// partitioning lock text_trees, which no long read holds, each under a lock_timeout of 1 s.
+		"20261220151619_merge_bot_staging_left_log":       {},
+		"20261221001222_meaning_vectors_fill_progress_at": {},
+		"20261221010251_merge_bot_merges_refusals":        {},
+		"20261221015400_backlink_counts":                  {},
+		"20261221015401_backlink_counts_artifacts_triggers": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20261221015402_backlink_counts_ask_block_refs_triggers": {
+			"ask_block_refs": {"ShareRowExclusiveLock"},
+		},
+		"20261221015403_backlink_counts_ask_blocks_triggers": {
+			"ask_blocks": {"ShareRowExclusiveLock"},
+		},
+		"20261221015404_backlink_counts_block_refs_triggers": {
+			"block_refs": {"ShareRowExclusiveLock"},
+		},
+		"20261221015405_backlink_counts_comment_block_refs_triggers": {
+			"comment_block_refs": {"ShareRowExclusiveLock"},
+		},
+		"20261221015406_backlink_counts_comment_blocks_triggers": {
+			"comment_blocks": {"ShareRowExclusiveLock"},
+		},
+		"20261221015407_backlink_counts_document_blocks_triggers": {
+			"document_blocks": {"ShareRowExclusiveLock"},
+		},
+		"20261221015408_backlink_counts_graph_nodes_triggers": {
+			"graph_nodes": {"ShareRowExclusiveLock"},
+		},
+		"20261221015409_backlink_counts_graph_tuples_triggers": {
+			"graph_tuples": {"ShareRowExclusiveLock"},
+		},
+		"20261221015410_backlink_counts_message_block_refs_triggers": {
+			"message_block_refs": {"ShareRowExclusiveLock"},
+		},
+		"20261221015411_backlink_counts_message_blocks_triggers": {
+			"message_blocks": {"ShareRowExclusiveLock"},
+		},
+		"20261221015412_backlink_counts_refs_triggers": {
+			"refs": {"ShareRowExclusiveLock"},
+		},
+		"20261221052955_check_results_commit_sha256": {
+			"check_results": {"AccessExclusiveLock"},
+		},
+		"20261221052956_spec_check_results_commit_sha256": {
+			"spec_check_results": {"AccessExclusiveLock"},
+		},
+		"20261221052957_deploys_commit_sha256": {
+			"deploys": {"AccessExclusiveLock"},
+		},
+		"20261221052958_spec_check_run_reads_head_sha256": {
+			"spec_check_run_reads": {"AccessExclusiveLock"},
+		},
+		"20261221052959_check_states_sha256_remark": {},
+		"20261221081300_text_trees_legacy_check": {
+			"text_trees": {"AccessExclusiveLock"},
+		},
+		"20261221081301_text_trees_legacy_validate": {
+			"text_trees": {"ShareUpdateExclusiveLock"},
+		},
+		"20261221081302_text_trees_partitioned": {
+			"text_trees": {"AccessExclusiveLock"},
+		},
+		"20261221082654_owner_lock_gate_retired": {
+			"dashboard_builds": {"ShareRowExclusiveLock"},
+			"server_processes": {"ShareRowExclusiveLock"},
+		},
+		"20261221100612_user_threads_unread_covering": {
+			"user_threads": {"ShareUpdateExclusiveLock"},
+		},
+		"20261221120305_user_threads_dismissed_covering": {
+			"user_threads": {"ShareUpdateExclusiveLock"},
+		},
+		"20261221211037_legion_current_tree_above": {
+			"legion_current": {"ShareUpdateExclusiveLock"},
+		},
+		"20261221220000_merge_bot_pull_request_claims": {
+			"pull_request_heads": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -468,59 +552,62 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			holderConn.Close(ctx)
 			t.Fatalf("begin holder tx for %s: %v", m.Name, err)
 		}
+		// release ends the holder's transaction and closes its connection, once. It runs after the
+		// locks are read and on every exit, so a wait that gave up leaves the migration free to end.
+		var rollbackErr error
+		release := sync.OnceFunc(func() {
+			rollbackErr = holderTx.Rollback(ctx)
+			holderConn.Close(ctx)
+		})
+		defer release()
 		for _, table := range tables {
 			stmt := fmt.Sprintf("lock table %s in row exclusive mode",
 				pgx.Identifier{table}.Sanitize())
 			if _, err := holderTx.Exec(ctx, stmt); err != nil {
-				_ = holderTx.Rollback(ctx)
-				holderConn.Close(ctx)
 				t.Fatalf("lock %s in row exclusive mode for %s: %v", table, m.Name, err)
 			}
 		}
 
-		done := make(chan error, 1)
+		// done closes after Exec returns and publishes execErr. Register the join only once the
+		// migration starts, after runnerConn's Close defer, so every exit releases and joins first.
+		var execErr error
+		done := make(chan struct{})
 		go func() {
-			_, execErr := runnerConn.Exec(ctx, m.SQL)
-			done <- execErr
+			defer close(done)
+			_, execErr = runnerConn.Exec(ctx, m.SQL)
+		}()
+		defer func() {
+			release()
+			<-done
 		}()
 
-		var observed map[string][]string
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
+		observed := testwait.Until(t, fmt.Sprintf("%s to wait on the holder and hold a relation lock", m.Name), func() (map[string][]string, bool) {
 			blocked, err := waiting(runnerPID)
+			var locks map[string][]string
 			if err == nil && blocked {
-				observed, err = readRelationLocks(runnerPID)
+				locks, err = readRelationLocks(runnerPID)
 			}
 			if err != nil {
-				_ = holderTx.Rollback(ctx)
-				holderConn.Close(ctx)
-				<-done
 				t.Fatalf("poll pg_locks during %s: %v", m.Name, err)
 			}
-			if blocked {
-				break
+			if blocked && len(locks) > 0 {
+				return locks, true
 			}
 			select {
-			case execErr := <-done:
-				_ = holderTx.Rollback(ctx)
-				holderConn.Close(ctx)
+			case <-done:
 				t.Fatalf("%s finished before its locks were observed (err=%v)", m.Name, execErr)
-			case <-time.After(10 * time.Millisecond):
+			default:
 			}
-		}
+			return locks, false
+		})
 
-		if err := holderTx.Rollback(ctx); err != nil {
-			holderConn.Close(ctx)
-			<-done
-			t.Fatalf("rollback holder tx for %s: %v", m.Name, err)
+		release()
+		<-done
+		if rollbackErr != nil {
+			t.Fatalf("rollback holder tx for %s: %v", m.Name, rollbackErr)
 		}
-		holderConn.Close(ctx)
-
-		if execErr := <-done; execErr != nil {
+		if execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
-		}
-		if len(observed) == 0 {
-			t.Fatalf("timed out waiting for %s to wait on the holder and hold a relation lock", m.Name)
 		}
 		checkLocks(m.Name, observed, wantAbove, hasWant)
 	}

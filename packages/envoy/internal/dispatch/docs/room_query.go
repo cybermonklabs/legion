@@ -606,6 +606,7 @@ func (r *roomQueries) flush(ctx context.Context, query roomQuery) {
 			continue
 		}
 		classes := s.unstoredSnapshot(room, live)
+		s.hooks.releaseFlushHold(room)
 		// The room's pending appends are asked for before the wait begins and left asked for
 		// until it ends: a batch of this room's keystrokes lingering for more of them
 		// (roomAppendLinger) goes at once, so the asker is answered a linger sooner and no

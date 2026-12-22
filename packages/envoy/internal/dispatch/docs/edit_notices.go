@@ -66,16 +66,17 @@ const holdEditNotice = `
 //
 // The notice's last editor is latest, the sender of the document's latest edit as that version's
 // own capture read it (authorCapture.latest, latestEditSource), never a name chosen out of the
-// set of people the version credits. That set is what a browser edit leaves when several peers
-// were connected: ygo does not say which of them sent the update, so the room credits them all
-// and records no sender. A version whose latest edit has no known person sender, or whose sender
-// is not a person this version credits, names nobody, and no later notice leaves it out
-// (holdEditNotice): in an open window it moves the window on and keeps the window's last editor,
-// the last person the window knows edited; with no window open it starts one that names nobody
-// and is not due until a later version names a person, whose notice then covers it. While no
-// later version names a person, no notice goes for it. A two-peer edit is what reaches this
-// branch: an agent's edit after a person's leaves the document's latest person sender as it was
-// (latestPersonOf), so a later version still names that person.
+// set of people the version credits. That set is what a browser edit leaves when several writable
+// peers were connected: ygo does not say which of them sent the update, so the room credits them
+// all and records no sender. A read-only peer sends nothing and is never credited, so it never
+// makes a writer's edit ambiguous (soleWriter). A version whose latest edit has no known person
+// sender, or whose sender is not a person this version credits, names nobody, and no later notice
+// leaves it out (holdEditNotice): in an open window it moves the window on and keeps the window's
+// last editor, the last person the window knows edited; with no window open it starts one that
+// names nobody and is not due until a later version names a person, whose notice then covers it.
+// While no later version names a person, no notice goes for it. A two-writer edit is what reaches
+// this branch: an agent's edit after a person's leaves the document's latest person sender as it
+// was (latestPersonOf), so a later version still names that person.
 func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID string, version int, authors []model.Actor, latest *model.Actor) error {
 	var editors []string
 	for index := range authors {

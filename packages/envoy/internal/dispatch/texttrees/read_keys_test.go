@@ -47,7 +47,7 @@ func TestAReadOfStoredTreesEndsAtItsBound(t *testing.T) {
 	started := time.Now()
 	_, err = reader.ReadKeys(caller, []Key{key})
 	elapsed := time.Since(started)
-	if store.SQLState(err) != "57014" || elapsed >= readKeysDeadline {
+	if store.ReadSQLState(err).Code() != "57014" || elapsed >= readKeysDeadline {
 		t.Fatalf("the read beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
 			elapsed, err, readKeysBound, readKeysDeadline)
 	}
@@ -71,7 +71,7 @@ func (*readKeysStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 
 func (s *readKeysStatements) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if data.SQL != readKeysStatement {
+	if data.SQL != readKeysQuery {
 		return
 	}
 	s.mu.Lock()
@@ -126,7 +126,7 @@ func TestEachStatementOfAReadOfStoredTreesStaysWithinItsPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		var plan []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+readKeysStatement, args...).Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+readKeysQuery, args...).Scan(&plan); err != nil {
 			t.Fatalf("explain the read: %v", err)
 		}
 		var parsed []struct {

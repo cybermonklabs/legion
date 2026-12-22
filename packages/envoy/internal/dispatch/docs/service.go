@@ -19,6 +19,7 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
@@ -57,7 +58,7 @@ const (
 	// a document socket is refused a room of its own (reserveRoom), unless Deps.MaxLiveRooms names
 	// another number.
 	maxLiveRooms = 1_000
-	// maxRoomConnections is how many browser connections, registered or reserved by a socket being
+	// maxRoomConnections is how many socket connections, registered or reserved by a socket being
 	// admitted, the service holds before it refuses the next document socket (reserveConnection),
 	// unless Deps.MaxDocConnections names another number.
 	maxRoomConnections = 1_000
@@ -135,6 +136,14 @@ type Deps struct {
 	// or that the machine is slow to write, still goes out, where the second would end the socket
 	// with no close frame.
 	CloseFrameDeadline clock.Deadline
+	// RoomQueryDeadline is the end a test gives each room query this process asks, and each flush
+	// of another process's it answers (roomQueries.answerWait), in place of roomQueryWait; the zero
+	// value is production's, and a deployment leaves it zero. A test hands its give-up: an answer
+	// that crosses Postgres twice on a loaded machine can take longer than that latency budget,
+	// which TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds. The bound is read again at each
+	// ask and answer as the span from that moment on the wall clock to the deadline, and for no end
+	// it is the longest span a duration holds.
+	RoomQueryDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
@@ -709,11 +718,11 @@ type Service struct {
 	// it was rendered from (coldRead), within the budget New gives it from the Go memory limit
 	// (readBudgetFor).
 	reads *documentReads
-	// roomCap and connectionCap are the most room places and browser connections a document socket
+	// roomCap and connectionCap are the most room places and socket connections a document socket
 	// may find before it is refused (reserveRoom, reserveConnection): Deps.MaxLiveRooms and
 	// Deps.MaxDocConnections, else maxLiveRooms and maxRoomConnections. roomSlots holds the room
 	// places, residentRooms counts the rooms ygo holds from each one's OnLoadDocument to its
-	// OnUnloadDocument, and connections the browsers registered on the room records and the sockets
+	// OnUnloadDocument, and connections the sockets registered on the room records and the sockets
 	// that reserved a connection (reserveConnection, removeConnection), so neither cap walks the
 	// rooms.
 	roomCap       int
@@ -1279,6 +1288,15 @@ func New(deps Deps) *Service {
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
 	service.roomQueries = newRoomQueries(service)
+	if end := deps.RoomQueryDeadline; !end.IsZero() {
+		service.roomQueries.waitEach = func() time.Duration {
+			span, bounded := end.Within(clock.Real(), roomQueryWait)
+			if !bounded {
+				return math.MaxInt64
+			}
+			return span
+		}
+	}
 	switch hostname, err := os.Hostname(); {
 	case err != nil:
 		service.log().Warn("dispatch: read the host name the document sockets name their process by", "error", err)
@@ -1433,7 +1451,7 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 // operator can read room memory and append cost from a running process:
 //
 //   - ResidentRooms, the rooms ygo holds (the loads among reserveRoom's places), RoomRecords, the
-//     room records the service keeps, and Connections, the browsers registered on them and the
+//     room records the service keeps, and Connections, the sockets registered on them and the
 //     sockets that reserved a connection while they are admitted (reserveConnection's count);
 //   - PendingUpdates, the updates the rooms' persistence has yet to take, PendingUpdateBytes, the
 //     bytes of the updates the rooms' queues hold, and DurableAppends, the appends not landed;

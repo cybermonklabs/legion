@@ -99,7 +99,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	items := func() uint64 {
 		t.Helper()
-		count, ok := UpdateItems(crdt.EncodeStateAsUpdateV1(writer, base))
+		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, base))
 		if !ok {
 			t.Fatal("the spec's added history names more than its writer's one client")
 		}
@@ -412,4 +412,16 @@ func (s *transactionLoads) note(ctx context.Context, room string) {
 	if _, joined := txFromContext(ctx); joined && room == s.room {
 		s.inside.Add(1)
 	}
+}
+
+// heldBlockIDs is the id of every block tree holds, at any depth.
+func heldBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+	ids := map[string]struct{}{}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); id != "" {
+			ids[id] = struct{}{}
+		}
+		return true
+	})
+	return ids
 }

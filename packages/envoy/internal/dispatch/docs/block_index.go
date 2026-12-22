@@ -946,7 +946,7 @@ func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, wr
 	written, err := store.RetryHeld(work, s.store.Pool, func() (bool, error) {
 		return s.windowTransactionOnce(ctx, work, hold, write)
 	})
-	if code := store.SQLState(err); err != nil && ctx.Err() == nil && (code == "57014" || code == "25P04") {
+	if code := store.ReadSQLState(err).Code(); err != nil && ctx.Err() == nil && (code == "57014" || code == "25P04") {
 		return written, fmt.Errorf("%w: %w", errWindowPassedBound, err)
 	}
 	return written, err

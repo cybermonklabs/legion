@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -395,9 +396,8 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	const write = "select nextval('asof_written')"
 	refused := func(t *testing.T, what string, err error) {
 		t.Helper()
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != readOnlySQLTransaction {
-			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, readOnlySQLTransaction)
+		if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, pgerrcode.ReadOnlySQLTransaction)
 		}
 	}
 	var value int64

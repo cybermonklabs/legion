@@ -128,7 +128,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 				slog.Info(MeaningVectorOwnerBusy, "site", "attach", "owner", p.key, "project", p.key, "error", err)
 			case errors.As(err, &passed):
 				slog.Warn(meaningVectorsAttachPassedBoundLine, "project", p.key, "statement", passed.statement,
-					"timeout", passed.timeout, "code", SQLState(err), "bound", passed.bound.String(), "rows", passed.rows, "error", err)
+					"timeout", passed.timeout, "code", ReadSQLState(err).Code(), "bound", passed.bound.String(), "rows", passed.rows, "error", err)
 			default:
 				slog.Error("dispatch: meaning vector partition attach failed", "project", p.key, "error", err)
 			}

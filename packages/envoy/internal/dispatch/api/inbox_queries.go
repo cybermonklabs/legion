@@ -118,11 +118,24 @@ var askThreadSlice = 100
 // matches loadReplyChain exactly either way. Answers are not among the reads: an Inbox row is an
 // open ask and can have none, so a caller that does want them (an issue's ask list asked for a
 // thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
-// Inbox load scan `events` for answers that cannot exist. It reads on the pool, never inside a
-// transaction, because the reach read ends with a listener call (loadAskReaches), and it reads
-// the asks askThreadSlice at a time, each read of a slice a statement and so a transaction of its
-// own. The replies' blocks are read for who.
+// Inbox load scan `events` for answers that cannot exist. The roster is filled once these
+// database reads are finished, because the roster may call the listener and write to the store.
+// The reads take the asks askThreadSlice at a time, each read of a slice a statement and so a
+// transaction of its own.
 func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
+	threads, err := s.readAskThreads(ctx, s.deps.Store.Pool, who, askIDs, reader)
+	if err != nil {
+		return nil, err
+	}
+	resolveRoute := s.askRouteReachReader(ctx)
+	for askID, thread := range threads {
+		resolveRoute(&thread.askReach)
+		threads[askID] = thread
+	}
+	return threads, nil
+}
+
+func (s *server) readAskThreads(ctx context.Context, q queryer, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
 	threads := make(map[string]askThread, len(askIDs))
 	for _, askID := range askIDs {
 		threads[askID] = askThread{
@@ -136,7 +149,6 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 		return threads, nil
 	}
 
-	q := s.deps.Store.Pool
 	replies := make(map[string][]model.Comment, len(askIDs))
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	followers := make(map[string][]model.AskFollower, len(askIDs))
@@ -157,7 +169,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 		maps.Copy(edits, sliceEdits)
 		maps.Copy(followers, sliceFollowers)
 	}
-	reaches, err := s.loadAskReaches(ctx, askIDs)
+	reaches, err := scanAskReaches(ctx, q, askIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -193,25 +205,30 @@ func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return reaches, nil
-	}
-	routed := false
-	for _, reach := range reaches {
-		if reach.Route != nil {
-			routed = true
-			break
-		}
-	}
-	if !routed {
-		return reaches, nil
-	}
-	roster := s.routeRosterOrUnknown(ctx)
+	resolveRoute := s.askRouteReachReader(ctx)
 	for askID, reach := range reaches {
-		reach.IssueRouteReach = roster.reach(reach.Route)
+		resolveRoute(&reach)
 		reaches[askID] = reach
 	}
 	return reaches, nil
+}
+
+// Ask readers call this only after releasing their database connection. The first routed ask
+// needs a live roster; the rest of the response can reuse it.
+func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
+	_, atCut := asof.CutFrom(ctx)
+	var roster routeRoster
+	loaded := false
+	return func(reach *askReach) {
+		if reach.Route == nil || atCut {
+			return
+		}
+		if !loaded {
+			roster = s.routeRosterOrUnknown(ctx)
+			loaded = true
+		}
+		reach.IssueRouteReach = roster.reach(reach.Route)
+	}
 }
 
 // scanAskReaches reads every listed ask's claimant and route, in one query for each slice of

@@ -771,7 +771,7 @@ func TestAWindowTransactionEndsAtItsOwnBoundUnderFiveSeconds(t *testing.T) {
 			began, current = time.Now(), t
 			written, err := service.windowTransaction(ctx, hold, row.write)
 			elapsed := time.Since(began)
-			if written || !errors.Is(err, errWindowPassedBound) || store.SQLState(err) != row.code {
+			if written || !errors.Is(err, errWindowPassedBound) || store.ReadSQLState(err).Code() != row.code {
 				t.Fatalf("the transaction = written %t, %v after %v; want nothing written and PostgreSQL's own bound (%s)", written, err, elapsed, row.code)
 			}
 			if elapsed >= 5*time.Second {

@@ -404,19 +404,21 @@ func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipient
 	return nil
 }
 
-// refusedStatement reports whether err is Postgres refusing a statement it ran over the rows it
-// read, while ctx is still live: a *pgconn.PgError that is no failure of the server or the
-// connection (store.ServerFailure), which a run over fewer ids may not meet. ctx ending is not;
-// nor is a connection Postgres refused (*pgconn.ConnectError, which carries the server's own
-// error, too_many_connections or cannot_connect_now, as a PgError), nor a failure of the server or
-// the connection: each would fail every run alike.
+// refusedStatement reports whether Postgres refused a statement over the rows it read while ctx
+// was still live. The statement may succeed over fewer rows. An ended context or a refused
+// connection (*pgconn.ConnectError) is not a refused statement. Neither is a failure in class
+// 08 (connection exception), 40 (transaction rollback), 53 (insufficient resources),
+// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error):
+// a run over any of the rows may meet those errors.
 func refusedStatement(ctx context.Context, err error) bool {
 	var connect *pgconn.ConnectError
 	if ctx.Err() != nil || errors.As(err, &connect) {
 		return false
 	}
-	code, server := store.ServerFailure(err)
-	return code != "" && !server
+	s := store.ReadSQLState(err)
+	return s.PgError() != nil &&
+		!(s.ConnectionException() || s.TransactionRollback() || s.InsufficientResources() ||
+			s.OperatorIntervention() || s.SystemError())
 }
 
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {

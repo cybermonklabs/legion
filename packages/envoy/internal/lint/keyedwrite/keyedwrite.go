@@ -243,7 +243,7 @@ var Allowed = []Exception{
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
 	// for it.
-	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.StoreModeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the
@@ -295,7 +295,8 @@ var WritingSQLFunctions = []string{
 	"meaning_vectors_repair_owner", "meaning_vectors_repair_owner_batch", "meaning_vectors_sync",
 	"meaning_vectors_sync_owner", "merge_bot_index_staging_prefixes", "merge_bot_mark_notice_told",
 	"merge_window_design_gate_rows", "merge_window_dispatch_rows", "merge_window_event_rows",
-	"merge_window_group_rows", "merge_window_journal_dispatch_changes", "merge_window_workflow_rows",
+	"merge_window_group_rows", "merge_window_journal_claimed_dispatch_changes",
+	"merge_window_journal_dispatch_changes", "merge_window_workflow_rows",
 	"messages_search_items_queue", "messages_search_term_queue", "owner_lock_legacy_arrival",
 	"owner_lock_legacy_registration", "priority_members_recompute",
 	"priority_tuples_priority_members_recompute", "project_access_question_revisions",

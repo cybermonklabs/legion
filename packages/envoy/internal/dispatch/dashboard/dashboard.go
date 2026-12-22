@@ -216,9 +216,7 @@ func recordBuild(ctx context.Context, conn *pgxpool.Conn, build, entry, commit s
 		keys[i] = file.key
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		// The row names this build's owner lock protocol, so the insert does not take the owner lock
-		// gate as an earlier build's publish, whose row reads the column's default 0, takes it
-		// (store.OwnerLockProtocol, migration 20261115200014_owner_lock_legacy_gate).
+		// A publish must name a supported owner lock protocol; the column's default 0 is refused.
 		if _, err := tx.Exec(ctx, `
 			insert into dashboard_builds (build, entry, commit, owner_lock_protocol) values ($1, $2, $3, $4)
 			on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol); err != nil {

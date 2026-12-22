@@ -726,7 +726,7 @@ func TestARenewalEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.T) 
 	started := time.Now()
 	err = extendClaim(ctx, Deps{Store: timed}, staged)
 	elapsed := time.Since(started)
-	if code := store.SQLState(err); !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= statementDeadline {
+	if code := store.ReadSQLState(err).Code(); !errors.Is(err, errPassedBound) || code != "25P04" || elapsed >= statementDeadline {
 		t.Fatalf("the renewal whose commit sleeps answered after %s with code %q: %v; want PostgreSQL to end its transaction at its own bound with 25P04, before the client's %s deadline",
 			elapsed, code, err, statementDeadline)
 	}

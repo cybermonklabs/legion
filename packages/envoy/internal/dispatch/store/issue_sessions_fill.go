@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -238,14 +238,12 @@ func (s *Store) tryFillIssueSessionsBatch(ctx context.Context, batchSize int) (r
 // IsLockNotAvailable reports whether err is a lock a statement could not take: NOWAIT finding it
 // held, or its lock_timeout ending the wait (SQLSTATE 55P03, lock_not_available).
 func IsLockNotAvailable(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+	return ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
 }
 
 // TryEndedAtBound reports whether err is a bounded try ending at either of its bounds: its
 // lock_timeout (IsLockNotAvailable) or its statement_timeout (SQLSTATE 57014, query_canceled,
 // which a pg_cancel_backend of the try answers too).
 func TryEndedAtBound(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
+	return ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 }

@@ -286,7 +286,7 @@ func TestTheStepsCountEndsAtItsOwnBoundAndTheNextTickCounts(t *testing.T) {
 	err = step.Tick(ctx)
 	elapsed := time.Since(began)
 	release()
-	if code := store.SQLState(err); code != "57014" && code != "25P04" {
+	if code := store.ReadSQLState(err).Code(); code != "57014" && code != "25P04" {
 		t.Fatalf("the tick whose count waits behind the lock answered %v after %v, want PostgreSQL's own bound (57014 or 25P04)", err, elapsed)
 	}
 	if elapsed >= 5*time.Second {

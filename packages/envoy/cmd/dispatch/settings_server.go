@@ -32,7 +32,7 @@ var _ = declareSettingGroup(settingGroup{
 				"cold-read cache keeps the other half, and a write that waits for the admission holds no transaction, " +
 				"connection or admission of its own while it waits."},
 		{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
-			Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
+			Description: "Most socket connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
 				" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
 				"connections and connections reserved by pending sockets. A connection or room limit returns 503 " +
 				"before the WebSocket upgrade."},

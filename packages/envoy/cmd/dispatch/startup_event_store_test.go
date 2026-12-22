@@ -434,7 +434,7 @@ func TestTheBootSnapshotsTransactionIsBoundBeforeItsReadIsParsed(t *testing.T) {
 				snapshotHeldSpan, got.err, got.took)
 			return
 		}
-		if store.SQLState(got.err) != "55P03" || got.took > snapshotRefusedWithin {
+		if store.ReadSQLState(got.err).Code() != "55P03" || got.took > snapshotRefusedWithin {
 			t.Errorf("the snapshot answered %v after %s while events was held, want its read refused at 55P03 within %s", got.err, got.took, snapshotRefusedWithin)
 		}
 	})
