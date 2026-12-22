@@ -100,7 +100,7 @@ func strictEndRows(t *testing.T) {
 		// even after the row moved to held, as at 886868daac: released is stored, and the replica
 		// that never restarted reads it, known.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
-			return prepare(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
+			return prepare(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		}, "hold set's intent pending", "its held entry at gen 3")
 	})
 
@@ -108,7 +108,7 @@ func strictEndRows(t *testing.T) {
 		// Claude's round-10 probe B2-SET. Fails as B5-SET does: released naming h-other is stored,
 		// and both replicas read it, known.
 		r := newRig(t)
-		held := prepare(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
+		held := prepare(t, r.client(t), "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		putBackEntry(t, r, held.Gen+2, natsgrant.OperatorPhasePrepare, "h-other")
 		loseRow(t, r)
 		r.Restart()
@@ -129,15 +129,15 @@ func strictEndRows(t *testing.T) {
 		// hold with no intent pending (option A alone, as at 886868daac): released is stored, and
 		// both replicas read it, known.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
-			return hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
+			return hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
 		}, noEnd)
 	})
 
 	t.Run("a command done, the next not started: the released restore is refused", func(t *testing.T) {
 		// TN deep's R10-1 second state. Fails as B5-IDLE does.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
-			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-			run(t, c, "h-live", cmd("buckets create"), nil, nil)
+			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+			run(t, c, "h-live", cmd("buckets restore"), nil, nil)
 			return held
 		}, noEnd)
 	})
@@ -145,11 +145,11 @@ func strictEndRows(t *testing.T) {
 	t.Run("a command stopped after leaving a change: the released restore is refused", func(t *testing.T) {
 		// TN deep's R10-1 third state. Fails as B5-IDLE does.
 		b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
-			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-			if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
+			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+			if _, err := c.Admit(ctx, "h-live", cmd("buckets restore"), nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := c.AppendStopLeft(ctx, "h-live", "buckets create", "refused after its change", "bucket b1 created"); err != nil {
+			if err := c.AppendStopLeft(ctx, "h-live", "buckets restore", "refused after its change", "bucket b1 restored"); err != nil {
 				t.Fatal(err)
 			}
 			return held
@@ -163,11 +163,11 @@ func strictEndRows(t *testing.T) {
 		// (delete it by gen, restart, restore the row held) leaves the abort admitted.
 		readmeSays(t, logDelete)
 		r, held := b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
-			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-			if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
+			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+			if _, err := c.Admit(ctx, "h-live", cmd("buckets restore"), nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := c.AppendStop(ctx, "h-live", "buckets create", "refused"); err != nil {
+			if err := c.AppendStop(ctx, "h-live", "buckets restore", "refused"); err != nil {
 				t.Fatal(err)
 			}
 			return held
@@ -192,12 +192,12 @@ func strictEndRows(t *testing.T) {
 		// live hold, as at 886868daac.
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-a", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, "h-a", cmd("buckets create"), nil); err != nil {
+		hold(t, c, "h-a", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, "h-a", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		mid := saveJournal(t, r, "h-a")
-		if err := c.AppendDone(ctx, "h-a", "buckets create", nil); err != nil {
+		if err := c.AppendDone(ctx, "h-a", "buckets restore", nil); err != nil {
 			t.Fatal(err)
 		}
 		release(t, c, "h-a")
@@ -206,7 +206,7 @@ func strictEndRows(t *testing.T) {
 		r.Restart()
 		fresh := r.client(t)
 		got := restoreRefusal(t, fresh, lostRowGen(t, fresh), natsgrant.OperatorPhaseReleased, "")
-		if !refusedWith(got, http.StatusBadRequest, "bad_transition", "hold h-a's journal", "buckets create's intent pending",
+		if !refusedWith(got, http.StatusBadRequest, "bad_transition", "hold h-a's journal", "buckets restore's intent pending",
 			"an older version of this hold's journal put back", handRepair) {
 			t.Errorf("the released restore answered %s; want 400 bad_transition naming h-a's journal, its pending intent, the older journal and the hand repair", refusalText(got))
 		}
@@ -238,14 +238,14 @@ func normalEndRows(t *testing.T) {
 		end  func(t *testing.T, c *holdrecord.Client)
 	}{
 		{"release", func(t *testing.T, c *holdrecord.Client) {
-			hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
-			run(t, c, "h-1", cmd("buckets create"), nil, nil)
+			hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
+			run(t, c, "h-1", cmd("buckets restore"), nil, nil)
 			release(t, c, "h-1")
 		}},
 		{"abort after a stop, done", func(t *testing.T, c *holdrecord.Client) {
-			hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
-			admit(t, c, "h-1", "buckets create")
-			if err := c.AppendStop(ctx, "h-1", "buckets create", "refused"); err != nil {
+			hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
+			admit(t, c, "h-1", "buckets restore")
+			if err := c.AppendStop(ctx, "h-1", "buckets restore", "refused"); err != nil {
 				t.Fatal(err)
 			}
 			admit(t, c, "h-1", holdrecord.CommandAbort)
@@ -255,35 +255,35 @@ func normalEndRows(t *testing.T) {
 			}
 		}},
 		{"abort after a stop, cut before its done entry", func(t *testing.T, c *holdrecord.Client) {
-			hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
-			admit(t, c, "h-1", "buckets create")
-			if err := c.AppendStop(ctx, "h-1", "buckets create", "refused"); err != nil {
+			hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
+			admit(t, c, "h-1", "buckets restore")
+			if err := c.AppendStop(ctx, "h-1", "buckets restore", "refused"); err != nil {
 				t.Fatal(err)
 			}
 			admit(t, c, "h-1", holdrecord.CommandAbort)
 			moveReleased(t, c, "h-1")
 		}},
 		{"a cut run rerun to done, then release cut before its done entry", func(t *testing.T, c *holdrecord.Client) {
-			hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
-			admit(t, c, "h-1", "buckets create")
-			admit(t, c, "h-1", "buckets create")
-			if err := c.AppendDone(ctx, "h-1", "buckets create", nil); err != nil {
+			hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
+			admit(t, c, "h-1", "buckets restore")
+			admit(t, c, "h-1", "buckets restore")
+			if err := c.AppendDone(ctx, "h-1", "buckets restore", nil); err != nil {
 				t.Fatal(err)
 			}
 			admit(t, c, "h-1", holdrecord.CommandRelease)
 			moveReleased(t, c, "h-1")
 		}},
 		{"release over a stop that left nothing, cut before its done entry", func(t *testing.T, c *holdrecord.Client) {
-			hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
-			admit(t, c, "h-1", "buckets create")
-			if err := c.AppendStopLeft(ctx, "h-1", "buckets create", "refused", holdrecord.LeftUnchanged); err != nil {
+			hold(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
+			admit(t, c, "h-1", "buckets restore")
+			if err := c.AppendStopLeft(ctx, "h-1", "buckets restore", "refused", holdrecord.LeftUnchanged); err != nil {
 				t.Fatal(err)
 			}
 			admit(t, c, "h-1", holdrecord.CommandRelease)
 			moveReleased(t, c, "h-1")
 		}},
 		{"hold set stopped, abort cut before its done entry", func(t *testing.T, c *holdrecord.Client) {
-			prepare(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
+			prepare(t, c, "h-1", holdrecord.WorkflowBucketsRestore, nil)
 			if err := c.AppendStop(ctx, "h-1", holdrecord.CommandSet, "the set's steps failed"); err != nil {
 				t.Fatal(err)
 			}
@@ -295,7 +295,7 @@ func normalEndRows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := c.StartJournal(ctx, "h-1", holdrecord.WorkflowBucketsCreate, nil); err != nil {
+			if err := c.StartJournal(ctx, "h-1", holdrecord.WorkflowBucketsRestore, nil); err != nil {
 				t.Fatal(err)
 			}
 			admit(t, c, "h-1", holdrecord.CommandSet)
@@ -317,8 +317,8 @@ func normalEndRows(t *testing.T) {
 				t.Fatalf("on the same replica, with no restart, the released restore answered %s; want it stored", refusalText(got))
 			}
 			again := r.client(t)
-			hold(t, again, "h-2", holdrecord.WorkflowBucketsCreate, nil)
-			run(t, again, "h-2", cmd("buckets create"), nil, nil)
+			hold(t, again, "h-2", holdrecord.WorkflowBucketsRestore, nil)
+			run(t, again, "h-2", cmd("buckets restore"), nil, nil)
 			release(t, again, "h-2")
 			loseRow(t, r)
 			r.Restart()
@@ -374,10 +374,10 @@ func everyEndingRows(t *testing.T) {
 		}
 	}
 	stopThenAbort := func(t *testing.T, c *holdrecord.Client, cutBeforeDone bool) {
-		held := hold(t, c, "A", holdrecord.WorkflowBucketsCreate, nil)
-		_, err := c.Admit(ctx, "A", cmd("buckets create"), nil)
-		must(t, "admit buckets create", err)
-		must(t, "stop buckets create", c.AppendStopLeft(ctx, "A", "buckets create", "refused after its change", "bucket b1 created"))
+		held := hold(t, c, "A", holdrecord.WorkflowBucketsRestore, nil)
+		_, err := c.Admit(ctx, "A", cmd("buckets restore"), nil)
+		must(t, "admit buckets restore", err)
+		must(t, "stop buckets restore", c.AppendStopLeft(ctx, "A", "buckets restore", "refused after its change", "bucket b1 restored"))
 		_, err = c.Admit(ctx, "A", cmd(holdrecord.CommandAbort), nil)
 		must(t, "admit abort", err)
 		_, err = c.MoveRow(ctx, held.Gen, natsgrant.OperatorPhaseReleased, "A", "hold abort")
