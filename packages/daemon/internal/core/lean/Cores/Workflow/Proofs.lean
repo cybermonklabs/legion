@@ -1928,7 +1928,7 @@ theorem agentBusy_runningAgents (s : State) (t : Task) (step : LineStep) (claim 
       rw [hl _ (fun a ha => by simp [ha])]
       rfl
   unfold agentBusy agentBusyUnder
-  simpa only [held]
+  rw [held] <;> rfl
 
 theorem forgetRunningAgent_any (q : Stepping) (task : String) (c : AgentOccupant → Bool)
     (hc : ∀ a, a.task = task → c a = false) :
@@ -2558,16 +2558,12 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
     simp only [emit_eq, tellEnded_spec]
 
 theorem enterReady_agent_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
-    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
-    (enterReady st t step claim mb c reason n true failed).«at» = st.«at» := by
-  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
-    · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
-      dsimp only
-      split <;> simp only [emit_eq, tellEnded_spec, rememberRunningAgent_at]
-    · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed ht hmb, tellEnded_spec]
-  · rw [enterReady_agent_take st t step claim mb c reason n failed ht, takeMerge_eq]
-    simp only [emit_eq, tellEnded_spec]
+    (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) (fresh : Bool) :
+    (enterReady st t step claim mb c reason n true failed fresh).«at» = st.«at» := by
+  unfold enterReady
+  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals simp [takeMerge_eq, mootOwed_eq, owe_eq, tellEnded_spec, rememberRunningAgent_at, emit_eq]
 
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by

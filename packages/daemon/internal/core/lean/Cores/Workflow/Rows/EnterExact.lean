@@ -1390,18 +1390,23 @@ theorem busy_forget (st : Stepping) (t : Task) : Busy (forgetRunningAgent st t.i
   obtain ⟨ra, hra, h1, h2⟩ := forget_eq st t.id
   rw [hra]
   show Busy { st.s with runningAgents := ra } t ↔ Busy st.s t
-  have key : ∀ a : AgentIdentity, RunsAs { st.s with runningAgents := ra } t.id a ↔ RunsAs st.s t.id a := by
+  have key : ∀ a : AgentIdentity, RunsUnder { st.s with runningAgents := ra } t.id a ↔ RunsUnder st.s t.id a := by
     intro a
-    unfold RunsAs
+    unfold RunsUnder
     by_cases hk : st.s.runningAgentsKnown = true
     · rw [ite_eq_left hk, ite_eq_left hk]
       exact ⟨fun ⟨o, ho, hp⟩ => ⟨o, h1 o ho, hp⟩, fun ⟨o, ho, hp⟩ => ⟨o, h2 o ho hp.1, hp⟩⟩
     · rw [ite_eq_right hk, ite_eq_right hk]
       exact Iff.rfl
-  have key2 : ∀ a : AgentIdentity, WaitsAs { st.s with runningAgents := ra } t.id a ↔ WaitsAs st.s t.id a :=
-    fun _ => Iff.rfl
-  unfold Busy
-  rw [key, key2]
+  have held : ∀ step a, HoldsForStep { st.s with runningAgents := ra } t.id step a ↔ HoldsForStep st.s t.id step a := by
+    intro step a
+    unfold HoldsForStep
+    split
+    · rfl
+    · exact key a
+  have waits : ∀ a : AgentIdentity, Workflow.WaitsFor { st.s with runningAgents := ra } t.id a ↔
+      Workflow.WaitsFor st.s t.id a := fun _ => Iff.rfl
+  simp only [Busy, AgentBusy, AgentBusyUnder, held, waits] <;> rfl
 
 theorem childrenHold_forget (st : Stepping) (t : Task) («from» : Phase) :
     childrenHold (forgetRunningAgent st t.id) t «from» = childrenHold st t «from» := by
@@ -1736,33 +1741,39 @@ theorem find?_set_ne (p : Task → Bool) : ∀ (l : List Task) (k : Nat) (Y : Ta
 /-- Writing a task back at its own index changes no answer of `Busy` about it. -/
 theorem busy_put (s : State) (k : Nat) (Y : Task) (hX : (s.tasks.getD k default).id = Y.id) :
     Busy { s with tasks := putTask s.tasks k Y } Y ↔ Busy s Y := by
-  have hv : ∀ w : AgentWaiter, w.task ≠ Y.id →
-      (WaitValid { s with tasks := putTask s.tasks k Y } w ↔ WaitValid s w) := by
+  have hv : ∀ w : AgentWaiter, w.task ≠ Y.id → staleWait { s with tasks := putTask s.tasks k Y } w = staleWait s w := by
     intro w hw
     have hne : ∀ u : Task, u.id = Y.id → (u.id == w.task) = false := fun u hu => by
       rw [hu]; simpa using fun h => hw h.symm
-    unfold WaitValid firstWithId
-    show (_ ∧ ∃ t, (s.tasks.set k Y).find? (·.id == w.task) = some t ∧ _) ↔ _
-    rw [find?_set_ne _ s.tasks k Y (hne _ hX) (hne _ rfl)]
-    exact Iff.rfl
-  have hR : ∀ a : AgentIdentity, RunsAs { s with tasks := putTask s.tasks k Y } Y.id a ↔ RunsAs s Y.id a := by
+    unfold staleWait taskWithId
+    simp only [putTask]
+    rw [find?_set_ne _ s.tasks k Y (hne _ hX) (hne _ rfl)] <;> rfl
+  have hR : ∀ a : AgentIdentity, RunsUnder { s with tasks := putTask s.tasks k Y } Y.id a ↔ RunsUnder s Y.id a := by
     intro a
-    unfold RunsAs
+    unfold RunsUnder
     by_cases hk : s.runningAgentsKnown = true
     · rw [ite_eq_left hk, ite_eq_left hk]
     · rw [ite_eq_right hk, ite_eq_right hk]
       exact set_exists_iff hX rfl _ (fun u hu => hu.2.1)
-  have hW : ∀ a : AgentIdentity, WaitsAs { s with tasks := putTask s.tasks k Y } Y.id a ↔ WaitsAs s Y.id a := by
+  have held : ∀ step a, HoldsForStep { s with tasks := putTask s.tasks k Y } Y.id step a ↔ HoldsForStep s Y.id step a := by
+    intro step a
+    unfold HoldsForStep
+    split
+    · unfold MergerHeld
+      exact set_exists_iff hX rfl _ (fun u hu => hu.1)
+    · exact hR a
+  have hW : ∀ a : AgentIdentity, Workflow.WaitsFor { s with tasks := putTask s.tasks k Y } Y.id a ↔
+      Workflow.WaitsFor s Y.id a := by
     intro a
-    unfold WaitsAs
+    unfold Workflow.WaitsFor
     by_cases hk : s.runningAgentsKnown = true
     · rw [ite_eq_left hk, ite_eq_left hk]
-      exact ⟨fun ⟨w, hw, h1, h2, h3, h4, h5⟩ => ⟨w, hw, h1, h2, h3, (hv w h1).1 h4, h5⟩,
-        fun ⟨w, hw, h1, h2, h3, h4, h5⟩ => ⟨w, hw, h1, h2, h3, (hv w h1).2 h4, h5⟩⟩
+      constructor <;> rintro ⟨w, hw, h1, h2, h3, h4, h5⟩
+      · exact ⟨w, hw, h1, h2, h3, (hv w h1).symm.trans h4, h5⟩
+      · exact ⟨w, hw, h1, h2, h3, (hv w h1).trans h4, h5⟩
     · rw [ite_eq_right hk, ite_eq_right hk]
       exact set_exists_iff hX rfl _ (fun u hu => hu.1)
-  unfold Busy
-  rw [hR, hW]
+  simp only [Busy, AgentBusy, AgentBusyUnder, held, hW] <;> rfl
 
 theorem forIn_yield_foldl {α β : Type} (l : List α) (init : β) (g : β → α → β) :
     (forIn (m := Id) l init fun a b => pure (ForInStep.yield (g b a))) = l.foldl g init := by

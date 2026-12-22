@@ -30,7 +30,7 @@ it, and what it leaves of the task:
 - M5 `join_releases`: the join's answer (`EngineWrite.joinAnswer`) ends the wait, and the engine's start of the step
   (`EngineWrite.startRun`) opens its run: idle, its run open (M3). Both writes' premises come from the invariant.
 - M6 `waitsOn_releases`: once the task waited for is finished, no wait on it stands; `needsWait_releases`: once the
-  need is done, an unstarted task's wait on it ends, and once every need is done the task is M9's.
+  need is done, an unstarted task's wait on it ends; at the loaded, unheld ready door it can start once every need lets it.
 - M7, one per `NoticeOwed` constructor:
   `acceptance_releases` (the sign-off: the engine's move to the next step, running, its start left to the fact; the
   acceptance notice is owed no more), `pullRequestElsewhere_releases` (the owner's write of the pull request at the
@@ -413,12 +413,14 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
   intro h
   cases h <;> simp_all
 
-/-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
-once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
+/-- **M6 for a task that has not started**: a local need's completion ends that wait. M9 is the
+ordinary start only at the loaded ready door: the task waits for its needs, the qualified needs
+let it start, and a qualified selection is not held (`ready.go:276–310`). -/
 theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
     ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), s.lingers = false → Unstarted t →
+      t.waitingForNeeds = true → qualifiedNeedsDone s t = true → readyHeld s "qualified" = false →
       (∀ n ∈ t.needs, ∃ v ∈ s.tasks, v.id = n ∧ NeedDone s v) → NextMove reaches s t :=
-  ⟨fun h => h hu, fun _ hl ht hn => NextMove.startReady hl ht hn⟩
+  ⟨fun h => h hu, fun _ hl ht _ _ _ hn => NextMove.startReady hl ht hn⟩
 
 /-! ## M7 -/
 
