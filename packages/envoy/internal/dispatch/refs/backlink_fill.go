@@ -491,6 +491,11 @@ const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 // as any claim in an older snapshot is. A pass that reserved the fill for an issue another pass
 // then took and left unstored counts the next issue alone, whether or not it is of the stretch.
 func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backlinkFillCursor) (backlinkFillTry, error) {
+	release, free := backlinkFillProcessSlot(w.Definition, slots)
+	if !free {
+		return backlinkFillNoSlot, nil
+	}
+	defer release()
 	claimed, err := w.fillClaims(ctx, cursor)
 	if err != nil {
 		return 0, err
@@ -530,11 +535,7 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: took %d of %d with its gate held", w.Definition, taken, slots)
 		}
 	} else {
-		var slot int
-		switch err := tx.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&slot); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return backlinkFillNoSlot, nil
-		case err != nil:
+		if _, err := tx.Exec(ctx, `select 1`); err != nil {
 			return 0, fmt.Errorf("take a fill slot of backlink count definition %s: %w", w.Definition, err)
 		}
 	}
@@ -560,6 +561,23 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 		return backlinkFillCounted, nil
 	}
 	return backlinkFillSkipped, nil
+}
+
+// backlinkFillProcessSlots is control 5's slot bound: each definition's N slots, held in this
+// process alone, in place of backlinkFillSlotSQL's advisory locks that every process shares.
+var backlinkFillProcessSlots sync.Map
+
+// backlinkFillProcessSlot takes one of this process's slots of definition, and its release, or
+// false where the process holds all of them.
+func backlinkFillProcessSlot(definition string, slots int) (func(), bool) {
+	held, _ := backlinkFillProcessSlots.LoadOrStore(definition, make(chan struct{}, slots))
+	semaphore := held.(chan struct{})
+	select {
+	case semaphore <- struct{}{}:
+		return func() { <-semaphore }, true
+	default:
+		return nil, false
+	}
 }
 
 // fillStored says whether tx's snapshot finds issue's count stored under the worker's definition.
