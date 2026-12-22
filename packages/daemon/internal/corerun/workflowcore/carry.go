@@ -930,9 +930,13 @@ func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*reco
 		return nil, nil, nil, err
 	}
 	lines := linesOf(stored)
+	pulls, err := planPullRequests(ctx, tx, issue, lines)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	tasks := make([]workflow.Task, 0, len(lines))
 	for _, l := range lines {
-		task, err := e.core.task(ctx, tx, *stood, l)
+		task, err := e.core.task(ctx, tx, *stood, l, pulls)
 		if err != nil {
 			return nil, nil, nil, err
 		}
