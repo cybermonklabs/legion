@@ -83,43 +83,23 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 
 const controllerP0RoleName = "controller"
 
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-// controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerSessionSelect = `select 1 from project_controllers where project_key = $1 and session = $2`
-const controllerP0Select = controllerSessionSelect + ` and p0_enabled`
-
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
 // the written project's binding. This read takes no row lock.
 func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
+	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
+	if err != nil || !matched {
+		return "", err
 	}
-	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
-	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
-	}
-	return role, nil
+	return controllerP0RoleName, nil
 }
 
-// controllerStopRole checks the published identity, not the optional P0 privilege.
-func controllerStopRole(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
-	}
-	return queryControllerP0Role(ctx, q, controllerSessionSelect+` for share`, project, writer.actor.ID)
-}
-
-func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+// controllerStopRole returns "controller" for a proven, in-scope writer whose session is the
+// project's published status binding (status_session): the binding that may move an issue into or
+// out of Dispatch backlog and remove its legion label, whatever P0 grant the controller holds. The
+// row stays locked until the write commits, so a concurrent publication is checked after it.
+func controllerStopRole(ctx context.Context, tx pgx.Tx, writer issueWriter, project string) (string, error) {
+	matched, err := lockProjectStatusControllerMatch(ctx, tx, writer, project)
+	if err != nil || !matched {
 		return "", err
 	}
 	return controllerP0RoleName, nil
@@ -355,14 +335,14 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, tx, controllerP0Select+` for share`, project, session)
+	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
 	if err != nil {
-		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
+		return "", err
 	}
-	if role == "" {
+	if !matched {
 		return "", patchP0Refusal(key, write, move, decision)
 	}
-	return role, nil
+	return controllerP0RoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.

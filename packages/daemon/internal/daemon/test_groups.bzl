@@ -2166,7 +2166,7 @@ GROUPS = [
         "TestConflictNoticeRequeuesAfterTheSameHeadConflictsAgain",
         "TestConflictNoticeWaitsForThePhaseOwner",
         "TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice",
-        "TestControllerPublicationSendsTheRegisteredSession",
+        "TestControllerPublicationSendsTheSessionOnlyUnderControllerP0",
         "TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker",
         "TestControllerTickOfABootedWorkflowNamesTheSilentWorker",
         "TestControllerTickReadsChildrenOfAnotherProject",

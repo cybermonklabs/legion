@@ -421,7 +421,11 @@ func deref(value *string) string {
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
 // left it, at the sequence of the last event the write made on the issue (issue.updated, or
 // issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
-// for every status it is sent, the issue's own status included.
+// for every status it is sent, the issue's own status included, but one: an undo of the daemon's
+// own acceptance close that a person's later close of an ancestor supersedes, which Dispatch takes
+// and answers with the issue as it stands, writing nothing. That answer names another status than
+// the write's at the very sequence the write was fenced on, since no event was appended, and
+// returns, beside the issue, a *StatusKept.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	return c.setStatus(ctx, issue, status, "")
 }
@@ -444,7 +448,11 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	}, &response); err != nil {
 		return Issue{}, err
 	}
-	return response.issue(), nil
+	answered := response.issue()
+	if answered.Status != "" && answered.Status != status && answered.LastSeq == issue.LastSeq {
+		return answered, &StatusKept{Asked: status, Issue: answered}
+	}
+	return answered, nil
 }
 
 // SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off
@@ -523,38 +531,28 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
+// ProjectControllerPublication sends the status and P0 grants at one durable revision.
+type ProjectControllerPublication struct {
+	Session       *string `json:"session"`
+	StatusSession *string `json:"status_session"`
+	Revision      int64   `json:"revision"`
+}
+
 // ProjectControllerRecord is the binding and revision Dispatch retained.
 type ProjectControllerRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
 }
 
-// PutProjectController sends the daemon's current binding and its durable revision.
-// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
-// Dispatch can retain a different binding or revision when it ignores a stale publication.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
-	return c.putProjectController(ctx, project, session, revision)
-}
-
-func (c *HTTPClient) PutStopOnlyController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
-	if session == nil {
-		return c.PutProjectController(ctx, project, nil, revision)
-	}
-	// An old server rejects this same request when it parses session as a string.
-	return c.putProjectController(ctx, project, struct {
-		ID        string `json:"id"`
-		P0Enabled bool   `json:"p0_enabled"`
-	}{ID: *session}, revision)
-}
-
-func (c *HTTPClient) putProjectController(ctx context.Context, project string, session any, revision int64) (ProjectControllerRecord, error) {
+// PutProjectController reports the binding Dispatch retained, which can differ after a stale write.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  any   `json:"session"`
-		Revision int64 `json:"revision"`
-		Actor    actor `json:"actor"`
-	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		ProjectControllerPublication
+		Actor actor `json:"actor"`
+	}{publication, c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
@@ -1653,10 +1651,12 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		if json.Unmarshal(response.Issues, &holding) != nil {
 			return refusal
 		}
-		// The rule names the parent too where it holds the rule, which holds no child: only the
-		// child entries are the children that hold the write.
+		// A close is refused for the open issues below it: each open child, and the nearest open
+		// issue below each closed child (relation descendant). A create or a move names the closed
+		// parent instead, which holds no issue below the write: only the entries below are the
+		// issues that hold the close.
 		for _, issue := range holding {
-			if issue.Relation == "child" {
+			if issue.Relation == "child" || issue.Relation == "descendant" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}
 		}

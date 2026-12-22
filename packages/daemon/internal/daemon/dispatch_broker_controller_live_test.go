@@ -23,9 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestBrokerDaemonPublishesProjectController uses the real workflow boot, registration store and
-// outbox runner against scratch Dispatch. A controller stays the stop writer without gaining P0
-// when it boots with controller_p0 off.
+// The real workflow publishes the registered controller through its outbox. Only a current
+// registration published with controller_p0 enabled grants P0 to the proven session.
+// A controller stays the stop writer (its status binding) without gaining P0 when it boots with
+// controller_p0 off.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -103,12 +104,17 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			t.Fatalf("%s returned %q, want %q (empty means null)", source, *got, want)
 		}
 	}
-	requireSession := func(want string) dispatch.ProjectControllerRecord {
+	requireBindings := func(p0, status string) dispatch.ProjectControllerRecord {
 		t.Helper()
 		var got dispatch.ProjectControllerRecord
 		r.call(http.MethodGet, path, true, nil, http.StatusOK, &got)
-		checkSession("GET controller", got.Session, want)
+		checkSession("GET controller session", got.Session, p0)
+		checkSession("GET controller status_session", got.StatusSession, status)
 		return got
+	}
+	requireSession := func(want string) dispatch.ProjectControllerRecord {
+		t.Helper()
+		return requireBindings(want, want)
 	}
 	requireRevision := func(got *int64, want int64) {
 		t.Helper()
@@ -203,47 +209,44 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	requireRevision(requireSession(first.session).Revision, 2)
 	tryP0(first, r.pIssue, true)
 
-	type publication struct {
-		session  *string
-		revision int64
-	}
-	requireIgnored := func(old publication, session string) {
+	requireIgnored := func(old dispatch.ProjectControllerPublication, session string) {
 		t.Helper()
 		before := requireSession(session)
-		agreement, err := client.PutProjectController(ctx, rigP, old.session, old.revision)
+		agreement, err := client.PutProjectController(ctx, rigP, old)
 		if err != nil {
 			t.Fatalf("send the delayed controller publication: %v", err)
 		}
 		checkSession("delayed controller publication", agreement.Session, session)
-		if before.Revision == nil || *before.Revision <= old.revision {
-			t.Fatalf("GET controller did not report a revision newer than the delayed revision %d", old.revision)
+		checkSession("delayed status controller publication", agreement.StatusSession, session)
+		if before.Revision == nil || *before.Revision <= old.Revision {
+			t.Fatalf("GET controller did not report a revision newer than the delayed revision %d", old.Revision)
 		}
 		requireRevision(agreement.Revision, *before.Revision)
 		if before.WrittenAt == nil || agreement.WrittenAt == nil || !agreement.WrittenAt.Equal(*before.WrittenAt) {
-			t.Fatalf("delayed revision %d returned write time %v, want %v", old.revision, agreement.WrittenAt, before.WrittenAt)
+			t.Fatalf("delayed revision %d returned write time %v, want %v", old.Revision, agreement.WrittenAt, before.WrittenAt)
 		}
 		after := requireSession(session)
 		requireRevision(after.Revision, *before.Revision)
 		if after.WrittenAt == nil || !after.WrittenAt.Equal(*before.WrittenAt) {
-			t.Fatalf("delayed revision %d moved the controller write time from %v to %v", old.revision, before.WrittenAt, after.WrittenAt)
+			t.Fatalf("delayed revision %d moved the controller write time from %v to %v", old.Revision, before.WrittenAt, after.WrittenAt)
 		}
 	}
 
 	// Hold the read of the old session inside a leased attempt. A second runner must not send
 	// the new value ahead of that attempt, and completing it must not delete the pending change.
-	requeueDuringPublish := func(oldSession string, change func()) publication {
+	requeueDuringPublish := func(oldSession string, change func()) dispatch.ProjectControllerPublication {
 		t.Helper()
 		register(st, generation, oldSession, true)
 		clock := microClock()
 		held, other := outboxOf(w), outboxOf(w)
 		held.now, held.clock, other.now = clock.Now, clock, clock.Now
-		entered := make(chan publication, 1)
+		entered := make(chan dispatch.ProjectControllerPublication, 1)
 		release := make(chan struct{})
-		held.putProjectController = func(ctx context.Context, project string, session *string, revision int64) (dispatch.ProjectControllerRecord, error) {
-			entered <- publication{session: session, revision: revision}
+		held.putProjectController = func(ctx context.Context, project string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+			entered <- sent
 			select {
 			case <-release:
-				return w.putProjectController(ctx, project, session, revision)
+				return w.putProjectController(ctx, project, sent)
 			case <-ctx.Done():
 				return dispatch.ProjectControllerRecord{}, ctx.Err()
 			}
@@ -261,7 +264,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 			<-done
 		})
 		old := testwait.Receive(t, "the old controller publication to hold its lease", entered)
-		if old.session == nil || *old.session != oldSession || old.revision <= 0 {
+		if old.Session == nil || *old.Session != oldSession || old.StatusSession == nil || *old.StatusSession != oldSession || old.Revision <= 0 {
 			t.Fatalf("the leased attempt did not read controller %s", oldSession)
 		}
 		change()
@@ -289,14 +292,14 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	replacedAt := requireSession(replacement.session).WrittenAt
 	register(st, generation, first.session, true)
 	delayed := outboxOf(w)
-	var pending publication
-	delayed.putProjectController = func(_ context.Context, _ string, session *string, revision int64) (dispatch.ProjectControllerRecord, error) {
-		pending = publication{session: session, revision: revision}
-		return dispatch.ProjectControllerRecord{Session: session, Revision: &revision}, nil
+	var pending dispatch.ProjectControllerPublication
+	delayed.putProjectController = func(_ context.Context, _ string, sent dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+		pending = sent
+		return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
 	}
 	runOnce(delayed)
 	queued(0)
-	if pending.session == nil || *pending.session != first.session || pending.revision <= old.revision {
+	if pending.Session == nil || *pending.Session != first.session || pending.Revision <= old.Revision {
 		t.Fatalf("the delayed attempt did not read the newer registration of %s", first.session)
 	}
 	register(st, generation, replacement.session, true)
@@ -352,7 +355,9 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	requireRevision(requireSession(rollback.session).Revision, rollbackRevision+1)
 
-	// The stop-only binding preserves the session without granting the optional P0 action.
+	// With controller_p0 off, the boot's publication sends the registered session as the status
+	// binding alone: the controller may still stop work through backlog, and Dispatch refuses it a P0
+	// write as it refuses every other role.
 	off := cfg
 	off.ControllerP0 = false
 	w.stop()
@@ -363,7 +368,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	if got, _, err := st.Controller(ctx, project); err != nil || got.Session != rollback.session {
 		t.Fatalf("the controller_p0 boot left registration %q, read error=%v, want %s still registered", got.Session, err, rollback.session)
 	}
-	requireSession(rollback.session)
+	requireBindings("", rollback.session)
 	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding may stop but not make P0", ""), false)
 	t.Run("only the controller removes the inner child's label", func(t *testing.T) {
 		parent := r.createIssue(rigP, "Keep the parent running", "")
@@ -440,6 +445,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}
 	}
 	// The shared-file daemon registered first.session and published nothing, so Dispatch still
-	// holds the stop-only binding the controller_p0-off boot published.
-	requireSession(rollback.session)
+	// holds the status binding without P0 from the last broker-enabled boot.
+	requireBindings("", rollback.session)
 }

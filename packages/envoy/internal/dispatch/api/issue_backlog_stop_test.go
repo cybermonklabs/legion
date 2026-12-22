@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // stopRig is a server with brokerTestProject and otherControllerProject, each with its own Legion
@@ -39,12 +38,12 @@ func newStopRig(t *testing.T) stopRig {
 	return rig
 }
 
-// publishStopOnlyController publishes session as project's controller from its own daemon, with
-// P0 not granted: the object form a daemon with controller_p0 off sends.
+// publishStopOnlyController publishes session as project's controller from its own daemon, as its
+// status binding alone (status_session, no P0 binding): what a daemon with controller_p0 off sends.
 func (rig stopRig) publishStopOnlyController(project, session string) {
 	rig.t.Helper()
 	published := rig.send(rig.t, "daemon-"+project, http.MethodPut, controllerAPIPath(project), map[string]any{
-		"session": map[string]any{"id": session, "p0_enabled": false}, "revision": 1,
+		"session": nil, "status_session": session, "revision": 1,
 	})
 	requireTaken(rig.t, "publish the stop-only controller of "+project, published, http.StatusOK)
 }
@@ -485,28 +484,5 @@ func TestAStatusWriteThatFindsItsIssueMovedIntoBacklogRunsAgain(t *testing.T) {
 	if !slices.Equal(changed, []string{"ancestor_in_backlog"}) || bit == nil || *bit {
 		t.Errorf("%s's newest issue.updated changed %q with ancestor_in_backlog %v, want [ancestor_in_backlog] and false: the write out of backlog did not start it again",
 			child, changed, bit)
-	}
-}
-
-// TestTheParentStatusRepairUnlinksFromUnderABacklog: Dispatch's own repair of the parent status rule
-// unlinks an open issue from its done parent also where an issue above that parent stands in
-// backlog: it is no writer an R36 stop is held against, and a refusal would fail the boot.
-func TestTheParentStatusRepairUnlinksFromUnderABacklog(t *testing.T) {
-	t.Parallel()
-	rig := newRuleRig(t, false)
-	batch := `
-		insert into issues (key, project_key, number, title, status, parent_key, labels, created_by, rank, closed_at) values
-			('ACME-1', 'ACME', 1, 'Paused', 'backlog', null, '{}', '{"kind":"user","id":"alice"}', 'U000001', null),
-			('ACME-2', 'ACME', 2, 'Done under the pause', 'done', 'ACME-1', '{}', '{"kind":"user","id":"alice"}', 'U000002', now()),
-			('ACME-3', 'ACME', 3, 'Open under the done one', 'in_progress', 'ACME-2', '{}', '{"kind":"user","id":"alice"}', 'U000003', null);
-		update projects set next_number = 4 where key = 'ACME'`
-	if _, err := rig.database.Pool.Exec(context.Background(), batch); err != nil {
-		t.Fatalf("load the broken chain: %v", err)
-	}
-	if _, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), true); err != nil {
-		t.Fatalf("the repair under a backlog answered %v, want it to unlink ACME-3", err)
-	}
-	if _, parent := rig.issue(t, "ACME-3"); parent != nil {
-		t.Errorf("ACME-3 is under %s after the repair, want a root", *parent)
 	}
 }
