@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # The two packs of //packages/claude-envoy:pack (ci.yaml's test-arm64 leg), as release.yaml's
-# claude_envoy_build packs them, over the dist/ and legion/ the target built and checked in its
-# copy first (scripts/verify-build.sh): the Claude Code plugin, whose manifest declares this
-# tree's daemon API contract as `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every
-# pack writes it and .github/scripts/release-claude-envoy-version.sh does (the committed manifest
-# names none, and the daemon built from this tree requires it); then the Codex plugin's package,
-# built from the checked dist/, packed, and its skills checked.
+# claude_envoy_build packs them, over the dist/ and legion/ of //packages/claude-envoy:built that
+# the target extracts into its copy first (tests/built.sh): the Claude Code plugin, whose manifest
+# declares this tree's daemon API contract as `legion.daemonApiVersion`
+# (scripts/daemon-contract.sh), as every pack writes it and
+# .github/scripts/release-claude-envoy-version.sh does (the committed manifest names none, and the
+# daemon built from this tree requires it); then the Codex plugin's package, built from that
+# dist/, packed, and its skills checked.
 #
 # It rewrites package.json, so it runs in a copy of the package (the target's). It checks the
 # Claude Code tarball's own dist/ and legion/ for private names, with the same community-skill
