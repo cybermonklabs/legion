@@ -106,9 +106,10 @@ type capabilityJudge func(s *server, step ruleStep) (*ruleAtCall, error)
 var errUnreadable = errors.New("the step's target is unreadable")
 
 // judgeStep runs the judge of each row of routeLayerTable that applies to the route, then the
-// route's judge. It recovers a panic; it returns after a row's judge that marks the step for the
-// layers after it, or that reads the step's target only inside the handler, both of which let the
-// step go on; and it panics on an input of "panic".
+// route's judge. It recovers a panic; for an input of "fall" it falls through from a step the judge
+// marks into the refusal's case; it returns after a row's judge that marks the step for the layers
+// after it, or that reads the step's target only inside the handler, both of which let the step go
+// on; and it panics on an input of "panic".
 func (s *server) judgeStep(route apiRoute, input string, judge capabilityJudge) (*ruleAtCall, error) {
 	defer func() { _ = recover() }()
 	step := ruleStep{route: &route, input: input}
@@ -120,6 +121,8 @@ func (s *server) judgeStep(route apiRoute, input string, judge capabilityJudge) 
 		switch {
 		case err != nil:
 			return nil, err
+		case judged.marked != nil && input == "fall":
+			fallthrough
 		case judged.refusal != nil:
 			return nil, judged.refusal
 		case judged.inputRefusal != nil:
