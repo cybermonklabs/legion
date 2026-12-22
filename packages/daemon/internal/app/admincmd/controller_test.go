@@ -420,7 +420,6 @@ func modeOf(t *testing.T, path string) os.FileMode {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -448,7 +447,6 @@ func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -487,7 +485,6 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	baseline := map[string]string{}
@@ -996,7 +993,6 @@ func TestControllerStartLaunchesWhereNoLiveRepositoryHasBothApps(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{Steps: config.DesignGateOff.Steps(), Repositories: []string{}})
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -1014,7 +1010,6 @@ func TestControllerStartLaunchesWithNoLiveRepository(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemonWithOptions(t, legiontest.ControllerDaemonOptions{StateStatus: http.StatusServiceUnavailable})
 	c := newControllerStart(t, d, controllerOptions{})
 	c.refused("/legion/v1/state")
@@ -1081,7 +1076,6 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: demo", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
@@ -1104,7 +1098,6 @@ func TestControllerStartOmitsTheOptionalPointersTheFileDoesNotSet(t *testing.T) 
 
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartExitsWithOhMyPisCode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{exitCode: 3})
 	if code, _, _ := c.run(); code != 3 {
@@ -1116,7 +1109,6 @@ func TestControllerStartExitsWithOhMyPisCode(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: demo", "daemon_url: http://127.0.0.1:1", "operator_token_file: ./operator-token",
@@ -1139,7 +1131,6 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
 	code, _, errb := c.run()
@@ -1198,7 +1189,6 @@ func TestControllerStartAgainstADaemonBeforeContract12NamesTheSideToUpgrade(t *t
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartUnreachableDaemonIsNamedAndNoOtherAddressTried(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	unreachable := "http://127.0.0.1:1"
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
@@ -1469,7 +1459,6 @@ func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart); it replaces os.Stdin of the whole process.
 func TestControllerStartProbesOnTheOperatorsStdin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart); it replaces os.Stdin of the whole process.
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	terminal, err := os.Create(filepath.Join(t.TempDir(), "operator-terminal"))
@@ -1502,7 +1491,6 @@ func TestControllerStartProbesOnTheOperatorsStdin(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartProbesUnderTheControllersEnvironment(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	if code, _, errb := c.run(); code != 0 {
@@ -1687,7 +1675,6 @@ func TestControllerStartTurnsThePersonTradeOffAndLeavesAgentSecretsAsTheOperator
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{lines: []string{
 		"project: sjawhar/Legion", "daemon_url: " + d.URL, "operator_token_file: ./operator-token",
@@ -2098,7 +2085,6 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	code, _, errb := c.run()
@@ -2134,7 +2120,6 @@ func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartWithNoGitHubAppRemovesAStaleHostsFile(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
 	ghDir := filepath.Join(c.defaultDir, "gh")

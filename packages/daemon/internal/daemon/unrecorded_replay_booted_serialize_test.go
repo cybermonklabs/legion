@@ -85,10 +85,10 @@ func (r *replayRow) serializeEnds(recorder string) {
 // (DaemonBooted.Links), each on a boot of its own. One more run names the dequeue's repository by
 // the other name of a configured rename pair, in another letter case than the recorder's; one
 // more holds the recorder after it took its keys, and the dequeue's read waits on it. The facts of
-// each run take no fact lock (intake.TestHooks.Unserialized), so only the serialization on the
-// pull request's identity can put the two in series. The test waits until pg_locks shows the
-// recorder waiting, or until it commits, and releases the dequeue: the recorder records the pull
-// request and applies the dequeue, and nothing stays kept.
+// each run take no project barrier and no fact gate (testpg.TransactUnserialized), so only the
+// serialization on the pull request's identity can put the two in series. The test waits until
+// pg_locks shows the recorder waiting, or until it commits, and releases the dequeue: the recorder
+// records the pull request and applies the dequeue, and nothing stays kept.
 //
 // The consumer hands out one message at a time at this head (C4 runs messages of different trees
 // at once), so the opened from the stream cannot be in flight beside the held dequeue the stream

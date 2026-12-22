@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -209,7 +210,7 @@ func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSp
 // over pool counted as the daemon's own pool is, with no handler.
 func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpec, pool store.TxPool, names *issueNames, refused *RecentKeys[string]) bool {
 	metadata, _ := message.Metadata()
-	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: countedFixturePool(pool), names: names, remade: &remadeFailures{}, refused: refused}
+	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: testpg.ForProject(pool), names: names, remade: &remadeFailures{}, refused: refused}
 	return consumeMessage(ctx, message, metadata, run, nil)
 }
 

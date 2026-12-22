@@ -172,7 +172,7 @@ func stateLines(out, prefix string) []string {
 // ended it while it runs; and `legion config check` names each setting under which a daemon cannot
 // hold a pause.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)

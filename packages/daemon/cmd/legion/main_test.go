@@ -450,9 +450,8 @@ func healthzOn(t *testing.T, host string) int {
 // daemon is still serving, and a start that overwrote the entry and then failed to bind would
 // delete it on the way out — leaving the running daemon invisible to stop, status and legions.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState); it runs `legion start` in this process, which replaces the process's default logger.
 	legions := legiontest.LegionState(t)
 	pid := runningLegion(t)
 	claim(t, legions, registry.Entry{
@@ -482,9 +481,8 @@ func TestStartRefusesWhileTheTeamsLegionIsRunning(t *testing.T) {
 // files, so `legion start` refuses the second while the first is live — naming both teams and the
 // directory, the three things the operator changes one of — and records nothing for it.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState); it runs `legion start` in this process, which replaces the process's default logger.
 	legions := legiontest.LegionState(t)
 	config := legiontest.LegionConfig(t, "LEGION", 13370)
 	stateDir := filepath.Join(filepath.Dir(config), "state")
@@ -514,7 +512,7 @@ func TestStartRefusesTheStateDirectoryAnotherTeamIsRunningOn(t *testing.T) {
 // naming the variable and the setting, before the team is claimed and so before the daemon opens
 // its store or binds anything.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartRefusesAnInheritedSocketLegionYAMLDoesNotName(t *testing.T) {
 	for _, probe := range []struct {
 		name string
@@ -634,9 +632,8 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 // A daemon that died without cleaning up leaves an entry naming a pid nothing holds. A stop is
 // then the record's own repair, not an error.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopRemovesTheEntryOfADaemonThatIsGone(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legions := legiontest.LegionState(t)
 	claim(t, legions, registry.Entry{
 		Team: "LEGION", ConfigPath: "/srv/legion.yaml", PID: reapedPID(t), Port: 13370,
@@ -659,7 +656,7 @@ func TestStopRemovesTheEntryOfADaemonThatIsGone(t *testing.T) {
 // `bind` is a shipped key the overlays set, so the address a legion answers on is the one it
 // recorded — not loopback by assumption.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStatusDialsTheAddressTheLegionRecorded(t *testing.T) {
 	for _, probe := range []struct {
 		name   string
@@ -1078,9 +1075,8 @@ const twoProjectsWithDeploys = "projects:\n" +
 // Config OK and before every other line, and exits 0, so the deprecation is the first thing an
 // operator reads.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	config := projectsConfig(t, twoProjectsWithDeploys)
 
@@ -1178,9 +1174,8 @@ func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
 // work it does with the file: the start below is refused for a team another legion holds, which
 // is read after the lines are logged, so both are in its log.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; legion start replaces the default logger.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState); it runs `legion start` in this process, which replaces the process's default logger.
 	legions := legiontest.LegionState(t)
 	config := projectsConfig(t, twoProjectsWithDeploys)
 	claim(t, legions, registry.Entry{
@@ -1203,9 +1198,8 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 // `legion config check` prints one `production_check` line per project, in key order: the word the file
 // writes for the project that turns the check off, and the tester for the one that names no key.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    production_check: off\n")
 
@@ -1224,9 +1218,8 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 // key order: the steps the file names, and today's serial line up to the owner's acceptance for
 // the project that names none, each list as the file would write it.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
 
@@ -1261,9 +1254,8 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 // such line for a project that names none, so a file without the key prints what it printed
 // before. The check holds the line's entries, not the words after them.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
 		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
@@ -1285,7 +1277,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 // reads, and refuses a guidance file boot would refuse; a file that sets no `plan_guidance` prints
 // no such line, which every other expectation here holds.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	t.Run("a guidance file beside the configuration", func(t *testing.T) {
 		legiontest.LegionState(t)
@@ -1344,9 +1336,8 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 // key command runs, no store is opened (the configured Postgres is unreachable), and no team is
 // taken.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legions := legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
@@ -1413,9 +1404,8 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 // rather than read as a start: it exits 2, prints nothing on stdout, runs no App key command and
 // takes no team.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStartRefusesItsMovedCheckConfigFlag(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legions := legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
@@ -1436,9 +1426,8 @@ func TestStartRefusesItsMovedCheckConfigFlag(t *testing.T) {
 // Every broken variant is refused naming its key, and the command exits non-zero — including a
 // key only boot read before (the Dispatch bearer's file, internal/daemon/bootreads.go readBoot).
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	for _, variant := range []struct{ extra, drop, says string }{
 		{extra: "worker_cap: 3\n", says: "worker_cap"},
@@ -1487,9 +1476,8 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 // keys of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control
 // that the two kinds stay apart.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	for _, key := range []struct{ name, line string }{
 		{"max_fix_attempts", "max_fix_attempts: 3\n"},
@@ -1521,9 +1509,8 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 // writes its own refusals through (redact.PrintRefusal), so the refusal of such a DSN names neither the
 // DSN's user name nor its query. No App key command runs, and no state directory is made.
 //
-//nolint:paralleltest // it sets environment variables of the whole process.
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name   string
@@ -1852,9 +1839,8 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 // pod that collides with Legion's own (a mount at Legion's launcher token projection, refused naming both
 // paths), and a kubeconfig that cannot be read — with no App key command run.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	for _, tc := range []struct {
 		name, runtime string
@@ -1938,9 +1924,8 @@ runtime:
 // (tmuxCapabilityGaps) are where it is open. Model fallback is the probe's, and pool capacity the
 // probe's run's, and neither is printed here.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	const issueSet = "    resources:\n      issue: {cpu: \"4\", memory: 24Gi}\n"
 	// The fixture configures the broker, which dispatch_url needs under kubernetes (dispatch_token_broker
@@ -1981,9 +1966,8 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 // (TestConfigCheckReportsTheConfigurationsCapabilityGaps): its controller runs as
 // runtime.kubernetes.pod.service_account.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	const secretsGap = ""
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
@@ -2017,9 +2001,8 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 // Adding dispatch_token_file to that configuration is refused with both keys named.
 // The test keeps the name of the command's form before the CLI moved onto cobra, `legion start --check-config`, because a check outside this repository names the test.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState, fixtureenv.Unset).
+//nolint:paralleltest // legiontest.LegionState and fixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, fixtureenv.Unset).
 	legiontest.LegionState(t)
 	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
@@ -2064,9 +2047,8 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 // `legion config check` refuses a cpu or memory request above its limit and a request that is no
 // quantity, naming the key, with exit 1 and no Config OK.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	for _, tc := range []struct{ name, extra, want string }{
 		{"a memory request past its limit", "    resources: {issue: {memory: 32Gi, memory_request: 40Gi}}\n",
@@ -2097,9 +2079,8 @@ func TestConfigCheckRefusesARequestItCannotRender(t *testing.T) {
 // workers in the order the workflow reaches them, then each role of the deployment in the file's
 // order.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState); it sets the package variables piEnvoyVersion and piLegionVersion.
+//nolint:paralleltest // legiontest.LegionState changes the process environment; this test also sets piEnvoyVersion and piLegionVersion.
 func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState); it sets the package variables piEnvoyVersion and piLegionVersion.
 	legiontest.LegionState(t)
 	const claudeSentence = ". Claude Code runs implementer, tester, whose plugin is the worker image's: " +
 		"a plugin-contract change for such a role is answered by a new image, not by an install."
@@ -2169,9 +2150,8 @@ func TestConfigCheckNamesTheResolvedPluginPair(t *testing.T) {
 // worker_boot_timeout_seconds reaches or exceeds slow_command_timeout_seconds prints it naming the
 // derived bound; the defaults, and a tmux configuration (which runs no probe), print nothing.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	secretsGap := "" // the fixture's broker, which dispatch_url needs, closes the secrets row
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
@@ -2220,9 +2200,8 @@ const defaultCacheLine = "repository cache: a 20Gi volume for each repository a 
 // the file settles it: the defaults, or the file's own members over them, a raised limit alone
 // requested in full and a lower request named under its limit, as a role's.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	secretsGap := "" // the fixture's broker, which dispatch_url needs, closes the secrets row
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
@@ -2240,9 +2219,8 @@ func TestConfigCheckNamesTheRepositoryCache(t *testing.T) {
 // exits 0, since this release takes the volume; a volume no agent of a plan can collide with is
 // taken with no warning, and a volume named as the slot volume of a role is refused, exit 1.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	secretsGap := "" // the fixture's broker, which dispatch_url needs, closes the secrets row
 	pluginsGap := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
@@ -2273,9 +2251,8 @@ func TestConfigCheckWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 // refused as an unknown key naming the four, and a blank reason records nothing, so it is refused
 // too — each with exit 1 and no Config OK.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesAnUnknownCapabilityDecision(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	for _, tc := range []struct{ name, extra, want string }{
 		{"a name that is no deployment capability", "capabilities: {decided: {nonsense: \"because\"}}\n", "legion config check: unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room\n"},
@@ -2331,9 +2308,8 @@ func TestStateConfigRunsNoPrivateKeyCommand(t *testing.T) {
 // `legion stop` needs the file only for the team it names, so it runs neither App's key command
 // either: the answer is about the registry, never the key command's failure.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	config, marker := workflowConfig(t, 13370, "")
 
@@ -2347,9 +2323,8 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState and workflowConfig).
+//nolint:paralleltest // legiontest.LegionState and workflowConfig change the process environment.
 func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState and workflowConfig).
 	legions := legiontest.LegionState(t)
 	const served = `{"daemon":{"project":"DEMO"},"issues":{}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2406,7 +2381,7 @@ func TestMissingRolePromptFileDoesNotDisableOperatorCommands(t *testing.T) {
 // by its line alone, since a name of no key's shape is no typo of a key. A password holding a "'",
 // which ends a URL for the URL rule, is the case no rule on the text could cut.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	for name, credential := range map[string]string{
 		"a password and a user name":        "madeUpStopUser0123:madeUpStopPassword0123",
@@ -2435,7 +2410,7 @@ func TestStopPrintsTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 // (redact.PrintRefusal), and a URL pasted where a key goes, a made-up user name and password in its
 // userinfo, is named by its line alone: `legion state --config` here.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) {
 	const credential = "madeUpStateUser0123:madeUpStatePassword0123"
 	legiontest.LegionState(t)

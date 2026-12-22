@@ -20,9 +20,8 @@ import (
 // role_config_files names that a pane of the role could not read, naming the role and the file, as
 // boot does before any pane starts; a file that is there passes.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	dir := t.TempDir()
 	present, missing := filepath.Join(dir, "fallback.yml"), filepath.Join(dir, "missing.yml")
@@ -53,9 +52,8 @@ func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
 // operator's pod block holds, since no pod could read it, and passes one a mount holds; whether the
 // ConfigMap holds the key is the image probe's to read.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState).
 	legiontest.LegionState(t)
 	const pod = "    pod:\n" +
 		"      volumes:\n" +

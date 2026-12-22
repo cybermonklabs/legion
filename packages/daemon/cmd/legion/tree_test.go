@@ -54,7 +54,7 @@ func treeOf(root *cobra.Command) string {
 // they are, `start` without --check-config, and the commands a program runs hidden. Each case
 // after the walk is a full invocation against a test double, with its exit code and effect.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestLegionTreeGolden(t *testing.T) {
 	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
 	if *updateTree {

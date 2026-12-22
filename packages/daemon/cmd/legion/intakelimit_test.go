@@ -29,7 +29,7 @@ const derivedIntakeHandlerLimitLine = "intake: one fact's handling is cut after 
 // nothing they could not read in the daemon's own default. The derived half is asserted verbatim
 // for the same reason: the sentence is the deliverable.
 //
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckNamesTheIntakeHandlerLimitOnlyWhenTheWindowDerivesOne(t *testing.T) {
 	for _, row := range []struct {
 		name     string
