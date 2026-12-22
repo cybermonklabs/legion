@@ -25,11 +25,12 @@
   --color-success: var(--color-emerald-700);
   --color-progress: var(--color-sky-500);
   --color-merged: #57534e;
-  /* Issue rings match the issue page's not-run, in-progress, passed, and paper roles. */
-  --color-issue-ring-idle: #6b7280;
-  --color-issue-ring-active: #a16207;
-  --color-issue-ring-done: #15803d;
-  --color-issue-ring-check: #fff;
+  /* Issue rings match the issue page's palette. Keep them in @theme so a build that does not
+     use the forms does not emit a separate dark-palette override for them. */
+  --color-issue-ring-idle: light-dark(#6b7280, #99a1af);
+  --color-issue-ring-active: light-dark(#a16207, #ffb900);
+  --color-issue-ring-done: light-dark(#15803d, #05df72);
+  --color-issue-ring-check: light-dark(#fff, #020618);
   --leading-prose: 22px;
   --spacing-indent: 28px;
 }
@@ -49,10 +50,6 @@
     --color-danger: var(--color-rose-400);
     --color-success: var(--color-emerald-400);
     --color-merged: #cad5e2;
-    --color-issue-ring-idle: #99a1af;
-    --color-issue-ring-active: #ffb900;
-    --color-issue-ring-done: #05df72;
-    --color-issue-ring-check: #020618;
   }
 }
 
