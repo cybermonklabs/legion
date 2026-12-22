@@ -462,8 +462,8 @@ func TestANakedRetryIsNoRedelivery(t *testing.T) {
 			t.Fatalf("the session was sent %s, want the copies of %s", frame.item.EventID, item.EventID)
 		}
 	}
-	if got := frames[1].msg.Header.Get(relayHeaderDelivered); got != "2" {
-		t.Fatalf("the copy after the nak carries %s %q, want 2", relayHeaderDelivered, got)
+	if got := frames[1].msg.Header.Get(bus.RelayHeaderDelivered); got != "2" {
+		t.Fatalf("the copy after the nak carries %s %q, want 2", bus.RelayHeaderDelivered, got)
 	}
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 2})
@@ -530,8 +530,8 @@ func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	again := standIn.receive(t, 1)
 	requireFrames(t, again, first.item)
-	if got := again[0].msg.Header.Get(relayHeaderDelivered); got != "1" {
-		t.Fatalf("the replacing run's copy carries %s %q, want 1: a recreated consumer numbers it anew", relayHeaderDelivered, got)
+	if got := again[0].msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
+		t.Fatalf("the replacing run's copy carries %s %q, want 1: a recreated consumer numbers it anew", bus.RelayHeaderDelivered, got)
 	}
 	secondRun := rig.runOf(t, again[0])
 	if secondRun == firstRun || rig.relayIDOf(secondRun) != rig.relayIDOf(firstRun) {
@@ -615,8 +615,8 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	copies := standIn.receive(t, 2)
 	requireFrames(t, copies, unanswered, answered)
 	for _, copied := range copies {
-		if got := copied.msg.Header.Get(relayHeaderDelivered); got != "1" {
-			t.Fatalf("the copy of %s after the recreation carries %s %q, want 1", copied.item.EventID, relayHeaderDelivered, got)
+		if got := copied.msg.Header.Get(bus.RelayHeaderDelivered); got != "1" {
+			t.Fatalf("the copy of %s after the recreation carries %s %q, want 1", copied.item.EventID, bus.RelayHeaderDelivered, got)
 		}
 		standIn.reply(copied, bus.RelayReplyReceived)
 		standIn.reply(copied, bus.RelayReplyDone)
@@ -1665,7 +1665,7 @@ func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
 	before := served()
 	const unlisted = "reason_of_another_release"
 	socket := socketOver(t, rig.relayRig, "ses_outcome_source", []string{"PRIV"})
-	socket.withhold(frame.msg, frame.msg.Header.Get(relayHeaderSubject), frameDrops(unlisted))
+	socket.withhold(frame.msg, frame.msg.Header.Get(bus.RelayHeaderSubject), frameDrops(unlisted), nil)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(metrics.Other): 1})
 	requireCounts(t, rig.met, outcomeCounts{
 		outcomeSeries(outcomeReceived): 0, outcomeSeries(outcomeDone): 0, outcomeSeries(outcomeNak): 0, handoverReceiptsMetric: 0,
@@ -2676,7 +2676,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			standIn.receive(t, 1)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeSent): 2})
 		}},
-		"outcome/" + outcomeRefused: {"a frame too large to relay (passTooLarge)", tooLargeRow},
+		"outcome/" + outcomeRefused: {"a frame too large to relay, sent as its notice (sendFrame)", tooLargeRow},
 		"outcome/" + outcomeExpired: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): 2})
@@ -2696,7 +2696,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeGap): 1})
 		}},
 
-		"refusal/" + refusalTooLarge:        {"a frame too large to relay (passTooLarge)", tooLargeRow},
+		"refusal/" + refusalTooLarge:        {"a frame too large to relay, sent as its notice (sendFrame)", tooLargeRow},
 		"refusal/" + withheldNotInProject:   {"the edge relay's verdict on a repository not in the project (acknowledgeWithheld)", edgeRefusalRow(withheldNotInProject)},
 		"refusal/" + withheldProjectNotHeld: {"the edge relay's verdict on another project's frame (acknowledgeWithheld)", edgeRefusalRow(withheldProjectNotHeld)},
 		"refusal/" + withheldAmbiguousKey:   {"the edge relay's verdict on a frame readers disagree on (acknowledgeWithheld)", edgeRefusalRow(withheldAmbiguousKey)},
@@ -2776,18 +2776,14 @@ func sentFrame(t *testing.T) (*outcomeRig, *sessionStandIn, relayedFrame) {
 }
 
 // tooLargeRow stores a message whose frame NATS refuses as past the server's max payload: the
-// relay acknowledges it and counts its refusal, too_large.
+// relay sends its notice in the frame's place and counts the message refused, too_large, once that
+// notice went out, before the session answers it.
 func tooLargeRow(t *testing.T) {
-	rig := startOutcomeRig(t)
-	const sessionID = "ses_outcome_too_large"
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
-	rig.register(t, sessionID)
-	rig.awaitStarted(t, sessionID)
-	storeEnvelopeOfSize(t, rig.relayRig, contracts.LegacyAgentSubject(sessionID), int(rig.harness.client.Conn.MaxPayload())-64)
-	marker, _ := storeAs(t, rig.relayRig, sessionID, "done-")
-	requireFrames(t, standIn.receive(t, 1), marker)
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(refusalTooLarge): 1})
-	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
+	rig := newTooLargeOutcomeRig(t, "ses_outcome_too_large")
+	rig.notice(t)
+	want := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1, awaitingReceiptMetric: 1})
+	awaitCounts(t, rig.counted.met, want.of(sentOutcome))
+	requireCounts(t, rig.counted.met, want)
 }
 
 // sessionGoneRow deletes, by the clean stop, the consumer of a session that owes 2 messages, and
@@ -3177,8 +3173,9 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 // one line of that outcome its method writes, its keys besides the stamp, and the count beside it.
 // A role's message names the role as its recipient; an outcome of many messages, or of none, names
 // the session and the number of messages. A value with no case fails, as does a case of no value.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachDeliveryOutcomeWritesOneLine(t *testing.T) {
-	// Not parallel: eventlinetest.Install replaces the process's Log.
 	const session, role = "ses_outcome_line", "outcome-line-role"
 	message := countedDelivery{streamSeq: 41, subject: contracts.LegacyAgentSubject(session), session: session, deliveryCount: 2}
 	roleMessage := message

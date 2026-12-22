@@ -44,6 +44,8 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 // noCI is a CI store that answers each observation a check it did not hold.
 type noCI struct{}
 

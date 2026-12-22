@@ -46,7 +46,7 @@ func awaitStateAckLines(t *testing.T, lines *eventlinetest.Lines, seq uint64, wa
 // give_up line and no ack line, after the nak line of each hand-back. INFRA's daemon refuses every
 // read after its good starting read, as in TestAHeldReadThatKeepsFailingLetsItsMessageGoAfterTenHandBacks.
 //
-// Not parallel: eventlinetest.Install replaces the process's Log.
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMessageLetGoAfterItsHoldsWritesAGiveUpLine(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	rig := newIntakeRig(t)
@@ -81,7 +81,7 @@ func TestAMessageLetGoAfterItsHoldsWritesAGiveUpLine(t *testing.T) {
 // names a second URL that serves INFRA's own store, as in
 // TestAHeldMessageOfTheStoreASettingNamedBeforeWritesNothingWhenTheNewURLServesThatStore.
 //
-// Not parallel: eventlinetest.Install replaces the process's Log.
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMessageAWriteOfTheSettingReleasedWritesAnAckLine(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	rig := newIntakeRig(t)

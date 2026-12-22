@@ -438,9 +438,9 @@ func (r *linesRun) standIn(t *testing.T, session string, recipient linesRecipien
 	t.Helper()
 	stand := listenertest.StartStandIn(t, testnats.Connect(t, r.uri), session, func(f listenertest.Frame) []string {
 		words := rule(f)
-		seq, _ := strconv.ParseUint(f.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
-		delivered, _ := strconv.ParseUint(f.Msg.Header.Get(relayHeaderDelivered), 10, 64)
-		r.ledger.addFrame(linesFrame{recipient: recipient, seq: seq, subject: f.Msg.Header.Get(relayHeaderSubject), delivered: delivered, words: words})
+		seq, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
+		delivered, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderDelivered), 10, 64)
+		r.ledger.addFrame(linesFrame{recipient: recipient, seq: seq, subject: f.Msg.Header.Get(bus.RelayHeaderSubject), delivered: delivered, words: words})
 		return words
 	})
 	seq := r.listener.Control.Seq(t)
@@ -639,8 +639,8 @@ func (r *linesRun) gap(t *testing.T) {
 	control.AwaitReached(t, 0, hold)
 	answer.Store(true)
 	control.Release(t, hold.ID)
-	if frame := nextOf(t, stand, "gap m2"); frame.Msg.Header.Get(relayHeaderGap) != "true" {
-		t.Fatalf("m2 carries Envoy-Gap %q, want true", frame.Msg.Header.Get(relayHeaderGap))
+	if frame := nextOf(t, stand, "gap m2"); frame.Msg.Header.Get(bus.RelayHeaderGap) != "true" {
+		t.Fatalf("m2 carries Envoy-Gap %q, want true", frame.Msg.Header.Get(bus.RelayHeaderGap))
 	}
 	awaitConsumerFloor(t, r.publisher, id, m2)
 	stepPresence(t, control)
@@ -686,7 +686,7 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 		case strings.Contains(data, "session silent"):
 			return nil
 		case strings.Contains(data, "session nak"):
-			seq, _ := strconv.ParseUint(f.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+			seq, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 			mu.Lock()
 			defer mu.Unlock()
 			if !nakked[seq] {
@@ -712,7 +712,7 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	awaitConsumerFloor(t, r.publisher, id, marker)
 	r.publish(t, sharedToken(), linesTeam, "agent", id, "session team", http.StatusOK, nil)
 	own := nextOf(t, stand, "session team")
-	seq, _ := strconv.ParseUint(own.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+	seq, _ := strconv.ParseUint(own.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, recipient)
 	awaitConsumerFloor(t, r.publisher, id, seq)
 	silent := r.store(t, subject, "session silent", recipient)
@@ -758,7 +758,7 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	r.claim(t, holder, linesRole, 1)
 	forward := func(text string) {
 		frame := nextOf(t, stand, text)
-		seq, _ := strconv.ParseUint(frame.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+		seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		r.ledger.caused(seq, roleRecipient(linesRole))
 		awaitConsumerFloor(t, r.publisher, holder, seq)
 	}
@@ -827,7 +827,7 @@ func (r *linesRun) keptCopies(t *testing.T) {
 		&linesRoleSend{"publish", linesKeptRole, "shared_token", keptSender})
 	r.claim(t, keptHolder, linesKeptRole, 3)
 	frame := nextOf(t, keptStand, "kept then forwarded")
-	seq, _ := strconv.ParseUint(frame.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+	seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, roleRecipient(linesKeptRole))
 	awaitConsumerFloor(t, r.publisher, keptHolder, seq)
 	// This timer measures the keep window being proved; it is not synchronization with a worker.
@@ -841,7 +841,7 @@ func (r *linesRun) keptCopies(t *testing.T) {
 	}
 	r.claim(t, lateHolder, linesUnheldRole, 4)
 	dead := nextOf(t, senderStand, "")
-	deadSeq, _ := strconv.ParseUint(dead.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+	deadSeq, _ := strconv.ParseUint(dead.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(deadSeq, sessionRecipient(sender))
 	awaitConsumerFloor(t, r.publisher, sender, deadSeq)
 	copySeq := keptCopySeq(t, r.publisher, linesUnheldRole)

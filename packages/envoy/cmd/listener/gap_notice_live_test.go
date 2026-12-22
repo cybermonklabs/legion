@@ -239,8 +239,8 @@ func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, 
 		if !strings.Contains(string(frame.Msg.Data), text) {
 			t.Errorf("%s: frame %d of %s carries %s, want %q", c.name, i+1, c.id, frame.Msg.Data, text)
 		}
-		if mark := frame.Msg.Header.Get(relayHeaderGap) == "true"; i == 0 && mark != c.frame {
-			t.Errorf("%s: the first frame %s's relay sent after the registration carries Envoy-Gap %q, want a gap %t", c.name, c.id, frame.Msg.Header.Get(relayHeaderGap), c.frame)
+		if mark := frame.Msg.Header.Get(bus.RelayHeaderGap) == "true"; i == 0 && mark != c.frame {
+			t.Errorf("%s: the first frame %s's relay sent after the registration carries Envoy-Gap %q, want a gap %t", c.name, c.id, frame.Msg.Header.Get(bus.RelayHeaderGap), c.frame)
 		}
 	}
 	waitProcessSeries(t, listener, outcomeSeries(outcomeSent), sent+float64(len(c.kept)))

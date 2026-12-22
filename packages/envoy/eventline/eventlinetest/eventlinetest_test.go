@@ -8,10 +8,10 @@ import (
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 )
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // A Log installed for a test takes the lines written while the test runs; once the test ends its
 // mark loop has stopped, it takes no more lines, and the Log installed before it takes them again.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestALogInstalledForATestStopsAtItsEndAndPutsThePreviousLogBack(t *testing.T) {
 	outer := eventlinetest.Install(t, eventline.Dispatch, "outer", time.Hour)
 	var inner *eventlinetest.Lines

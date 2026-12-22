@@ -30,6 +30,7 @@ var GitHubRoute func(secret string, publisher RoutePublisher, ci *Store) http.Ha
 // RoutePublisher is the bus as the webhook route sees it (webhook.Publisher).
 type RoutePublisher interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
 }
 
 // heldRoutePublisher is the bus as the webhook route sees it, keeping each envelope it publishes.
@@ -46,6 +47,10 @@ func (p *heldRoutePublisher) PublishEachWithin(_ context.Context, item contracts
 		published(item.Topic, false, false)
 	}
 	return nil
+}
+
+func (*heldRoutePublisher) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
 }
 
 func (p *heldRoutePublisher) count() int {

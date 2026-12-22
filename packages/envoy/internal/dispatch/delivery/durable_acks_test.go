@@ -51,8 +51,9 @@ func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable stri
 // shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits is away, so a merge's head
 // write fails at every delivery (withoutBranchCommits), as
 // TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap drives it.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
-	// Not parallel: eventlinetest.Install replaces the process's Log.
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -90,8 +91,9 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 // The job intake acknowledges each job message as it takes it, and writes that acknowledgement's
 // line, naming its own durable. The message's run is of a repository no setting names, so the
 // intake reads nothing of it.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheJobIntakeWritesALineForEachAcknowledgement(t *testing.T) {
-	// Not parallel: eventlinetest.Install replaces the process's Log.
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)

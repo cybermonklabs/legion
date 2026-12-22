@@ -244,6 +244,70 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 }
 
+func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const completedAt = "2026-01-01T00:18:00Z"
+	head := sha("e")
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, required_check_apps, read_at)
+		values ($1, 'main', 'base', '{lint}', '{"lint":[15368]}', now())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	seedApprovedSeven(t, ctx, pool, head)
+	listener, records := openJournalCIStore(t, ctx)
+	record := func(run contracts.CIObservation) {
+		t.Helper()
+		if _, err := listener.Record(ctx, run); err != nil {
+			t.Fatalf("record run %d: %v", run.CheckRunID, err)
+		}
+	}
+	journal := func() {
+		t.Helper()
+		st, found, err := records.Head(ctx, "acme", "widgets", "7", head)
+		if err != nil || !found {
+			t.Fatalf("read the listener record: found=%t, err=%v", found, err)
+		}
+		s := cistore.SummaryOf(st)
+		if len(s.CheckRuns) != 1 || s.CheckRuns[0].ID != 200 || len(s.CheckRunsByApp) != 2 {
+			t.Fatalf("want run 200 as the primary and both runs by App: %+v", s)
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
+		if err := RecordWindowEvents(ctx, pool, nil, records, []string{repo}, p, fields, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+		CheckRunID: 100, AppID: "15368", Status: "in_progress", ObservedAt: "2026-01-01T00:16:00Z"}
+	other := actions
+	other.CheckRunID, other.AppID, other.Status, other.Conclusion, other.ObservedAt = 200, "5341240", "completed", "failure", "2026-01-01T00:17:00Z"
+	record(actions)
+	record(other)
+	since := journalLastID(t, ctx, pool)
+	journal()
+	want := "acme/widgets #7 check_run head=" + head + " github:200 at=2026-01-01T00:17:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("before the pinned run completes:\n%s\nwant\n%s", got, want)
+	}
+	actions.Status, actions.Conclusion, actions.ObservedAt = "completed", "success", completedAt
+	record(actions)
+	journal()
+	journal()
+	want += "\nacme/widgets #7 check_run head=" + head + " github:100 at=" + completedAt
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("after the pinned run completes and the settlement is replayed:\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A journal write that fails changes neither of route's answers, as a failed window write does:
 // an approval whose payload names no review id is answered not handled with no error, and the
 // intake's log names the journal's failure once, at ERROR, with the review and the missing id. It

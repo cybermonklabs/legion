@@ -64,7 +64,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "a listener whose NATS refuses", causes: []registrationRefusal{refusedNotReady}, run: notReadyRefusals},
 		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
 			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
-			refusedSessionIDMissing, refusedPort, refusedNotRequested, refusedInvalidSessionID,
+			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedNotRequested, refusedInvalidSessionID,
 			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
 			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
@@ -418,6 +418,11 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := postRegistration(t, origin, http.MethodPost, "{}")
 		requireAnswer(t, "a registration naming no session", status, body, http.StatusBadRequest, "session_id is required")
 		return oneRefusal(refusedSessionIDMissing)
+	})
+	rows.row(t, refusedSessionIDReserved, func(t *testing.T) map[registrationRefusal]int {
+		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"`+contracts.TaskSubagentPrefix+`refused"}`)
+		requireAnswer(t, "a registration of a task subagent's address", status, body, http.StatusBadRequest, "reserved task subagent prefix")
+		return oneRefusal(refusedSessionIDReserved)
 	})
 	rows.row(t, refusedPort, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_port","port":1}`)

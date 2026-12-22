@@ -19,7 +19,7 @@ import (
 // settles a pass so: the read of the role's claim times out, which fails the forward, while the
 // issue's topic send is lost.
 //
-// Not parallel: eventlinetest.Install replaces the process's Log.
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestARoleForwardThatFailedWritesItsLineOnlyWhereThePassDoesNotReleaseItsEvent(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
 	withFailedForward := func(id int64, topicLost bool) *batchEvent {

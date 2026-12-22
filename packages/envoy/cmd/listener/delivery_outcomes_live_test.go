@@ -226,8 +226,8 @@ func (p *outcomesProof) frameGap(t *testing.T) {
 	answer.Store(true)
 	p.a.Control.Release(t, hold.ID)
 	frame := nextOf(t, stand, "O6 m2")
-	if frame.Msg.Header.Get(relayHeaderGap) != "true" {
-		t.Errorf("m2 carries Envoy-Gap %q, want true", frame.Msg.Header.Get(relayHeaderGap))
+	if frame.Msg.Header.Get(bus.RelayHeaderGap) != "true" {
+		t.Errorf("m2 carries Envoy-Gap %q, want true", frame.Msg.Header.Get(bus.RelayHeaderGap))
 	}
 	p.settled(t, id, m2)
 	stepPresence(t, p.a.Control)
@@ -291,8 +291,8 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	complete.Store(true)
 	p.a.Control.Release(t, hold.ID)
 	for _, text := range []string{"O1 f", "O1 g"} {
-		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(relayHeaderDelivered) != "1" {
-			t.Errorf("the copy of %s after recreation has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(relayHeaderDelivered))
+		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(bus.RelayHeaderDelivered) != "1" {
+			t.Errorf("the copy of %s after recreation has Envoy-Delivered %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
 		}
 	}
 	p.settled(t, id, g)
@@ -370,8 +370,8 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	complete.Store(true)
 	p.a.Control.Release(t, reconnect.ID)
 	for _, text := range []string{"O1b f", "O1b g"} {
-		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(relayHeaderDelivered) != "1" {
-			t.Errorf("the reconnect's copy of %s is delivery %q, want 1", text, frame.Msg.Header.Get(relayHeaderDelivered))
+		if frame := nextOf(t, stand, text); frame.Msg.Header.Get(bus.RelayHeaderDelivered) != "1" {
+			t.Errorf("the reconnect's copy of %s is delivery %q, want 1", text, frame.Msg.Header.Get(bus.RelayHeaderDelivered))
 		}
 	}
 	p.settled(t, id, g)
@@ -428,6 +428,10 @@ func (p *outcomesProof) doneOnly(t *testing.T) {
 	})
 }
 
+// O-refusal: a stored message whose frame is past the server's max payload reaches the session as
+// its notice (sendFrame), and the marker stored after it follows. The notice is one copy sent and
+// the relay's one refusal of the message under too_large, and the session's received and done to
+// it count no receipt or completion, so the marker's alone do.
 func (p *outcomesProof) refusal(t *testing.T) {
 	const id = "ses_outcomes_refusal"
 	stand, _ := p.session(t, id, listenertest.Done)
@@ -441,12 +445,20 @@ func (p *outcomesProof) refusal(t *testing.T) {
 	if len(data) != size {
 		t.Fatalf("the stored frame is %d bytes, want %d", len(data), size)
 	}
-	if _, err := p.publisher.JS().Publish(subject, data, natsgo.Context(testwait.Context(t))); err != nil {
+	ack, err := p.publisher.JS().Publish(subject, data, natsgo.Context(testwait.Context(t)))
+	if err != nil {
 		t.Fatalf("store the envelope below max_payload: %v", err)
 	}
 	marker := storeFor(t, p.publisher, subject, "the marker after the refused frame")
+	notice := stand.Next(t)
+	var envelope contracts.Envelope
+	var payload relayTooLargePayload
+	if json.Unmarshal(notice.Msg.Data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &payload) != nil ||
+		payload.Reason != relayTooLargeReason || payload.EventID != item.EventID || proofFrameSeq(t, notice) != ack.Sequence {
+		t.Errorf("the session's first frame is %.300s, want the notice of the message stored at %d", notice.Msg.Data, ack.Sequence)
+	}
 	if frame := stand.Next(t); !strings.Contains(string(frame.Msg.Data), "the marker after the refused frame") {
-		t.Errorf("the oversized frame reached the session: %s", frame.Msg.Data)
+		t.Errorf("the session's frame after the notice is %.300s, want the marker", frame.Msg.Data)
 	}
 	p.settled(t, id, marker)
 	p.delta(t, p.a, before, outcomeCounts{
@@ -457,7 +469,7 @@ func (p *outcomesProof) refusal(t *testing.T) {
 
 func proofFrameSeq(t *testing.T, f listenertest.Frame) uint64 {
 	t.Helper()
-	seq, err := strconv.ParseUint(f.Msg.Header.Get(relayHeaderStreamSeq), 10, 64)
+	seq, err := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	if err != nil {
 		t.Fatalf("the frame has no stream sequence: %v", err)
 	}
@@ -865,7 +877,7 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			t.Errorf("%s grew by %g, want %g", series, got, want)
 		}
 	}
-	stored, err := time.Parse(time.RFC3339Nano, first.Msg.Header.Get(relayHeaderStoredAt))
+	stored, err := time.Parse(time.RFC3339Nano, first.Msg.Header.Get(bus.RelayHeaderStoredAt))
 	if err != nil {
 		t.Fatalf("the first send's frame names no store time: %v", err)
 	}
@@ -965,7 +977,7 @@ func movedFrame(t *testing.T, stand *listenertest.StandIn, text, from, delivered
 	if relayInbox(frame) == from {
 		t.Errorf("%q came from the listener the session moved away from (%s)", text, from)
 	}
-	if got := frame.Msg.Header.Get(relayHeaderDelivered); got != delivered {
+	if got := frame.Msg.Header.Get(bus.RelayHeaderDelivered); got != delivered {
 		t.Errorf("%q came as delivery %q, want %s", text, got, delivered)
 	}
 	return frame

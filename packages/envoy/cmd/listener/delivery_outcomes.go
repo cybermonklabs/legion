@@ -61,8 +61,8 @@ const (
 // deliveryOutcomeValues is the fixed list of envoy_session_delivery_outcomes_total's outcome label.
 var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, outcomeNak, outcomeRedelivered, outcomeRefused, outcomeExpired, outcomeDeadLetter, outcomeGap}
 
-// refusalTooLarge is the refusal of a message whose frame NATS refused as past the server's
-// maximum payload (sessionRelays.passTooLarge).
+// refusalTooLarge is the refusal of a message whose frame is past the server's maximum payload,
+// counted once the notice sent in its place goes out (sessionRelays.sendFrame).
 const refusalTooLarge = "too_large"
 
 // deliveryRefusalReasons is the fixed list of envoy_session_delivery_refusals_total's reason label:

@@ -49,8 +49,6 @@ func connect(t *testing.T, srv *server.Server) *nats.Conn {
 	return conn
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // The helper writes a line for each answer that carries a JetStream API error code from the
 // server, through either of nats.go's clients and wrapped or not: a consumer info of no such
 // consumer (10014), a stream message get of no such message (10037), a 10076 in the form either
@@ -61,6 +59,8 @@ func connect(t *testing.T, srv *server.Server) *nats.Conn {
 // which nats.go answers with its ErrJetStreamNotEnabled value, carrying a 10076 no server sent,
 // wrapped once or among two errors; or for no error. A code a raw request decoded writes its line,
 // and 0, no error, writes none.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheAPIErrorHelperWritesALineOnlyForAnAnswerCarryingAJetStreamAPIErrorCode(t *testing.T) {
 	srv := natsServer(t, true)
 	conn := connect(t, srv)

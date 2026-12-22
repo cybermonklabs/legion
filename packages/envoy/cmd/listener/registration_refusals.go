@@ -52,6 +52,7 @@ const (
 	refusedBodyTooLarge              registrationRefusal = "body_too_large"
 	refusedInvalidJSON               registrationRefusal = "invalid_json"
 	refusedSessionIDMissing          registrationRefusal = "session_id_missing"
+	refusedSessionIDReserved         registrationRefusal = "session_id_reserved"
 	refusedSessionNotBound           registrationRefusal = "session_not_bound"
 	refusedPort                      registrationRefusal = "port"
 	refusedTopicNotInProject         registrationRefusal = edgeTopicNotInProject
@@ -116,6 +117,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedBodyTooLarge,
 	refusedInvalidJSON,
 	refusedSessionIDMissing,
+	refusedSessionIDReserved,
 	refusedSessionNotBound,
 	refusedPort,
 	refusedTopicNotInProject,

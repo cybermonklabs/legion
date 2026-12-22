@@ -169,8 +169,8 @@ func (n *gapNotices) notWanted(sessionID string, why relayCancelReason, revision
 }
 
 // frameSent is a frame the session's relay published, with Envoy-Gap where gap is set: the edge's
-// repository mark is such a frame too. A frame too large to send is never published, and tells
-// nothing (passTooLarge carries its gap on to the next frame).
+// repository mark is such a frame too, and so is the notice a message too large to frame goes out
+// as, which carries the frame's headers (publishTooLargeNotice).
 func (n *gapNotices) frameSent(sessionID string, gap bool) {
 	if n == nil {
 		return

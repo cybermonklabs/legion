@@ -308,3 +308,7 @@ func (p *failAfter) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	p.published++
 	return nil
 }
+
+func (p *failAfter) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.inner.MaxPayload(ctx)
+}

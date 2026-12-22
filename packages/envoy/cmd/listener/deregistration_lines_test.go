@@ -120,8 +120,9 @@ func (kv *deregistrationFaults) hold(key string) (arrived <-chan struct{}, relea
 // route's own budget running out while the caller waits among them; each by a session's caller.
 // The results the live test cannot stage (l-v-listener-lines) are staged here: a lost race, a
 // delete the bus does not answer, and callers that hang up.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
-	// Not parallel: eventlinetest.Install replaces the process's Log.
 	lines := eventlinetest.Install(t, eventline.Listener, "deregistration-lines", time.Hour)
 	faults := &deregistrationFaults{}
 	client := setupPublishTestClientOn(t, testnats.URL(t))

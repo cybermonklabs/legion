@@ -29,8 +29,9 @@ import (
 // its caller, since the start's own lookups of the durables it creates answer 10014 too. Every
 // line carries the daemon's stamp, the line numbers run from 1 with no gap, and a mark after the
 // last of them names the number before it.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
-	// Not parallel: eventlinetest.Install replaces the process's Log.
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", 20*time.Millisecond)
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)

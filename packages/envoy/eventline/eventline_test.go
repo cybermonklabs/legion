@@ -196,11 +196,11 @@ func TestNothingIsWrittenBeforeStart(t *testing.T) {
 	}
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // A program that registers no roles held marks at its Start, with line 1 and last_line 0 and no
 // roles_held, and then once each interval: each mark takes the next line number and carries the
 // one issued before it.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAMarkTakesTheNextLineAndCarriesTheLineIssuedBeforeIt(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", 2*time.Millisecond)
 	first := lines.Entries(t)
@@ -227,11 +227,11 @@ func TestAMarkTakesTheNextLineAndCarriesTheLineIssuedBeforeIt(t *testing.T) {
 	}
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // The listener's Log writes no mark until the listener registers its count of roles held; that
 // registration writes its first mark at once, on the next line, and every mark from then on
 // carries the count as it stands.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEveryMarkOfTheListenerCarriesTheRolesHeldItRegistered(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", 2*time.Millisecond, eventline.AwaitRolesHeld())
 	eventline.NewSessionStart("ses_a").Write()
@@ -264,11 +264,11 @@ func TestEveryMarkOfTheListenerCarriesTheRolesHeldItRegistered(t *testing.T) {
 	}
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // Roles held are registered once, and only with a Log whose start awaits them: a second
 // registration, or one with a Log that already marks without them, would leave a mark of the
 // lifetime without roles_held or with a count of another registry.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestRolesHeldAreRegisteredOnceAndOnlyWhereTheStartAwaitsThem(t *testing.T) {
 	count := func() int { return 1 }
 	t.Run("a Log that marks without them", func(t *testing.T) {
@@ -292,10 +292,10 @@ func panics(f func()) (recovered any) {
 	return nil
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // Lines written from many goroutines at once, of every kind, and the marks between them, take the
 // numbers 1, 2, 3 and on with no gap and no repeat: one sequence for the lifetime.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestLinesFromManyGoroutinesRunOneSequenceWithTheMarks(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Millisecond)
 	for round := range 3 {
@@ -349,10 +349,10 @@ func TestLinesFromManyGoroutinesRunOneSequenceWithTheMarks(t *testing.T) {
 	}
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // Each line is one JSON object on a line of its own, in the form Cloud Logging reads: time in RFC
 // 3339 with nanoseconds in UTC, severity INFO, and the event name as its message.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachLineIsOneJSONObjectInCloudLoggingsForm(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.IntakeReceiver, "replica-a", time.Hour)
 	writeEachLine()

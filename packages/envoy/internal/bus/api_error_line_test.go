@@ -19,8 +19,9 @@ import (
 // that answer, Client.consumerInfo, writes one line of it in the family CONSUMER.INFO. With no Log
 // installed, as before a program's eventline.Start, the same read writes no line to standard
 // error, where Start's Log writes.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log, and the read with none sets os.Stderr.
 func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
-	// Not parallel: eventlinetest.Install replaces the process's Log, and the read with none sets os.Stderr.
 	owner, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)

@@ -131,10 +131,10 @@ var kinds = []struct {
 	},
 }
 
-// Not parallel: eventlinetest.Install replaces the process's Log.
-//
 // Each kind writes its stamp, its event name and its own keys, each with its value, and no other
 // key.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachKindWritesItsPinnedKeys(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(kind.name, func(t *testing.T) {
