@@ -104,6 +104,8 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 	}
 }
 
+// CI skips this regression because no job supplies LEGION_TEST_SHARED_GH_CHECK.
+// The off-box proof runs it with the installed checker.
 func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	check := os.Getenv("LEGION_TEST_SHARED_GH_CHECK")
 	if check == "" {
