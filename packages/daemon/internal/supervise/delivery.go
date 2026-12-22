@@ -671,20 +671,23 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
+	guidance := d.stepGuidance()
 	switch {
 	case c.Role == claim.RoleReviewer && relaunch:
 		text += c.ReviewContract(comment)
 	case c.Role == claim.RoleReviewer:
 		body, round, _ := reviewround.Split(text)
-		text = body + c.ReviewContract(comment) + round
+		text = body + guidance + c.ReviewContract(comment) + round
 	case reviewround.IsHead(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
 		} else {
 			body, round, _ := reviewround.Split(text)
-			text = body + recorded + round
+			text = body + guidance + recorded + round
 		}
+	default:
+		text += guidance
 	}
 	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
 		text = MergingTask(text, c.Issue, comment)

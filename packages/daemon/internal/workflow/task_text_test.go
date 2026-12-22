@@ -874,6 +874,22 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	}
 }
 
+func TestOwnerAcceptanceInstructionsPreserveLaterPlanText(t *testing.T) {
+	t.Parallel()
+	const lead, old, current, merged = "Accept the tested change.", "Old task decision.", "Current task decision.", "Merged child #42."
+	task := lead + ownersText(old) + merged
+	withGuidance := WithOwnerAcceptanceGuidance(task)
+	want := lead + ownerAcceptanceGuidance + ownersText(current) + merged
+	got := WithOwnerAcceptanceGuidance(WithTaskText(withGuidance, current))
+	if got != want {
+		t.Fatalf("redelivered acceptance = %q; want %q", got, want)
+	}
+	// An instruction paragraph after the owner's fence would hide the plan from WithTaskText.
+	if malformed := task + ownerAcceptanceGuidance; WithTaskText(malformed, current) != malformed {
+		t.Fatal("control: a task with guidance appended after the fence unexpectedly accepts new plan text")
+	}
+}
+
 // A start's task a store keeps takes a later version's text of its task in place of the owner's
 // part it ends with, and nothing else of it moves (WithTaskText): the daemon's lines before it, a
 // reason that quotes the sentence that opens the owner's part and a fence as long as the owner's,

@@ -1,6 +1,6 @@
 kind: Changed
 body: >-
-  Architects and phase workers start with shorter prompts. Tasks and notices carry instructions
-  for the work at hand. Repository replacement prompts retain shared guidance and the architect's
-  operations, including the root's goal check.
+  Architects and phase workers start with shorter prompts. The daemon supplies step instructions
+  when it sends a task or notice, including tasks it saved before an upgrade. Repository
+  replacement prompts retain shared role guidance and the root architect's goal check.
 time: 2026-12-22T15:56:58Z

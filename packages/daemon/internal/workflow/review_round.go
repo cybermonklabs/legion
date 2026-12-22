@@ -84,7 +84,7 @@ const reviewCleanupTask = "\n\nBefore pushing neutral cleanup, read the base bra
 	"Push nothing if `repos/<owner>/<repo>/branches/<base>` shows `protection.enabled`. " +
 	"The repository's `permissions` field does not show the GitHub App's grant. " +
 	"If you cannot push, leave the fix in a review thread. Quote the command and any refusal.\n\n" +
-	"Use the shared first-commit procedure in the task's working copy. " +
+	"Use the task's working copy. " +
 	"Do not commit or push unless its starting commit is `LEGION_REVIEW_HEAD`. " +
 	"`<copy>` and `<branch>` are the directory and branch in your task's `Working copy:` line. " +
 	"Set the task's bookmark with `jj -R \"<copy>\" bookmark set <branch> -r @-`. " +

@@ -455,7 +455,7 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 }
 
 // roleProfileSharedParts lists what replace must keep, independently of the composer's choice.
-// Both architects keep their operations part. The controller in this proof runs headlessly.
+// Both architects keep the root goal-check part. The controller in this proof runs headlessly.
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
 		return []string{"common.md", "controller-headless.md"}

@@ -3371,6 +3371,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
+		payload.Reason = workflow.WithOwnerAcceptanceGuidance(payload.Reason)
 	}
 	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
 	// comes through here too, so every attempt asks again, of the issue as the read that routed it

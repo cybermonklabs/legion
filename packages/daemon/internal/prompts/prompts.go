@@ -353,9 +353,8 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	return c.composed(composeParts(role, isRoot)), nil
 }
 
-// ComposeReplaced is Compose for a launch whose repository's role file says `mode: replace`
-// (RepositoryRole): the launch keeps the shared issue parts and, for an architect, the
-// operations part. The repository file replaces the role's other parts.
+// ComposeReplaced keeps shared issue guidance and the architects' root goal-check instructions.
+// The daemon supplies instructions for the current step in its task.
 func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")

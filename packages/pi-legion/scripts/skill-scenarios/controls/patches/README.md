@@ -29,7 +29,7 @@ A successful construction is usable only when it removes the corresponding rule 
 
 Every cut of `forward-accept-return.txt` uses bytes that occur once in its target in this checkout, so that manifest builds here.
 `forward-accept-tool-move.txt` holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
-The acceptance control removes the architect's shortfall instruction and the return in its operations part. The design-news task carries the return for a changed version. There is no separate return in the goal-check text.
+The acceptance control removes the architect's shortfall instruction and the return instruction in its acceptance task. The design-news task carries the return for a changed version.
 A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.

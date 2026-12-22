@@ -138,8 +138,12 @@ func Contract(head string, comment bool) string {
 	if comment {
 		return "\n\nLegion cannot complete a review round in comment mode. Tell the architect and end the turn."
 	}
-	rules := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
-		"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
+	rules := "\n\nReview each named pull request at its recorded head. Use `legion review-read` to inspect the recorded head and base of your own pull request. Do not substitute the workspace head. " +
+		"Read the whole change if `Last reviewed commit` is `none` or not an ancestor of this head. " +
+		"If an assigned head moves, tell the architect. Do not review the new head until it assigns that head. " +
+		"Only an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+		"In a round you decide, use `submit_review` with `event` `approve` or `request_changes`, `body` and every inline finding in `comments`. " +
+		"For a linked or assigned pull request, name that pull request and the full head you read. " +
 		"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
 		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	return rules +

@@ -36,8 +36,8 @@ Ask again only when the facts that decided the answer change.
 | --- | --- |
 | Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
 | Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
-| Plan task | Accepted work on the issue, its applicable skills and guides. Keep later decisions in its thread. |
-| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |
+| Plan task | Accepted work and its skills and guides. Keep decisions in the task's thread. For open and resolved threads, use `dispatch api --path /api/v1/issues/KEY/comments`. Match the task under `anchor.quote` and read its replies. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. In the issue comments response, match `mentions[].target` to your role for comments addressed to you. |
 | Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
 | Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |
 | Result | The observed outcome of a check at the revision you examined. |

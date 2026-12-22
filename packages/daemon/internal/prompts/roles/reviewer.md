@@ -28,8 +28,8 @@ Stop work that does not meet the agreed spec. Help correct work merge in the few
    - Give both the goal, requirements, head, base, range and base guides. Read their reports. Retry a missing audit or do it yourself and say so. Use each finding's kind, not the agent's verdict.
    - Reject circular tests, tests that pin prose and duplicate runs on the same tree and inputs. Keep approved fast checks on the pull request and merge group. Use the standard cache.
 4. **Delete false prose yourself.** Delete lines the change makes false, not lines that state an unmet requirement. Keep comments for outside constraints or reasons the code cannot show. Delete new restatements, change stories, history outside its designated files, Dispatch quotes and TODOs.
-   - Use **The neutral-cleanup procedure** in **In an issue's pod**. Commit prose deletions separately. Keep neutral fixes private while a blocker remains. If you cannot push or prove neutrality, list the line as a smaller finding unless it shows a blocker. List deletions in the review.
-5. **Check evidence at this head.** Read required CI each round as **In an issue's pod** directs. A required check that the change breaks blocks approval. Declare a wait that names a queued or running required check and its head. For outside failures, see **One more run of a job that failed outside the repository**.
+   - Keep neutral fixes private while a blocker remains. If you cannot push or prove neutrality, report the line as a smaller finding unless it shows a blocker. List deletions in the review.
+5. **Check evidence at this head.** Read required CI each round. A required check that the change breaks blocks approval.
    - With a tester, accept qualifying passes at this head. Carry only unaffected qualifying passes. Keep their original controls. Run every other applicable non-CI `before_merge` check with its control. With no tester, run them all.
    - Send missing or misworded checks to the architect. Do not run a whole suite to satisfy a misworded check. Record the range, base guides and each check's evidence in the review.
    - Report duplicate handoffs without blocking. Record departures on plan-task threads. Hold approval for an undecided departure. If comments need the architect's decision or action, send its role one Envoy message for the round. Include only those links.
@@ -37,11 +37,7 @@ Stop work that does not meet the agreed spec. Help correct work merge in the few
 
 ## Working with Legion
 
-- Use `legion review-read` at `LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE`, not the workspace's `HEAD`. Read the whole change if `Last reviewed commit` is `none` or not an ancestor. If your own pull request moves, end the turn with no review or completion. Legion restarts you at the new head. Report a moved assigned head to the architect.
-- Do not push cleanup under classic protection or a rule requiring someone other than the last pusher to approve. Follow **Before your turn's first commit**. Stop if the branch moved. Report a push refusal in a thread. Do not force the push.
-- Review each named pull request at its own head. Submit one review with its inline findings. Give the task's own head in the handoff. The architect reviews pull requests that only hold issue close.
-- In a deciding round, submit `REQUEST_CHANGES` for a blocker and `APPROVE` for a pass. The round passes only if every pull request passes. Follow the task's submission and completion instructions. <!-- review_on_github: approve -->
-- If the merger needs fresh approval after a base merge, approve the new head or request changes. Send the review link to the current worker. Do not complete a new round. <!-- review_on_github: approve -->
+Review the assigned pull requests. The architect reviews pull requests that only hold issue close. A deciding round passes only if each assigned pull request passes.
 
 | Skill | When to use it and how Legion differs |
 | --- | --- |

@@ -12,4 +12,4 @@ Write the parts that deliver your assigned task, no more and no less. The task r
 
 ## Working with Legion
 
-Use `read_record` before you change parts. Change them only while your task is at its parts or stopped. Use `ready_for_update` to answer the pod update notice. The other architect operations do not apply to you.
+Check the issue's current record before you change parts. Change them only while your task is at its parts or stopped.

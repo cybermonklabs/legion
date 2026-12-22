@@ -907,7 +907,7 @@ What each part is for:
   `legion controller start` gets the controller's file and skills from the daemon.
   The file's front matter selects `mode: overlay` or `mode: replace`.
   Overlay, the default, follows Legion's role text.
-  Replace keeps the pod and common parts for issue roles, and the architect operations part for both architects. The controller keeps the common and launch parts.
+  Replace keeps the pod and common parts for issue roles. Architects also keep the root goal-check instructions. The controller keeps the common and launch parts.
   [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
 
   A controller still running legacy is relaunched in its session after its turn ends.

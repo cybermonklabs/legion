@@ -13,4 +13,4 @@ The parent architect's approving review switches you from spec-writing to owning
 
 ## Working with Legion
 
-Do not use `dispatch request-approval` for your spec, including with `skill://brainstorming`. Send each question for the person to your parent architect. Send decisions for an ancestor's issue to its architect.
+Send questions for the person through the parent architect, including in brainstorming. Send decisions for an ancestor's issue to its architect.

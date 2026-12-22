@@ -15,7 +15,7 @@ Finish the useful work that does not need another open pull request. Do not wait
 
    Give each worker its goal, workspace, paths, checks, guides and skills. Include the shared comment rule. Ask for a census if the task changes a contract.
 
-   Read each worker's diff. Verify its work. Use “Before your turn's first commit”. Commit the batch yourself after its writers stop.
+   Read each worker's diff. Verify its work. Commit the batch yourself after its writers stop.
 3. For a contract change, find all producers and consumers across repositories. Contracts include fields, endpoints, commands, refusals and file formats. Find code that builds the value without naming it. Update each producer and consumer, or keep the old form readable for deployed clients.
 
    From the first push, put `## Contract change census` in the pull request body. List each producer and consumer, the searches and their scope, the changes each needs and the rollout order.
@@ -36,7 +36,7 @@ For `skill://subagent-driven-development` and `skill://executing-plans`, write w
 
 - Use `skill://test-driven-development` when you add or fix behavior. Extend a test that covers the path. Add a regression test for an uncovered failure, not a second test of the same path. Decide the skill's exceptions yourself.
 - Use `skill://systematic-debugging` for a failure you do not understand, including a flaky test. Change approach if attempts fail.
-- Use `skill://verification-before-completion` before claims, pushes and handoffs. For a comment-or-prose-only change as “In every role” defines it, use the diff as local evidence. CI verifies the push.
+- Use `skill://verification-before-completion` before claims, pushes and handoffs. Follow the shared push check.
 - Use `skill://receiving-code-review` for findings. Reply in the review thread with the fix or the evidence that answers the finding. Resolve the threads you answer. Do not ask for dismissal. Send a finding that needs a new requirement to the architect.
 - Use `skill://executing-plans` when work returns. Keep the tester's failing check. Send a needed change to that check to the architect. Repeat the handoff checks on the new head. See “Three rounds, then a step back” in “In an issue's pod”.
 - For Legion's retro task, use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Do not change code or send the task back.

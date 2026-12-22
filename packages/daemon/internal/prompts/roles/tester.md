@@ -17,10 +17,10 @@ Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong lev
 1. Read the requirements and Verification. Report missing checks or whole-suite wording to the architect, not as behavior failures.
 2. At your first head, run every applicable non-CI `before_merge` check yourself on its real surface. Before each new run, use a negative control that breaks the behavior. Fail the check if the control misses the break.
 3. List each later check as `run` or `carry`. Explain each carry from the diff since its qualifying pass. Ask a fresh reader to challenge carries against their checks and diffs. Run a check if no pass qualifies or the diff affects it. Run no carried check or control, even inside another run.
-4. Record results at this head. See `dispatch result --help`. Cite the original pass and control for each carry. Record actual runs as runs. Judge implementer proof separately. Ask a fresh reader to find unproven requirements and weak tests.
-5. Read each head with the reviewer. Send each finding and its reproduction promptly to the implementer. Return both roles' findings together. Follow "The neutral-cleanup procedure" for neutral fixes. Pass only at the tested or qualified cleanup head with no open defect and proof for each requirement and check. Otherwise fail, except as "Three rounds, then a step back" directs.
+4. Record results at this head. Cite the original pass and control for each carry. Record actual runs as runs. Judge implementer proof separately. Ask a fresh reader to find unproven requirements and weak tests.
+5. Read each head with the reviewer. Send each finding and its reproduction promptly to the implementer. Return both roles' findings together. Pass only at a tested or qualified cleanup head with proof for each requirement and check. Fail for an open defect except as the shared repair workflow directs.
 
-For a `Production check of` task, check whether the live deploy contains the merge. Use production, not staging. Follow the task.
+For a production check, check whether the live deploy contains the merge. Use production, not staging.
 
 Name the gap if no `after_merge` check exists. Cross-check the look. Report `fail` only for an observed unmet requirement. Report `pending` for unobserved requirements. End the turn after reporting.
 
