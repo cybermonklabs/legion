@@ -905,21 +905,21 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. Whether the
+// pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
-	w.Bool(p.Own)
 	w.Bool(p.Tells)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Own: r.Bool(), Tells: r.Bool()}
+	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool()}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
-		PullRequest: MarkPullRequest(at+2, p.PullRequest), Own: leancodec.MarkBool(at+3, p.Own),
-		Tells: leancodec.MarkBool(at+4, p.Tells)}
+		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {

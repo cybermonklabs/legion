@@ -266,16 +266,16 @@
 //     the core did not owe, busy or free, AgentStart, an Owe: its Claim, Role, Task, Place and
 //     Phase, MovedBack, the Report it carries, its Reason and the input it is Failed for (its Entry,
 //     Resent and FromAgentWait are not read). The core decides; the engine writes no wait of its own.
-//   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
-//     handler reaches the task's implementing step (workflow's pullRequestOpened and
-//     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
-//     whose branch it is on (workflow's pullRequestScope); PullRequest, the pull request as that
-//     write left it, every field as State's; Own, whether it is that task's own (workflow's
-//     ownOfTask: the pull request its applicable run names, else the task's own before any run,
-//     compared under the configured repository renames); Tells, whether a pull request open at
-//     another head than a held completion's commit is told: true for an opened or a reopen other
-//     than the one the completion route applies for its own read
-//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head.
+//   - PullRequest (NewPullRequest): an opened, a reopen, a synchronize, a merge or a close of a pull
+//     request of the task, wherever the task stands (workflow's pullRequestOpened,
+//     pullRequestSynchronized, merged and closed: the core alone judges where it stands), applied
+//     after that handler's write of the record. Task, the task whose branch it is on (workflow's
+//     pullRequestScope); PullRequest, the row the record holds for the pull request
+//     (workflowcore's Events.PullRequest), every field as State's; Tells, whether a pull request
+//     open at another head than a held completion's commit is told: true for an opened or a reopen
+//     other than the one the completion route applies for its own read
+//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
+//     for a merge and a close.
 //
 // # Effects
 //
@@ -784,15 +784,16 @@
 // most one round more than the tasks: a task one round's moves made finishable, rejoinable or
 // releasable is settled in the same settle, so one more settle with nothing between moves nothing.
 //
-// A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
-// p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
-// implementing, its steps not passed or its work not on main (a passed task
-// whose work is on main stands there, and its event moves nothing), and row, the row of the step
-// T stands at (that step's role's row at T's place, as the settle reads it), holds a
-// completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is a new
-// pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
-// linger, the event ends the hold: where T's work is on main
-// (T on main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
+// A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
+// is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
+// request has its Repo and its Number). Otherwise PullRequest becomes p's, the row the record holds
+// after its handler's write, and T, the task p.Task names, is judged where it stands in implementing,
+// its steps not passed (a passed task holds no completion, on main or not, and its event moves
+// nothing), and row, the row of the step T stands at (that step's role's row at T's place, as the
+// settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
+// merging (a reopen is a new pull request), or merged (into any branch) at another head than row's
+// Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
+// main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
 // report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
 // head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
 // staying in row and in the run's end for the close's unmerged heads (no more work is

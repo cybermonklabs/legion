@@ -41,6 +41,15 @@ func wayBackDroppedTheMark(t *testing.T, store *Store) {
 	}
 }
 
+// restoreRunRetroSchema removes the task-retro split before the older release's way back runs.
+func restoreRunRetroSchema(t *testing.T, store *Store) {
+	t.Helper()
+	const taskRetrosCutover = 20261222033750
+	if _, err := store.Pool().Exec(t.Context(), wayBackOf(t, taskRetrosCutover, "the release that stores a retro per task")); err != nil {
+		t.Fatalf("restore the run-scoped retro columns: %v", err)
+	}
+}
+
 // insertRun inserts the run_retros row of issue's generation 1, in the tree of its own key, naming
 // every column a run's start names but retro_beside_merge: the row takes the default the store
 // stands at, none before the migration.
@@ -234,6 +243,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		t.Fatalf("plan_tasks_hold_reason_held_check before the way back = %v, want the check of 20261204000100_task_held standing", got)
 	}
 
+	restoreRunRetroSchema(t, store)
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroEndCausesVersion, "the release that ends the retro beside the merge at each move out of it")); err != nil {
 		t.Fatalf("run the way back of the retro end causes: %v", err)
 	}
@@ -262,9 +272,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // This release opens a run's retro of no phase while its issue is in the workflow (the retro
 // beside the merge, workflow's giveRetroBesideMerge), which the release before opens only at the
 // done that closes the issue and refuses to open on a run that holds one (its
-// OpenRetroAfterClose). The way back of 20261201090000 takes each such retro off its run, here as
-// the record's and the store's own writers seed them, each run at generation 1, each issue standing
-// at its phase (recordtest.SeedAt). The first issue's
+// OpenRetroAfterClose). The way back of 20261201090000 takes each such retro off its run. The
+// test seeds the pre-task-retro columns after restoring them, with each issue standing at its
+// phase (recordtest.SeedAt). The first issue's
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
 // children, its task held for its children at its merge's place as this release holds it,
@@ -340,21 +350,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given, true); err != nil {
 				return err
 			}
-			if err := records.MarkRetroStarted(ctx, tx, key, 1, given.Add(time.Hour)); err != nil {
-				return err
-			}
-			if err := records.OpenRetroAfterClose(ctx, tx, key, 1, key, given.Add(time.Hour), given.Add(25*time.Hour), agent(key), 0); err != nil {
-				return err
-			}
-			if seed.ended != "" {
-				outcome := record.RetroOutcomeStopped
-				if seed.ended == record.RetroEndReport {
-					outcome = record.RetroOutcomePassed
-				}
-				if _, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, given.Add(2*time.Hour), outcome, seed.ended); err != nil {
-					return err
-				}
-			}
 		}
 		if err := records.MarkRunStarted(ctx, tx, "LEGION-217", 2, "LEGION-217", given.Add(3*time.Hour), true); err != nil {
 			return err
@@ -416,6 +411,25 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	}); err != nil {
 		t.Fatalf("seed the retros of no phase: %v", err)
 	}
+	restoreRunRetroSchema(t, store)
+	for _, seed := range seeds {
+		var endedAt *time.Time
+		var outcome record.RetroOutcome
+		if seed.ended != "" {
+			ended := given.Add(2 * time.Hour)
+			endedAt, outcome = &ended, record.RetroOutcomeStopped
+			if seed.ended == record.RetroEndReport {
+				outcome = record.RetroOutcomePassed
+			}
+		}
+		key := seed.issue.Key
+		tag, err := store.Pool().Exec(ctx, `update run_retros set retro_started_at = $2, opened_at = $2,
+			bound_at = $3, agent = $4, ended_at = $5, outcome = $6, ended_by = $7 where issue = $1 and generation = 1`,
+			key, given.Add(time.Hour), given.Add(25*time.Hour), string(agent(key)), endedAt, string(outcome), string(seed.ended))
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("seed the historical retro of %s: %v, %v; want one run updated", key, tag, err)
+		}
+	}
 	const (
 		runs = `select issue || '/' || generation::text || ' ' || coalesce(retro_started_at::text, 'null')
 			|| '|' || row(opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)::text from run_retros order by issue, generation`
@@ -431,8 +445,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	)
 	before := rowsByFirstWord(t, store, runs)
 	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1", "LEGION-218/1", "LEGION-219/1", "LEGION-220/1"} {
-		if strings.HasPrefix(before[run], "null|") || strings.HasSuffix(before[run], "|"+unopened) {
-			t.Fatalf("%s before the way back = %q, want its retro started and its retro of no phase opened", run, before[run])
+		if row, ok := before[run]; !ok || strings.HasPrefix(row, "null|") || strings.HasSuffix(row, "|"+unopened) {
+			t.Fatalf("%s before the way back = %q, want its retro started and its retro of no phase opened", run, row)
 		}
 	}
 	if got, want := rowsAsText(t, store, queued), []string{"LEGION-214 retro_bound generation 1", "LEGION-214 supervise merger generation 1",

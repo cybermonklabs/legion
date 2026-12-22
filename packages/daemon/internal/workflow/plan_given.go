@@ -269,6 +269,15 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	waitSteps := make(map[string][]plan.WaitStep, len(given.tasks))
+	for _, step := range given.steps {
+		waitSteps[step.Task] = append(waitSteps[step.Task], plan.WaitStep{
+			Step: plan.Step{Role: step.Role, Key: step.AgentKey, Together: step.Together}, Type: step.Type,
+		})
+	}
+	if refused := plan.SelectedWaitRefusals(fact.Plan.Tasks, func(task plan.Task) []plan.WaitStep { return waitSteps[task.ID] }); len(refused) != 0 {
+		return givenVersion{}, intake.PlanRefused(refused), nil
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -600,11 +609,12 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
-	// Before DeleteTasks and PutPlan: a retro with no open run names its end on the walk of the
-	// task that merges in the plan in force (nameRetroEnd).
+	// Before DeleteTasks and PutPlan: the end of a retro is named on its task's retro place, which
+	// the task removed here no longer has once its rows go (nameRetroEnd).
 	if given.recorded && given.stored != nil {
 		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
-			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
+			key := record.TaskRetroKey{Issue: given.issue.Key, Generation: given.issue.Generation, Task: merging}
+			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, key, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
 			}
 		}

@@ -123,9 +123,11 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 	}
 	putRunIssue(t, store, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 1,
 		Status: "done", Rank: "B", LastDispatchSeq: 1})
-	exec("open the child's retro after its close", `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
-		values ($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
+	exec("record the child's run", `insert into run_retros (issue, generation, tree, started_at)
+		values ($1, 1, $2, now() - interval '2 hours')`, childIssue, rootIssue)
+	exec("open the child's retro after its close", `insert into task_retros
+		(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent)
+		values ($1, 1, 'default', $2, now() - interval '1 hour', now() - interval '1 hour',
 			now() + interval '23 hours', 'legion-legion-legion-209-implementer')`, childIssue, rootIssue)
 	agent := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}
@@ -138,7 +140,8 @@ func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
 		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it bound to the open epoch 1", bound, err)
 	}
 
-	exec("end the retro", `update run_retros set ended_at = now(), outcome = 'passed', ended_by = 'report' where issue = $1`, childIssue)
+	exec("end the retro", `update task_retros set ended_at = now(), outcome = 'passed', ended_by = 'report'
+		where issue = $1 and generation = 1 and task = 'default'`, childIssue)
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved || lifecycle.Epoch != 1 {
 		t.Fatalf("reserve once the retro ended = %+v, reserved %t, err %v; want epoch 1 reserved", lifecycle, reserved, err)

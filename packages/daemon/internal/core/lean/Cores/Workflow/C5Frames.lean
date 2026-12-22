@@ -154,7 +154,7 @@ is closed, or merged at another head than the held completion's commit (`PullReq
 def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default
-  p.own = true ∧ selected.2 = true ∧ task = source.id ∧
+  s.ownsPullRequest p.pullRequest = true ∧ selected.2 = true ∧ task = source.id ∧
     (place = source.«at» + 1 ∨
       (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 

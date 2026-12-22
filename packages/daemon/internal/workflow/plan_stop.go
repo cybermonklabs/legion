@@ -486,7 +486,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	// wait at no act under an open run of that merge's retro.
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, retroKeyOf(s), record.RetroEndRestart); err != nil {
 			return err
 		}
 	}

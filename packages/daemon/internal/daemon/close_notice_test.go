@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -71,13 +72,13 @@ func (r *newsPathRig) markRunStarted(key string) {
 	})
 }
 
-// runRetroOf is the record of key's first run as the store holds it now, nil for none.
+// runRetroOf is the default task's retro of key's first run, nil for none.
 func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
 	r.t.Helper()
 	var run *record.RunRetro
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		run, err = r.records.RunRetro(r.ctx, tx, key, 1)
+		run, err = r.records.RetroOfTask(r.ctx, tx, record.TaskRetroKey{Issue: key, Generation: 1, Task: stepplan.DefaultTask})
 		return err
 	})
 	return run
@@ -90,13 +91,21 @@ func (r *newsPathRig) runRetroOf(key string) *record.RunRetro {
 func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 	r.t.Helper()
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
+	retroKey := record.TaskRetroKey{Issue: key, Generation: 1, Task: stepplan.DefaultTask}
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, started); err != nil {
+		run, err := r.records.RunRetro(r.ctx, tx, key, 1)
+		if err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
+		if run == nil || !run.RetroBesideMerge {
+			return fmt.Errorf("the run of %s = %+v, want a run that gives its retro beside the merge", key, run)
+		}
+		if err := r.records.MarkTaskRetroStarted(r.ctx, tx, retroKey, started); err != nil {
+			return err
+		}
+		return r.records.OpenTaskRetro(r.ctx, tx, retroKey, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
 	})
-	if run := r.runRetroOf(key); run == nil || !run.RetroBesideMerge || !run.Open() || run.Agent != agent {
+	if run := r.runRetroOf(key); run == nil || !run.Open() || run.Agent != agent {
 		r.t.Fatalf("the run of %s = %+v, want its retro open beside the merge by %s: the case's own premise", key, run, agent)
 	}
 }
@@ -505,7 +514,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			if err := r.records.MarkRunStarted(r.ctx, tx, pathChild, 1, pathRoot, started, false); err != nil {
 				return err
 			}
-			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, started)
+			return r.records.MarkTaskRetroStarted(r.ctx, tx, record.TaskRetroKey{Issue: pathChild, Generation: 1, Task: stepplan.DefaultTask}, started)
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
 		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))

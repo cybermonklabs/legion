@@ -1155,11 +1155,11 @@ type Issue struct {
 	// withoutCompletionMetadata).
 	CompletionPhase phase.Phase `json:"completionPhase,omitempty"`
 	// CompletionRetroReport says whether the named stored claim serves a no-phase retro
-	// (selectCompletion, servedRetroRun). A retained marker can remain true after its report.
+	// (selectCompletion, readCompletionRetro). A retained marker can remain true after its report.
 	// The retained-entry fallback, without a marker, becomes false when the retro closes.
 	// False explicitly describes a valid claim serving none. Absence is not a proven false:
 	// there is no matching recorded issue/claim, or the reader predates completionPhaseContract.
-	// No run number or report authority is exposed. The claim and retro share CompletionPhase's
+	// No retro generation, task or report authority is exposed. The claim and retro share CompletionPhase's
 	// snapshot. Global and unclaimed records omit it (shapeIssue, withoutCompletionMetadata). The
 	// `legion` tool's handoff_complete reads it before it asks for a phase
 	// (packages/pi-shared/src/legion-phase-ops.ts, completeHandoff).

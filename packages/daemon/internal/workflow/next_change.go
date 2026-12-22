@@ -654,6 +654,21 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // issue as the end left it and what the stored wait says of that end. A merge of a generation
 // that is no open change of the issue ends nothing.
 func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, at time.Time) (record.Issue, *record.WaitChangeEnd, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return issue, nil, err
+	}
+	if stored != nil && len(stored.Tasks) > 1 {
+		for _, task := range stored.Tasks {
+			switch task.State {
+			case record.TaskDone, record.TaskLeft:
+				continue
+			}
+			if pr == nil || pr.Task != task.Task || task.Place.Kind != record.PlaceMerge {
+				return issue, nil, nil
+			}
+		}
+	}
 	carried := issue.Generation
 	if issue.NextChange != carried {
 		// The generation that merged is no open change of the issue, so the reasons it carries

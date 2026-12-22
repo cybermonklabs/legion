@@ -383,7 +383,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		if err := e.markRunStartedAtRetro(ctx, tx, issue, now); err != nil {
 			return err
 		}
-		if err := e.store.MarkRetroStarted(ctx, tx, issue.Key, issue.Generation, now); err != nil {
+		if err := e.store.MarkTaskRetroStarted(ctx, tx, retroKeyOf(*s), now); err != nil {
 			return err
 		}
 	}
