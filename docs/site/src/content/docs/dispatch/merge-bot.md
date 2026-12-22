@@ -761,8 +761,9 @@ go run ./cmd/merge-groups --repo <clone> --base <commit> [--main <commit>] \
 `{"number", "head", "rank", "priority", "after", "hold", "base_branch", "head_branch"}`; all but
 `number` and `head` may be left out. `--base` is the commit the rounds land on. `--main`
 defaults to `--base`; give the default branch's tip explicitly when `--base` is a synthetic
-chain. Each candidate's head must be in the clone. The plan goes to standard output as JSON,
-and a summary to standard error.
+chain. The chain must contain `--main`; if the default branch has moved beyond it, build a
+new chain from that tip. Each candidate's head must be in the clone. The plan goes to standard
+output as JSON, and a summary to standard error.
 If a candidate's head differs between the candidate and open lists, refresh both lists and
 check approvals again at the new head before you retry.
 
@@ -807,11 +808,11 @@ from that shared commit. It leaves the candidate out in these cases:
   With `base-conflict` and `merge-base`, merge the current `--base` into the candidate's branch.
   `members` names the landed lower layer.
 - The candidate forked from an older revision of an active lower layer listed in `members`,
-  and that lower layer is itself stacked or the old revision has no single merge base with
-  `--main`. With `base-conflict` and `merge-base-branch`, merge that lower layer's current
-  branch into the candidate's branch. If the lower is based on the default branch and the
-  old revision has one merge base with `--main`, the planner can use the old revision's own
-  merge base instead.
+  and the base is a synthetic chain, the lower is itself stacked, or the old revision has no
+  single merge base with `--main`. With `base-conflict` and `merge-base-branch`, merge that
+  lower layer's current branch into the candidate's branch. Only on a first run
+  (`--base` equals `--main`) can the planner use the old revision's own merge base, and only
+  if the lower is based on the default branch and the old revision has one merge base with it.
 
 After either merge, obtain approval at the new head before planning again. The planner does
 not guess which edits belong to an upper layer when it cannot establish the history below it.

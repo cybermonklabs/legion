@@ -2,6 +2,7 @@ package cleangroups
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -1111,7 +1112,7 @@ func TestSyntheticFoldAppliesEveryActiveAncestorBeforeItsDescendants(t *testing.
 
 func TestHistoricalActiveLowerUsesItsOwnForkOrRequiresAnUpdate(t *testing.T) {
 	t.Parallel()
-	for _, shape := range []string{"default branch", "branch layer", "held-head layer", "no shared chain"} {
+	for _, shape := range []string{"first run", "branch layer", "held-head layer", "no shared chain"} {
 		t.Run(shape, func(t *testing.T) {
 			t.Parallel()
 			r := newRepo(t)
@@ -1125,8 +1126,10 @@ func TestHistoricalActiveLowerUsesItsOwnForkOrRequiresAnUpdate(t *testing.T) {
 				{Number: 2, Head: b1, HeadBranch: "lower"},
 				{Number: 3, Head: upper, BaseBranch: "lower"},
 			}}
-			if shape == "default branch" {
-				in.Main = upstream
+			if shape == "first run" {
+				in.Main, in.Base = upstream, upstream
+				in.Candidates[0].Head = r.commit(map[string]*string{"b": new("new lower change\n")}, b0)
+				in.Candidates[1].Head = r.commit(map[string]*string{"own": new("approved\n")}, b0, upstream)
 			} else {
 				in.Landed = []Landed{{Number: 1, Head: upstream, HeadBranch: "first", Commit: squash}}
 				if shape != "held-head layer" {
@@ -1141,7 +1144,7 @@ func TestHistoricalActiveLowerUsesItsOwnForkOrRequiresAnUpdate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if shape != "default branch" {
+			if shape != "first run" {
 				s := statusOf(t, got, 3)
 				if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch ||
 					!slices.Equal(s.Members, []int{2}) || len(s.Files) != 0 ||
@@ -1183,35 +1186,61 @@ func TestHistoricalActiveLowerWithMultipleMainForksRequiresAnUpdate(t *testing.T
 	upstreamB := r.commit(map[string]*string{"left": new("left\n")}, right, left)
 	main := r.commit(map[string]*string{}, upstreamA, upstreamB)
 	lower := r.commit(map[string]*string{"a": new("upstream A\n")}, old, upstreamA)
-	base := r.commit(map[string]*string{"chain": new("keep\n")}, upstreamB)
-	upper := r.commit(map[string]*string{"chain": new("keep\n"), "own": new("approved\n")}, old, base)
+	upper := r.commit(map[string]*string{"own": new("approved\n")}, old, upstreamB)
 
 	if forks := strings.Fields(r.git(nil, "", "merge-base", "--all", main, old)); len(forks) != 2 {
 		t.Fatalf("historical fork points %v, want two", forks)
 	}
-	for _, test := range []struct {
-		name string
-		head string
-	}{
-		{"shared chain", upper},
-		{"no shared chain", r.commit(map[string]*string{"own": new("approved\n")}, old, upstreamB)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			got, err := Plan(t.Context(), openRepo(t, r), Input{Base: base, Main: main, DefaultBranch: "main", Candidates: []Candidate{
-				{Number: 2, Head: lower, HeadBranch: "lower"}, {Number: 3, Head: test.head, BaseBranch: "lower"},
-			}}, Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			s := statusOf(t, got, 3)
-			if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{2}) ||
-				!strings.Contains(s.Reason, "2 merge bases with the default branch") || !strings.Contains(s.Reason, "merge branch lower") {
-				t.Errorf("status %+v, want #3 to merge branch lower", s)
-			}
-			if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
-				t.Errorf("rounds %v, chain %+v; want only #2 to ride", roundMembers(got), got.Chain)
-			}
-		})
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: main, Main: main, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 2, Head: lower, HeadBranch: "lower"}, {Number: 3, Head: upper, BaseBranch: "lower"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statusOf(t, got, 3)
+	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{2}) ||
+		!strings.Contains(s.Reason, "2 merge bases with the default branch") || !strings.Contains(s.Reason, "merge branch lower") {
+		t.Errorf("status %+v, want #3 to merge branch lower", s)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
+		t.Errorf("rounds %v, chain %+v; want only #2 to ride", roundMembers(got), got.Chain)
+	}
+}
+
+func TestHistoricalActiveLowerOnSyntheticBaseRequiresAnUpdate(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	main := r.commit(map[string]*string{"f": new("main\n"), "x": new("original\n")})
+	a := r.commit(map[string]*string{"x": new("shared\n")}, main)
+	s0 := r.squash(a, main)
+	b0 := r.commit(map[string]*string{"f": new("lower\n")}, s0)
+	b1 := r.commit(map[string]*string{"b": new("keep B\n")}, b0)
+	undo := r.commit(map[string]*string{"x": new("original\n")}, a)
+	base := r.squash(undo, s0)
+	merged := r.commit(map[string]*string{"x": new("original\n")}, b0, base)
+	upper := r.commit(map[string]*string{"x": new("shared\n"), "own": new("approved\n")}, merged)
+
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base, DefaultBranch: "main",
+		Landed: []Landed{{Number: 1, Head: a, Commit: s0}, {Number: 9, Head: undo, Commit: base}},
+		Candidates: []Candidate{
+			{Number: 2, Head: b1, BaseBranch: "main", HeadBranch: "B"},
+			{Number: 3, Head: upper, BaseBranch: "B"},
+		},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statusOf(t, got, 3)
+	if s.Round != 0 || s.Class != ClassBaseConflict || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{2}) ||
+		!strings.Contains(s.Reason, "merge branch B") {
+		t.Errorf("status %+v, want #3 to merge branch B", s)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{2}) || len(got.Chain.Links) != 1 {
+		t.Errorf("rounds %v, chain %+v; want only #2 to ride", roundMembers(got), got.Chain)
+	}
+	want := r.git(nil, "", "rev-parse", r.commit(map[string]*string{"f": new("lower\n"), "b": new("keep B\n")}, base)+"^{tree}")
+	if got.Chain.Tree != want {
+		t.Errorf("chain tree %s, want only #2's changes on the base (%s)", got.Chain.Tree, want)
 	}
 }
 
@@ -1279,7 +1308,7 @@ func TestExplicitMainForkAvoidsAConflictFromMultipleChainForks(t *testing.T) {
 	assertExplicitPlanKeepsChainAndCandidate(t, r, main, base, head)
 }
 
-func TestExplicitMainForkAvoidsAConflictWithUnsquashedStagingHistory(t *testing.T) {
+func TestPlanRefusesAChainMissingTheSquashedMainCommit(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
 	root := r.commit(map[string]*string{"f": new("root\n")})
@@ -1296,7 +1325,14 @@ func TestExplicitMainForkAvoidsAConflictWithUnsquashedStagingHistory(t *testing.
 		t.Fatalf("implicit base %s, want the root %s before the equivalent squash and staging changes", got, root)
 	}
 	assertImplicitMergeConflicts(t, r, base, head)
-	assertExplicitPlanKeepsChainAndCandidate(t, r, main, base, head)
+	_, err := Plan(t.Context(), openRepo(t, r), Input{Main: main, Base: base,
+		Candidates: []Candidate{{Number: 1, Head: head}},
+	}, Options{})
+	var refusal *InputError
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), base) || !strings.Contains(err.Error(), main) {
+		t.Fatalf("error %v, want an input refusal naming base %s and main %s", err, base, main)
+	}
+	assertExplicitPlanKeepsChainAndCandidate(t, r, main, r.commit(nil, base, main), head)
 }
 
 func assertImplicitMergeConflicts(t *testing.T, r *repo, base, head string) {

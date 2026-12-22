@@ -217,7 +217,7 @@ func queue() (Input, *fakeGit) {
 		}
 		cands = append(cands, c)
 	}
-	return Input{Main: "main", DefaultBranch: "main", Base: "base", Candidates: cands, Open: map[int]string{500: "h500", 14: "h14"}}, git
+	return Input{Main: "base", DefaultBranch: "main", Base: "base", Candidates: cands, Open: map[int]string{500: "h500", 14: "h14"}}, git
 }
 
 // Plan sorts a queue into rounds and says, for every candidate, where it stands:
@@ -232,8 +232,8 @@ func queue() (Input, *fakeGit) {
 //     only with #9 and #24, rides round 1;
 //   - #14's head holds #15's: it lands after #15 though it ranks better, merged over #15's head,
 //     and does not conflict with it, though as trees over the base the two would;
-//   - #23 is based on #7's branch: it rides round 1 after #7, merged over its fork point from
-//     #7's head onto #7's merge;
+//   - #23 is based on an older revision of #7's branch: this first run measures #23 over its
+//     fork point from #7's head and lets it ride after #7;
 //   - #17 and #18 conflict as trees but merge cleanly in a chain: #18 joins round 1 by the repair,
 //     at its place in landing order;
 //   - #20, #21 and #22 add migrations: they land oldest stamp first, and #22's stamp is older than

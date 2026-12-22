@@ -305,10 +305,10 @@ type Status struct {
 //     and report what their owners need to merge.
 //
 // The answer is the same for the same input and the same git answers, whatever the order of the
-// candidates. Plan refuses a repeated or non-positive number, an empty head, a negative priority,
-// an After that names itself, no candidate or a cycle, a head branch that two candidates name or
-// that is the candidate's own base branch, a cycle of base branches, and an open pull request
-// whose head is empty or differs from the candidate's of its number.
+// candidates. Base must contain Main. Plan refuses a repeated or non-positive number, an empty
+// head, a negative priority, an After that names itself, no candidate or a cycle, a head branch
+// that two candidates name or that is the candidate's own base branch, a cycle of base branches,
+// and an open pull request whose head is empty or differs from the candidate's of its number.
 func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error) {
 	if in.Main == "" || in.Base == "" {
 		return Grouping{}, refuse("cleangroups: the main commit and the base are both needed")
@@ -316,6 +316,15 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 	opts, err := opts.withDefaults()
 	if err != nil {
 		return Grouping{}, err
+	}
+	if in.Base != in.Main {
+		holds, err := git.Contains(ctx, in.Base, in.Main)
+		if err != nil {
+			return Grouping{}, fmt.Errorf("check whether --main %s is an ancestor of --base %s: %w", in.Main, in.Base, err)
+		}
+		if !holds {
+			return Grouping{}, refuse("cleangroups: --main %s is not an ancestor of --base %s", in.Main, in.Base)
+		}
 	}
 	p, err := newPlanner(git, in, opts)
 	if err != nil {

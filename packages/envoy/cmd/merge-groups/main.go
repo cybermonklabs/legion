@@ -74,7 +74,7 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	flags.SetOutput(stderr)
 	repoDir := flags.String("repo", ".", "the local clone")
 	base := flags.String("base", "", "the commit the rounds land on")
-	mainRev := flags.String("main", "", "the default branch's tip (default --base)")
+	mainRev := flags.String("main", "", "the default branch's tip, which --base must contain (default --base)")
 	defaultBranch := flags.String("default-branch", "main", "the default branch's name")
 	candidatesPath := flags.String("candidates", "", "the JSON file of the candidates, - for standard input")
 	openPath := flags.String("open", "", "the JSON file of the open pull requests' heads, as gh pr list --json number,headRefOid prints it")

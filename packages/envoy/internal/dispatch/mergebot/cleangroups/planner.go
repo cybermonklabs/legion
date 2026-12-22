@@ -704,6 +704,11 @@ func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (
 		p.refuseOlderActive(i, older, "its current head is stacked")
 		return "", nil
 	}
+	// An old revision can contain earlier squashes absent from Main.
+	if p.in.Base != p.in.Main {
+		p.refuseOlderActive(i, older, "the base is a synthetic chain")
+		return "", nil
+	}
 	// The current head's base can include upstream changes the old revision never merged.
 	points, err := p.git.ForkPoints(ctx, p.in.Main, older.Head)
 	if err != nil {

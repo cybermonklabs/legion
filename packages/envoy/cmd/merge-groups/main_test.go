@@ -97,6 +97,7 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 	dir := t.TempDir()
 	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", "--initial-branch=main", ".")
 	base := commit(t, dir, "", "a.txt", "a\n")
+	newMain := commit(t, dir, base, "main.txt", "new main\n")
 	absent := strings.Repeat("ab", 20)
 	open := writeFile(t, `[]`)
 	for _, row := range []struct {
@@ -122,6 +123,8 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 		{"an open pull request twice", []string{"--repo", dir, "--base", base, "--candidates", open, "--open", writeFile(t, `[{"number": 4, "headRefOid": "`+base+`"}, {"number": 4, "headRefOid": "`+absent+`"}]`)}, "--open: #4 is listed twice"},
 		{"a head the clone lacks", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", writeFile(t, `[{"number": 7, "head": "`+absent+`"}]`)}, "#7's head " + absent + " (git fetch origin pull/7/head)"},
 		{"a base the clone lacks", []string{"--repo", dir, "--base", absent, "--open", open, "--candidates", open}, "names no commit"},
+		{"a base behind main", []string{"--repo", dir, "--base", base, "--main", newMain, "--open", open, "--candidates", open},
+			"--main " + newMain + " is not an ancestor of --base " + base},
 		{"missing landed squash", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", open,
 			"--landed", writeFile(t, fmt.Sprintf(`[{"number": 1, "head": %q}]`, base))}, "#1's squash commit"},
 		{"short landed squash", []string{"--repo", dir, "--base", base, "--open", open, "--candidates", open,
