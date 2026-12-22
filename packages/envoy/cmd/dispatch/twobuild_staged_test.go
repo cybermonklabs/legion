@@ -8,7 +8,6 @@ package main
 import (
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -30,7 +29,7 @@ func TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	previous := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
-	compiled := readManifest(t, filepath.Join("..", "..", "internal", "dispatch", "pmdoc", "schema", "blocks.json"))
+	compiled := currentBlockManifest(t)
 	database := storetest.Open(t)
 	dispatchSlots.reserve(t, 1)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
