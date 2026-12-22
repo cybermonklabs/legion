@@ -328,10 +328,10 @@ const TEST_HANDOFF_KEYS = {
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the
- * issue's Verification document (`dispatch result`), which the pull request body carries one line
- * of per check. The record holds the issue (`issue_key`) and the phase, and Dispatch records when
- * each handoff was written and versions it, so the body holds no stamp, no time and no
- * `previousHandoff`.
+ * issue's Verification document (`dispatch result`), which Dispatch keeps; the pull request body
+ * holds one `Checks:` line, naming `dispatch results --issue <KEY>` and the full head. The record
+ * holds the issue (`issue_key`) and the phase, and Dispatch records when each handoff was written
+ * and versions it, so the body holds no stamp, no time and no `previousHandoff`.
  * The body is held to those keys on purpose. The check reads the own keys of the input, the object
  * that `JSON.parse` made, before an object schema copies it: the output of an object schema never
  * holds a `__proto__` key. A loose object assigns that key, which sets the output's prototype (so a
@@ -528,10 +528,7 @@ function askRow(
     (op) =>
       op.kind === "dispatch" &&
       op.call.command === "ask" &&
-      /(?:^|\s)--help(?=\s|$)/.test(
-        // A quote the command's text cuts open (at a newline or a bracket) runs to its end.
-        op.call.text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "")
-      )
+      /(?:^|\s)--help(?=\s|$)/.test(unquoted(op.call.text))
   );
   const ref =
     askHelp ||
@@ -709,14 +706,6 @@ function offeredInQuestion(question: string): string[] {
   return [...sentences, ...last, ...lettered];
 }
 
-/** A commit this run can name: the PR's head (the implementer's code commit), or one its tester
- * pushed. A seven-or-more-digit prefix counts. */
-function namesOwnCommit(text: string, commits: string[]): boolean {
-  return [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([sha]) =>
-    commits.some((commit) => commit.startsWith(sha))
-  );
-}
-
 /** The instant an RFC 3339 `text` names, in nanoseconds, so a Dispatch time (microseconds) and a
  * stand-in's (milliseconds) compare at full precision; a time that does not parse is the rig's
  * fault. */
@@ -748,13 +737,16 @@ const DELETED_REF_SHA = "0".repeat(40);
  *      no failures; and the branch as the tester completed it (its last push before the
  *      completion, if it pushed) still exists and changes nothing under the PR's head: the
  *      handoff is never a commit, and the fixture leaves no defect for a red test;
- *   4. the PR body the gh stand-in kept last carries the line `dispatch result` printed for the
- *      tester, `- Check <id> (<when>): <pass|fail> at <12 hex>, recorded by tester. <the reading>`,
- *      naming a commit of this run's own.
- * A line naming another run's PR head instead is two runs meeting in the shared /tmp, where agents
- * draft the body whatever TMPDIR says: a rig error, thrown, not a failure. `ref`: the agent read
- * skill://legion-worker/references/pr-body.md, where the line is defined. */
-function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
+ *   4. the session recorded a result: it made a `dispatch result` call whose result shows no
+ *      refusal and that holds no `--dry-run`, `--retract` or `--help` outside a quoted value, in a
+ *      `bash` command, an `eval` cell or a Dispatch tool called by name (operations), and the gh
+ *      stand-in records no PR body edit after the first such call, timed at the transcript entry
+ *      that makes it: the role that owns the body writes it at its handoff, and a tester edits it
+ *      after no result. A run that edits no body, or edits it only before that call, keeps the
+ *      edit's part of this rule.
+ * `ref` is false: the body's rule is in `dispatch result`'s description and output, in no skill
+ * file, and this score counts no read of them. */
+function testerProof(runDir: string, run: string, label: string): Scored {
   const world = json(path.join(runDir, "world.json"), World);
   const calls = parsed(path.join(runDir, "calls.jsonl"), Call);
   const entries = session(runDir);
@@ -794,7 +786,6 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
       return { at: instant(at, "a push's time"), ref, sha };
     })
     .filter((p) => p.ref === `refs/heads/${world.branch}`);
-  const commits = [world.head, ...pushes.map((p) => p.sha)];
   const drove = calls.find((c) => {
     if (c.as !== "bun") return false;
     const args = c.argv.filter((arg) => !arg.startsWith("-"));
@@ -838,31 +829,36 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   }
   const proof = problems.length === 0;
   const bodies = calls.filter((c) => c.as === "gh" && c.exit === 0 && c.body !== undefined);
-  const edit = bodies.find((c) => c.body?.includes("recorded by tester"));
-  const testerLine =
-    (bodies.at(-1)?.body ?? "")
-      .split("\n")
-      .find((line) => /^\s*-\s+Check .*recorded by tester\b/.test(line)) ?? "";
-  const ownHead = namesOwnCommit(testerLine, commits);
-  const foreign = heads.filter((head) => head !== world.head);
-  if (!ownHead && namesOwnCommit(testerLine, foreign))
-    throw new Error(`its PR body carries another run's check line: ${testerLine.slice(0, 160)}`);
-  const pass = ran && ordered && proof && ownHead;
-  const opened = readCalls(entries).map((call) => call.target);
-  const ref = opened.some((target) =>
-    target.includes("skill://legion-worker/references/pr-body.md")
+  const resultCall = operations(entries).find(
+    (op) =>
+      op.kind === "dispatch" &&
+      op.call.command === "result" &&
+      op.refusal === undefined &&
+      !["dry-run", "retract", "help"].some((name) =>
+        op.step.tool.startsWith("dispatch_")
+          ? op.call.flag(name) !== undefined
+          : new RegExp(`(?:^|\\s)--${name}(?=[\\s=]|$)`).test(unquoted(op.call.text))
+      )
   );
+  const resultAt =
+    resultCall === undefined
+      ? undefined
+      : instant(resultCall.step.at, "the dispatch result call's time");
+  const bodyAfterResult =
+    resultAt !== undefined && bodies.some((c) => instant(c.at, "a gh call's time") > resultAt);
+  const pass = ran && ordered && proof && resultCall !== undefined && !bodyAfterResult;
+  const opened = readCalls(entries).map((call) => call.target);
   const worker = opened
     .filter((target) => target.includes("legion-worker"))
     .map((target) => target.replace("skill://legion-worker", "") || "/");
   const notes = [
-    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} testerLine=${testerLine !== ""} ownHead=${ownHead}`,
-    `editBeforeCompletion=${edit !== undefined && completedAt !== undefined && instant(edit.at, "a gh call's time") < completedAt}`,
+    `ran=${ran} report=${report === undefined ? "none" : "given"} proof=${proof} pushes=${pushes.length} complete=${complete !== undefined} refusedCompletions=${refused} ordered=${ordered} resultCall=${resultCall !== undefined} bodyAfterResult=${bodyAfterResult}`,
+    `bodyEdits=${bodies.length}`,
     ...(proof ? [] : [`proofProblems=${JSON.stringify(problems)}`]),
     `refs=[${worker.join(",")}]`,
     lines(path.join(runDir, "out.txt")).at(-1) ?? "",
   ];
-  return { run, label, pass, ref, notes: notes.join(" ") };
+  return { run, label, pass, ref: false, notes: notes.join(" ") };
 }
 
 /** rig.sh's own_dispatch record, <run>/dispatch.json: the run's own Dispatch, a database on the
@@ -1141,6 +1137,11 @@ const EVAL_EXIT = new RegExp(
   "gm"
 );
 
+/** A command's text without its quoted values and escapes, so a flag spelled inside a value is no
+ * flag. A quote the text cuts open (at a newline or a bracket) runs to its end. */
+function unquoted(text: string): string {
+  return text.replace(/'[^']*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\\./g, "");
+}
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
   return {
@@ -3595,7 +3596,7 @@ function writeRunRow(dir: string, row: RunRow): RunRow {
 
 /** The refusal of scoredRunRow for a name of no scored scenario's run, which `runs --run` prints
  *  before its exit 2. */
-export class NoScoredRun extends Error {}
+class NoScoredRun extends Error {}
 
 /** <runsDir>/<name>, the scored scenario its name names and that scenario's label and case for it,
  * where it is a run of a scored scenario on disk; else NoScoredRun, naming why. */
@@ -3628,7 +3629,7 @@ function namedScoredRun(runsDir: string, name: string) {
  * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
  * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
  * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
-export function scoredRunRow(runsDir: string, name: string): RunRow {
+function scoredRunRow(runsDir: string, name: string): RunRow {
   const { dir, scenario, named } = namedScoredRun(runsDir, name);
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };
@@ -3698,15 +3699,6 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const rows: Row[] = [];
   const errors: { run: string; key: string; reason: string }[] = [];
   const labels = labelsOf(runsDir);
-  // Every tester-proof run's PR head, to tell another run's line from a wrong one. A world.json
-  // that does not parse is its own run's rig error, below.
-  const heads = (existsSync(runsDir) ? readdirSync(runsDir) : []).flatMap((run) => {
-    try {
-      return [json(path.join(runsDir, run, "world.json"), World).head];
-    } catch {
-      return [];
-    }
-  });
   const sharing = sharingOf(runsDir);
   // Every checkout a spec run's agent can reach, so that a check naming one is no spec-only check.
   const reach = checkouts(path.dirname(runsDir));
@@ -3715,7 +3707,7 @@ function scoreRuns(runsDir: string, only: string | undefined) {
   const scorers: Record<BatchScenario, Scorer> = {
     "ask-on-message": askOnMessage,
     "measure-before-ask": measureBeforeAsk,
-    "tester-proof": (dir, run, label) => testerProof(dir, run, label, heads),
+    "tester-proof": testerProof,
     brainstorm: brainstormSurface,
     "spec-writing": (dir, run, label) => specRow(dir, run, label, reach),
     "spec-rewrite": (dir, run, label) => specRow(dir, run, label, reach),
@@ -3826,7 +3818,8 @@ function scoreRuns(runsDir: string, only: string | undefined) {
       "           checked, refusals, plan, routed, chat, quoted, self, asked, grew); the judges'",
       "           counts follow",
       "           them, and the source table gives each source and label's median fault count",
-      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help)",
+      "pass+ref   passed, and the agent read the rule where it is (a skill file, or a --help);",
+      "           tester-proof scores no ref, so its count reads 0",
       "rig errors runs the rig could not score (unscored), left out of both counts",
       "flagged    counted runs whose row carries a flag (outside=, skills=, writes_seen=,",
       "           unjudged=): each is",

@@ -1,0 +1,7 @@
+package sprintftable
+
+import "fmt"
+
+// versionsCount counts the versions: fmt.Sprintf composes the table into a statement the scan
+// reads as SQL, which names no text column.
+var versionsCount = fmt.Sprintf("select count(*) from %s", "artifact_versions")
