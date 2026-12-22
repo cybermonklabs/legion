@@ -147,8 +147,6 @@ func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 				streaming := sh.inTurn.Load()
 				data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 				_ = sh.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-			case shimwire.AdoptWorkingCopy:
-				_ = sh.writer.WriteFrame(shimwire.AdoptWorkingCopyResult{ID: f.ID, OK: true})
 			case shimwire.Prompt:
 				_ = sh.writer.WriteFrame(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 				select {
