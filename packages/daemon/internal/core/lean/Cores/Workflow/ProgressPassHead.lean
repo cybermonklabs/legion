@@ -743,18 +743,21 @@ theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 
-/-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`, INFRA-6532). -/
-theorem Ph.tellGateStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateStalled st t) := by
-  ok_unfold [Workflow.tellGateStalled]
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+that notice alone. -/
+theorem Ph.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Ph st) : Ph (tellGateNotice st t n) := by
+  ok_unfold [Workflow.tellGateNotice]
   repeat' ph_step
 
-/-- The tell of work a blocked join lacks writes a told record and a notice alone (`tellGateWorkStalled`,
-INFRA-6532). -/
-theorem Ph.tellGateWorkStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateWorkStalled st t) := by
-  ok_unfold [Workflow.tellGateWorkStalled]
-  repeat' ph_step
+/-- A stalled gate's tell (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem Ph.tellGateStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateStalled st t) :=
+  Ph.tellGateNotice h
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping is
+/-- The tell of work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that work. -/
+theorem Ph.tellGateWorkStalled {st : Stepping} {t : Task} (h : Ph st) : Ph (tellGateWorkStalled st t) :=
+  Ph.tellGateNotice h
+
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping is
 the input, or the input with the read emitted. -/
 theorem Ph.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Ph st) :
     Ph (queueAttestationReadAtRun st s' t).1 := by

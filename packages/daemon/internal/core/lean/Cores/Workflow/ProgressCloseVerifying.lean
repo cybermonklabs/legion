@@ -205,7 +205,7 @@ theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid :
             have hm := lastPassMoved_of_rejoined (A5.s.tasks.getD j default)
             exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, Or.inl hm.2⟩,
               fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)⟩
-        · -- no task verifying, the stall at the merge's gate is told and the task left as it was (INFRA-6532)
+        · -- no task verifying, the stall at the merge's gate is told and the task left as it was
           rw [hK hrl (fun _ => ⟨hv, hst⟩)]
           exact ⟨Or.inl rfl, hX⟩
     · have hm := lastPassMoved_of_returned (hR hrl hv)

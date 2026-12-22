@@ -22,11 +22,11 @@ that implements nothing is rejoined.
   `gate_attester_unread_joins`: so it runs and waits for its join, the next move M5 of the progress guarantee. Where
   that snapshot is the one its gate reads now, the pass tells its stall instead of rejoining it
   (`UnreadRules.gate_attester_unread_stalls`).
-- `gate_lacking_rejoins` and `gate_lacking_joins` (INFRA-6532): so is a task in `LackGateAttesterCase`, whose standing
-  read lacks an attestation head its gate needs (`LackGate`, `gateReadLacksHead`), where its last join's snapshot is
-  not the one its gate reads now. `gate_lacking_stalls`: where it is that one (`LackGateStallCase`), the pass does not
-  rejoin the task: it stands as it was, and the told record of its stall (one per issue, generation, task and join
-  attempt, `gateStalledTold`) stands after the pass (`StallsIn`, `StalledBy`).
+- `gate_lacking_rejoins` and `gate_lacking_joins`: so is a task in `LackGateAttesterCase`, whose standing read lacks
+  an attestation head its gate needs (`LackGate`, `gateReadLacksHead`), where its last join's snapshot is not the one
+  its gate reads now. `gate_lacking_stalls`: where it is that one (`LackGateStallCase`), the pass does not rejoin the
+  task: it stands as it was, and the told record of its stall (one per issue, generation, task and join attempt,
+  `gateStalledTold`) stands after the pass (`StallsIn`, `StalledBy`).
 - Each case holds no task verifying (`Unread`, `LackGate`): while a task verifies, the pass rejoins and tells nothing,
   and holds each such task for that verifying (`LackingRules.returnLacking_spec`, `SettleAttest.returnLacking_verifying`;
   LEGION's rule).
@@ -48,9 +48,9 @@ set_option linter.unusedSimpArgs false
 /-! ## The case and its statement -/
 
 /-- LEGION's case of 2026-12-18 08:34Z: `t` is `Unread`, runs and waits for attestation at its merge's gate, merges,
-implements nothing, and its first attesting place is on its line (the place `rejoinAttester` sends it back to); as
-INFRA-6532 leaves it to the rejoin, the snapshot its last join carried is not the one its gate reads now
-(`gateSnapshotSame`). -/
+implements nothing, and its first attesting place is on its line (the place `rejoinAttester` sends it back to); and the
+snapshot its last join carried is not the one its gate reads now (`gateSnapshotSame`), the case the pass still leaves
+to the rejoin. -/
 def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
     (stepAt t (firstAttesting t)).2 = true ∧ gateSnapshotSame s t = false
@@ -69,7 +69,7 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
 
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z), where its last join's snapshot is not the one its gate reads
-now (INFRA-6532). -/
+now. -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm
     ((stallsAtGate_running hu.2.1).trans hu.2.2.2.2.2.2)).1 hu.2.2.2.2.2.1
@@ -82,10 +82,11 @@ theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat
   rw [gate_attester_unread_rejoins st hc j hj hu]
   exact ⟨rfl, rfl⟩
 
-/-- INFRA-6532's gate case, of task `t` in state `s`: the plan attests and the tree does not linger, `t`'s work is not
-on main, it runs and waits for attestation at its merge's gate, merges and implements nothing, its needs are done, and
-its standing read lacks an attestation head its gate needs (`gateReadLacksHead`); and no task of `s` verifies
-(`aTaskVerifies`: while one does, the pass holds `t` instead of rejoining it or telling its stall, LEGION's rule). -/
+/-- The gate case of a read that lacks a head, of task `t` in state `s`: the plan attests and the tree does not linger,
+`t`'s work is not on main, it runs and waits for attestation at its merge's gate, merges and implements nothing, its
+needs are done, and its standing read lacks an attestation head its gate needs (`gateReadLacksHead`); and no task of
+`s` verifies (`aTaskVerifies`: while one does, the pass holds `t` instead of rejoining it or telling its stall, LEGION's
+rule). -/
 def LackGate (s : State) (t : Task) : Prop :=
   s.attests = true ∧ s.lingers = false ∧ onMain t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
     merges t = true ∧ implements t = false ∧ inputsDone s.tasks t = true ∧ readStands s t = true ∧
@@ -212,7 +213,7 @@ theorem passedRejoinPass_eq (st : Stepping) :
 
 /-- From every stepping no task of which verifies and no task of which is in the decided case, the settle's last pass
 is the pass before the decision: the same state and the same effects. A passed task never stalls at its gate, so the
-stall's tell (INFRA-6532) never takes one of its tasks. Where a task verifies, `SettleAttest.returnLacking_verifying`
+stall's tell never takes one of its tasks. Where a task verifies, `SettleAttest.returnLacking_verifying`
 states the pass. -/
 theorem returnLacking_gate_frame (st : Stepping) (hv : aTaskVerifies st.s.tasks = false)
     (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :

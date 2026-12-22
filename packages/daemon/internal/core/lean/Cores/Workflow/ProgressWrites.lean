@@ -378,7 +378,7 @@ theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest com
 
 /-- The join carrier's capture of the gate's inputs (`EngineWrite.captureGateJoin`, `capturedGateTask`) writes the
 task's gate snapshot and joined head alone. -/
-theorem keeps_captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : List Input) :
+theorem keeps_captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : GateSnapshot) :
     Keeps s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rel_set SamePull.refl ⟨rfl, rfl⟩⟩

@@ -405,10 +405,10 @@ theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Fields 
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes the told records, the effect counter
+/-- The tell of a stall at the merge's gate (`tellGateStalled`) writes the told records, the effect counter
 and the effects alone, or nothing where its told record stands. -/
 theorem Fields.tellGateStalled {st : Stepping} {t : Task} (h : Fields a st) : Fields a (tellGateStalled st t) := by
-  unfold Workflow.tellGateStalled
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h

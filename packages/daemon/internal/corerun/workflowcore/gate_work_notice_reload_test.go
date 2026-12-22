@@ -134,8 +134,8 @@ func TestBlockedGateWorkNoticeSurvivesReloadAndInputChangeRejoins(t *testing.T) 
 				"head:default": joinTaskHead,
 				"read:default": record.ReadInputsDigest(map[string]string{"upstream": joinWorkHead}),
 			})
-			requireLoadedJoinInputs(t, "join snapshot", gate.GateSnapshot, map[string]string{
-				"gate-join:@generation": "7", "gate-join:@head": joinTaskHead, "gate-join:upstream": joinWorkHead,
+			requireGateSnapshot(t, "join snapshot", gate.GateSnapshot, workflow.GateSnapshot{
+				Present: true, Head: joinTaskHead, Generation: 7, Compared: []workflow.Input{{Key: "upstream", Head: joinWorkHead}},
 			})
 			if !slices.ContainsFunc(before.Rows, func(row workflow.Row) bool {
 				return row.Task == "default" && row.Place == 1 && row.Role == workflow.Tester && row.Completed != 0 && row.Verdict == "pass"
@@ -191,8 +191,8 @@ func TestBlockedGateWorkNoticeSurvivesReloadAndInputChangeRejoins(t *testing.T) 
 					"head:default": joinTaskHead,
 					"read:default": record.ReadInputsDigest(map[string]string{"upstream": joinWorkHead}),
 				})
-				requireLoadedJoinInputs(t, "retry join snapshot", retryGate.GateSnapshot, map[string]string{
-					"gate-join:@generation": "7", "gate-join:@head": joinTaskHead, "gate-join:upstream": joinWorkHead,
+				requireGateSnapshot(t, "retry join snapshot", retryGate.GateSnapshot, workflow.GateSnapshot{
+					Present: true, Head: joinTaskHead, Generation: 7, Compared: []workflow.Input{{Key: "upstream", Head: joinWorkHead}},
 				})
 				retry := r.apply(key, event)
 				if retry.Repeat {
@@ -232,11 +232,11 @@ func TestBlockedGateWorkNoticeSurvivesReloadAndInputChangeRejoins(t *testing.T) 
 					joins = append(joins, effect.Join)
 				}
 			}
-			if len(joins) != 1 || joins[0].Task != "default" || joins[0].Attempt != 2 || joins[0].Head != joinTaskHead {
+			if len(joins) != 1 || joins[0].Task != "default" || joins[0].Attempt != 2 || joins[0].Snapshot.Head != joinTaskHead {
 				t.Fatalf("changed input joins = %+v, want attempt 2 of default", joins)
 			}
-			requireLoadedJoinInputs(t, "new join snapshot", joins[0].Snapshot, map[string]string{
-				"gate-join:@generation": "7", "gate-join:@head": joinTaskHead, "gate-join:upstream": joinOtherAttestationHead,
+			requireGateSnapshot(t, "new join snapshot", joins[0].Snapshot, workflow.GateSnapshot{
+				Present: true, Head: joinTaskHead, Generation: 7, Compared: []workflow.Input{{Key: "upstream", Head: joinOtherAttestationHead}},
 			})
 			branches := payloads[record.TaskBranch](r, record.OutboxKindTaskBranch)
 			if len(branches) != 1 || branches[0].Generation != 7 || branches[0].Task != "default" ||
@@ -248,8 +248,8 @@ func TestBlockedGateWorkNoticeSurvivesReloadAndInputChangeRejoins(t *testing.T) 
 			if gate = gateWorkTask(t, after); gate.Wait != workflow.WaitJoin || gate.JoinAttempt != 2 {
 				t.Fatalf("reloaded gate = %+v, want a wait for join attempt 2", gate)
 			}
-			requireLoadedJoinInputs(t, "reloaded join snapshot", gate.GateSnapshot, map[string]string{
-				"gate-join:@generation": "7", "gate-join:@head": joinTaskHead, "gate-join:upstream": joinOtherAttestationHead,
+			requireGateSnapshot(t, "reloaded join snapshot", gate.GateSnapshot, workflow.GateSnapshot{
+				Present: true, Head: joinTaskHead, Generation: 7, Compared: []workflow.Input{{Key: "upstream", Head: joinOtherAttestationHead}},
 			})
 			r.requireNotice(wantNotice)
 		})

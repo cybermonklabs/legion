@@ -305,14 +305,13 @@ func (st *stepping) joinCarried() {
 		}
 		t.JoinUnqueued = false
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		var snapshot []Input
-		var head string
-		if headOf(t.GateSnapshot, gateJoinHead) != "" {
+		var snapshot GateSnapshot
+		if t.GateSnapshot.Present && t.GateSnapshot.Head != "" {
 			if inputs, ready := readInputs(st.s, t); ready {
-				snapshot, head = gateSnapshotOf(st.s, t, inputs).GateSnapshot, t.JoinedHead
+				snapshot = gateSnapshotOf(st.s, t, inputs).GateSnapshot
 			}
 		}
 		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
-			Carried: true, Head: head, Snapshot: snapshot}})
+			Carried: true, Snapshot: snapshot}})
 	}
 }

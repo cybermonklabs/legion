@@ -1162,6 +1162,9 @@ MODULES = {
     "Cores.Workflow.FirstJoinRules": [
         "Cores.Workflow.SettleAttest",
     ],
+    "Cores.Workflow.GateNotice": [
+        "Cores.Workflow.SettleAttest",
+    ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
     ],
@@ -1189,6 +1192,10 @@ MODULES = {
         "Cores.Workflow.SettleKeeps",
     ],
     "Cores.Workflow.LackingRules": [
+        "Cores.Workflow.LackingTold",
+    ],
+    "Cores.Workflow.LackingTold": [
+        "Cores.Workflow.GateNotice",
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Rows.Inputs",
     ],
@@ -1296,8 +1303,9 @@ MODULES = {
     "Cores.Workflow.ProgressCloseCx3": [
         "Cores.Workflow.ProgressCloseCx",
     ],
-    "Cores.Workflow.ProgressCloseLacking": [
+    "Cores.Workflow.ProgressCloseFix": [
         "Cores.Workflow.C5",
+        "Cores.Workflow.GateNotice",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressClose",
@@ -1307,6 +1315,10 @@ MODULES = {
         "Cores.Workflow.Rows.EnterExact",
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleFixpoint",
+    ],
+    "Cores.Workflow.ProgressCloseLacking": [
+        "Cores.Workflow.LackingTold",
+        "Cores.Workflow.ProgressCloseFix",
     ],
     "Cores.Workflow.ProgressCloseRead": [
         "Cores.Workflow.ProgressCloseLacking",

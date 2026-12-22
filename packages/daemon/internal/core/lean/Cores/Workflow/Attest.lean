@@ -157,24 +157,15 @@ def workInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
-def gateJoinPrefix : String := "gate-join:"
-def gateNeedPrefix : String := "gate-need:"
-def gateJoinHead : String := gateJoinPrefix ++ "@head"
-def gateJoinGeneration : String := gateJoinPrefix ++ "@generation"
 
 /-- The join takes its live work inputs plus the attestation heads the gate captured for the join. -/
 def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let (inputs, ready) := workInputs tasks t
   if !ready then return ([], false)
   let mut inputs := inputs
-  for «in» in t.gateSnapshot do
-    if gateNeedPrefix.toList.isPrefixOf «in».key.toList then
-      inputs := putInput inputs { key := String.ofList («in».key.toList.drop gateNeedPrefix.length), head := «in».head }
+  for «in» in t.gateSnapshot.needed do
+    inputs := putInput inputs «in»
   return (inputs, true)
-
-def gateJoinAttestations (t : Task) : List Input :=
-  (t.gateSnapshot.filter fun «in» => gateNeedPrefix.toList.isPrefixOf «in».key.toList).map fun «in» =>
-    { key := String.ofList («in».key.toList.drop gateNeedPrefix.length), head := «in».head }
 
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
@@ -951,33 +942,27 @@ def gateReadLacksHead (s : State) (t : Task) : Bool :=
   t.state == TaskRunning && t.wait == WaitAttestation && merges t && inputsDone s.tasks t && readStands s t &&
     !containsAttestationHeads s t
 
-def gateSnapshotOf (s : State) (t : Task) (inputs : List Input) : Task := Id.run do
+def gateSnapshotOf (s : State) (t : Task) (inputs : List Input) : Task :=
   let stands := ownHeadCovered t && t.readComparedKnown && t.readCompared == inputs
-  let mut kept : List Input := []
-  kept := putInput kept { key := gateJoinHead, head := t.joinedHead }
-  kept := putInput kept { key := gateJoinGeneration, head := s!"{s.generation}" }
-  for «in» in inputs do
-    kept := putInput kept { key := gateJoinPrefix ++ «in».key, head := «in».head }
-    if "attestation:".toList.isPrefixOf «in».key.toList &&
-        (!stands || headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head) then
-      kept := putInput kept { key := gateNeedPrefix ++ «in».key, head := «in».head }
-  return { t with gateSnapshot := kept }
+  let needed := inputs.filter fun «in» => "attestation:".toList.isPrefixOf «in».key.toList &&
+    (!stands || headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head)
+  { t with gateSnapshot := { present := true, head := t.joinedHead, generation := s.generation,
+    compared := inputs, needed := needed } }
 
 def gateSnapshot (s : State) (t : Task) : Task := Id.run do
   let (inputs, ready) := readInputs s t
   if !ready then return t
   return gateSnapshotOf s t inputs
 
+/-- An identical captured join cannot bring in new heads while its task head and compared inputs are unchanged. -/
 def gateSnapshotSame (s : State) (t : Task) : Bool := Id.run do
-  if t.joinedHead == "" || headOf t.gateSnapshot gateJoinHead != t.joinedHead ||
-      headOf t.gateSnapshot gateJoinGeneration != s!"{s.generation}" then return false
+  if !t.gateSnapshot.present || t.joinedHead == "" || t.gateSnapshot.head != t.joinedHead ||
+      t.gateSnapshot.generation != s.generation then return false
   let (inputs, ready) := readInputs s t
   if !ready then return false
   for «in» in inputs do
-    if headOf t.gateSnapshot (gateJoinPrefix ++ «in».key) != «in».head then return false
-  let count := (t.gateSnapshot.filter fun «in» =>
-    gateJoinPrefix.toList.isPrefixOf «in».key.toList && «in».key != gateJoinHead && «in».key != gateJoinGeneration).length
-  return count == inputs.length
+    if headOf t.gateSnapshot.compared «in».key != «in».head then return false
+  return t.gateSnapshot.compared.length == inputs.length
 
 def gateRejoinReason (s : State) (t : Task) : String := Id.run do
   let stands := readStands s t
@@ -990,8 +975,10 @@ def gateRejoinReason (s : State) (t : Task) : String := Id.run do
     ". If the join conflicts, merge those heads into the task's branch and resolve the conflicts before testing."
 
 def gateStalledNotice (s : State) (t : Task) : Notice :=
-  let heads := (gateJoinAttestations t).map fun «in» => «in».key ++ "=" ++ «in».head
-  let why := if heads.isEmpty then
+  let stands := readStands s t
+  let heads := ((lackingInputs s t).filter fun «in» =>
+    "attestation:".isPrefixOf «in».key).map fun «in» => «in».key ++ "=" ++ «in».head
+  let why := if !stands then
     s!"task {t.id} of {s.issue} has no current ancestry read after its join. Check its inputs or stop the task."
   else
     s!"task {t.id} of {s.issue} still lacks required attestation heads after its join: inputs not contained: {String.intercalate ", " heads}. Make the task's branch contain those heads or stop the task."
@@ -999,11 +986,14 @@ def gateStalledNotice (s : State) (t : Task) : Notice :=
     to := s.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect, why := why }
 
 /-- Both stall notices use the same issue, generation, task and join attempt key. -/
-def tellGateStalled (st : Stepping) (t : Task) : Stepping := Id.run do
+def tellGateNotice (st : Stepping) (t : Task) (notice : Notice) : Stepping := Id.run do
   let told : Told := { kind := ToldGateStalled, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{t.joinAttempt}" }
   if st.s.told.contains told then return st
   let st := { st with s.told := putTold st.s.told told }
-  return (emit st { (default : Effect) with kind := EffectNotice, notice := gateStalledNotice st.s t }).2
+  return (emit st { (default : Effect) with kind := EffectNotice, notice := notice }).2
+
+def tellGateStalled (st : Stepping) (t : Task) : Stepping :=
+  tellGateNotice st t (gateStalledNotice st.s t)
 
 /-- The blocked-work notice reads the task's compared inputs; its caller has established that read stands. -/
 def gateWorkStalledNotice (st : State) (t : Task) : Notice :=
@@ -1015,11 +1005,8 @@ def gateWorkStalledNotice (st : State) (t : Task) : Notice :=
     to := st.owner, kind := "task-join-failed", task := t.id, place := t.«at», role := Architect,
     why := s!"task {t.id} of {st.issue} still lacks required work after its join: inputs not contained: {String.intercalate ", " heads}. Resolve the join conflict or stop the task." }
 
-def tellGateWorkStalled (st : Stepping) (t : Task) : Stepping := Id.run do
-  let told : Told := { kind := ToldGateStalled, key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{t.joinAttempt}" }
-  if st.s.told.contains told then return st
-  let st := { st with s.told := putTold st.s.told told }
-  return (emit st { (default : Effect) with kind := EffectNotice, notice := gateWorkStalledNotice st.s t }).2
+def tellGateWorkStalled (st : Stepping) (t : Task) : Stepping :=
+  tellGateNotice st t (gateWorkStalledNotice st.s t)
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
