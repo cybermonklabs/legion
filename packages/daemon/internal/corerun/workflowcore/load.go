@@ -152,7 +152,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
 			ClaimAgent: string(step.RunsAsAgent)})
 	}
-	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
+	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	s.SignOffs = entrySignOffs(lines, signOffs)
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.signOffs = signOffs
+	}
+	if s.Rows, err = c.rows(ctx, tx, *issue, lines, signOffs); err != nil {
 		return workflow.State{}, err
 	}
 	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
@@ -343,6 +351,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	counts := l.task.Counts
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue, merged),
 		Pass: int64(counts.Pass)}
+	if t.RetroOpened, err = c.entryRetroOpened(ctx, tx, issue, l); err != nil {
+		return workflow.Task{}, err
+	}
 	if !l.planned {
 		return t, nil
 	}
@@ -663,12 +674,8 @@ func mergerDebts(issue record.Issue, stored *record.StoredPlan, tasks []workflow
 // such as the one the engine's start of a step's first run writes: the core reads a missing row as
 // that empty one. The row of the owner's acceptance is its sign-off (signOffRows), read afresh at
 // each load from the record of the sign-off and never written to a phases row.
-func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line) ([]workflow.Row, error) {
+func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, signOffs []record.SignOff) ([]workflow.Row, error) {
 	phases, err := c.store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}

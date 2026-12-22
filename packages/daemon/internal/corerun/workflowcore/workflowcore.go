@@ -48,7 +48,8 @@ type Engine interface {
 	// named. It answers false where the move stands but the step started nothing: the deployment no
 	// longer defines its role or model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+		credit workflow.SignOffCredit, retro workflow.RetroBesideMerge, clear record.SignOff) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -142,7 +143,7 @@ type Engine interface {
 	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
 	// agentWaitSince as StartStep does.
 	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
-		agentWaitSince time.Time) error
+		agentWaitSince time.Time, credit workflow.SignOffCredit, retro workflow.RetroBesideMerge, clear record.SignOff) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
@@ -157,6 +158,8 @@ type Engine interface {
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
 	SettleFact(ctx context.Context, tx pgx.Tx) error
+	// WriteEntryRetro delivers a selected retro when no move writer claimed it.
+	WriteEntryRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, retro workflow.RetroBesideMerge) error
 }
 
 // Core is the workflow core's adapter to the runner: it loads an issue's State from the daemon's
@@ -196,6 +199,9 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		task := slices.Min(slices.Collect(maps.Keys(q.moves)))
 		m := q.moves[task]
 		return fmt.Errorf("settle %s: the step moved task %s into place %d, %s, and no take of a merge claimed that move", m.subject, task, m.at, m.state)
+	}
+	if err := c.finishEntries(ctx, tx, q); err != nil {
+		return err
 	}
 	if err := c.runReady(ctx, tx); err != nil || !q.owns {
 		return err

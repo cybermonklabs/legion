@@ -391,3 +391,40 @@ func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bo
 	h, ok := ctx.Value(handOffKey{}).(handOff)
 	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place
 }
+
+// SelectMergeEntry loads just the entry inputs for an engine-written move. The core selects the
+// same credit and retro as for its own moves. Save the consumed mark here; the caller opens the
+// selected retro in this transaction, after the start.
+func (e Events) SelectMergeEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, startsMerger bool) (workflow.SignOffCredit, workflow.RetroBesideMerge, error) {
+	var credit workflow.SignOffCredit
+	var retro workflow.RetroBesideMerge
+	stored, err := e.core.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return credit, retro, err
+	}
+	lines := linesOf(stored)
+	l, ok := lineOf(lines, task)
+	place := l.place(record.TaskPlace{Kind: record.PlaceMerge})
+	if !ok || place == 0 || l.planned && l.task.Place.Kind != record.PlaceMerge {
+		return credit, retro, fmt.Errorf("select entry of task %s of %s: the task does not stand at its merge place", task, issue.Key)
+	}
+	steps, err := l.lineSteps(issue.Project, issue.Key)
+	if err != nil {
+		return credit, retro, err
+	}
+	opened, err := e.core.entryRetroOpened(ctx, tx, issue, l)
+	if err != nil {
+		return credit, retro, err
+	}
+	raw, err := record.SignOffsOf(ctx, tx, issue.Key)
+	if err != nil {
+		return credit, retro, err
+	}
+	s := workflow.State{Generation: int64(issue.Generation), SignOffs: entrySignOffs(lines, raw),
+		Tasks: []workflow.Task{{ID: task, At: place, Line: steps, RetroOpened: opened}}}
+	next, credit, retro := workflow.SelectMergeEntry(s, task, startsMerger)
+	if err := e.core.saveSignOffs(ctx, tx, issue.Key, lines, raw, s.SignOffs, next.SignOffs, false); err != nil {
+		return workflow.SignOffCredit{}, workflow.RetroBesideMerge{}, err
+	}
+	return credit, retro, nil
+}

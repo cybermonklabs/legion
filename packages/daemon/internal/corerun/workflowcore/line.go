@@ -51,6 +51,7 @@ func linesOf(stored *record.StoredPlan) []line {
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
 		merges := task.Task == merging || task.VerifyingOver ||
+			task.Merges && stored.TaskMerges(task) ||
 			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {

@@ -19,6 +19,11 @@
 //   - MergerOwed: each task's plan row (record.PlanTask.MergerOwedEntry); a run with no plan rows,
 //     the issue's mark (record.Issue.MergerCompletionOwed) on its one task. Save writes each debt
 //     that changed (record.Store.SetMergerOwed), which keeps the issue's mark of any debt.
+//   - SignOffs and the synthetic acceptance completions share one read (record.SignOffsOf).
+//     The apply keeps the original database timestamp for an exact ClearSignOff, not the core's
+//     millisecond projection. Save writes surviving new marks and never recreates a consumed mark.
+//   - Task.RetroOpened: the exact task's retro at the issue's generation (record.RetroOfTask);
+//     an ended retro still counts as opened.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
 //     PlanRoles and Attests (the stored plan), CloseHeld
@@ -63,15 +68,18 @@
 // # How each effect is carried
 //
 //   - owe_task: queued until its move's end_step. Where the step moved the task into the owed place,
-//     a move Save leaves to this carrier, the engine's own move enters it (Engine.EnterStep: arrive
-//     and startMove, so the status, the merge forward, the sign-off mark, the retro beside the
-//     merge, the news and the take of a merge already made are the engine's), else the engine's
-//     start of the step where the task stands (Engine.StartStep). Either composes the task from
+//     Save leaves the move to Engine.EnterStep, which writes the move without naming the run's end
+//     again. A start at the same place goes through Engine.StartStep. Either composes the task from
 //     where the work stands, the report the step follows and the move's reason or a failed input's
 //     (Engine.AttestationReport), naming the owe effect's id; the apply fails where the run the
 //     start opened is not at the entry owed. A move no carrier enters is written as any move.
 //   - take_merge: queued like an owed start; the engine's own move into the merge place
 //     (Engine.EnterStep), which writes the merge step whole, starts no merger and takes the merge.
+//   - sign_off_credit and retro_beside_merge: queued by task and place and claimed by the entry
+//     writer after end_step, or by a deferred move without a worker. A busy start keeps the credit
+//     on its saved start. A retro not claimed by a move is written at the end of the apply's queue;
+//     unclaimed credit is an error. Engine-written moves use Events.SelectMergeEntry for the same
+//     selection and exact mark removal, in the same transaction.
 //   - owe_entry: Engine.SendOwedEntryOfStep. end_step: Engine.NameStepEnd, then the queued starts.
 //     report_step: Engine.ReportEndedStep. rate_retro: Engine.RateRetro. judge_close:
 //     Engine.JudgeClose. read_merge_state: Engine.ReadMergeStateOnCommit. await_children:

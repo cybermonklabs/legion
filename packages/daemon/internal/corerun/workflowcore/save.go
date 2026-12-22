@@ -53,6 +53,15 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err != nil {
 		return err
 	}
+	if !slices.Equal(was.SignOffs, next.SignOffs) {
+		var raw []record.SignOff
+		if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+			raw = q.signOffs
+		}
+		if err := c.saveSignOffs(ctx, tx, issue.Key, lines, raw, was.SignOffs, next.SignOffs, true); err != nil {
+			return err
+		}
+	}
 	if err := c.saveEvidence(ctx, tx, *issue, was.Evidence, next.Evidence); err != nil {
 		return err
 	}
@@ -152,12 +161,8 @@ func debtOf(debts []workflow.MergerDebt, task string) (int64, bool) {
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other. The row of an owner's acceptance is no phases row: its
-// completion is the owner's sign-off (the core's sign_off event), which the store keeps as the
-// place's sign-off (record.Store.MarkSignedOff, keeping the first moment of a generation), as the
-// load presents it (signOffRows). A completion the step cleared, as the entry into the acceptance
-// clears a sign-off of an earlier visit (the core's enter), deletes the place's sign-off
-// (record.Store.TakeSignOff), so no later load presents it as the sign-off of this visit.
+// the rate_retro carrier writes the other. The acceptance's synthetic row is only a read view;
+// saveSignOffs writes the marks independently of the rows.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
@@ -170,16 +175,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 			return fmt.Errorf("save the row of %s at place %d of task %s of %s: the plan holds no such task", row.Role, row.Place, row.Task, issue)
 		}
 		if row.Place >= 1 && row.Place <= int64(len(l.phases)) && l.phases[row.Place-1] == phase.Accepting {
-			switch {
-			case row.Completed != 0:
-				if err := c.store.MarkSignedOff(ctx, tx, l.task.ID, l.taskPlace(row.Place), clockOf(row.Completed)); err != nil {
-					return err
-				}
-			case held && before.Completed != 0:
-				if _, err := c.store.TakeSignOff(ctx, tx, l.task.ID, l.taskPlace(row.Place)); err != nil {
-					return err
-				}
-			}
+			// No phases row backs this entry.
 			continue
 		}
 		if phases == nil {
@@ -277,6 +273,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
+			case task.State == workflow.TaskDone && l.taskPlace(task.At).Kind == record.PlaceMerge &&
+				task.At != before.At && deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
@@ -286,7 +284,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				}
 				waitEnded = true
 			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
-				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
+				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying ||
+					task.State == workflow.TaskDone && l.taskPlace(task.At).Kind == record.PlaceMerge):
 				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
 					deferRelease(ctx, issue.Key, l, task.At, task.State)
 				}

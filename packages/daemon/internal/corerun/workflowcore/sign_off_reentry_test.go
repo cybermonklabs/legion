@@ -45,7 +45,7 @@ func putAcceptTesterPlan(ctx context.Context, tx pgx.Tx) error {
 // A task sent back into an acceptance the owner signed off on an earlier visit stands there
 // unsigned. The store clears a place's sign-off only when that place's next run starts (the run
 // start's cleared_sign_off, record/step_starts.go) or when the move into merging takes it
-// (record.Store.TakeSignOff), and the owner's acceptance starts no run, so the sign-off of the
+// (record.Store.ClearSignOff), and the owner's acceptance starts no run, so the sign-off of the
 // earlier visit still stands when the task comes back; the loader presents it as the acceptance's
 // row completed (signOffRows).
 //
