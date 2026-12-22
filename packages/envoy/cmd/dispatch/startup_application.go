@@ -83,7 +83,7 @@ func (startup *startupState) buildAppContext() (func(), bool) {
 	}
 	// Repair can restore asks and take the copy lock. Run it before owner grants append events
 	// or ask repair changes pending rows, so neither can precede that lock at startup.
-	repairErr := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), appCtx.APIDeps())
+	var repairErr error
 	if ctx.Err() != nil {
 		slog.Info("dispatch: stopped during the parent status repair")
 		return nil, false
