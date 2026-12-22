@@ -27,9 +27,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,10 +44,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// parentRuleOnRepaired is the summary Dispatch logs when the rule runs at startup: counts of
-// reopens and failures, and milliseconds spent reading the repair candidates.
-var parentRuleOnRepaired = regexp.MustCompile(`(?m)msg="dispatch: parent status repair finished" reopened=(\d+) failed=(\d+) read_ms=(\d+)(?:[ \t]|$)`)
-
 // parentRuleOnOtherProject is the project the control lists in place of the rig's, so the rule is on
 // in both runs and the control shows it acting on no project the list does not hold.
 const parentRuleOnOtherProject = "WIDE"
@@ -55,8 +51,9 @@ const parentRuleOnOtherProject = "WIDE"
 // TestParentRuleOnLive runs the five checks on two rigs. Each check must give the rule's verdict
 // when Dispatch restarts with the rig's project listed, and its rule-absent verdict when
 // Dispatch restarts with another project listed.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live) and names each run's daemon log with t.Setenv.
 func TestParentRuleOnLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live) and names each run's daemon log with t.Setenv.
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
@@ -82,16 +79,117 @@ func TestParentRuleOnLive(t *testing.T) {
 	}
 }
 
+// The proof must see the daemon write after a full page even when the earlier page has no writes.
+func TestParentRuleProofReadsDaemonWritesBeyondFirstPage(t *testing.T) {
+	t.Parallel()
+	const parent = "ACME-1"
+	daemonActor := scratchActor{Kind: "session", ID: "legion-daemon:ACME"}
+	events := make([]scratchEvent, 204)
+	for i := range events {
+		seq := int64(i + 1)
+		events[i] = scratchEvent{ID: seq, Seq: seq, Type: "message.created"}
+	}
+	events[0] = scratchEvent{ID: 1, Seq: 1, Type: "issue.updated", Actor: daemonActor, Payload: json.RawMessage(`{"status":"todo","changed":["status"]}`)}
+	events[201] = scratchEvent{ID: 202, Seq: 202, Type: "issue.closed", Actor: daemonActor, Payload: json.RawMessage(`{"status":"done"}`)}
+	events[202] = scratchEvent{ID: 203, Seq: 203, Type: "issue.closed", Actor: scratchActor{Kind: "user", ID: "alice"}, Payload: json.RawMessage(`{"status":"done"}`)}
+	events[203] = scratchEvent{ID: 204, Seq: 204, Type: "issue.updated", Actor: daemonActor, Payload: json.RawMessage(`{"status":"done","changed":["title"]}`)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1/events" {
+			http.NotFound(w, r)
+			return
+		}
+		query := r.URL.Query()
+		after, afterErr := strconv.Atoi(query.Get("after"))
+		limit, limitErr := strconv.Atoi(query.Get("limit"))
+		if (query.Has("after") && afterErr != nil) || limitErr != nil || limit <= 0 || after < 0 || after > len(events) {
+			http.Error(w, "invalid event page", http.StatusBadRequest)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(events[after:min(after+min(limit, 200), len(events))]); err != nil {
+			t.Errorf("write the Dispatch events response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	p := &parentRuleOnRun{
+		doneByChecksRig: &doneByChecksRig{stepRecordsRig: &stepRecordsRig{
+			liveProof: liveProof{t: t},
+			dispatch:  &scratchDispatch{base: server.URL},
+		}},
+		parent: parent, before: parentRuleOnBefore{seq: 1},
+		eventClient: dispatch.New(server.URL, nil),
+	}
+	writes, err := p.daemonStatusWrites()
+	if err != nil || !slices.Equal(writes, []string{record.DoneStatus}) {
+		t.Fatalf("the proof read %v (%v), want the single daemon done on page two", writes, err)
+	}
+}
+
+func TestParentRuleProofReadsRepairSummaryFieldsByName(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var issue scratchIssue
+		switch r.URL.Path {
+		case "/api/v1/issues/ACME-1":
+			issue = scratchIssue{Key: "ACME-1", Status: record.DoneStatus}
+		case "/api/v1/issues/ACME-2":
+			issue = scratchIssue{Key: "ACME-2", Status: "backlog", Parent: new("ACME-1")}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(issue); err != nil {
+			t.Errorf("write the Dispatch issue response: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	for _, tc := range []struct {
+		name, fields string
+		absent       bool
+	}{
+		{"reordered", "read_ms=7 failed=0 boot=second reopened=0", true},
+		{"missing duration", "reopened=0 failed=0", false},
+		{"malformed duration", "reopened=0 failed=0 read_ms=7ms", false},
+		{"negative count", "reopened=-1 failed=0 read_ms=7", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := &syncBuffer{}
+			if _, err := fmt.Fprintf(output, "level=INFO msg=\"dispatch: parent status repair finished\" %s\n", tc.fields); err != nil {
+				t.Fatal(err)
+			}
+			p := &parentRuleOnRun{
+				doneByChecksRig: &doneByChecksRig{stepRecordsRig: &stepRecordsRig{
+					liveProof: liveProof{t: t},
+					dispatch:  &scratchDispatch{base: server.URL, output: output},
+				}},
+				parent: "ACME-1", child: "ACME-2",
+			}
+			err := p.repairCounted()
+			if tc.absent {
+				var absent parentRuleOnAbsent
+				if !errors.As(err, &absent) {
+					t.Fatalf("reordered summary gave %v, want the rule-absent verdict", err)
+				}
+			} else {
+				var unjudged parentRuleOnUnjudged
+				if !errors.As(err, &unjudged) {
+					t.Fatalf("incomplete or invalid summary gave %v, want an unjudged result", err)
+				}
+			}
+		})
+	}
+}
+
 // parentRuleOnRun is one run of the proof: the rig, the run's name, whether the rig's project is
 // listed, the run's evidence directory, the person's CLI, and the issues and readings the checks
 // judge.
 type parentRuleOnRun struct {
 	*doneByChecksRig
-	name     string
-	listed   bool
-	evidence string
-	checkout string
-	cli      cliShell
+	name        string
+	listed      bool
+	evidence    string
+	checkout    string
+	cli         cliShell
+	eventClient *dispatch.HTTPClient
 	// parent is the rig's issue, which ran to done before child was filed under it; child stays
 	// open in backlog. top, middle and leaf are a tree of three closed issues, and openParent an
 	// issue in backlog with openChild open under it; no daemon runs any of the five.
@@ -157,6 +255,7 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 		t.Fatal("Dispatch minted the person a personal token with no plaintext")
 	}
 	p.cli = cliShell{t: t, dir: t.TempDir(), session: "ses_parent_rule_on_person", base: r.dispatch.base, token: minted.Token}
+	p.eventClient = dispatch.New(r.dispatch.base, dispatch.BearerTransport(p.cli.token, nil))
 
 	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
@@ -169,10 +268,13 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 	if parent.Status != record.DoneStatus || child.Status != "backlog" || liveString(child.Parent) != p.parent {
 		t.Fatalf("fixture: want %s done with its child %s open in backlog under it, got %+v and %+v", p.parent, p.child, parent, child)
 	}
-	// The reader of admission lines must find the parent's own admission before Dispatch starts
-	// again, or a reading of none after it says nothing.
+	// Both readers must find evidence from the parent's own walk before trusting a reading
+	// of none after Dispatch starts again.
 	p.before = parentRuleOnBefore{record: r.issueRow(p.parent), launches: len(r.issueLaunches(p.parent)),
 		admissions: len(issueAdmissionLines(t, r.logs.String(), p.parent)), seq: parent.LastSeq}
+	if p.before.launches == 0 {
+		t.Fatalf("fixture: the runtime recorded no launch of %s from its own walk, so the launch reader is blind", p.parent)
+	}
 	if p.before.admissions == 0 {
 		t.Fatalf("fixture: the daemon's log holds no %q line of %s from its own start, so the reader of admission lines is blind", issueAdmissionMessages, p.parent)
 	}
@@ -235,12 +337,23 @@ type parentRuleOnUnjudged struct{ error }
 // closed. Absent: the line reads reopened=0 failed=0, and Dispatch shows the parent done with its
 // child in backlog under it.
 func (p *parentRuleOnRun) repairCounted() error {
-	found := parentRuleOnRepaired.FindStringSubmatch(p.dispatch.output.String())
-	if found == nil {
-		return parentRuleOnUnjudged{errors.New("Dispatch's second start logged no repair summary with reopened, failed and read_ms, though the rule is on in both runs")}
+	var summary string
+	for line := range strings.Lines(p.dispatch.output.String()) {
+		if textLogValue(line, "msg") == "dispatch: parent status repair finished" {
+			summary = line
+			break
+		}
 	}
-	reopened, failed, readMS := found[1], found[2], found[3]
-	p.note("Dispatch's start log: reopened=%s failed=%s read_ms=%s", reopened, failed, readMS)
+	if summary == "" {
+		return parentRuleOnUnjudged{errors.New("Dispatch's second start logged no repair summary, though the rule is on in both runs")}
+	}
+	reopened, reopenErr := strconv.ParseUint(textLogValue(summary, "reopened"), 10, 64)
+	failed, failErr := strconv.ParseUint(textLogValue(summary, "failed"), 10, 64)
+	readMS, readErr := strconv.ParseUint(textLogValue(summary, "read_ms"), 10, 64)
+	if reopenErr != nil || failErr != nil || readErr != nil {
+		return parentRuleOnUnjudged{fmt.Errorf("Dispatch's repair summary needs nonnegative integers for reopened, failed and read_ms: %s", strings.TrimSpace(summary))}
+	}
+	p.note("Dispatch's start log: reopened=%d failed=%d read_ms=%d", reopened, failed, readMS)
 	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
@@ -250,11 +363,11 @@ func (p *parentRuleOnRun) repairCounted() error {
 		return err
 	}
 	childStays := child.Status == "backlog" && liveString(child.Parent) == p.parent
-	if reopened == "0" && failed == "0" && parent.Status == record.DoneStatus && childStays {
+	if reopened == 0 && failed == 0 && parent.Status == record.DoneStatus && childStays {
 		return parentRuleOnAbsent{fmt.Errorf("Dispatch's repair reopened 0, and shows %s done with %s in backlog under it", p.parent, p.child)}
 	}
-	if reopened != "1" || failed != "0" {
-		return fmt.Errorf("Dispatch's repair reopened %s and failed %s, want 1 and 0", reopened, failed)
+	if reopened != 1 || failed != 0 {
+		return fmt.Errorf("Dispatch's repair reopened %d and failed %d, want 1 and 0", reopened, failed)
 	}
 	if parent.Status != "in_progress" {
 		return fmt.Errorf("Dispatch shows %s %s after the repair, want in_progress", p.parent, parent.Status)
@@ -494,21 +607,19 @@ func (p *parentRuleOnRun) dispatchIssue(key string) (scratchIssue, error) {
 	return read, nil
 }
 
-// events is key's Dispatch event log after sequence after, oldest first, read a page at a time.
+// events is key's Dispatch event log after sequence after, oldest first.
 func (p *parentRuleOnRun) events(key string, after int64) ([]scratchEvent, error) {
-	const page = 200
-	var all []scratchEvent
-	for {
-		var events []scratchEvent
-		if err := p.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", key, after, page), &events); err != nil {
-			return nil, parentRuleOnUnjudged{fmt.Errorf("read the events of %s: %w", key, err)}
-		}
-		all = append(all, events...)
-		if len(events) < page {
-			return all, nil
-		}
-		after = events[len(events)-1].Seq
+	raw, err := p.eventClient.EventsAfter(p.t.Context(), key, after)
+	if err != nil {
+		return nil, parentRuleOnUnjudged{fmt.Errorf("read the events of %s after %d: %w", key, after, err)}
 	}
+	events := make([]scratchEvent, len(raw))
+	for i, event := range raw {
+		if err := json.Unmarshal(event, &events[i]); err != nil {
+			return nil, parentRuleOnUnjudged{fmt.Errorf("decode event %d of %s after %d: %w", i+1, key, after, err)}
+		}
+	}
+	return events, nil
 }
 
 // repairEvent is the event of the parent after the run's last reading of it before Dispatch
@@ -550,13 +661,19 @@ func (p *parentRuleOnRun) waitDispatchApplied(key string, event scratchEvent) er
 // daemonStatusWrites is each status Dispatch stored on the parent from the daemon's session since
 // Dispatch started again, in order.
 func (p *parentRuleOnRun) daemonStatusWrites() ([]string, error) {
-	events, err := parentStatusWrites(p.doneByChecksRig, p.parent, p.before.seq)
+	events, err := p.events(p.parent, p.before.seq)
 	if err != nil {
-		return nil, parentRuleOnUnjudged{fmt.Errorf("read the status writes of %s: %w", p.parent, err)}
+		return nil, err
 	}
-	writes := make([]string, 0, len(events))
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(p.parent)}
+	var writes []string
 	for _, event := range events {
-		writes = append(writes, treeStatusChange(event))
+		if event.Actor != actor {
+			continue
+		}
+		if status := treeStatusChange(doneByChecksEvent{Type: event.Type, Payload: event.Payload}); status != "" {
+			writes = append(writes, status)
+		}
 	}
 	return writes, nil
 }
