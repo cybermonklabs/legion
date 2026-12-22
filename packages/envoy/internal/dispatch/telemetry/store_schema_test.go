@@ -261,13 +261,14 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
 // dispatch_records_public, bus_freshness, and the GitHub use views github_use_hourly,
 // github_refused_hourly, github_quota and github_holds); each project's visibility; the sets of
-// public projects and private repositories those views read; and the timeline's tables and views,
-// each view of which it reads through its public view. events.github_rate's malformed count,
+// public projects and private repositories those views read; githubUseEngine, which it reads
+// through github_use_hourly and github_refused_hourly; and the timeline's tables and views, each view
+// of which it reads through its public view. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
-	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings",
+	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine,
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths"}, timelineViews)
 
@@ -279,7 +280,8 @@ var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_req
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE.
-var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'"}
+var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'"}
 
 // sampleArguments gives each parameterized view of the store the argument list a read of it takes,
 // with a sample value (sampleValues) for each parameter system.tables lists for it
