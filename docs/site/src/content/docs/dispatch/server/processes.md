@@ -176,6 +176,7 @@ What the two processes share, and what each keeps to itself:
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
+  When a query with an installation token meets a secondary limit, Dispatch also records the limit under `graphql` and pauses every installation's GraphQL queries for the wait GitHub gave, as a precaution.
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
@@ -184,6 +185,12 @@ What the two processes share, and what each keeps to itself:
   Installation tokens stay in each process:
   GitHub budgets the installation, not the token, and storing tokens would put live credentials in Postgres and its backups.
   A repository's installation is remembered for ten minutes, so every process finds an App moved to another installation within that.
+
+- Dispatch processes share two PostgreSQL advisory locks per GitHub App installation, one for bulk GraphQL reads and one for targeted reads.
+  A query holds its lock for one request and any work to record the response's cooldown.
+  Each process can hold up to four installations' connections in each lane.
+  A query waits for a connection or lock for up to 20 seconds, or until its caller's earlier deadline.
+  A full lane logs the waiting installation and any tracked holders, and increments `envoy_dispatch_github_graphql_pool_waits_total` for that lane.
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
@@ -255,9 +262,11 @@ What the two processes share, and what each keeps to itself:
   its state travels in the browser's [signed `dispatch_oauth_state` cookie](/legion/dispatch/server/identity/), not in a process, given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process.
 
 - `server.started` names the build every live process serves, once each time that build changes.
-  A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders);
+  A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders), `emits` the event kinds its build publishes for the Legion daemon's step and plan writes (`model.RecordEventTypes`: `step.recorded` and `plan.recorded`), and `emits_fields` the fields its build adds to events that existed before it, each `<event type>:<field>` (`model.RecordEventFields`, empty for this build);
   a process whose heartbeat lapsed is no live process, so the fleet it reads can agree on another build's commit, and it inserts nothing for that commit, which it would otherwise name with its own build's kinds;
-  any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>` and `started_at` the database's time of the announcement.
+  any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>`, `started_at` the database's time of the announcement, and `emits` and `emits_fields` the row's lists, each left out where the row holds none and written as `[]` where the row holds an empty one.
+  The row is the record a reader holds a build to, since a bus message can expire: a build whose row lists no `emits`, one of an earlier release or a later build without the events such as a revert, publishes neither event, and one whose row lists no `emits_fields` adds no field, so a reader that copies step and plan records reads from the table which announced builds publish the events, and with which fields, and opens and closes each window at the build's `announced_at`.
+  No record names the build that wrote it, and a build is announced only once every process serves it (below): a roll to a build without the events writes without them before its announcement, and such a roll stopped before every process serves it is never announced, so the writes its processes made have no event and no row shows them.
   Each process looks every 5 seconds, and an advisory lock keeps two from inserting or publishing at once.
   So a roll announces nothing until its last old process is gone, a restart of every process on one commit announces nothing, and a rollback to an earlier commit announces it again.
   A process whose NATS is down announces into the table and leaves the publish to one whose bus answers.

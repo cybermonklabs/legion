@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
@@ -11,6 +11,7 @@ import { paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
@@ -315,6 +316,9 @@ type MarkdownBodyProps = {
   /** Issues the server already identified in this text, such as a short answer's item frames. */
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  /** Whether a paint that lands after the body's commit keeps the reader's place itself, as it
+   *  does by default (`useRenderedMarkdown`'s `keepsPlace`). */
+  keepsPlace?: boolean;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
    *  So it is this element's own text and no more of its field than that: a caller drawing one
@@ -402,7 +406,9 @@ type MarkdownBodyProps = {
  * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
  * layout phase of the commit that mounts it (`useRenderedMarkdown`). A longer body is parsed off
  * the page's own thread, so it holds its own text, marked `data-markdown-pending`, until the
- * worker answers (`markdown-engine.ts`). A stored text starts painting its `tree` without a parse.
+ * worker answers (`markdown-engine.ts`); `data-markdown-source` marks the element while it holds
+ * literal text, pending or the fallback, and not while a pending body keeps an earlier formatted
+ * paint. A stored text starts painting its `tree` without a parse.
  * The block variant builds and attaches large bodies in slices so the 16,000 elements of an
  * 8,000-item list never reach the page in one task. Repaints replace the previous body unless
  * `preservePaintedNodes` is set. Raw HTML in a body is read as the text it shows (`rawHtml: "text"`):
@@ -464,6 +470,7 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  keepsPlace,
   markdown,
   namesScrollers = true,
   onRendered,
@@ -483,6 +490,18 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const asEditor = variant === "editor";
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined,
+    { wholeText },
+    knownIssueKeys
+  );
+  const held = useContext(ReferenceReadsHeld);
+  const startedHeld = useRef(held).current;
+  const { keys, prefixes, questions } = reading.written.needs;
+  // Answers to these reads can change which anchors a previously held body draws.
+  const retainBlocks =
+    preservePaintedNodes || (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
   // Preserving paints build off-page, without the live root's timing attribute. Mark the built
   // text block before reconciliation attaches it, on both the small and sliced build paths.
   const markPreservedBlock = useCallback(
@@ -493,15 +512,9 @@ function PaintedBody({
   const sliceOptions =
     inline || asEditor
       ? {}
-      : preservePaintedNodes
+      : retainBlocks
         ? { buildInSlices: buildBlockInSlices }
         : { paintInSlices: replaceBlockInSlices };
-  const reading = useTextReferences(
-    resolveReferences ? referenceText : "",
-    resolveReferences ? source : undefined,
-    { wholeText },
-    knownIssueKeys
-  );
   const references = resolveReferences ? reading : undefined;
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -
@@ -555,13 +568,14 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
-  const { drawnReferences, isFallback, isPending, portals } = useRenderedMarkdown(
+  const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
     inline ? paintInlineMarkdown : (editor?.paint ?? paintBlock),
     {
-      decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
+      decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
+      keepsPlace,
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       ...sliceOptions,
@@ -594,6 +608,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        data-markdown-source={isSource || undefined}
         {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
@@ -607,6 +622,7 @@ function PaintedBody({
       className={editor?.className ?? `${markdownClassName} max-w-none`}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
+      data-markdown-source={isSource || undefined}
       {...{ elementtiming: elementTiming }}
       ref={blockRoot}
     >

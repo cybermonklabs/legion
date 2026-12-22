@@ -9,12 +9,14 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   AGENT_STREAM_TRANSCRIPT_SEQ,
   type AgentConversationRead,
   type AgentInterruptResponse,
   type AgentStreamCommand,
   type AgentStreamFrame,
+  type AgentStreamPart,
   type AgentStreamReplayNeededFrame,
   type AgentStreamSettingsReported,
   type AgentStreamTurnFrame,
@@ -4968,10 +4970,9 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     send(1, "41", true);
     const turn = within(await screen.findByTestId("agent-message-assistant"));
     expect(turn.getByTestId("agent-message-running")).toBeInTheDocument();
-    // The reasoning is done while the answer streams, so it is folded until a press opens it.
+    // The reasoning is done while the answer streams, and it is open with no press.
     const toggle = turn.getByTestId("agent-reasoning-toggle");
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await userEvent.setup().click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(turn.getByText("Review", { selector: "strong" })).toBeVisible();
     expect(await turn.findByText("the question", { selector: "em" })).toBeVisible();
     expect(turn.getByText(`${askAddress}41`)).toBeVisible();
@@ -4982,7 +4983,7 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     expect(getReferences).not.toHaveBeenCalled();
 
     send(2, askId, false);
-    // The reader's press holds once the turn settles.
+    // It stays open once the turn settles.
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const href = `/issues/CORE-1/asks/${askId}`;
     await waitFor(() => {
@@ -4999,6 +5000,292 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     cleanup();
   }
 });
+
+type MessageFrame = Extract<AgentStreamFrame, { kind: "message" }>;
+
+/** A turn whose reasoning a runtime's host finished, with the words of that reasoning; a later
+ *  turn of the session, with its words; and the frame the host published while the reasoning
+ *  streamed, which the Codex host never does: it publishes each row finished
+ *  (`packages/claude-envoy/src/codex/codex-agent-stream.ts`). */
+interface ReasoningTurn {
+  readonly done: MessageFrame;
+  readonly thought: string;
+  readonly later: MessageFrame;
+  readonly laterWords: string;
+  readonly streaming?: MessageFrame;
+}
+
+function turnFrame(
+  seq: number,
+  id: string,
+  at: number,
+  parts: AgentStreamPart[],
+  streaming = false
+): MessageFrame {
+  return { kind: "message", message: { at, id, parts, role: "assistant", streaming }, seq, v: 1 };
+}
+
+// No recording of Oh My Pi's or Claude Code's frames is in the repository, so their turns are
+// written as each host publishes them: Oh My Pi names an assistant turn `a<timestamp>`
+// (`packages/pi-shared/src/agent-stream.ts`), Claude Code names a step's `a:<turn>:<step>`
+// (`claudeStepStreamId`), and each publishes the turn again while it streams, then settled.
+const PI_AT = Date.parse("2026-12-16T10:00:00Z");
+const PI_THOUGHT = "The migration only adds a column, so readers of the old schema still work.";
+const PI_REASONING = {
+  done: turnFrame(2, `a${PI_AT}`, PI_AT, [
+    { text: PI_THOUGHT, type: "reasoning" },
+    { text: "The migration is safe to run.", type: "text" },
+  ]),
+  later: assistantFrame(3, PI_AT + 5_000, "It ran cleanly."),
+  laterWords: "It ran cleanly.",
+  streaming: turnFrame(
+    1,
+    `a${PI_AT}`,
+    PI_AT,
+    [{ text: "The migration only adds a column", type: "reasoning" }],
+    true
+  ),
+  thought: PI_THOUGHT,
+} satisfies ReasoningTurn;
+
+const CLAUDE_TURN = "a:5d0f6a51-2b7e-4d0e-9a3c-1f2e3d4c5b6a";
+const CLAUDE_AT = Date.parse("2026-12-16T11:00:00Z");
+const CLAUDE_THOUGHT = "Both files are read, and 391 = 17 × 23, so 391 is not prime.";
+const CLAUDE_REASONING = {
+  done: turnFrame(2, `${CLAUDE_TURN}:0`, CLAUDE_AT, [
+    { text: CLAUDE_THOUGHT, type: "reasoning" },
+    { text: "No, 391 is not prime.", type: "text" },
+  ]),
+  later: turnFrame(3, `${CLAUDE_TURN}:1`, CLAUDE_AT + 5_000, [
+    { text: "Both reads are done.", type: "text" },
+  ]),
+  laterWords: "Both reads are done.",
+  streaming: turnFrame(
+    1,
+    `${CLAUDE_TURN}:0`,
+    CLAUDE_AT,
+    [{ text: "Both files are read, and 391", type: "reasoning" }],
+    true
+  ),
+  thought: CLAUDE_THOUGHT,
+} satisfies ReasoningTurn;
+
+/** The frames a Codex host published for a rollout that holds one entry of each kind it reads,
+ *  a reasoning summary among them (`packages/claude-envoy/tests/fixtures/codex/`: the rollout
+ *  `rollout-kinds.jsonl` and its frames `conversation-kinds.frames.json`, which
+ *  `codex-conversation-kinds.test.ts` there holds the host to). */
+const CODEX_FRAMES: readonly AgentStreamFrame[] = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../../../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+);
+
+function codexMessage(id: string): MessageFrame {
+  const frame = CODEX_FRAMES.find((each) => each.kind === "message" && each.message.id === id);
+  if (frame?.kind !== "message") throw new Error(`the Codex frames hold no message ${id}`);
+  return frame;
+}
+
+const CODEX_DONE = codexMessage("reasoning-summary");
+const CODEX_LATER = codexMessage("final");
+const CODEX_REASONING: ReasoningTurn = {
+  done: CODEX_DONE,
+  later: CODEX_LATER,
+  laterWords: CODEX_LATER.message.parts
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n"),
+  thought: CODEX_DONE.message.parts
+    .flatMap((part) => (part.type === "reasoning" ? [part.text] : []))
+    .join("\n"),
+};
+
+const RUNTIMES = [
+  ["Oh My Pi", PI_REASONING],
+  ["Claude Code", CLAUDE_REASONING],
+  ["Codex", CODEX_REASONING],
+] as const;
+
+/** SESSION's live view of a session that answers, replaying `replay` when given. */
+function answeringView(replay?: AgentStreamFrame[]): QueryClient & LiveView {
+  return renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    ...(replay === undefined ? { responding: true } : { replay }),
+  });
+}
+
+async function drawnReasoning(): Promise<{ part: HTMLElement; toggle: HTMLElement }> {
+  const part = await screen.findByTestId("agent-reasoning");
+  return { part, toggle: within(part).getByTestId("agent-reasoning-toggle") };
+}
+
+/** Draws `turn.done`, finished before the view first drew it, where a reader comes on it: as a
+ *  frame of the live stream, in the replay of a reloaded page, or in a page of earlier turns. */
+async function drawFinished(
+  where: "live" | "after a reload" | "in a page of earlier turns",
+  { done, later, laterWords }: ReasoningTurn
+): Promise<void> {
+  if (where === "live") {
+    answeringView().frame(done);
+    return;
+  }
+  if (where === "after a reload") {
+    const view = answeringView();
+    view.frame(done);
+    view.frame(later);
+    await screen.findByText(laterWords);
+    cleanup();
+    liveSocketFor(view).close();
+    renderPage(newClient(), SESSION);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    answer(socket, [done, later]);
+    return;
+  }
+  const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+    frames: [done],
+    kind: "history",
+    session_id: SESSION,
+    v: 1,
+  });
+  spies.push(read);
+  answeringView();
+  const socket = sockets.latest();
+  const earlier = `before ${later.message.id}`;
+  act(() =>
+    socket.receive({
+      type: "agent",
+      sub: agentSubscription(socket),
+      event: "replay",
+      data: { earlier, frames: [later], session_id: SESSION, v: 1 },
+    })
+  );
+  await screen.findByText(laterWords);
+  expect(screen.queryByTestId("agent-reasoning")).toBeNull();
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Load earlier turns" }));
+  expect(read.mock.calls.map((call) => call[1])).toEqual([earlier]);
+}
+
+test.each(
+  RUNTIMES.flatMap(([runtime, turn]) =>
+    (["live", "after a reload", "in a page of earlier turns"] as const).map(
+      (where) => [runtime, where, turn] as const
+    )
+  )
+)("%s's finished reasoning is open with no press %s", async (_runtime, where, turn) => {
+  await drawFinished(where, turn);
+  const { part, toggle } = await drawnReasoning();
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(toggle.textContent).toBe("Reasoning");
+  expect(await within(part).findByText(turn.thought)).toBeVisible();
+});
+
+test.each([
+  ["Oh My Pi", PI_REASONING],
+  ["Claude Code", CLAUDE_REASONING],
+] as const)(
+  "%s's reasoning the view watched stream stays open once its stream ends",
+  async (_runtime, { done, streaming, thought }) => {
+    const view = answeringView();
+    view.frame(streaming);
+    const { part, toggle } = await drawnReasoning();
+    expect(toggle.textContent).toBe("Thinking…");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    view.frame(done);
+    await waitFor(() => expect(toggle.textContent).toMatch(/^Thought for \d+ s$/));
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await within(part).findByText(thought)).toBeVisible();
+  }
+);
+
+test.each(RUNTIMES)(
+  "a later frame and a reconnect's replay leave %s's reasoning open",
+  async (_runtime, { done, later, laterWords, thought }) => {
+    const view = answeringView([done]);
+    const before = await drawnReasoning();
+    expect(before.toggle).toHaveAttribute("aria-expanded", "true");
+
+    view.frame(later);
+    await screen.findByText(laterWords);
+    expect(before.toggle).toHaveAttribute("aria-expanded", "true");
+
+    await replayAfterDrop([done, later]);
+    const after = await drawnReasoning();
+    expect(after.toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await within(after.part).findByText(thought)).toBeVisible();
+  }
+);
+
+test.each(RUNTIMES)(
+  "a press folds %s's reasoning, which stays folded through a later frame, a reconnect's replay and a page of earlier turns, and another press opens it",
+  async (_runtime, { done, later, laterWords, thought }) => {
+    const earlierTurn: AgentStreamFrame = {
+      kind: "message",
+      message: {
+        at: done.message.at - 60_000,
+        id: "u-earlier",
+        parts: [{ text: "Start with the migration.", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+      frames: [earlierTurn],
+      kind: "history",
+      session_id: SESSION,
+      v: 1,
+    });
+    spies.push(read);
+    const view = answeringView();
+    const earlier = `before ${done.message.id}`;
+    const socket = sockets.latest();
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: agentSubscription(socket),
+        event: "replay",
+        data: { earlier, frames: [done], session_id: SESSION, v: 1 },
+      })
+    );
+    const folded = async (when: string) => {
+      const { part, toggle } = await drawnReasoning();
+      expect(toggle, when).toHaveAttribute("aria-expanded", "false");
+      expect(within(part).queryByText(thought), when).toBeNull();
+    };
+    const { part, toggle } = await drawnReasoning();
+    await within(part).findByText(thought);
+    const user = userEvent.setup();
+
+    await user.click(toggle);
+    await folded("after the press");
+
+    view.frame(later);
+    await screen.findByText(laterWords);
+    await folded("after a later frame");
+
+    await replayAfterDrop([done, later], earlier);
+    await screen.findByText(laterWords);
+    await folded("after a reconnect's replay");
+
+    await user.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+    await screen.findByText("Start with the migration.");
+    expect(read.mock.calls.map((call) => call[1])).toEqual([earlier]);
+    await folded("after a page of earlier turns");
+
+    await user.click((await drawnReasoning()).toggle);
+    const opened = await drawnReasoning();
+    expect(opened.toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await within(opened.part).findByText(thought)).toBeVisible();
+  }
+);
 
 // The live view names the model next to the session's title, from its most recent turn, and
 // marks the turn itself in the transcript (LEGION-548).

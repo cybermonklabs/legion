@@ -41,6 +41,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
+import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -103,6 +104,7 @@ import {
   type KeyedMessage,
   readDispatchMarks,
   turnKey,
+  useTurnKey,
 } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { useLiveAnnouncement } from "./live-announcements";
@@ -115,10 +117,11 @@ import { SubagentPage, SubagentReadOnlyBar } from "./parts/task-transcript";
 import { RunsProvider, useContinuedTurn, useRunsStore } from "./parts/tool-group";
 import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
+import { NearTurns, ReadersLine, ReasoningColumn, ReasoningTurn } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { ThreadWindow, windowsThread } from "./thread-window";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { useLiveFollow } from "./use-live-follow";
+import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 
 /**
@@ -128,15 +131,6 @@ import type { EarlierTurns, GapControl } from "./useAgentStream";
  */
 
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-/**
- * The key this turn keeps across a rebuild of the transcript, which every rendered turn carries in
- * `data-message-id` so `useLiveFollow` can find the turn a reader was on. One selector returning
- * the string, for the `Object.is` reason `AssistantMessage` documents below.
- */
-function useTurnKey(): string {
-  return useAuiState((state) => turnKey(state.message.metadata.custom, state.message.id));
-}
 
 /**
  * The marks the turn's stored Dispatch message carries once its author corrected it. Three
@@ -345,6 +339,13 @@ function AssistantMessage(): ReactNode {
   // A turn whose parts all carry on a run of calls draws inside the run's block: no gap, model or
   // writing mark of its own, so a folded run stays one line (`thread-runs.ts`).
   const continued = useContinuedTurn(turn);
+  // Whether the turn is one of the newest screenful, whose reasoning is drawn near and held only
+  // once the band lets it go; with the key and the running mark above, what its reasoning parts
+  // read of it (`ReasoningTurn`).
+  const newest = useAuiState(
+    (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
+  );
+  const reasoningTurn = useMemo(() => ({ newest, running, turn }), [newest, running, turn]);
   if (fromDispatch) {
     return (
       <div className="mt-4" data-message-id={turn} data-testid="agent-dispatch-reply">
@@ -375,10 +376,17 @@ function AssistantMessage(): ReactNode {
           writing…
         </p>
       ) : null}
-      <SessionTurnParts />
+      <ReasoningTurn.Provider value={reasoningTurn}>
+        <SessionTurnParts />
+      </ReasoningTurn.Provider>
     </div>
   );
 }
+
+/** How far above and below the scroller's screen a turn near the reader may go before its
+ *  reasoning is held again: four screens each way, twice the margin a turn comes near at, so a
+ *  turn at the edge does not flip as the reader scrolls back and forth (`useNearCards`). */
+const TURNS_RELEASE = "400% 0px";
 
 /** The most commands the list shows at once: a session with every skill installed lists
  *  hundreds, and the person narrows them by typing. */
@@ -1139,6 +1147,16 @@ export function AgentThread({
   const topPage = openedSubagents.at(-1);
   // A missing-turns line between two turns ends a run of calls, as any other row does.
   const runBreaks = useMemo(() => new Set(gapControls?.keys()), [gapControls]);
+  // The turns near the reader, read only once the reader is placed in the transcript and while
+  // the view is in front, so a first look from the transcript's top marks no turn the reader is
+  // not near; within the scroller, whose screen is the reader's. A turn the reader leaves far
+  // behind is far again (`TURNS_RELEASE`).
+  const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
+  const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
+    attribute: "data-message-id",
+    release: TURNS_RELEASE,
+    root: viewport,
+  });
   const windowed = useAuiState((state) =>
     windowsThread(state.thread.messages.length, earlierPages ?? 0)
   );
@@ -1247,9 +1265,12 @@ export function AgentThread({
               `[overflow-anchor:none]` (the sidebar's precedent in `app.tsx`) leaves the hook's
               own compensation the only one there is: the browser's anchoring would adjust a
               rebuild a frame after the hook already had, hiding that compensation and arriving
-              as a scroll event nothing can tell from the reader's own. While following, the
-              invisible `::after` keeps a minimum scroll range until the hook reconciles the
-              real end, without becoming part of the transcript layout or taking any input.
+              as a scroll event nothing can tell from the reader's own. While following, an
+              invisible spacer keeps a minimum scroll range until the hook reconciles the real
+              end, without becoming part of the transcript layout or taking any input. The range
+              is the spacer's own custom property (`LIVE_SCROLL_FLOOR`), not the viewport's: every
+              element under the viewport would inherit that one and be restyled each time it
+              changes, as it does with each turn a following view takes.
 
               A region named for what it holds, since a box that scrolls is a Tab stop of its own -
               Firefox's for any such box, and every engine's where the turns hold no control - and
@@ -1259,7 +1280,7 @@ export function AgentThread({
                 inert={reading ? true : undefined}
                 aria-label="Transcript"
                 autoScroll={false}
-                className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none] after:pointer-events-none after:invisible after:absolute after:top-0 after:left-0 after:h-[calc(100%_+_var(--live-scroll-floor))] after:w-px after:content-['']"
+                className="relative mt-3 min-h-0 flex-1 overflow-y-auto pr-1 pl-1 [overflow-anchor:none]"
                 // The scroller whose place the keyboard's switch keeps (`useKeyboardOverlay`).
                 data-live-thread=""
                 data-testid="agent-thread"
@@ -1278,7 +1299,7 @@ export function AgentThread({
                 `scrollTop` range. Do not add vertical padding, a border or a horizontal
                 scrollbar to the viewport. Do not apply a scale transform to the viewport
                 or its ancestors. */}
-                <div className="flow-root">
+                <div className="flow-root" ref={setTurnList}>
                   {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
                     <EarlierTurnsControl
                       control={earlierTurns}
@@ -1309,19 +1330,30 @@ export function AgentThread({
                       value={sendAgain === undefined ? null : { ...sendAgain, held }}
                     >
                       <GapLines.Provider value={gapControls}>
-                        {windowed ? (
-                          <ThreadWindow
-                            components={TURN_COMPONENTS}
-                            place={heldPlace}
-                            viewport={viewport}
-                          />
-                        ) : (
-                          <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
-                        )}
+                        <NearTurns.Provider value={nearTurns}>
+                          <ReadersLine.Provider value={follow.holdLine}>
+                            <ReasoningColumn element={turnList}>
+                              {windowed ? (
+                                <ThreadWindow
+                                  components={TURN_COMPONENTS}
+                                  place={heldPlace}
+                                  viewport={viewport}
+                                />
+                              ) : (
+                                <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
+                              )}
+                            </ReasoningColumn>
+                          </ReadersLine.Provider>
+                        </NearTurns.Provider>
                       </GapLines.Provider>
                     </SendAgainContext.Provider>
                   </SendControls.Provider>
                 </div>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none invisible absolute top-0 left-0 h-[calc(100%_+_var(--live-scroll-floor))] w-px"
+                  {...{ [LIVE_SCROLL_FLOOR_ATTRIBUTE]: "" }}
+                />
               </ThreadPrimitive.Viewport>
               {follow.atEnd || reading ? null : (
                 <button

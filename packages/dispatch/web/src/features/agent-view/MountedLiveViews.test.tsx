@@ -241,8 +241,12 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   return putAgentState;
 }
 
+/** How many times `Shell`, which holds the workspace as app.tsx's shell does, has drawn. */
+let shellDraws = 0;
+
 /** The same layout as app.tsx: the route keeps the address and the host owns its live children. */
 function Shell({ login }: { login: string }): ReactNode {
+  shellDraws += 1;
   const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
@@ -448,6 +452,24 @@ test("a live address opens that session's view, in front of everything else", as
   expect(view.getAttribute("aria-hidden")).toBeNull();
   await waitFor(() => expect(document.title).toContain("Planner"));
   expect(watched(openSocket())).toEqual([PLANNER]);
+});
+
+// The first focus a press moves into the only pane, as the first press on a control in it does,
+// selects nothing new: an empty selection is already the left pane's.
+test("a focus moved into the only pane draws the shell that holds the workspace no further", async () => {
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  await act(async () => {
+    await frameAndTasks();
+  });
+  const before = shellDraws;
+  act(() => viewOf(PLANNER).focus());
+  await act(async () => {
+    await frameAndTasks();
+  });
+  expect(viewOf(PLANNER)).toHaveFocus();
+  expect(shellDraws).toBe(before);
 });
 
 // The view the person leaves lingers: it keeps its subscription and the conversation it has

@@ -8,9 +8,9 @@
 # of its own (real_codex_start); and, under --codex-plugins-from, the same thread stopped, moved to
 # the next plugin and resumed (real_codex_next_plugin, real_codex_resume). The terminal runs as a
 # person runs Codex with codex-envoy, so a line typed there is the person's own, the terminal takes
-# what `codex queue` queues, and the plugin's hooks and MCP server run under it as they do for a
-# person. Every name here starts with real_codex_, so none meets lib/codex-host.sh's, which the
-# same script sources under --codex.
+# what the plugin queues (`thread/queue/add`), and the plugin's hooks and MCP server run under it as
+# they do for a person. Every name here starts with real_codex_, so none meets
+# lib/codex-host.sh's, which the same script always sources.
 #
 # Sourced, never run: it defines functions and starts nothing of its own.
 #

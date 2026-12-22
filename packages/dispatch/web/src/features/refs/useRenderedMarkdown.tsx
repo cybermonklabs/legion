@@ -25,7 +25,7 @@ import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { drawGitHubSnippets } from "./github-snippets";
-import { useHeldMarkdown } from "./held-markdown";
+import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -53,6 +53,7 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
 
@@ -145,6 +146,10 @@ export interface RenderedMarkdown {
    *  holds the body's own text, or the paint it had before the source changed: readable and
    *  selectable, under nothing, either way. */
   isPending: boolean;
+  /** The element holds the body's own literal text (pending, or the fallback), and nothing
+   *  formatted: a surface may style that text alone, which a pending body keeping an earlier
+   *  paint is not. */
+  isSource: boolean;
   /** A `RefLink` portal into every reference anchor of the element, a `DispatchPicture` portal
    *  into every Dispatch picture's placeholder, and the provided decision card (`TextAskCard`)
    *  for every `ask` shell, which portals into the shell's slots itself; rendered inside it. */
@@ -280,6 +285,10 @@ export type RenderedMarkdownOptions = {
   pictures?: "block" | "inline";
   /** The surface's last pass over its rendered element (`DecorateMarkdown`); none by default. */
   decorate?: DecorateMarkdown;
+  /** Whether a paint that lands after its commit keeps the reader's place itself
+   *  (`keepTheReadersPlace`), as it does by default. False where the surface holds the reader's
+   *  place across that paint, so its growth has one keeper (`ReasoningBody`). */
+  keepsPlace?: boolean;
   /** The surface's own reference drawing, after the host has decided whether links are live. */
   transformReferences?: TransformReferenceAnchors;
   /** Called after each paint lands, with whether it was for the latest committed render. */
@@ -658,7 +667,8 @@ class PreservingPaintRunner {
  * by scrolling that column rather than the page it does not move. It answers every batch where
  * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
  * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
- * where Jump to latest had placed them at the turn that just formatted.
+ * where Jump to latest had placed them at the turn that just formatted. A surface that holds the
+ * reader's place across the paint itself turns that keeper off (`keepsPlace`).
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`) is sliced if the
  * surface gave a `paintInSlices` or `buildInSlices` callback. It is built a piece at a time and
@@ -684,6 +694,7 @@ export function useRenderedMarkdown(
   {
     pictures = "block",
     decorate,
+    keepsPlace = true,
     onRendered,
     paintInSlices,
     buildInSlices,
@@ -701,10 +712,18 @@ export function useRenderedMarkdown(
   useLayoutEffect(() => {
     onRenderedRef.current = onRendered;
   }, [onRendered]);
+  const keepsTheirPlace = useRef(keepsPlace);
+  keepsTheirPlace.current = keepsPlace;
   const tracksDrawn = useRef(tracksDrawnReferences);
   tracksDrawn.current = tracksDrawnReferences;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const held = useContext(ReferenceReadsHeld);
+  const heldForPaint = useRef(held);
+  const startDecorations = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    heldForPaint.current = held;
+  }, [held]);
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [drawnReferences, setDrawnReferences] = useState<ReferenceLinking | undefined>(undefined);
   /** The references the last paint drew its portals from, kept whether or not the caller asks
@@ -714,6 +733,9 @@ export function useRenderedMarkdown(
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
+  const [isSource, setIsSource] = useState(false);
+  /** `isSource` as the element stands now, for a replacement that puts back what it took. */
+  const showsSource = useRef(false);
   /** The last complete formatted source in the element. */
   const painted = useRef<string | undefined>(undefined);
   /** The last complete display tree painted in the element. */
@@ -800,8 +822,14 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
+    function markSource(shows: boolean): void {
+      showsSource.current = shows;
+      setIsSource(shows);
+    }
+
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
+      markSource(true);
       setAskHosts(NO_ASK_HOSTS);
       setAnchors(
         portalAnchors(element, decorate, transformReferences, references, host, { wholeText })
@@ -856,7 +884,10 @@ export function useRenderedMarkdown(
       setIsFallback(false);
       const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
+      const paintHeld = heldForPaint.current;
+      const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+        markSource(false);
         settlePending();
         setAskHosts(
           prepared?.asks ??
@@ -865,25 +896,33 @@ export function useRenderedMarkdown(
         setAnchors(
           prepared ?? portalAnchors(element, decorate, transformReferences, references, host)
         );
-        const stopHighlighting = drawCodeHighlights(element);
-        // After the highlighter's pass, so a snippet that draws from a kept answer here colours
-        // its own lines once (`drawGitHubSnippets`).
-        const stopSnippets = drawGitHubSnippets(element);
-        const stopDiagrams = drawMermaidDiagrams(
-          element,
-          parsed,
-          markdown,
-          (source) => engine.parse(source, softBreaks, rawHtml),
-          openFence
-        );
+        let stopDecorations: (() => void) | undefined;
+        startDecorations.current = () => {
+          if (stopDecorations !== undefined) return;
+          if (paintHeld) releaseHeldImages(element);
+          const stopHighlighting = drawCodeHighlights(element);
+          const stopSnippets = drawGitHubSnippets(element);
+          const stopDiagrams = drawMermaidDiagrams(
+            element,
+            parsed,
+            markdown,
+            (source) => engine.parse(source, softBreaks, rawHtml),
+            openFence
+          );
+          stopDecorations = () => {
+            stopHighlighting();
+            stopSnippets();
+            stopDiagrams();
+          };
+        };
+        if (!heldForPaint.current) startDecorations.current();
         if (cellLines.current === undefined && element.querySelector("table") !== null) {
           // Each table cell's one-line width, which the table rules make its column's narrowest.
           cellLines.current = { element, stop: drawCellLineWidths(element) };
         }
         drawing.current = () => {
-          stopHighlighting();
-          stopSnippets();
-          stopDiagrams();
+          startDecorations.current = undefined;
+          stopDecorations?.();
         };
         notifyRendered();
       };
@@ -898,21 +937,26 @@ export function useRenderedMarkdown(
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
-        if (replacesPending || replaceInSlices !== undefined) {
+        if ((replacesPending || replaceInSlices !== undefined) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         if (replaceInSlices === undefined) {
-          paint(element, parsed, engine, taskComments, beforeAttach);
+          paint(element, parsed, paintEngine, taskComments, beforeAttach);
           painted.current = markdown;
           paintedTree.current = tree;
           finish();
           return;
         }
         setIsPending(true);
+        const restoresSource = showsSource.current;
         let running = true;
         const stop = paintAcrossTasks(
-          replaceInSlices(element, parsed, engine, taskComments, beforeAttach),
-          layoutBatch,
+          replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
+          () => {
+            // The first batch takes the body it replaces out of the element.
+            markSource(false);
+            layoutBatch();
+          },
           () => {
             running = false;
             replacingPaint.current = undefined;
@@ -926,6 +970,7 @@ export function useRenderedMarkdown(
           replacingPaint.current = () => {
             stop();
             releasePlace();
+            markSource(restoresSource);
           };
         }
         return;
@@ -938,7 +983,7 @@ export function useRenderedMarkdown(
       const fromMarkdown = tree === undefined;
       const slices = (function* (): Generator<SliceYield> {
         // A sliced paint, including one from the parse cache, can land after its own commit.
-        if (replacesPending || inSlices) {
+        if ((replacesPending || inSlices) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
         const openFence =
@@ -947,9 +992,9 @@ export function useRenderedMarkdown(
             engine.parse(source, softBreaks, rawHtml)
           );
         const draft = inSlices
-          ? yield* retained.build(parsed, engine, taskComments)
+          ? yield* retained.build(parsed, paintEngine, taskComments)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, engine, taskComments);
+        if (!inSlices) paint(draft, parsed, paintEngine, taskComments);
         beforeAttach?.(draft);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = {
@@ -959,6 +1004,8 @@ export function useRenderedMarkdown(
         const outlets = paintOutlets(prepared);
         yield;
         reconciling = true;
+        // The reconcile takes literal text out of the element before its first batch.
+        markSource(false);
         const kept = yield* reconcileMarkdown(
           element,
           draft,
@@ -1053,6 +1100,11 @@ export function useRenderedMarkdown(
     wholeText,
   ]);
 
+  // Viewport entry activates previews on the existing paint, not the Markdown source.
+  useLayoutEffect(() => {
+    if (!held) startDecorations.current?.();
+  }, [held]);
+
   // A caller can start asking with no new paint: a margin card keeps its body when its ask moves
   // into Needs you (`MarginAskCard`), and that body's links are drawn already.
   useLayoutEffect(() => {
@@ -1078,6 +1130,7 @@ export function useRenderedMarkdown(
     drawnReferences,
     isFallback,
     isPending,
+    isSource,
     portals: [
       ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>

@@ -333,14 +333,20 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
-# module loads: the browser group that runs that spec takes them through the spec's entry in
-# packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
-# e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads it
-# (//packages/dispatch:bun_test_harness).
+# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts and
+# agent-reasoning-open.e2e.ts read when their modules load, and the Claude Code thinking frames
+# agent-reasoning-open.e2e.ts reads: the browser group that runs each spec takes them through the
+# spec's entry in packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
+# e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads them
+# (//packages/dispatch:bun_test_harness). The web lane's
+# web/src/features/agent-view/AgentConversationPage.test.tsx reads the Codex frames too
+# (//packages/dispatch:bun_test).
 filegroup(
     name = "reads_dispatch",
-    srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    srcs = [
+        "tests/fixtures/claude/thinking-summaries.frames.json",
+        "tests/fixtures/codex/conversation-kinds.frames.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -377,13 +383,6 @@ filegroup(
     ],
 )
 
-# //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the
-# real smoke preflight, then exits at trap installation without running the server.
-exports_files(
-    ["bin/envoy-channel.ts"],
-    visibility = ["//packages/pi-envoy:__pkg__"],
-)
-
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
 # this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
@@ -405,8 +404,9 @@ filegroup(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )

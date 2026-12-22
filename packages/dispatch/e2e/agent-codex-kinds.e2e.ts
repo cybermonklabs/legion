@@ -137,7 +137,7 @@ async function readRows(rows: Locator): Promise<ShownRow[]> {
           id,
           kind,
           model: part("agent-message-model")?.textContent ?? null,
-          // The words alone, without the fold control `openFolds` pressed to draw them.
+          // The words alone, without the reasoning's fold control.
           reasoning: parts("agent-reasoning").map((reasoning) =>
             collapse(reasoning.querySelector<HTMLElement>(".dispatch-markdown")?.innerText ?? "")
           ),
@@ -180,11 +180,11 @@ function rowIds(rows: Locator): Promise<string[]> {
 const FOLD_DEPTH = 3;
 
 /** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview, a
- *  compaction's summary, a settled turn's reasoning, each run of calls and each call, and what an
- *  opened call folds in turn, its raw arguments and its terminal's lines. Called once the rows are
- *  drawn, since a row draws its controls in the render that draws it. Each pass presses the folds
- *  closed once two reads agree on how many there are, and the next pass presses those an opened
- *  fold drew. `what` names the rows, for the failure. */
+ *  compaction's summary, each run of calls and each call, and what an opened call folds in turn,
+ *  its raw arguments and its terminal's lines. Called once the rows are drawn, since a row draws
+ *  its controls in the render that draws it. Each pass presses the folds closed once two reads
+ *  agree on how many there are, and the next pass presses those an opened fold drew. `what` names
+ *  the rows, for the failure. */
 async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
   for (let pass = 0; ; pass += 1) {
@@ -354,10 +354,11 @@ function messageIds(frames: readonly AgentStreamFrame[]): string[] {
 
 /** What the thread `rows` show once the page has drawn what its live socket carried: one row of
  *  each of `carriedIds`, the messages the transport carried, and of no other, every fold open, no
- *  body still waiting for its parse, and two reads a poll apart agreeing. The ids are what the
- *  page took, never what it should show: a page that draws no row of a message it took, two rows
- *  of one, or a row of one no frame carried, leaves in doubt what it took, which is no proof and
- *  ends the row. */
+ *  body still waiting for the parse worker, and two reads a poll apart agreeing. A body whose
+ *  parse the view holds until its turn comes near the reader (`data-markdown-held`) already
+ *  shows its words, so it is no wait. The ids are what the page took, never what it should show:
+ *  a page that draws no row of a message it took, two rows of one, or a row of one no frame
+ *  carried, leaves in doubt what it took, which is no proof and ends the row. */
 async function settledThread(
   rows: Locator,
   carriedIds: readonly string[],
@@ -369,7 +370,10 @@ async function settledThread(
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
   await openFolds(rows, `${when}: the thread`);
   const parsing = `invalid proof, ${when}: a body still waits for its parse`;
-  await expect(rows.locator("[data-markdown-pending]"), parsing).toHaveCount(0);
+  await expect(
+    rows.locator("[data-markdown-pending]:not([data-markdown-held])"),
+    parsing
+  ).toHaveCount(0);
   return settledValue(`${when}: the thread`, () => readRows(rows));
 }
 

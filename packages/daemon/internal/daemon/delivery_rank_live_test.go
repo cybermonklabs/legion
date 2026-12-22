@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -235,6 +236,7 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
 	cfg.EnvoyURL = "http://" + testport.Refused(t)
+	cfg.StateTokenFile = writeSecret(t, "state-token", "rank-state-"+randomSuffix(t)+randomSuffix(t))
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +256,7 @@ func (r *rankProject) useDatabase(dsn string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	r.t.Cleanup(pool.Close)
 	r.cfg.PostgresDSN, r.pool = dsn, pool
 }
@@ -494,7 +496,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	if at == phase.Admitted {
 		r.approve(issue.PrimaryArtifactID)
 	}
-	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

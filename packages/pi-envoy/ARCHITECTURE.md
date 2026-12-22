@@ -29,9 +29,12 @@ claude-envoy is the same design for Claude Code.
 
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`): the one that has held the root id the host's roster records for the subagent, or else the one its transcript path leads to, and never an unrelated session's.
-  The record is the main thread's: a subagent the host runs on a worker thread, whose `globalThis` holds none of it, asks the main thread for the same answer.
+  The record is the main thread's: a subagent the host runs on a worker thread, whose `globalThis` holds none of it, asks the main thread for the reply address.
+  For subagents on the main thread, the parent registers the union of its own and its subagents' topics on its relay and uses each frame's stored subject to route it to the conversations that follow it.
+  Without a root id, a live parent link in the host's roster can identify the relay.
+  Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
+- A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
 
 - The live view's adapter only maps Oh My Pi's facts to lifecycle events of work, the start, progress and end of a child or a background job, the start of a child's own file, the end of a process and the host's list of the jobs it runs at a take-up, with one mapping for the session's own records and a child's own file alike, and pi-shared alone derives the state of that work and the status of each call that started it from those events.
   So a call, a `task` call included, reads alike in the session's rows and on a child's page.

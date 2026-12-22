@@ -27,8 +27,9 @@ import { ToolPart } from "./tool-parts";
  *  `Reasoning` is: a component minted per render would remount every part. */
 // Resolve references from the settled text prop in the same commit. The coalesced draft can
 // still end in a partial address even when the turn's status is already complete.
-// No `source` here or on the reasoning below: why a session's own turn is no record is the
-// reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
+// No `source` here or on the reasoning (`reasoning-body.tsx`): why a session's own turn is no
+// record is the reading list's `agent-turn-text` and `agent-turn-reasoning`
+// (`DISPATCH_READING_SURFACES`).
 export const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const draft = useFrameCoalesced(text);
@@ -60,29 +61,14 @@ function useThoughtSeconds(thinking: boolean): number | undefined {
   return seconds;
 }
 
-/** A turn's reasoning through the copied reasoning element (`ReasoningRoot`): open while it
- *  streams and folded to one line once it is done, while the answer below it may still stream,
- *  so a long chain of thought does not push the answer off the screen. */
+/** A turn's reasoning through the copied reasoning element (`ReasoningRoot`), open from its first
+ *  draw however the view came on it, so a reader sees what the session thought with no press:
+ *  only the reader's press folds it, and their next press opens it. Its words are
+ *  `ReasoningBody`'s. */
 export const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
-  const running = useAuiState((state) => state.message.status?.type === "running");
   const thinking = status.type === "running";
   const seconds = useThoughtSeconds(thinking);
-  const draft = useFrameCoalesced(text);
-  const markdown = running ? draft : text;
-  return (
-    <ReasoningRoot seconds={seconds} streaming={thinking}>
-      <MarkdownBody
-        taskComments={WHOLE_TEXT}
-        elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
-        markdown={markdown}
-        preservePaintedNodes
-        resolveReferences={!running}
-        softBreaks="line"
-        surface="agent-turn-reasoning"
-        wholeText
-      />
-    </ReasoningRoot>
-  );
+  return <ReasoningRoot defaultOpen seconds={seconds} streaming={thinking} text={text} />;
 };
 
 /** `MessagePrimitive.GroupedParts`' grouping: none, since a run of calls spans the turns that

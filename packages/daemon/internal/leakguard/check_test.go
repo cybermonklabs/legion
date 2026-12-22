@@ -468,26 +468,27 @@ func answered(t *testing.T, what string, call func()) {
 	testwait.Receive(t, what, done)
 }
 
-// sleepEnded waits with testwait.Eventually for the sleep whose pid the stand-in check wrote to
-// pids to be gone: the kill the guard sends the check's process group reaches it. A sleep the kill
-// missed would run on for a day, past any deadline, so the wait fails the row by name; it is killed
-// when the test ends, whatever the wait read.
+// sleepEnded waits, with the test binary's deadline as its only bound (testwait.Eventually), for the
+// sleep whose pid a stand-in, a shared check or a promisor's upload-pack, wrote to pids to be gone:
+// the kill the guard sends the process group of the program it started reaches it. A sleep the
+// kill missed would run on for a day, past any deadline, so the wait fails the row by name; it is
+// killed when the test ends, whatever the wait read.
 func sleepEnded(t *testing.T, pids string) {
 	t.Helper()
 	text, err := os.ReadFile(pids)
 	if err != nil {
-		t.Fatalf("read the stand-in check's pid of its sleep: %v", err)
+		t.Fatalf("read the stand-in's pid of its sleep: %v", err)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
 	if err != nil {
-		t.Fatalf("the stand-in check wrote %q as its sleep's pid: %v", text, err)
+		t.Fatalf("the stand-in wrote %q as its sleep's pid: %v", text, err)
 	}
 	t.Cleanup(func() {
 		if sleepRunning(pid) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	testwait.Eventually(t, fmt.Sprintf("the stand-in check's sleep (pid %d) to end with the check's process group", pid), func() bool { return !sleepRunning(pid) })
+	testwait.Eventually(t, fmt.Sprintf("the stand-in's sleep (pid %d) to end with the process group the guard stopped", pid), func() bool { return !sleepRunning(pid) })
 }
 
 // sleepRunning is whether pid is a sleep that has not exited: its /proc entry names sleep and its

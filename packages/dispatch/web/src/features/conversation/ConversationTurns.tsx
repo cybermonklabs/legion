@@ -2,6 +2,7 @@ import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
 import { TurnFirstScreen } from "../../components/turn-first-screen";
+import { FIRST_CARDS, type NearCards } from "../../lib/near-cards";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
@@ -17,7 +18,7 @@ import {
 import type { ReplyTarget } from "./composer-model";
 import { type Conversation, sameConversation } from "./conversation-model";
 import { HandoffTurn } from "./HandoffTurn";
-import { FIRST_CARDS, HeldUntilNear, type NearCards } from "./near-cards";
+import { HeldUntilNear } from "./held-until-near";
 import { useDrawnCount } from "./use-drawn-count";
 
 /** What a card's controls do, each the tab's own move as its latest render defines it. The tab

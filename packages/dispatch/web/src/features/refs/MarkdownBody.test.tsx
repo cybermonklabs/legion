@@ -6,6 +6,7 @@ import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
@@ -1870,23 +1871,28 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
 });
 
 /** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
- *  while the worker owes its formatting and `data-markdown-fallback` when the parser refused it. */
+ *  while the worker owes its formatting, `data-markdown-fallback` when the parser refused it, and
+ *  `data-markdown-source` while it holds the body's own literal text. */
 function markdownElement(container: HTMLElement): HTMLElement {
   return container.firstElementChild as HTMLElement;
 }
 
-/** Both marks are React state: the commit that clears `data-markdown-pending`, and the one that
- *  sets `data-markdown-fallback`, are queued when the painter's last piece is in, after the
- *  painter has written the body itself straight into the element. A row that waits on what the
- *  painter wrote - its items, its paragraphs, its text - is therefore through that wait before
- *  the commit lands, so a read of a mark the commit changes is waited for rather than read at
- *  once (sjawhar/legion#2519). */
+/** The marks are React state: the commit that clears `data-markdown-pending` or
+ *  `data-markdown-source`, and the one that sets `data-markdown-fallback`, are queued when the
+ *  painter's last piece is in, after the painter has written the body itself straight into the
+ *  element. A row that waits on what the painter wrote - its items, its paragraphs, its text - is
+ *  therefore through that wait before the commit lands, so a read of a mark the commit changes
+ *  is waited for rather than read at once (sjawhar/legion#2519). */
 function pendingMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-pending");
 }
 
 function fallbackMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-fallback");
+}
+
+function sourceMark(container: HTMLElement): string | null {
+  return markdownElement(container).getAttribute("data-markdown-source");
 }
 
 /** The body's own list items, not an `ask` block's options, so a row counts what it wrote. */
@@ -2056,13 +2062,62 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(view.container.textContent).toBe(markdown);
       expect(fallbackMark(view.container)).toBeNull();
+      expect(sourceMark(view.container)).toBe("true");
       expect(topItems(view.container)).toHaveLength(0);
 
       await act(() => worker.answer(0));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
+      await waitFor(() => expect(sourceMark(view.container)).toBeNull());
       expect(view.container.textContent).not.toContain("- x");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // The one-line variant marks its literal text as a block does. A surface drawing it shows that
+  // text where a stored text came with no tree and is past the threshold, and where this build's
+  // schema refuses the tree it came with.
+  test("marks an inline body's literal text while the worker parses it and where its tree is refused", async () => {
+    const worker = installFakeParseWorker();
+    const markdown = longBody("A one-line reason the worker is parsing");
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} variant="inline" />
+    );
+
+    try {
+      await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
+      expect(view.container.textContent).toBe(markdown);
+      expect(sourceMark(view.container)).toBe("true");
+
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(pendingMark(view.container)).toBeNull());
+      expect(sourceMark(view.container)).toBeNull();
+
+      const text = "A reason read under a later build's schema.";
+      const refused: DisplayTree = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text, marks: [{ type: "aMarkOfALaterSchema" }] }],
+          },
+        ],
+      };
+      // The engine reports the tree it refuses.
+      const logged = quietConsoleError();
+      try {
+        view.rerender(
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={text} tree={refused} variant="inline" />
+        );
+        expect(logged).toHaveBeenCalled();
+      } finally {
+        logged.mockRestore();
+      }
+      expect(fallbackMark(view.container)).toBe("true");
+      expect(view.container.textContent).toBe(text);
+      expect(sourceMark(view.container)).toBe("true");
     } finally {
       view.unmount();
     }
@@ -2193,6 +2248,8 @@ describe("A long body parsed in the worker", () => {
       expect(topItems(view.container)).toHaveLength(longItems);
       expect(view.container.textContent).not.toContain("- x");
       expect(fallbackMark(view.container)).toBeNull();
+      // A formatted body waiting on its next parse is no literal text, whatever its pending mark.
+      expect(sourceMark(view.container)).toBeNull();
 
       await act(() => worker.answer(1));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 50));
@@ -2396,7 +2453,12 @@ describe("A long body parsed in the worker", () => {
     );
 
     try {
+      clock.stepUntil(() => sourceMark(view.container) === "true");
       await clock.land("answer 0", worker.answer(0));
+      // The first batch takes the body's own text out of the element, and its mark with it,
+      // while the rest of the body still arrives.
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
       clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       const lead = topParagraphs(view.container)[0];
 
@@ -2452,11 +2514,13 @@ describe("A long body parsed in the worker", () => {
       clock.stepUntil(() => pendingMark(view.container) === "true");
       expect(looseText(view.container)).toBe(first);
       expect(topParagraphs(view.container)).toHaveLength(0);
+      expect(sourceMark(view.container)).toBe("true");
 
       await clock.land("answer 0", worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
       const landed = firstRepaintBatch(clock, view.container, 0);
       expect(landed).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
 
       // The frame arrives in the middle of that paint.
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);
@@ -2851,6 +2915,53 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
+  // The first batch of a paint that replaces a body's literal text takes the mark out with that
+  // text. A newer text whose answer is ready at once cuts the paint short: the text comes back,
+  // and the mark with it, until the paint that takes over puts in a batch of its own.
+  test("puts the mark back with the literal text when a paint replacing it is cut short", async () => {
+    const worker = installFakeParseWorker();
+    const first = paragraphBody("A long turn the reader is waiting on");
+    // Short enough to parse on the page, so its answer is ready in the commit that draws it, and
+    // more nodes than one batch, so its paint is sliced too.
+    const edited = `A turn edited short\n\n${"y\n\n".repeat(600)}`;
+    expect(edited.length).toBeLessThanOrEqual(markdownWorkerThreshold);
+    const clock = stepPageTasks();
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
+
+    try {
+      clock.stepUntil(() => sourceMark(view.container) === "true");
+      await clock.land("answer 0", worker.answer(0));
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
+
+      // Each read of the clock is a slice's budget past the one before, so the paint that takes
+      // over builds one piece in this commit and puts in no batch, as a large body's build does.
+      let now = performance.now();
+      const clockReads = spyOn(performance, "now").mockImplementation(() => {
+        now += 1_000;
+        return now;
+      });
+      try {
+        view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
+      } finally {
+        clockReads.mockRestore();
+      }
+      expect(looseText(view.container)).toBe(first);
+      expect(topParagraphs(view.container)).toHaveLength(0);
+      expect(sourceMark(view.container)).toBe("true");
+
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(601);
+      expect(sourceMark(view.container)).toBeNull();
+      clock.stepUntil(() => pendingMark(view.container) === null);
+      expect(topParagraphs(view.container)).toHaveLength(601);
+      expect(looseText(view.container)).toBe("");
+      expect(fallbackMark(view.container)).toBeNull();
+    } finally {
+      view.unmount();
+      clock.restore();
+    }
+  });
+
   test("preserves unchanged paragraphs while the previous paint finishes", async () => {
     const worker = installFakeParseWorker();
     const lead = "A turn a reader is reading";
@@ -3195,6 +3306,52 @@ describe("A long body parsed in the worker", () => {
       expect(worker.requests).toHaveLength(1);
     } finally {
       later.unmount();
+    }
+  });
+
+  // The live view draws each reasoning part again when the reader comes back near it
+  // (`ReasoningBody`), and its band holds many long parts at once: a body drawn again after 31
+  // others were parsed still has its answer kept.
+  test("formats a long body drawn again after 31 other long bodies were parsed, asking the worker nothing", async () => {
+    const worker = installFakeParseWorker();
+    // Two paragraphs each, so a kept answer paints whole in the commit that draws it.
+    const bodies = Array.from(
+      { length: 32 },
+      (_, at) => `Part ${at + 1} of the band\n\n${"word ".repeat(450)}`
+    );
+    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={bodies[0]} />);
+    try {
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(topParagraphs(first.container)).toHaveLength(2));
+    } finally {
+      first.unmount();
+    }
+
+    const others = render(
+      bodies
+        .slice(1)
+        .map((markdown) => (
+          <MarkdownBody key={markdown} taskComments={WHOLE_TEXT} markdown={markdown} />
+        ))
+    );
+    try {
+      for (let at = 1; at < bodies.length; at += 1) {
+        await act(() => worker.answer(at));
+      }
+    } finally {
+      others.unmount();
+    }
+    expect(worker.requests.map(({ markdown }) => markdown)).toEqual(bodies);
+
+    const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={bodies[0]} />);
+    try {
+      expect(pendingMark(back.container)).toBeNull();
+      expect(sourceMark(back.container)).toBeNull();
+      expect(topParagraphs(back.container)).toHaveLength(2);
+      await flushTasks();
+      expect(worker.requests).toHaveLength(bodies.length);
+    } finally {
+      back.unmount();
     }
   });
 });

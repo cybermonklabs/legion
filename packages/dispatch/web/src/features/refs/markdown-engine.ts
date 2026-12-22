@@ -63,6 +63,7 @@ export type { RawHtml, SoftBreaks };
  */
 export interface MarkdownEngine {
   readonly serializer: DOMSerializer;
+  readonly heldSerializer: DOMSerializer;
   /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
    *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
    *  from the engine chunk so the first route does not parse prosemirror-model's classes
@@ -168,9 +169,11 @@ export async function warmMarkdownRenderer(): Promise<void> {
 const PARSE_TIME_LIMIT_MS = 10_000;
 
 /** How many parsed documents the answer cache keeps; the one read longest ago goes first. A long
- *  body's document is large, and the renders that read one again are a page's own repaints, so a
- *  few are enough: the bodies on screen, and the streaming turn growing among them. */
-const ANSWER_LIMIT = 4;
+ *  body's document is large, and the renders that read one again are a page's own repaints and
+ *  the agent live view's reasoning parts, which it draws again each time the reader comes back
+ *  near them (`ReasoningBody`): the bodies of its band of nine screens, about 18 parts over the
+ *  worker's threshold at a desktop pane's width, and the streaming turn growing among them. */
+const ANSWER_LIMIT = 32;
 
 /**
  * One rendering of a body: the engine it renders with, the document a surface draws, and whether

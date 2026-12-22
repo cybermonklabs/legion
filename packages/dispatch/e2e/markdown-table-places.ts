@@ -201,7 +201,7 @@ const READING_MOUNTS: Partial<
     "features/conversation/PendingSendTurn.tsx PendingSendTurn": body("agent-held-send"),
   },
   "agent-turn-reasoning": {
-    "features/agent-view/AgentThread.tsx Reasoning": body("agent-turn-reasoning"),
+    "features/agent-view/reasoning-body.tsx ReasoningBody": body("agent-turn-reasoning"),
   },
   "agent-turn-text": {
     "features/agent-view/AgentThread.tsx MarkdownText": body("agent-turn-text"),
@@ -750,10 +750,7 @@ export async function visitBlockPlaces(
           { text: markdown, type: "reasoning" },
           { text: "The release checks are ready.", type: "text" },
         ]);
-        const reasoning = view.getByTestId("agent-reasoning");
-        // A settled turn's reasoning is folded away until a press opens it.
-        await reasoning.getByTestId("agent-reasoning-toggle").click();
-        return reasoning;
+        return view.getByTestId("agent-reasoning");
       }),
       "agent-held-send": agents(async () => {
         const lead = "Ready for the next check.";
