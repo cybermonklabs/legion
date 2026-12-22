@@ -39,9 +39,11 @@ import (
 // wakes waiting do not list (WakeLaunchHeld).
 //
 // Two of the three start a role process and are held in the claim's own machine: the launch every
-// other decision of this package raises, and the stale-plugin lane's relaunch of the controller,
-// of a claim registered and not yet ready, and of a claim at its turn's end. An idle stale claim's
-// next task raises a relaunch under launch, not plugin-refresh.
+// other decision of this package raises, and the stale-plugin lane's relaunch of a claim whose
+// owed, unconfirmed work needs a newer plugin contract than the claim registered, at once when it
+// is idle or ready and at its turn's end when it is in one. A release alone relaunches no claim,
+// the daemon-managed controller included. The relaunch a task raises for an idle or ready claim
+// below that task's minimum contract is raised under launch, not plugin-refresh.
 // The kinds let a reader distinguish those launches, not decide whether they start a process:
 // that question asks StartsProcess, which both answer. A kind is written
 // into the view a reader of every claim takes and into the lines the machine writes of a wake
@@ -62,18 +64,19 @@ const (
 	// WakeLaunch is a role process this package starts: the launch a spawn, a resume, a retry or
 	// a relaunch raises, which lets the claim's previous process go at its turn (launchNow,
 	// wakeNow). Every launch carries it but one, the stale-plugin lane's own relaunch
-	// (WakePluginRefresh). The relaunch a stale registration raises keeps this kind, and so does
-	// the one a task raises for a claim whose plugin is stale: each is one claim's own launch,
-	// answering the registration or the task in front of it, rather than the lane's work through
-	// a whole fleet (staleRegistration, relaunchForStaleTask, relaunchStale).
+	// (WakePluginRefresh). The relaunch a task raises for a claim registered below that task's
+	// minimum plugin contract keeps this kind: it is one claim's own launch, answering the task in
+	// front of it, rather than the lane's work through a whole fleet (relaunchForStaleTask,
+	// relaunchStale). No registration raises a relaunch.
 	WakeLaunch WakeKind = "launch"
 	// WakePluginRefresh is the stale-plugin lane's relaunch onto this daemon's plugin
-	// (refreshPlugin, relaunchStale): the daemon-managed controller and a claim registered and not
-	// yet ready at once, or a claim at the end of a turn the lane held a relaunch for. An idle
-	// stale claim moves with its next task under WakeLaunch instead. Each relaunch takes one wake,
-	// paced only where a rate is set; the controller is exempt. It starts a process as WakeLaunch
-	// does (StartsProcess), and its distinct kind lets an operator reading GET /legion/v1/state
-	// identify the lane's work.
+	// (refreshPlugin, relaunchStale) of a claim whose owed, unconfirmed work needs a newer plugin
+	// contract than the claim registered: at once for an idle or ready claim, or at the end of the
+	// turn the lane held the relaunch for. A release alone raises none, for the daemon-managed
+	// controller or any other claim, and the relaunch a task raises waits under WakeLaunch instead.
+	// Each relaunch takes one wake, paced only where a rate is set; the controller is exempt. It
+	// starts a process as WakeLaunch does (StartsProcess), and its distinct kind lets an operator
+	// reading GET /legion/v1/state identify the lane's work.
 	WakePluginRefresh WakeKind = "plugin-refresh"
 	// WakeCatchUp is the notice a start row writes to an architect already running in place of a
 	// launch, which waits on its own durable row rather than in a machine and is run by the

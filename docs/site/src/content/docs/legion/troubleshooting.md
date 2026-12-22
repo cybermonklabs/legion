@@ -1297,10 +1297,10 @@ The log's `joinedAt` and `turnsWaited` count from the original join.
 
 A daemon restart forgets each waiting wake's place.
 The launches it finds unfinished, a claim launching with no process, and the relaunches of processes the previous daemon found dead go back into the pacing's two queues, each queue in one order, the order their tasks were queued, the oldest first, so among those a claim that waited before the restart goes ahead of work owed after it.
-At a new plugin contract the daemon relaunches its managed controller and a session registered but not yet ready without waiting for a task.
-An idle session moves with its next task.
+A new plugin contract alone relaunches no session, the daemon-managed controller included.
+A session whose owed, unconfirmed work names a newer minimum plugin contract than the one it registered is relaunched once onto the current plugin with that work: at once when it is idle or ready, at the end of its turn when it is in one.
 The controller is exempt from the pacing; the other relaunches are paced only where a rate is set.
-The stale-plugin pass posts only the managed controller, stale claims registered and not yet ready, and stale claims in a turn that began before this daemon process started or carries a confirmed task.
+The stale-plugin pass posts only a ready, idle or working claim whose unconfirmed task needs a newer contract than the claim registered; a task's own relaunch of an idle or ready claim waits under `launch`, the pass's relaunch under `plugin-refresh`.
 Its relaunches take their places as they reach the gate, and while the project is paused the unfinished launches wait for the resume instead.
 A relaunch that reaches its gate an interval or more after the pacing let out the place the boot took for it — its admission waits behind every other launch's — joins its queue afresh, at the back unless the pacing has drained.
 The daemon logs `supervise: this launch reached the wake gate an interval or more after the pacing let out the place its caller took` with the moment it is now `due`.
@@ -1312,7 +1312,7 @@ legion state --config legion.yaml --json | jq '.wakesWaiting'
 
 `legion state` prints the same as a `wakes waiting:` line, and prints no such line when nothing
 waits.
-Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch of a session registered and not yet ready, or of a session at its turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
+Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role process about to start, including the relaunch a task raises for an idle or ready session whose plugin is below that task's minimum contract; `plugin-refresh`, the stale-plugin pass's relaunch of a session that owes such work, at once or at its turn's end; `catch-up`, the notice a start writes to an architect that is already running) and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the queues stand.
 The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
 interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
 jitter spreads a

@@ -4856,8 +4856,10 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
 });
 
 // The count of claims the stale-plugin lane has left (contract 73): the golden counts the claims
-// the lane still relaunches without a task, the controller among them, and a state whose lane has
-// nothing left carries 0 rather than no key. The key is not required for
+// that reached ready and owe unconfirmed work above the contract they registered, which the lane
+// relaunches once with that work. A release alone leaves the lane nothing, the daemon-managed
+// controller included, so the controller's golden counts 0, and a state whose lane has nothing
+// left carries 0 rather than no key. The key is not required for
 // the same reason `wakesWaiting` is not: a daemon at this contract leaves it off the state it
 // serves a caller whose pod's plugin is older than 73, and off no other body it serves
 // (`api.stateFor`, `withoutClaimsToRefresh`). So a body without the key parses and a reader of
@@ -4866,7 +4868,7 @@ test("the state golden names the wakes the pacing holds, and the key may be abse
 test("the state golden counts the claims the stale-plugin lane has left, and the key may be absent", () => {
   const state = fixture("state.json") as Record<string, unknown>;
   expect(LegionStateResponse.parse(state).claimsToRefresh).toBe(0);
-  expect(LegionStateResponse.parse(fixture("state-controller-claim.json")).claimsToRefresh).toBe(1);
+  expect(LegionStateResponse.parse(fixture("state-controller-claim.json")).claimsToRefresh).toBe(0);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).claimsToRefresh).toBe(0);
 
   const { claimsToRefresh: _withoutTheCount, ...stripped } = state;

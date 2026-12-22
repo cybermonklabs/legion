@@ -28,12 +28,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// refreshCountSource is a source over cfg's project reading st, for a daemon process that began at
-// started, with the one rule the claims do not carry: a claim of role reviewer is a role whose
-// launch installs no plugin, which is what a Claude Code role under Kubernetes is to the daemon's
-// own source (noPluginInstall). Nothing else of the source matters to the count, and the rest is
-// what stranded_test.go's bare source holds.
-func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store, started time.Time) *source {
+// refreshCountSource is a source over cfg's project reading st, with the one rule the claims do
+// not carry: a claim of role reviewer is a role whose launch installs no plugin, which is what a
+// Claude Code role under Kubernetes is to the daemon's own source (noPluginInstall). Nothing else
+// of the source matters to the count, and the rest is what stranded_test.go's bare source holds.
+func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -41,7 +40,7 @@ func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store, starte
 	}
 	return &source{
 		store: st, records: record.NewStore(), project: cfg.Project, projectToken: project,
-		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(), started: started,
+		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(),
 		deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:    func() map[claim.Token]capabilities.Report { return nil },
 		noPluginInstall: func(_ context.Context, _ pgx.Tx, c supervise.Claim) (bool, error) {
@@ -165,7 +164,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	view := refreshCountSource(t, cfg, st, started)
+	view := refreshCountSource(t, cfg, st)
 
 	if got := refreshCountState(t, cfg, st, view).ClaimsToRefresh; got != want {
 		t.Fatalf("claimsToRefresh = %d, want %d: the claims the lane's own pass would post", got, want)
@@ -221,7 +220,7 @@ func TestTheStateCountReadsAClaimsPlanThroughItsOwnSnapshot(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	putPlanRole(t, st, planned, record.PlanRole{Role: "prober", Type: "testing", Model: "prober-model", Prompt: "# Prober\n\nProbe the change."})
-	view := refreshCountSource(t, cfg, st, started)
+	view := refreshCountSource(t, cfg, st)
 	view.noPluginInstall = stateNoPluginInstall(cfg)
 	var state api.State
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -287,7 +286,7 @@ func TestAFailedPlanReadEndsTheStatesReadWithItsOwnError(t *testing.T) {
 	t.Cleanup(st.Close)
 	restore := unreadablePlanRoles(t, st.Pool())
 	t.Cleanup(restore)
-	view := refreshCountSource(t, cfg, st, started)
+	view := refreshCountSource(t, cfg, st)
 	view.noPluginInstall = stateNoPluginInstall(cfg)
 	err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := view.State(ctx, tx)
@@ -441,7 +440,7 @@ func TestThePassPostsOnlyStaleClaimsWithWork(t *testing.T) {
 				t.Fatalf("restore: %v", err)
 			}
 			s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{row.claim},
-				plan: plan{pluginRelaunchable: true, started: started}}
+				plan: plan{pluginRelaunchable: true}}
 
 			s.refreshStalePlugins(context.Background(), s.claims, "sweep")
 
