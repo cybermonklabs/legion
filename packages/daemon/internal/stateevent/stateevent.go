@@ -4,9 +4,10 @@
 // the phase the state route and a change serve for an issue the daemon holds no record of
 // (Unrecorded), with the checks a row must pass before it is queued (Validate).
 //
-// internal/record queues the rows of its own issue, slot and admission-block writes, internal/store
-// computes the change of each claim write, and internal/daemon queues each run's boot row through
-// record's insert (record.Postgres.Enqueue). The tests of internal/record import internal/store, so
+// internal/record queues the rows of its own issue, slot, design-gate and admission-block writes,
+// internal/store computes the change of each claim write, and internal/daemon queues each run's
+// boot row, with the design-gate answers that boot's reset moved, through record's insert
+// (record.Postgres.Enqueue). The tests of internal/record import internal/store, so
 // internal/store cannot import internal/record. So the shape is written here once: record's state
 // payloads are types over this package's (record.StateChange over Change, StateAdmission over
 // Admission, StateBoot over Boot), and the store hands each change it computes to the record
@@ -33,14 +34,15 @@ const (
 	KindBoot      = "state_boot"
 )
 
-// Change is what one write moved of what Dispatch observes of one issue, a write that moves several
-// issues (a tree's slot release) queueing one Change for each: the issue and each field the write
-// moved, from its old value to its new one (FieldChange). Project is the Dispatch project key the
-// daemon works for, and the row's issue column holds that key too, so every state row of the
-// project runs on its one state lane (record.LaneState). Issue is the issue the change is of. Run
-// is the id of the daemon run that wrote the row. The row carries no sequence and no time: it
-// takes both when its transaction commits (record.OutboxRow.StateSeq, StateAt), and the executor
-// puts them, Project and Run on the message it publishes.
+// Change is what one write moved of an issue's state on the lane (the fields Dispatch observes of
+// it, and its design gate's answers), a write that moves several issues (a tree's slot release)
+// queueing one Change for each: the issue and each field the write moved, from its old value to its
+// new one (FieldChange). Project is the Dispatch project key the daemon works for, and the row's
+// issue column holds that key too, so every state row of the project runs on its one state lane
+// (record.LaneState). Issue is the issue the change is of. Run is the id of the daemon run that
+// wrote the row. The row carries no sequence and no time: it takes both when its transaction
+// commits (record.OutboxRow.StateSeq, StateAt), and the executor puts them, Project and Run on the
+// message it publishes.
 type Change struct {
 	Project string        `json:"project"`
 	Run     string        `json:"run"`
@@ -53,28 +55,44 @@ type Field string
 
 // The six fields Dispatch observes of an issue, named as the state route serves them. stepRole is
 // the role of the running step of an issue at step or held from it, a role the deployment defines.
+//
+// designGate is a seventh field, which Dispatch does not observe: whether one step of the issue's
+// design gate stands open (record.GateOpen), the answer the daemon holds the tree's work on. The
+// lane carries it so that a reader of the bus that keeps the lane's history can tell when each
+// gate opened and closed, a fact that no other record keeps: the gate's row holds its answer now.
 const (
-	FieldPhase     Field = "phase"
-	FieldTree      Field = "tree"
-	FieldSlot      Field = "slot"
-	FieldWaitingOn Field = "waitingOn"
-	FieldClaim     Field = "claim"
-	FieldStepRole  Field = "stepRole"
+	FieldPhase      Field = "phase"
+	FieldTree       Field = "tree"
+	FieldSlot       Field = "slot"
+	FieldWaitingOn  Field = "waitingOn"
+	FieldClaim      Field = "claim"
+	FieldStepRole   Field = "stepRole"
+	FieldDesignGate Field = "designGate"
 )
 
 // Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldDesignGate}
+
+// The two values of a designGate change, beside Null for a step whose gate the issue holds no row
+// of: its first registration's Old, and the New of a clear that deletes the row.
+var (
+	GateOpen   = json.RawMessage(`"open"`)
+	GateClosed = json.RawMessage(`"closed"`)
+)
 
 // FieldChange is one field a write moved. Role names the claim's role on a claim change, and is
-// empty on a change of any other field. Old and New are the field's values before and after the
-// write, each encoded as the state route serves it at that issue: a phase string, a tree key, a
-// slot's index, the waitingOn object, a claim's state, the running step's role, or null where the
-// issue holds none (and as Old on the issue's first write). They are raw JSON so that a null stays
-// null and a value is the route's own encoding. A change carries both, so a nil value is refused:
-// null is written as null (Null).
+// empty on a change of any other field; Step names the design gate's step (record.DesignStep) on a
+// designGate change, and is empty on a change of any other field. Old and New are the field's
+// values before and after the write, each encoded as the state route serves it at that issue: a
+// phase string, a tree key, a slot's index, the waitingOn object, a claim's state, the running
+// step's role, or null where the issue holds none (and as Old on the issue's first write); a
+// designGate change's are GateOpen, GateClosed or Null, which the route serves no member of. They
+// are raw JSON so that a null stays null and a value is the route's own encoding. A change carries
+// both, so a nil value is refused: null is written as null (Null).
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`
+	Step  string          `json:"step,omitempty"`
 	Old   json.RawMessage `json:"old"`
 	New   json.RawMessage `json:"new"`
 }
@@ -92,10 +110,10 @@ type Admission struct {
 
 // Boot is a daemon run's first state event: the settings the state route serves (api.SettingsOf),
 // as raw JSON for the reason Admission's block is, and SchemaVersion, the highest migration version
-// the store records once that boot's migrations ran (store.SchemaVersion), which the state route
-// serves as `daemon.schemaVersion`. A reader compares it with the version its starting point holds:
-// a boot that moved the schema can have rewritten what Dispatch observes outside every write that
-// queues a state event. Project and Run are a Change's.
+// the store records once that boot's migrations ran (store.Store.SchemaVersionTx, read in the
+// boot's record), which the state route serves as `daemon.schemaVersion`. A reader compares it with
+// the version its starting point holds: a boot that moved the schema can have rewritten what
+// Dispatch observes outside every write that queues a state event. Project and Run are a Change's.
 type Boot struct {
 	Project       string          `json:"project"`
 	Run           string          `json:"run"`
@@ -123,7 +141,8 @@ const Unrecorded phase.Phase = "unrecorded"
 
 // Validate refuses a change with no bare project key or no run (checkRow), of no issue key, that
 // names no field, or that names a field outside Fields, a claim change with no claim role, a role
-// on any other change, or an old or a new value that is no JSON value.
+// on any other change, a designGate change with no step, a step on any other change, or an old or
+// a new value that is no JSON value.
 func (c Change) Validate() error {
 	if err := checkRow(KindChange, c.Project, c.Run); err != nil {
 		return err
@@ -143,6 +162,12 @@ func (c Change) Validate() error {
 		}
 		if change.Field != FieldClaim && change.Role != "" {
 			return fmt.Errorf("a %s change of %s names the role %q; only a claim change names one", change.Field, c.Issue, change.Role)
+		}
+		if change.Field == FieldDesignGate && change.Step == "" {
+			return fmt.Errorf("a designGate change of %s names no step of the design gate", c.Issue)
+		}
+		if change.Field != FieldDesignGate && change.Step != "" {
+			return fmt.Errorf("a %s change of %s names the step %q; only a designGate change names one", change.Field, c.Issue, change.Step)
 		}
 		if !json.Valid(change.Old) || !json.Valid(change.New) {
 			return fmt.Errorf("a %s change of %s carries an old or a new value that is no JSON value; write null as null", change.Field, c.Issue)

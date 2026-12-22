@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -19,7 +20,9 @@ import (
 // no such point (hooks.go's missing), and the row skips there. consumernames'
 // anEnsureWhoseHeldCandidateReadsAbsent holds VoteRequest to keep a candidate it deletes unled.
 func TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt(t *testing.T) {
-	skipWithout(t, testnats.VoteRequest)
+	if ok, why := testnats.VoteRequest.Exists(); !ok {
+		t.Skipf("nats-server %s has no %s: %s", natsserver.VERSION, testnats.VoteRequest, why)
+	}
 	cluster := testnats.StartCluster(t, 3)
 	hooks := testnats.Hook(t)
 	conn := testnats.Connect(t, cluster.URL())
