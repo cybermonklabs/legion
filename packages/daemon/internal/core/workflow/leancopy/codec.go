@@ -640,6 +640,8 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 		Phase: workflow.Phase(leancodec.MarkString(at+3, string(o.Phase)))}
 }
 
+// PutTask writes t as the copy reads it. S5's task inputs (INFRA-3570) follow EndedUnmerged (p+27):
+// DepartingPull (p+28), TakenMerge (p+29) and MergeNoticePhase (p+30).
 func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
@@ -668,6 +670,9 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
 	w.Bool(t.EndedUnmerged)
+	PutMergeEntryPull(w, t.DepartingPull)
+	PutPullRequestKey(w, t.TakenMerge)
+	w.String(string(t.MergeNoticePhase))
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -680,7 +685,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool()}
+		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool(),
+		DepartingPull: GetMergeEntryPull(r), TakenMerge: GetPullRequestKey(r), MergeNoticePhase: workflow.Phase(r.String())}
 	return t
 }
 
@@ -705,7 +711,28 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadComparedKnown:       leancodec.MarkBool(at+24, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+25, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+26, t.PullNumber),
-		EndedUnmerged:           leancodec.MarkBool(at+27, t.EndedUnmerged)}
+		EndedUnmerged:           leancodec.MarkBool(at+27, t.EndedUnmerged),
+		DepartingPull:           MarkMergeEntryPull(at+28, t.DepartingPull),
+		TakenMerge:              MarkPullRequestKey(at+29, t.TakenMerge),
+		MergeNoticePhase:        workflow.Phase(leancodec.MarkString(at+30, string(t.MergeNoticePhase)))}
+}
+
+// PutMergeEntryPull writes the selection of a run (Task.DepartingPull): Known, Key, State and
+// MergedIntoIssueBase.
+func PutMergeEntryPull(w *leancodec.Writer, m workflow.MergeEntryPull) {
+	w.Bool(m.Known)
+	PutPullRequestKey(w, m.Key)
+	w.String(m.State)
+	w.Bool(m.MergedIntoIssueBase)
+}
+
+func GetMergeEntryPull(r *leancodec.Reader) workflow.MergeEntryPull {
+	return workflow.MergeEntryPull{Known: r.Bool(), Key: GetPullRequestKey(r), State: r.String(), MergedIntoIssueBase: r.Bool()}
+}
+
+func MarkMergeEntryPull(at int64, m workflow.MergeEntryPull) workflow.MergeEntryPull {
+	return workflow.MergeEntryPull{Known: leancodec.MarkBool(at+1, m.Known), Key: MarkPullRequestKey(at+2, m.Key),
+		State: leancodec.MarkString(at+3, m.State), MergedIntoIssueBase: leancodec.MarkBool(at+4, m.MergedIntoIssueBase)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {
@@ -925,21 +952,24 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
-// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. Whether the
-// pull request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells and Cause (S5,
+// INFRA-3570: "" for the implementing gate's own event, else a cause of a merge). Whether the pull
+// request is the task's own is the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
 	w.Bool(p.Tells)
+	w.String(p.Cause)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool()}
+	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool(), Cause: r.String()}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
-		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells)}
+		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells),
+		Cause: leancodec.MarkString(at+4, p.Cause)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {
