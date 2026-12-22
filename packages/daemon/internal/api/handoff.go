@@ -1263,7 +1263,6 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	what := fmt.Sprintf("this report on look %d of %s's production check", check.Looks, grant.Issue)
-	// A rating of the wrong form is refused as on every route; one of the right form is dropped.
 	if _, refusal := planRatingOf(req); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return

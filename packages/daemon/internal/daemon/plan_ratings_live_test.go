@@ -164,8 +164,8 @@ func (l *planRatingsLive) readByProject() {
 	}
 }
 
-// ratingTaken is the rule of the rating since retroRatingOptionalContract: a retro is never
-// refused for the rating it leaves out. The rig's fourth issue walks to its retro on the line of the
+// ratingTaken is the rule of the rating (retroRatingOptionalContract): a retro is never refused
+// for the rating it leaves out. The rig's fourth issue walks to its retro on the line of the
 // release before the retro beside the merge (walkTodaysLine), whose sign-off moves the issue into
 // its retro, and the implementer's completion of the retro with no rating, from a claim at this
 // daemon's contract, is taken: the issue moves to merging. The merge then closes it, and the read

@@ -1269,17 +1269,13 @@ async function completeHandoff(
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
-  // A root architect runs no phase and serves no production check: its one completion is the
-  // report of the retro it does as an owner (ROOT_COMPLETION_REFUSAL), which the record read
-  // below must say its claim serves.
-  const root = claim.role === "architect" && claim.issue === claim.tree;
+  const rootArchitect = claim.role === "architect" && claim.issue === claim.tree;
   // Only the explicit field selects a look report. No record read chooses the call or adds a
   // handoff to it; the daemon checks the named check, its role, the look id and its last-look
   // state. A report that gives no look_id is sent as it is, so the daemon's own answer
-  // (CHECK_LOOK_ID_REQUIRED, which names the current look) reaches the agent. A root architect's
-  // report names a check, so it is no retro's report and is refused before any request.
+  // (CHECK_LOOK_ID_REQUIRED, which names the current look) reaches the agent.
   if (namesCheck(args)) {
-    if (root) throw new Error(ROOT_COMPLETION_REFUSAL);
+    if (rootArchitect) throw new Error(ROOT_COMPLETION_REFUSAL);
     if (args.verdict === undefined) {
       throw new Error(
         "handoff_complete with check_opened_at names a verdict of pass, pending or fail"
@@ -1331,10 +1327,7 @@ async function completeHandoff(
   // claim serves a retro of no phase (`completionRetroReport`) and the phase its completion is of
   // (`completionPhase`), which the report below reads.
   const record = await recordFrom(daemon, claim, claim.issue, claim.claimToken);
-  // The record, not the rating, decides a root architect's completion: the retro asks for a rating
-  // and the daemon takes its report without one, so the tool refuses only a completion whose
-  // record says the claim serves no retro, and says nothing of one: nothing is minted or posted.
-  if (root && record.completionRetroReport !== true) {
+  if (rootArchitect && record.completionRetroReport !== true) {
     throw new Error(ROOT_COMPLETION_REFUSAL);
   }
   // A completion with no verdict, from a claim the daemon's record says serves a retro Legion runs
@@ -1346,7 +1339,7 @@ async function completeHandoff(
   // pushes anything, so it carries no report and no commit is looked up. An unrated completion
   // from a claim whose record names a phase takes the step path below, since once the retro's
   // report is recorded that call is the agent's next phase completion, which needs the commit the
-  // step path attaches (pr7846; the daemon takes and ignores that commit on a retro's report).
+  // step path attaches (the daemon takes and ignores that commit on a retro's report).
   // Where the record names no phase, the step path could only refuse the call
   // (handoff-record's completionPhaseOf), and a root architect runs no phase. A record that says
   // false, or says nothing, sends the call down the step path, which reads `completionPhase`
@@ -1354,7 +1347,7 @@ async function completeHandoff(
   if (
     record.completionRetroReport === true &&
     args.verdict === undefined &&
-    (rating !== undefined || record.completionPhase === undefined || root)
+    (rating !== undefined || record.completionPhase === undefined || rootArchitect)
   ) {
     if (args.failed_tasks !== undefined) {
       throw new Error("a retro report names no failed_tasks");

@@ -2678,9 +2678,6 @@ const DaemonAPIFirstFloor = 293
 // `readBody` refuses an unknown field, so a plugin sending them to a daemon below 168 would have
 // every retro refused; the bump is why the two never meet. No shape of `GET /legion/v1/state`
 // moves, so no caller is served a narrower one.
-// Entry retro-rating-optional (`retroRatingOptionalContract`) later removed `PLAN_RATING_REQUIRED`,
-// `PLAN_RATING_UNEXPECTED`, `MustRate` and `api.PlanRatingContract`: from it on a rating is required
-// of no completion and refused on none for where it comes, and `PLAN_RATING_INPUT` stays.
 // The decoder of every request body (`decodeJSON`) also refuses a body any string of which, a
 // member's name and an earlier copy of a repeated member included, holds U+0000, which
 // PostgreSQL's text and jsonb cannot hold: 400 `invalid request body` naming the string's place and

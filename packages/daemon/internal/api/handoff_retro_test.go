@@ -382,8 +382,9 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 
 // A reported retro beside the merge leaves its marker on the claim until a phase task's turn
 // starts. When the merger sends the work back within that run, an unrated implementing completion
-// must reach the entry fence, not ask for another retro rating. Its refusal records nothing, the
-// rated retro report remains idempotent, and the same completion applies in the returned task's turn.
+// must reach the entry fence, not be taken as a second report of the retro. Its refusal records
+// nothing, the rated retro report remains idempotent, and the same completion applies in the
+// returned task's turn.
 func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTask(t *testing.T) {
 	const key = "LEGION-208"
 	h, engine, facts := newEntryHarness(t)
@@ -435,7 +436,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	unrated := completionOf(t, implementer, "implement", headSHA, 1)
 	recorder := h.complete(unrated)
 	if recorder.Code != http.StatusConflict {
-		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY, not a refusal of its rating",
+		t.Errorf("the unrated implementing completion = %d %s, want 409 HANDOFF_STALE_ENTRY",
 			recorder.Code, recorder.Body)
 	} else {
 		var failure Failure

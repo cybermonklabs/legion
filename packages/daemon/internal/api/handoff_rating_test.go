@@ -86,8 +86,7 @@ func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 // implementing). Each completion is posted rated on one daemon and unrated on a twin, the same
 // issue in the same phase: the rated one is answered 200, its role's row records the completion,
 // the issue stands where the twin's unrated completion leaves it, the same number of step records
-// is written, and none carries a rating. Before the contract the rated completion was refused for
-// its rating.
+// is written, and none carries a rating.
 func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -146,8 +145,7 @@ func TestARatingOutsideTheRetroIsTakenAndDropped(t *testing.T) {
 // A report on a look of an issue's production check ends no phase, so a rating of the right form
 // on it is taken and dropped: the report is recorded as it would be without one, and its fact
 // carries no rating. A rating of the wrong form is still refused PLAN_RATING_INPUT before anything
-// is read or recorded, as on every route. Before the contract every rating on the report was
-// refused, whatever its form.
+// is read or recorded, as on every route.
 func TestARatingOnAProductionChecksReportIsTakenAndDropped(t *testing.T) {
 	github := newHandoffGitHub(t)
 	h, facts := newHandoffHarness(t, github, nil, nil)
@@ -352,8 +350,7 @@ func TestARatingReasonWithANULIsRefusedAsInput(t *testing.T) {
 // issue leaves its retro for merging, the step after it on the default line, the implementer's row
 // records the completion, and no rating is written, so no step record carries one. The control is
 // a rated retro of another issue on the same daemon, whose one rated step record shows the count
-// sees a rating where one is written. Before the contract the unrated completion was refused for
-// the rating it left out.
+// sees a rating where one is written.
 func TestAnUnratedRetroIsTakenAtThisDaemonsContract(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
@@ -387,8 +384,7 @@ func TestAnUnratedRetroIsTakenAtThisDaemonsContract(t *testing.T) {
 // applies the one RetroReport, with no rating; the workflow ends the retro passed by its report and
 // writes no rating (no step record carries one); the issue stays where it stood and no phase
 // completion is recorded. The same report sent again, rated, is answered HANDOFF_ALREADY_RECORDED:
-// the first report stands, and still no rating is written. Before the contract the unrated report
-// was refused for the rating it left out, and after a close for its commit.
+// the first report stands, and still no rating is written.
 func TestARetroReportWithNoRatingIsTaken(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {
@@ -514,8 +510,8 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 	}
 }
 
-// The completion that ends the retro, rated, is the one request of the completion route that
-// carries the rating: Go writes it from HandoffCompleteRequest (`-update`), and
+// The completion that ends the retro, rated, is the one request of the completion route whose
+// rating is recorded: Go writes it from HandoffCompleteRequest (`-update`), and
 // `packages/contracts/src/legion-api.test.ts` parses it with LegionHandoffCompleteRequest, a strict
 // schema, so a JSON name of the rating Go writes and the contract does not read, or the reverse,
 // fails there. The rating and its reason are values no default and no other field of the body
@@ -671,8 +667,7 @@ func ratedStepRecords(t *testing.T, h *harness, key string) int {
 // live at this daemon's contract.
 //   - A rated completion read held and judged in retro: the retro ends with its rating written, in
 //     one rated step record.
-//   - Its unrated twin: the retro ends too, with no rating written (retroRatingOptionalContract;
-//     before it, refused for the rating it left out).
+//   - Its unrated twin: the retro ends too, with no rating written (retroRatingOptionalContract).
 //   - A held issue's rated and unrated completions, with no retry: the workflow's own refusal of a
 //     held issue (HANDOFF_NOT_CURRENT_PHASE), with no rating written.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
@@ -747,9 +742,8 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 // sign-off takes it on to retro, since the acceptance is the task's last step there, so the
 // reviewer's late completion of reviewing finds the issue in retro and is recorded on its own row
 // (the workflow core's left-phase rule), ending nothing. Carrying a rating, it is taken all the
-// same and the rating is dropped (retroRatingOptionalContract; before it, refused for the rating):
-// its report is recorded on the reviewer's row, and the issue stays in
-// retro unrated.
+// same and the rating is dropped (retroRatingOptionalContract): its report is recorded on the
+// reviewer's row, and the issue stays in retro unrated.
 func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)

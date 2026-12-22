@@ -2052,8 +2052,8 @@ test("the report of a retro beside the merge is no route for a parent held for i
 // Without check_opened_at, a completion on a done issue with neither a verdict nor a rating, from
 // a claim whose record says it serves the retro after the close and names the phase of a run of
 // its own, is no retro report and no check report: once that retro's report is recorded, the
-// unrated call is the agent's next phase completion, which needs the commit the step path attaches
-// (pr7846). It follows the step completion path, looking up the handoff report of the phase the
+// unrated call is the agent's next phase completion, which needs the commit the step path
+// attaches. It follows the step completion path, looking up the handoff report of the phase the
 // daemon names for the claim's run and posting to the daemon, which judges it from its own
 // snapshot.
 test("a completion with neither a verdict nor a rating on a done issue follows the step completion path", async () => {
