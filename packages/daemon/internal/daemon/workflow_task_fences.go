@@ -225,6 +225,17 @@ func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 	return records.StepStands(ctx, tx, issue, generation, token, at, task)
 }
 
+// retroStartTaskHolds says whether a numbered start of the retro phase stands for the plan task it
+// names on run, the run its claim's entry was read on (outbox's startEntry): a retro the close kept
+// running on its entry decides such a start on its own record (stepStandsIn), which names no task,
+// so another task's start on that retro's claim and entry passes it, and the task is judged here,
+// on the run the entry is. A start that names no task, an earlier writer's, keeps the retro's and
+// the entry's judgement alone; a start of any other phase had its task judged on the one run its
+// step's standing read (record.Store.StepStands).
+func retroStartTaskHolds(payload record.SuperviseRequest, run record.Run) bool {
+	return payload.Phase != phase.Retro || payload.PlanTask == "" || run.Ref.Task().String() == payload.PlanTask
+}
+
 // signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
 // issue's generation: the entry of the merger's start a sign-off mark was written for
 // (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it

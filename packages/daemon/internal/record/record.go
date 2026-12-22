@@ -780,7 +780,7 @@ func ParentOf(key string) *string {
 	return &key
 }
 
-// stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
+// stepPhases is every phase in which an issue whose task's place derives it (StandsAt) stands at a
 // step of its task (standsAtStep): a step phase of today's line, its retro or its merge
 // (phase.Order), and a step of a role the deployment defines (phase.Step). An issue at admitted
 // has not started its task, one at awaiting_person or awaiting_children waits with no step of its

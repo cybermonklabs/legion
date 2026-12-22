@@ -694,7 +694,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 			t.Fatalf("the second merge wait began at %s, want %s", wait.Since, r.engine.now())
 		}
 		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
-			t.Fatalf("the run_retros row while the parent is held for its children after the return = %+v, want the run's retro still open", row)
+			t.Fatalf("the run_retros row while the parent's merge waits for its children after the return = %+v, want the run's retro still open", row)
 		}
 
 		mark := lastOutboxID(t, r.pool)
@@ -943,7 +943,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 			pr.ConflictingHead, pr.MergeForward)
 	}
 	if asked := mergeForwardMessages(t, r.pool)[before:]; len(asked) != 0 {
-		t.Fatalf("merge-forward messages after the confirmed conflict = %+v, want none while the parent is held from merging for its children", asked)
+		t.Fatalf("merge-forward messages after the confirmed conflict = %+v, want none while the parent's merge waits for its children", asked)
 	}
 	if after := assertTerminalChildrenWait(t, r.pool, r.engine, key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, heldParentChild); !reflect.DeepEqual(after, wait) {
 		t.Fatalf("the conflict changed the saved terminal start: got %+v, want %+v", after, wait)
@@ -1001,7 +1001,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	before := len(mergeForwardMessages(t, r.pool))
 	applyRefusingNothing(t, r.pool, r.engine, intake.ClaimReady{Issue: key, Role: claim.RoleMerger, Launch: 2})
 	if queued := mergeForwardMessages(t, r.pool)[before:]; len(queued) != 0 {
-		t.Fatalf("the ready of the merger's launch 2 queued %+v, want no row while the parent is held for its children", queued)
+		t.Fatalf("the ready of the merger's launch 2 queued %+v, want no row while the parent's merge waits for its children", queued)
 	}
 	var again bool
 	applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {

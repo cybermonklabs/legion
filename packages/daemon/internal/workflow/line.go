@@ -207,7 +207,7 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 // with no plan rows, and for a stored task at no act whose issue already stands in a step (plan
 // rows written while the issue stood there, before any move named a place), the place of p on the
 // line (PlaceOf), the first that runs as p. Its callers hand it the phase the task's scope stands
-// at (TaskScope.at, standsAt, placedAt), so the place and the phase are read from one walk.
+// at (TaskScope.at, standsAt), so the place and the phase are read from one walk.
 func (w Walk) placeIn(p phase.Phase) (record.TaskPlace, bool) {
 	if !w.Stored || w.Place.Kind == "" {
 		return w.PlaceOf(p)
@@ -517,11 +517,10 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // the role and the phase of that place, and none for a task moved to no act, done or left. The
 // steps are read with no hold, whatever hold the task carried into the move: each caller sets a
 // hold after the move where it holds one, and a hold reads other steps than this read gives
-// (record.RunningOf): a task's hold marks its step held (record.RunningStep.Held), and a parent's
-// hold for its children from merging reads its step at its retro. So the move that holds its task
-// reads them again under the hold it sets (arrive, readRunning). s's walk then stands where the
-// task does, so s stands there too (TaskScope.standing), for whatever the caller reads of it after
-// the move.
+// (record.RunningOf): a task's hold marks its step held (record.RunningStep.Held). So the move
+// that holds its task reads them again under the hold it sets (arrive, readRunning). s's walk then
+// stands where the task does, so s stands there too (TaskScope.standing), for whatever the caller
+// reads of it after the move.
 //
 // A move to verifying is refused as a move to done is: its place and state must derive done
 // (record.PhaseAt, which derives no verifying), the task done or left there, and the issue then

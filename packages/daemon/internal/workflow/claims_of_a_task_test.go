@@ -195,7 +195,7 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				start, err := placeClaim(s, s.placedAt())
+				start, err := placeClaim(s, s.standsAt())
 				if err != nil {
 					return err
 				}

@@ -17,7 +17,7 @@ import (
 // From is "" for a hold whose origin the record does not know: a hold an earlier release left with
 // no phase (issues.held_from null), which the step-run upgrade keeps unknown on its task
 // (PlanTask.HoldOriginUnknown) rather than reading the admitted of its task's place into it. Such
-// an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
+// an issue stands at held itself (StandsAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
 // Since is read from issue_holds, which each of the engine's two moves into held writes

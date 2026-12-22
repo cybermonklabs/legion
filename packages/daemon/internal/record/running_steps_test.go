@@ -452,15 +452,16 @@ func builtTask(issue string, generation uint64, state TaskState, place TaskPlace
 }
 
 // Every issue whose task stands at its merge reads the merger's step there, whose agent is the
-// merger's own and not the plan step its row carries (the task's last step of the type
-// implementation): one in merging, one held from merging by a failed claim or for an escalation,
-// which earlier releases wrote, a read of a held issue's pod, which holds no hold reason
-// (IssueStanding), and the step a stop ended (StoppedStep). The issue's own read and the read of
-// the steps alone (RunningSteps) agree on each. A held issue's task is held for the hold's reason
-// (TaskHeld), so the step it reads is marked held.
+// merger's own, and its merge row carries no plan step (pods.RunningColumn): one in merging, one
+// held from merging by a failed claim or for an escalation, which earlier releases wrote, a read of
+// a held issue's pod, which holds no hold reason (IssueStanding), and the step a stop ended
+// (StoppedStep). The issue's own read and the read of the steps alone (RunningSteps) agree on each.
+// A held issue's task is held for the hold's reason (TaskHeld), so the step it reads is marked
+// held.
 //
-// The fault it catches is a merge row read with the agent of the plan step it carries, which names
-// builder the merge's agent.
+// The faults it catches are a merge row that carries a plan step (the task's last step of the
+// type implementation, builder's), and a merge read with the agent of a step its row carries,
+// which names builder the merge's agent.
 func TestATaskAtItsMergeReadsTheMergersStep(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -515,8 +516,8 @@ func TestATaskAtItsMergeReadsTheMergersStep(t *testing.T) {
 		must(t, err)
 		rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", *held)
 		must(t, err)
-		if want := []pods.RunningRow{{Task: "a", Held: true, Kind: PlaceMerge, Role: "implementer", Agent: "builder", At: 1}}; !planned || !reflect.DeepEqual(rows, want) {
-			t.Fatalf("the plan rows of %s read as %+v (planned %t), want its merge row with the step that runs its retro: %+v", held.Key, rows, planned, want)
+		if want := []pods.RunningRow{{Task: "a", Held: true, Kind: PlaceMerge}}; !planned || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("the plan rows of %s read as %+v (planned %t), want its merge row with no plan step: %+v", held.Key, rows, planned, want)
 		}
 		pod := IssueStanding(held.Key, pods.StepStanding{Phase: held.Phase, HeldFrom: held.Hold.From, Planned: planned, Running: rows})
 		if !reflect.DeepEqual(pod.Running, heldAtMerge) {

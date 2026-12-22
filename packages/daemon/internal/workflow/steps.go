@@ -90,7 +90,7 @@ func retroAgentID(w Walk) plan.AgentID {
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), the identity
 // of the agent that does its work (stepOfWalk, stepAgent) and the phase it is the step of (the
-// phase of its task's place, TaskScope.placedAt).
+// phase of its task's place, TaskScope.standsAt).
 type standing struct {
 	place record.StepPlace
 	role  stepRole
@@ -100,7 +100,7 @@ type standing struct {
 }
 
 // standingStep is the step s's task stands in on its walk: stepAt where the task stands
-// (standingIn the phase of the place it stands at, TaskScope.placedAt, so a held task's is the step
+// (standingIn the phase of the place it stands at, TaskScope.standsAt, so a held task's is the step
 // of the phase its hold is from, and a task whose start the issue's wait on its children holds, or
 // that waits on a person, stands in none). Every writer of a step's record takes the step it found,
 // or, for a phase the issue has left, stepAt's (reportEndedStep). A task its plan holds stands in
@@ -112,7 +112,7 @@ func standingStep(s TaskScope) (standing, bool) {
 	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))
+	return stepAt(s.walk, s.issue, standingIn(s.standsAt()))
 }
 
 // standingSteps is each step s's task stands in on its walk: the step standingStep finds, and where
@@ -925,9 +925,9 @@ func (e *Engine) runHead(ctx context.Context, tx pgx.Tx, ref record.StepRef) (st
 // that ends its old merge runs only at the fact's end, so the start goes on, and its own settle
 // (settleStart) ends that old run before it opens the new one. A member its plan holds starts no
 // step (standingStep): its stopped task runs again only when a later version of the plan starts
-// the task at its first step, and a parent held for its children has started no retro. The step at
-// the place of a task whose start the fact holds for the workflow core (a promotion's start of its
-// phase worker, StartPromotedWorker's hand-off) gets no run here: the core's entry opens that run,
+// the task at its first step. The step at the place of a task whose start the fact holds for the
+// workflow core (a promotion's start of its phase worker, StartPromotedWorker's hand-off) gets no
+// run here: the core's entry opens that run,
 // through the carrier of the start it owes (StartHandedStep), and a run opened here first would be
 // ended as over by the settle before that start and leave the start two runs (the copy's
 // HandOffUnopened). The core's start opens the step at the task's place alone, so a later

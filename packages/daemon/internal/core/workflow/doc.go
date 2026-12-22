@@ -63,12 +63,12 @@
 //   - Implementer: the claim the implementer of that task works under, whose topic a notice names:
 //     the claim of the task's first open run of the implementer (record.Store.OpenRuns), where it is
 //     a claim of the project, else the implementer's own claim (workflow's taskWorkerOf).
-//   - MovedAt: the time the issue last moved: its last report taken, its last pull request event
-//     that moved a task, or its last settle that released its held retro.
+//   - MovedAt: the time the issue last moved: its last report taken or its last pull request event
+//     that moved a task.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
-//     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
-//     attestation), "held" (held for another cause than its children, its worker's claim failed
-//     for one), "verifying" or "done"; Pass, the count of its
+//     stands at, 0 before its first; State, "running" (the loader reads a task an earlier release
+//     held as running), "stopped", "passed" (its steps passed and it waits for attestation),
+//     "awaiting_children", "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved

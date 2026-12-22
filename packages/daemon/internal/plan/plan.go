@@ -676,7 +676,7 @@ func Line(steps []Step, merges bool) []phase.Phase {
 // before from on the Line of some task that Supported and Validate take (Refusals), since a task
 // moves back from a phase of its line to any phase before it (workflow's backwardRows); or from
 // and to are the phase of one step that returns to itself, which counts its return as that pair
-// (phase.SameStepPhases). The set is read off those two checks, over every order of every choice
+// (phase.IsMovePair). The set is read off those two checks, over every order of every choice
 // of Legion's five roles and two roles of a deployment, each as the steps of a task that needs no
 // task and of one that needs another, so a later release whose checks take another line moves the
 // set with them. A join is no other line: the steps of one walk the phases they walk unjoined

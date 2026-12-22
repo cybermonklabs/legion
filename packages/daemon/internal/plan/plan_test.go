@@ -510,7 +510,7 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // retro, the moves of a step of a role the deployment defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
 // implementer tester) and step-step (implementer checker linter); and the returns of a step to
-// itself (phase.SameStepPhases): testing-testing and reviewing-reviewing, the fail of the tester
+// itself (phase.IsMovePair): testing-testing and reviewing-reviewing, the fail of the tester
 // and of the reviewer of a task that needs another and runs no implementer, and
 // implementing-implementing, an attester's fail that sends such a task's need back to its one
 // implementation step.

@@ -73,7 +73,7 @@ func TestParsePairReadsOnlyKnownMovesBack(t *testing.T) {
 		{name: "a forward pair of Order, which MovePairs holds", text: "retro-merging", from: Retro, to: Merging, ok: true},
 		{name: "another forward pair of Order", text: "planning-implementing", from: Planning, to: Implementing, ok: true},
 		// A step that runs again at its own place returns to itself: the pair of its phase with
-		// itself is a move the daemon counts (SameStepPhases); a phase whose step never returns to
+		// itself is a move the daemon counts (IsMovePair); a phase whose step never returns to
 		// itself pairs with itself in no move.
 		{name: "a step returning to itself", text: "testing-testing", from: Testing, to: Testing, ok: true},
 		{name: "a phase whose step never returns to itself", text: "planning-planning"},

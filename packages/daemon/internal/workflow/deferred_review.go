@@ -215,7 +215,11 @@ func dueWaits(ctx context.Context, tx pgx.Tx, records record.Store, project stri
 // puts the task back at its review, where the wait still stands for the round it held.
 func (w *dueWait) heldForRound() bool {
 	s := w.scope
-	return w.found && s.at() == phase.Held && (s.placedAt() == phase.Reviewing || s.joinsReview(s.placedAt()))
+	if !w.found || s.at() != phase.Held {
+		return false
+	}
+	at := s.standsAt()
+	return at == phase.Reviewing || s.joinsReview(at)
 }
 
 // acts reports whether the entry sweep acts on w, the one rule the gate and the sweep share: the

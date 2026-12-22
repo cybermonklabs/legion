@@ -51,7 +51,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 
 // transitionReporting is transition for the move of a join, reports being its steps' phases rows
 // in place order: its start tells the report of each of them in place of the report of handoff
-// alone (moveReport), a hold of that start keeps each (holdForChildren, holdBeforeRetro), and the
+// alone (moveReport), a hold of that start keeps each (holdForChildren), and the
 // architect is told the end of each step in place of the one the move ends (endNotices); nil
 // reports is transition itself. The join's move is its one caller with reports (settleJoin).
 func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, target record.TaskPlace, handoff record.PhaseRow,
@@ -125,7 +125,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
 	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.standsAt(), stepSite{}, handoff))
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).

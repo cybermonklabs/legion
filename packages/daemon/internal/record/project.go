@@ -212,38 +212,25 @@ func CarriedNow(defect Defect, issue Issue) bool {
 // must agree — the boot's claim release pass and the row it queues — both call it.
 func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 
-// StandsAt is the phase an issue's work stands at: the issue's own phase, or, where that phase
-// is phase.Held and the record names the phase the hold came from, that phase (Hold.From).
+// StandsAt is the phase an issue's work stands at, which is the phase of the place its task stands
+// at on its walk (PhaseAt): the issue's own phase, or, where that phase is phase.Held and the record
+// names the phase the hold came from, that phase (Hold.From), since a hold keeps the task's place
+// and overlays the phase that place derives.
 //
 // It is the one reading of where an issue stands, which every rule that must never read a held
 // issue differently takes: the phase half of the slot rule (SlotRule.KeepsSlotAt, through
-// KeepsSlot) and the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it)
-// among them. A hold the record names no phase for (Hold.From "", or no Hold) answers phase.Held
-// itself, which is all the daemon knows of it: never the admitted its task's place at no act
-// derives (PlanTask.HoldOriginUnknown).
+// KeepsSlot), the acceptance rules (StandsIn, and Accepted, which reads AcceptedPhase of it) and
+// every reader that compares or names the task's own place among them. A hold the record names no
+// phase for (Hold.From "", or no Hold) answers phase.Held itself, which is all the daemon knows of
+// it: never the admitted its task's place at no act derives (PlanTask.HoldOriginUnknown).
 func StandsAt(issue Issue) phase.Phase {
 	return StandsAtOf(issue.Phase, issue.Hold)
 }
 
 // StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
-// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries. It
-// reads as PlacedAtOf: no hold stands an issue anywhere but at the phase its task's place derives.
-func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
-	return PlacedAtOf(at, hold)
-}
-
-// PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
-// phase, or, where that phase is phase.Held and the record names the phase the hold came from,
-// that phase (Hold.From), since a hold keeps the task's place and overlays the phase that place
-// derives. It answers as StandsAt does: a reader that compares or names the task's own place reads
-// PlacedAt, and every reader that decides from where the issue stands reads StandsAt.
-func PlacedAt(issue Issue) phase.Phase {
-	return PlacedAtOf(issue.Phase, issue.Hold)
-}
-
-// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf). A hold
+// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries. A hold
 // that names no phase (Hold.From "") reads at held, as no hold does.
-func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
+func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
 	if at == phase.Held && hold != nil && hold.From != "" {
 		return hold.From
 	}
@@ -1211,8 +1198,8 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 // plan in force (LineFacts.OwnerPlans) or the selected pull request of the task the wait holds
 // (ChildrenWait.Owner) has merged to main (childwait.Hold), and else its open Dispatch children
 // (LineFacts.StartedParentWaits), then each issue beneath it whose work has still to happen
-// (openBeneathIn) that is not among them, the order the reconcile keeps them in (workflow's
-// completionChildren). A parent that nothing holds has no entry. It reads the selected pull
+// (openBeneathIn) that is not among them, in the one order of that list (ChildrenAndBeneath) the
+// reconcile reads too. A parent that nothing holds has no entry. It reads the selected pull
 // requests of the parents something holds in one statement, and nothing where none is.
 func readTerminalChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts LineFacts, pass *passChain) (map[string][]OpenChild, error) {
 	var parents map[string]struct{}
@@ -1232,14 +1219,11 @@ func readTerminalChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts L
 				}
 			}
 		}
-		holders := slices.Clone(facts.StartedParentWaits[issue.Key].Open)
+		var beneath []string
 		if _, hasRecordedChild := parents[issue.Key]; hasRecordedChild {
-			for _, key := range openBeneathIn(issue, pass.chain()) {
-				if !slices.ContainsFunc(holders, func(child OpenChild) bool { return child.Key == key }) {
-					holders = append(holders, OpenChild{Key: key})
-				}
-			}
+			beneath = openBeneathIn(issue, pass.chain())
 		}
+		holders := ChildrenAndBeneath(slices.Clone(facts.StartedParentWaits[issue.Key].Open), beneath)
 		if len(holders) == 0 {
 			continue
 		}

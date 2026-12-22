@@ -308,9 +308,10 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 		}) {
 			continue
 		}
-		role := s.walk.endingRole(s.placedAt())
+		at := s.standsAt()
+		role := s.walk.endingRole(at)
 		e.logOnCommit(ctx, sinksEndStartsLine, "issue", issue.Key, "task", s.walk.Task, "place", placeWords(s.walk.Place), "role", role)
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.placedAt()}, taskPull{}); err != nil {
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: at}, taskPull{}); err != nil {
 			return err
 		}
 	}
