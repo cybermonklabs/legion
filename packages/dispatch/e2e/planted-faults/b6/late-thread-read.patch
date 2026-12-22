@@ -11,10 +11,9 @@ diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main
  // commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
 diff --git a/packages/dispatch/web/src/planted-late-thread-read.ts b/packages/dispatch/web/src/planted-late-thread-read.ts
 new file mode 100644
-index 0000000000000..a9b01d5ec5ee4
 --- /dev/null
 +++ b/packages/dispatch/web/src/planted-late-thread-read.ts
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,33 @@
 +// Planted fault (e2e/planted-faults/b6): 1 s after the page's fetches have all answered, as
 +// `useDwell`'s timer waits, the Threads page reads the thread of its first row, a prefetch on a
 +// page timer. The row of `issue-page-threads.e2e.ts` that loads `/threads` cold claims the load
@@ -33,7 +32,7 @@ index 0000000000000..a9b01d5ec5ee4
 +    void realFetch(`/api/v1/comments/${encodeURIComponent(row)}`).catch(() => undefined);
 +  }, 1_000);
 +};
-+window.fetch = (...args: Parameters<typeof fetch>) => {
++const interceptFetch = (...args: Parameters<typeof fetch>) => {
 +  inFlight += 1;
 +  window.clearTimeout(idle);
 +  const answer = realFetch(...args);
@@ -45,3 +44,6 @@ index 0000000000000..a9b01d5ec5ee4
 +    });
 +  return answer;
 +};
++window.fetch = new Proxy(window.fetch, {
++  apply: (_target, _receiver, args: Parameters<typeof fetch>) => interceptFetch(...args),
++});
