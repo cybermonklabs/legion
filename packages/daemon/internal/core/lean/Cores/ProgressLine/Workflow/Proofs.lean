@@ -1186,10 +1186,11 @@ theorem recoversByReceipt_iff {s : State} {r : Report} (h : NoRun s r) :
     beq_iff_eq, bne_iff_ne, and_assoc, true_and]
 
 theorem clause3_repeats {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : RepeatsReceipt s r) :
-    report s t r = (s, []) := by
+    Refused s 409 "HANDOFF_ALREADY_RECORDED" (report s t r) := by
   rw [report_noRun h]
   unfold servesNoRun
   simp only [(recoversByReceipt_iff h).mpr hr, ↓reduceIte, Id.run_pure]
+  exact refused_refuse s t _ _ _
 
 theorem clause3_noRun {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : ¬ RepeatsReceipt s r) :
     Refused s 409 "HANDOFF_NO_RUN" (report s t r) := by
@@ -8073,7 +8074,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (NoRun s r → RepeatsReceipt s r → out = (s, [])) ∧
+    (NoRun s r → RepeatsReceipt s r → Refused s 409 "HANDOFF_ALREADY_RECORDED" out) ∧
     (NoRun s r → ¬ RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
@@ -9936,7 +9937,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → out = (s, [])) ∧
+    (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_ALREADY_RECORDED" out) ∧
     (ReportRule.NoRun s r → ¬ ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (ReportRule.AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
