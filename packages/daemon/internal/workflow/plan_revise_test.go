@@ -14,8 +14,8 @@ import (
 // A running task that a later version gives a new need waits for that need at its next step: of
 // a (`implementer:a tester:at`) and b (`implementer:b tester:bt`), both running, and z needing them,
 // version 2 makes a need b. a's implementation passes, and a's tester does not start while b runs,
-// though a stands at its tester's step; once b is done, a's next step goes through the join of its
-// needs, and a's tester starts once that join ends (joinsEnd).
+// though a stands at its tester's step; once b is done, a's next step waits for the join of its
+// needs, and a's tester starts once that join ends (joinEnds).
 //
 // The fault it catches is a new need that holds back no later work of a running task (its control:
 // the version taken with no mark of the need, under which a's tester starts while b runs).
@@ -43,10 +43,20 @@ func TestANewNeedOfARunningTaskHoldsItsNextStepUntilTheNeedIsDone(t *testing.T) 
 	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, stepPlace(2))
+	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.StepWait != record.StepWaitJoin {
+		t.Fatalf("a once b is done waits for %q, want the join of its needs", a.StepWait)
+	}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(starts) != 0 {
+		t.Fatalf("a's tester started before the join of its needs ended: %+v", starts)
+	}
+
+	joinEnds(t, pool, engine, root.Key, "a")
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(starts) != 1 {
 		t.Fatalf("a's tester starts once b is done and a's join ended = %+v, want one", starts)
 	}
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
+	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskRunning || a.Place != stepPlace(2) || a.JoinsNeeds {
+		t.Fatalf("a after its join = %s at %+v, joins needs %v; want running at its tester's step 2, the mark cleared", a.State, a.Place, a.JoinsNeeds)
+	}
 }
 
 // A version that adds a step after a task whose work merges, one at its retro, is refused, naming
