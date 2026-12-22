@@ -347,10 +347,30 @@ func backstopReloads(t *testing.T, process *brokerProcess) int {
 	return int(scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="list"`])
 }
 
-// fanOutRereads counts a receiver's completed rereads of secret that a peer requested.
-// A whole-namespace load can change what the receiver serves but does not write this record.
-func fanOutRereads(log, secret string) int {
-	return len(recordsWith(log, reread.ReadMessage, map[string]any{"secret": secret, "cause": reread.CauseFanOut}))
+// waitForPeerReread records what process has done so far. Call the returned wait
+// after triggering the peer's notification, before making any requests to process.
+// The listener must log a completed fan-out for secret, and the broker must have
+// described a secret in the store. A whole-namespace list is neither observation.
+func waitForPeerReread(t *testing.T, process *brokerProcess, secret string) func() {
+	t.Helper()
+	fields := map[string]any{"secret": secret, "cause": reread.CauseFanOut}
+	logged := len(recordsWith(process.Log(), reread.ReadMessage, fields))
+	describes := func() float64 {
+		return scrapeMetric(t, process.MetricsAddr(t), "broker_policy_store_reads_total")[`read="describe"`]
+	}
+	before := describes()
+	return func() {
+		t.Helper()
+		log := testwait.Until(t, fmt.Sprintf("the broker at %s to log its reread of %s on a peer's fan-out", process.Addr, secret),
+			func() (string, bool) {
+				log := process.Log()
+				return log, len(recordsWith(log, reread.ReadMessage, fields)) > logged
+			})
+		if after := describes(); after <= before {
+			t.Fatalf("the broker at %s logged a fan-out reread of %s without describing a secret in the store (read count %g, before %g):\n%s",
+				process.Addr, secret, after, before, log)
+		}
+	}
 }
 
 // awaitFleetRereadRate waits for every process of the fleet to count the whole fleet, logs the
@@ -843,12 +863,9 @@ func TestTwoBrokers(t *testing.T) {
 	// Retagging the store alone does not make B read it. The row checks that B still grants the
 	// secret after the write, before it asks A to reread.
 	//
-	// Wait for one new fan-out record from B before asking it again. B logs that record after
-	// its peer-triggered reread, not after a whole-namespace load. Asking B during the wait could
-	// make B load the namespace itself when its policy is behind A's committed revision, so an
-	// answer under the new policy would not prove that B processed the notification.
-	// Once B writes the record, it must already serve at least the revision A committed with
-	// the retag. The next ask could otherwise catch B up and mask an ineffective reread.
+	// Wait for B to report the peer-triggered reread and describe a secret in the store.
+	// A whole-namespace load is not evidence of either. B must also serve at least the revision
+	// A committed with the retag before the next ask, since asking could make B catch up on its own.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
@@ -886,7 +903,7 @@ func TestTwoBrokers(t *testing.T) {
 
 		// A's reread is a session's, so its answer says what A now serves: one enrolled on A,
 		// under the machine login B approved, since the two share one database.
-		before := fanOutRereads(pair.Processes[1].Log(), multiprocessSecret)
+		waitForB := waitForPeerReread(t, pair.Processes[1], multiprocessSecret)
 		rereaderID, rereaderKey := a.EnrollSession(t, machineKey, credentialID, host+"-rereader")
 		path := "/v1/secrets/" + multiprocessSecret + "/reread"
 		signed, err := proof.Sign(rereaderKey, rereaderID, http.MethodPost, a.PublicURL+path, time.Now())
@@ -909,11 +926,7 @@ func TestTwoBrokers(t *testing.T) {
 				a.Addr, multiprocessSecret)
 		}
 
-		testwait.Until(t, fmt.Sprintf("B (%s) to log its reread of %s on the fan-out of A's (%s)", b.Addr, multiprocessSecret, a.Addr),
-			func() (string, bool) {
-				log := pair.Processes[1].Log()
-				return log, fanOutRereads(log, multiprocessSecret) > before
-			})
+		waitForB()
 		t.Logf("B (%s) logged its reread of %s on A's fan-out %s after A (%s) answered its own",
 			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), a.Addr)
 
@@ -1198,9 +1211,9 @@ func TestTwoBrokers(t *testing.T) {
 	// narrows who may have a secret must be in force there too, or the one pod the load balancer
 	// is still choosing goes on releasing the secret under the old tags.
 	//
-	// Its control is row 4: the same two processes, the same fixture and the same call, with
-	// neither of them signalled, put the retag on the peer within milliseconds. What this row
-	// changes is the signal, and nothing else.
+	// As in row 4, wait for the receiving broker to complete a fan-out reread and
+	// read the store, rather than treating any store read as evidence of the notification.
+	// This row checks the reread itself; it does not change the tags or ask for the secret.
 	t.Run("7_ADrainingPodStillTakesAPeersReread", func(t *testing.T) {
 		// drain is long enough to hold the whole observation inside the window in which the pod
 		// is still being sent traffic, which is what the row is about.
@@ -1219,21 +1232,13 @@ func TestTwoBrokers(t *testing.T) {
 				draining.Addr, status, body)
 		}
 
-		before := fanOutRereads(draining.Log(), multiprocessSecret)
+		waitForDraining := waitForPeerReread(t, draining, multiprocessSecret)
 		status, body := stopping.Clients[0].Req(t, http.MethodPost, "/v1/secrets/"+multiprocessSecret+"/reread", nil, nil)
 		if status != http.StatusAccepted {
 			t.Fatalf("POST /v1/secrets/%s/reread at %s = %d %s; want the 202 whose reread fans out",
 				multiprocessSecret, stopping.Clients[0].Addr, status, body)
 		}
-		// A pod is still being sent requests for the whole of its drain, so a retag that narrows
-		// who may have the secret is unenforced on a draining pod that misses the fan-out until
-		// it stops accepting. Wait for a new fan-out record from the draining pod. Its store-read
-		// count also advances on a whole-namespace load, even if it never rereads for its peer.
-		testwait.Until(t, fmt.Sprintf("the draining process %s to log its reread of %s on the fan-out of %s's reread", draining.Addr, multiprocessSecret, stopping.Clients[0].Addr),
-			func() (string, bool) {
-				log := draining.Log()
-				return log, fanOutRereads(log, multiprocessSecret) > before
-			})
+		waitForDraining()
 		t.Logf("the draining process %s reread %s %s after its SIGTERM, told by %s",
 			draining.Addr, multiprocessSecret, time.Since(signalled).Round(time.Millisecond), stopping.Clients[0].Addr)
 	})
