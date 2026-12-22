@@ -387,13 +387,13 @@ func rollingDeployCase1(t *testing.T) {
 	previous := d.startPrevious(t)
 	current := d.startCurrent(t)
 	registered := pageNumbers(t, d.twoBuilds)
-	if registered[previous].creatable != d.head.creatable {
-		t.Fatalf("P registered creatable %d, and the head page presents %d: the previous release's own", registered[previous].creatable, d.head.creatable)
-	}
 	awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "with P live")
 	key, id := d.document(t, current, "Both builds write", deploySeed)
 
 	t.Run("writable on both", func(t *testing.T) {
+		if registered[previous].creatable != d.head.creatable {
+			t.Errorf("P registered creatable %d, and the head page presents %d: the previous release's own", registered[previous].creatable, d.head.creatable)
+		}
 		onA := dialDeployClient(t, current, "the head page on A", dispatchTestLogin, id, d.head)
 		onP := dialDeployClient(t, previous, "the head page on P", "bob", id, d.head)
 		for _, c := range []*deployClient{onA, onP} {
@@ -801,6 +801,7 @@ func mergedUpdates(t *testing.T, updates ...[]byte) []byte {
 // stored; the predecessor sent, the frame again is refused as a first list. With P gone, a part of
 // a paragraph is stored; its IDs sent with their predecessor and other content, a block outside
 // the schema and then, with P live, a list, are refused, and the part stays stored and unlanded.
+// The same holds, P gone again, for a part of a list, which is stored with this release's read.
 func rollingDeployCase7(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
@@ -880,9 +881,13 @@ func rollingDeployCase7(t *testing.T) {
 			t.Fatalf("the landing line's time %s is before the read that judged the part, %s", lines[0].at, readAt)
 		}
 		t.Logf("the part was read at %s and the landing line carries %s", readAt.Format(time.RFC3339Nano), lines[0].at.Format(time.RFC3339Nano))
-		seedDeclaration(t, d.database, daemon, creationhold.GateBlocksFromDispatch+1, time.Hour)
-		awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "with P live and the daemon at N+1 again")
 	})
+	// A process ends with the step that started it (cmdtest.Start kills it as its test ends), so the
+	// P that stays live through the parking and that the resent IDs' step stops is started here, and
+	// the daemon is set back to N+1 here, whatever that step reached.
+	seedDeclaration(t, d.database, daemon, creationhold.GateBlocksFromDispatch+1, time.Hour)
+	d.startPrevious(t)
+	awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "with P live and the daemon at N+1 again")
 
 	t.Run("parking while held", func(t *testing.T) {
 		_, id := d.document(t, current, "Parking while held", deploySeed)
@@ -903,52 +908,72 @@ func rollingDeployCase7(t *testing.T) {
 	})
 
 	t.Run("resent IDs", func(t *testing.T) {
+		// resend stores, on a fresh document, maker's part of content inside a requirement writer
+		// puts at the document's end and the test client holds back, its markers carrying a read
+		// where withRead is set, then sends the part's IDs with that predecessor and other content: a
+		// block outside the schema, then, once P has started, a list. Each is refused, and the part
+		// stays stored and unlanded. P is gone when it is called and live when it returns.
+		resend := func(kind, stored string, writer, maker crdt.ClientID, withRead bool, content func(*crdt.Transaction, *crdt.YXmlFragment, int)) {
+			t.Helper()
+			_, id := d.document(t, current, "Resent IDs of a "+kind+"'s part", deploySeed)
+			c := writableDeployClient(t, current, "a test client", dispatchTestLogin, id, d.head)
+			state := crdt.EncodeStateAsUpdateV1(c.document(), nil)
+			block := "resent-" + kind + "-requirement"
+			predecessor, part := heldPart(t, state, writer, maker, block, content)
+			c.requireAcknowledged(t, c.send(t, "a "+kind+"'s part", part))
+			testwait.Until(t, "the "+kind+"'s part to be stored with its markers", func() (string, bool) {
+				markers, read := guardedMarkers(t, d.database, id)
+				return fmt.Sprintf("%d markers, %d with a read", markers, read), markers > 0 && (!withRead || read == markers)
+			})
+			unlanded := func(when string) {
+				t.Helper()
+				if markers, _ := guardedMarkers(t, d.database, id); markers == 0 {
+					t.Fatalf("%s: the store holds no marker of the %s's part, want it still stored", when, kind)
+				}
+				if text := current.documentText(t, id); strings.Contains(text, stored) || strings.Contains(text, "Waiting for its predecessor.") {
+					t.Fatalf("%s: the document reads %q, want the %s's part unlanded and its predecessor unstored", when, text, kind)
+				}
+			}
+			other := func(differing func(*crdt.Transaction, *crdt.YXmlFragment, int)) []byte {
+				_, made := heldPart(t, state, writer, maker, block, differing)
+				return mergedUpdates(t, predecessor, made)
+			}
+			unlanded("before the first send")
+			outside := other(func(txn *crdt.Transaction, holder *crdt.YXmlFragment, at int) {
+				item := crdt.NewYXmlElement("list_item")
+				holder.InsertElement(txn, at, item)
+				insertParagraph(txn, &item.YXmlFragment, 0, "An item outside every rule.")
+			})
+			c.requireRefused(t, c.send(t, "the part's IDs with a block outside the schema", outside))
+			unlanded("after the block outside the schema")
+			d.startPrevious(t)
+			awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "once P started")
+			unlanded("before the list")
+			c.reconnectKeeping(t, current)
+			listed := other(func(txn *crdt.Transaction, holder *crdt.YXmlFragment, at int) {
+				insertList(txn, holder, at, "A list with the part's IDs.")
+			})
+			c.requireRefused(t, c.send(t, "the part's IDs with a list", listed))
+			requireNotStored(t, d.database, id, "A list with the part's IDs.", "after the list")
+			unlanded("after the list")
+		}
+
 		stop(t, d.previous())
 		awaitCreationRead(t, current, dispatchTestLogin, shownAllowed, holdBound(t, current), "with P gone")
-		_, id := d.document(t, current, "Resent IDs", deploySeed)
-		c := writableDeployClient(t, current, "a test client", dispatchTestLogin, id, d.head)
-		state := crdt.EncodeStateAsUpdateV1(c.document(), nil)
-		const stored = "A paragraph whose predecessor is held."
-		predecessor, part := heldPart(t, state, 931, 932, "resent-requirement",
+		resend("paragraph", "A paragraph whose predecessor is held.", 931, 932, false,
 			func(txn *crdt.Transaction, holder *crdt.YXmlFragment, at int) {
-				insertParagraph(txn, holder, at, stored)
+				insertParagraph(txn, holder, at, "A paragraph whose predecessor is held.")
 			})
-		c.requireAcknowledged(t, c.send(t, "a paragraph's part", part))
-		testwait.Until(t, "the paragraph's part to be stored with its markers", func() (int, bool) {
-			markers, _ := guardedMarkers(t, d.database, id)
-			return markers, markers > 0
-		})
-		unlanded := func(when string) {
-			t.Helper()
-			if markers, _ := guardedMarkers(t, d.database, id); markers == 0 {
-				t.Fatalf("%s: the store holds no marker of the paragraph's part, want it still stored", when)
-			}
-			if text := current.documentText(t, id); strings.Contains(text, stored) || strings.Contains(text, "Waiting for its predecessor.") {
-				t.Fatalf("%s: the document reads %q, want the part unlanded and its predecessor unstored", when, text)
-			}
-		}
-		other := func(content func(*crdt.Transaction, *crdt.YXmlFragment, int)) []byte {
-			_, made := heldPart(t, state, 931, 932, "resent-requirement", content)
-			return mergedUpdates(t, predecessor, made)
-		}
-		unlanded("before the first send")
-		outside := other(func(txn *crdt.Transaction, holder *crdt.YXmlFragment, at int) {
-			item := crdt.NewYXmlElement("list_item")
-			holder.InsertElement(txn, at, item)
-			insertParagraph(txn, &item.YXmlFragment, 0, "An item outside every rule.")
-		})
-		c.requireRefused(t, c.send(t, "the part's IDs with a block outside the schema", outside))
-		unlanded("after the block outside the schema")
-		d.startPrevious(t)
-		awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "once P started")
-		unlanded("before the list")
-		c.reconnectKeeping(t, current)
-		listed := other(func(txn *crdt.Transaction, holder *crdt.YXmlFragment, at int) {
-			insertList(txn, holder, at, "A list with the part's IDs.")
-		})
-		c.requireRefused(t, c.send(t, "the part's IDs with a list", listed))
-		requireNotStored(t, d.database, id, "A list with the part's IDs.", "after the list")
-		unlanded("after the list")
+
+		// A part that may hold a block is stored with the read that allowed it, and lands whatever
+		// the hold is then, so a resend taken by its IDs alone would land; a paragraph's part carries
+		// no read, so only this part shows the resend judged as new content.
+		stop(t, d.previous())
+		awaitCreationRead(t, current, dispatchTestLogin, shownAllowed, holdBound(t, current), "with P gone again")
+		resend("list", "A list whose predecessor is held.", 933, 934, true,
+			func(txn *crdt.Transaction, holder *crdt.YXmlFragment, at int) {
+				insertList(txn, holder, at, "A list whose predecessor is held.")
+			})
 	})
 }
 

@@ -75,7 +75,9 @@ func agedRows(t *testing.T, database *store.Store, artifactID string) int {
 
 // ageForCompaction brings each document's stored rows past the compaction age and frees this
 // hour's compaction sweep, so the next process to boot folds every document a compaction may fold,
-// by its own code. A document's owed settlement stays owed.
+// by its own code. Both builds record a sweep's pass in two duty_passes rows, the lease's name and
+// the name with its period (duty's passKey), and either row serves the hour. A document's owed
+// settlement stays owed.
 func ageForCompaction(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -84,7 +86,7 @@ func ageForCompaction(t *testing.T, database *store.Store, documents ...string) 
 			t.Fatalf("age the rows of %s: %v", id, err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction'`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction' or lease like 'document-compaction/%'`); err != nil {
 		t.Fatalf("free this hour's compaction sweep: %v", err)
 	}
 }
@@ -114,13 +116,14 @@ func repairUpload(t *testing.T, p *dispatchProcess, key, name, content string, w
 // spec, and a spec whose list a page stored as a guarded part waiting for a predecessor it holds
 // back. With a process of each build live, the head's process answers each page repair upload of a
 // floored document, with and without a precondition, with the conflict naming the roll. The
-// previous release then boots alone: its compaction folds the never-widened document, and its older
-// client's writes, its edits route, an accepted suggestion and its repair upload change no floored
-// document; the guarded part stays stored. This tree boots again: the widened spec is editable and
-// coverage, references and search include its list; the predecessor lands the part; once the owed
-// settlements are committed its compaction folds the floored documents with no guard refusal; and
-// with no previous release live a page's unconditioned repair upload sent again under the previous
-// release's key is refused, while an agent's is stored.
+// previous release then boots alone: its compaction folds the never-widened document's aged rows,
+// which two later edits wrote, and its older client's writes, its edits route, an accepted
+// suggestion and its repair upload change no floored document; the guarded part stays stored.
+// This tree boots again: the widened spec is editable and coverage, references and search include
+// its list; the predecessor lands the part; once the owed settlements are committed its compaction
+// folds the floored documents with no guard refusal; and with no previous release live a page's
+// unconditioned repair upload sent again under the previous release's key is refused, while an
+// agent's is stored.
 func TestTheRollback(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
@@ -133,6 +136,11 @@ func TestTheRollback(t *testing.T) {
 	for _, words := range []string{"A first later edit.", "A second later edit."} {
 		if answer := editsWrite(t, head, widenedID, []map[string]any{{"op": "insert", "after": "block:d1", "markdown": words}}); answer.status != http.StatusOK {
 			t.Fatalf("a later edit of the widened spec: %s", answer)
+		}
+	}
+	for _, words := range []string{"A first later edit of the never-widened spec.", "A second later edit of the never-widened spec."} {
+		if answer := editsWrite(t, head, neverID, []map[string]any{{"op": "insert", "after": "block:d1", "markdown": words}}); answer.status != http.StatusOK {
+			t.Fatalf("a later edit of the never-widened spec: %s", answer)
 		}
 	}
 	made, uploadedID := uploadWrite(t, head, widenedKey, "widened-notes", deployWidenedSeed)
@@ -186,14 +194,25 @@ func TestTheRollback(t *testing.T) {
 		before[id] = documentFingerprint(t, d.database, id)
 	}
 	ageForCompaction(t, d.database, neverID, widenedID, uploadedID, removedID, partID)
+	if aged := agedRows(t, d.database, neverID); aged < 2 {
+		t.Fatalf("the never-widened document holds %d aged rows, want more than one, so its compaction has rows to fold", aged)
+	}
 	previous = d.twoBuilds.startPrevious(t, rollbackEnv(time.Hour))
 	const repairKey = "the-previous-release-repair"
 
 	t.Run("the previous release's passes", func(t *testing.T) {
-		testwait.Until(t, "the previous release's compaction to fold the never-widened document", func() (int, bool) {
+		// A bound, not the test's own give-up: a compaction the storage guard refuses never
+		// folds, which is the failure a control looks for, and the steps after this one need the
+		// binary's time. The previous release sweeps at its boot, ageForCompaction having freed
+		// the hour, and its compaction queue retries a room it found busy within minutes.
+		deadline := time.Now().Add(5 * time.Minute)
+		aged := testwait.Until(t, "the previous release's compaction to fold the never-widened document", func() (int, bool) {
 			aged := agedRows(t, d.database, neverID)
-			return aged, aged <= 1
+			return aged, aged <= 1 || time.Now().After(deadline)
 		})
+		if aged > 1 {
+			t.Fatalf("the previous release left %d aged rows of the never-widened document unfolded after 5m", aged)
+		}
 	})
 
 	t.Run("the previous release changes no floored document", func(t *testing.T) {
@@ -329,6 +348,9 @@ func TestTheRollback(t *testing.T) {
 			t.Fatalf("the head's own writes met the storage guard: %q", refusals)
 		}
 	})
+	// The head roll-forward-folds starts ends with that step (cmdtest.Start kills a process as its
+	// test ends), so the step after runs on a head started here.
+	head = d.twoBuilds.startCurrent(t, rollbackEnv(time.Second))
 
 	t.Run("resent repair after roll forward", func(t *testing.T) {
 		resentBefore := documentFingerprint(t, d.database, uploadedID)

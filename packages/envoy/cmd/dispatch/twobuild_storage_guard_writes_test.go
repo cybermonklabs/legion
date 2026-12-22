@@ -183,7 +183,8 @@ func guardFloor(t *testing.T, database *store.Store, document string, floor int)
 // upsert docs' oweDocumentIndexStatement makes for one document) and main's stale-excerpt marking
 // (refs.MarkStaleExcerpts, markStaleDocumentStatement for each document) are taken on floored
 // documents, the marking setting null the excerpt version of a mention row stamped below the
-// document's latest version and raising the freshness of a document that has none; the record of
+// document's latest version and raising the freshness of a document whose mention row is stamped at
+// its latest version, which the marking's walk lists since it holds a mention; the record of
 // a floored document's excerpts with no owed or stale mention row is taken, since it writes only
 // the freshness; and an update of a window's claim and vector columns is taken. Each guarded write
 // runs in a transaction of its own, rolled back after it, so each meets the rows as seeded.
@@ -261,11 +262,11 @@ func storageGuardWrites(t *testing.T, url string, database *store.Store, lower i
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, E'# Held again\n')`, stale); err != nil {
 		t.Fatalf("write version 2 of the stale document: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1::text`, fresh); err != nil {
-		t.Fatalf("leave the fresh document with no mention row: %v", err)
-	}
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, E'# Fresh again\n')`, fresh); err != nil {
 		t.Fatalf("write version 2 of the fresh document: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update refs set excerpt_version = 2 where from_kind = 'artifact' and from_id = $1::text`, fresh); err != nil {
+		t.Fatalf("stamp the mention row of the fresh document at its latest version: %v", err)
 	}
 	for _, document := range []string{stale, fresh, recorded} {
 		guardFloor(t, database, document, floor)
@@ -303,7 +304,7 @@ func storageGuardWrites(t *testing.T, url string, database *store.Store, lower i
 		t.Errorf("the stale document's mention row stands at %s after the marking, want owed (null)", version)
 	}
 	if version := read("the fresh document's freshness", `select version::text from reference_excerpt_freshness where artifact_id = $1`, fresh); version != "2" {
-		t.Errorf("the document with no mention row has its freshness at %s after the marking, want 2", version)
+		t.Errorf("the document whose mention row is stamped at its latest version has its freshness at %s after the marking, want 2", version)
 	}
 
 	if _, err := database.Pool.Exec(ctx, `delete from reference_excerpt_freshness where artifact_id = $1`, recorded); err != nil {

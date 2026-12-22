@@ -98,6 +98,9 @@ type deployClient struct {
 	login      string
 	artifactID string
 	page       schemaNumbers
+	// owner is the test that made the client. Each socket closes when it ends, not when the step
+	// that opened it ends, so a socket a step's reconnect opens serves the steps after it.
+	owner *testing.T
 	// mu guards doc's replacement, socket, and each socket's fields below its writes.
 	mu     sync.Mutex
 	doc    *crdt.Doc
@@ -143,7 +146,7 @@ func (d deployDial) String() string { return d.refusal }
 // document. It does not judge the scope: a row reads it (scope).
 func dialDeployClient(t *testing.T, p *dispatchProcess, name, login, id string, page schemaNumbers) *deployClient {
 	t.Helper()
-	c := &deployClient{name: name, login: login, artifactID: id, page: page, doc: crdt.New()}
+	c := &deployClient{name: name, login: login, artifactID: id, page: page, owner: t, doc: crdt.New()}
 	t.Cleanup(func() { c.document().Destroy() })
 	c.connect(t, p)
 	return c
@@ -163,7 +166,7 @@ func writableDeployClient(t *testing.T, p *dispatchProcess, name, login, id stri
 // the client with "" where the room answered its token and sent the document, or why it did not.
 func tryDeployClient(t *testing.T, p *dispatchProcess, name, login, id string, page schemaNumbers) (*deployClient, string) {
 	t.Helper()
-	c := &deployClient{name: name, login: login, artifactID: id, page: page, doc: crdt.New()}
+	c := &deployClient{name: name, login: login, artifactID: id, page: page, owner: t, doc: crdt.New()}
 	t.Cleanup(func() { c.document().Destroy() })
 	return c, c.tryConnect(t, p, false)
 }
@@ -228,7 +231,7 @@ func (c *deployClient) tryConnect(t *testing.T, p *dispatchProcess, redial bool)
 	c.mu.Lock()
 	c.socket = socket
 	c.mu.Unlock()
-	t.Cleanup(func() {
+	c.owner.Cleanup(func() {
 		_ = conn.Close()
 		<-socket.stopped
 	})
@@ -1098,12 +1101,23 @@ func daemonsText(daemons []landingDaemon) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
-// awaitLandingLines waits until p has written more than before landing lines, and answers the new
-// ones.
+// landingLineBound is how long awaitLandingLines waits, once a row has seen stored the content a
+// landing line is for: the process writes the line as it stores that content. A bound, not the
+// test's own give-up, since a landing that writes no line is the failure a control looks for, and a
+// wait to the give-up would leave the steps after it no time of the binary's to run in.
+const landingLineBound = 20 * time.Second
+
+// awaitLandingLines waits, within landingLineBound, until p has written more than before landing
+// lines, and answers the new ones; it fails the test where p wrote none.
 func awaitLandingLines(t *testing.T, p *dispatchProcess, before int) []landingLine {
 	t.Helper()
-	return testwait.Until(t, "a landing line", func() ([]landingLine, bool) {
+	deadline := time.Now().Add(landingLineBound)
+	lines := testwait.Until(t, "a landing line", func() ([]landingLine, bool) {
 		lines := landingLines(t, p)
-		return lines[min(before, len(lines)):], len(lines) > before
+		return lines[min(before, len(lines)):], len(lines) > before || time.Now().After(deadline)
 	})
+	if len(lines) == 0 {
+		t.Fatalf("the process wrote no landing line within %s of the content being stored", landingLineBound)
+	}
+	return lines
 }
