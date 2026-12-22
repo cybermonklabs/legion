@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prove that a pod update round's read of an issue workspace of 451,940 files has a budget of its
 # own beyond slow_command_timeout_seconds, through a whole daemon and its listener into a kind
-# issue pod under gVisor. Needs Docker, kind, kubectl, curl, jq, bun, openssl, df and this
+# issue pod under gVisor. Needs Docker, kubectl, curl, jq, bun, openssl, df and this
 # checkout's head worker image by digest (LEGION_E2E_IMAGE, else the image kind_sandbox_worker_image
 # names for this head). The proof itself, live-rig.sh's live_rig_proof of
 # TestThePodUpdateRoundReadsAFullCheckoutLive (round_read_full_checkout_live_test.go in
@@ -108,8 +108,9 @@ docker exec "$pg" pg_isready -U postgres >/dev/null
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
-# The driver waits up to 30 minutes for the pod's start and up to 30 minutes, past the round's
-# bound, for the round's read, so the test's timeout is above the rig's default of 90 minutes.
+# The driver waits up to 30 minutes for the pod's start, up to 35 for the implementer's CodeGraph
+# warm-up to end and up to 30, past the round's bound, for the round's read, so the test's timeout
+# is above the rig's default of 90 minutes.
 proof=0
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
@@ -120,7 +121,7 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
-  -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" -e LIVE_RIG_TEST_TIMEOUT=150m \
+  -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" -e LIVE_RIG_TEST_TIMEOUT=190m \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
   'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "full-checkout round read" round-read-full-checkout "^TestThePodUpdateRoundReadsAFullCheckoutLive\$" "$ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR" pass standin' \
   round-read-full-checkout "$root" || proof=$?

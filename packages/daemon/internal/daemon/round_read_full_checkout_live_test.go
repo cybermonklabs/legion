@@ -38,9 +38,11 @@
 //
 // Every step prints `== <name>`, what it read, and `ok <name>` or `FAIL <name>: <why>`; the first
 // failure ends the run. A probe whose snapshot is under 3 s, or, after the restart, under twice the
-// small setting, ends the run VOID: it prints `VOID <step>: <why>` and writes the reason to `void`
-// in the evidence, which the script turns into its exit 2. report.json in the evidence holds every
-// value the run measured.
+// small setting, ends the run VOID, and so does a replacement whose line comes within the small
+// setting of the round's bound: it prints `VOID <step>: <why>` and writes the reason to `void` in
+// the evidence, which the script turns into its exit 2. The probes wait for the implementer's
+// CodeGraph warm-up to end first, so they and the round's read run on an equally quiet pod.
+// report.json in the evidence holds every value the run measured.
 package daemon
 
 import (
@@ -117,6 +119,9 @@ const (
 	fullCheckoutLaunchWait = 30 * time.Minute
 	// fullCheckoutCommandWait bounds each command the run itself makes in the pod.
 	fullCheckoutCommandWait = 30 * time.Minute
+	// fullCheckoutWarmupWait bounds the wait for the end of the implementer's CodeGraph warm-up,
+	// which runs up to 30 minutes.
+	fullCheckoutWarmupWait = 35 * time.Minute
 	// fullCheckoutVoidBelow is the shortest snapshot a small setting can be measured below.
 	fullCheckoutVoidBelow = 3 * time.Second
 	// fullCheckoutPing is how often the stand-in writes to a turn it holds, as a long model answer
@@ -241,6 +246,7 @@ type fullCheckoutReport struct {
 	PodName            string               `json:"podName"`
 	Workspace          string               `json:"workspace"`
 	WorkingTreeFiles   int                  `json:"workingTreeFiles"`
+	CodegraphWarmup    string               `json:"codegraphWarmup"`
 	WatchmanSocket     string               `json:"watchmanSocket"`
 	Watchman           string               `json:"watchman"`
 	AdoptionTook       string               `json:"adoptionTook"`
@@ -420,15 +426,17 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 		s.fail("the shim's LEGION_WORKSPACE is %q, where the issue's workspace is %q (%v)", ws, want.Dir, err)
 	}
 	f.report.Workspace = ws
+	f.codegraphWarmupEnded(s)
 	// The working copy is the whole tree, written out: jj's sparse patterns cover the root, and the
-	// files on disk outside .git and .jj are as many as the tree holds, besides git's index entries.
+	// files on disk outside .git, .jj and CodeGraph's index, which the clone's info/exclude keeps out
+	// of the working copy, are as many as the tree holds, besides git's index entries.
 	sparse, err := f.asShim("jj", "sparse", "list", "--ignore-working-copy")
 	if err != nil || sparse != "." {
 		s.fail("jj sparse list --ignore-working-copy in %s printed %q (%v), where it prints . alone", ws, sparse, err)
 	}
-	present, err := f.asShim("bash", "-c", `set -o pipefail; find . \( -path ./.git -o -path ./.jj \) -prune -o \( -type f -o -type l \) -print | wc -l`)
+	present, err := f.asShim("bash", "-c", `set -o pipefail; find . \( -path ./.git -o -path ./.jj -o -path ./.codegraph \) -prune -o \( -type f -o -type l \) -print | wc -l`)
 	if err != nil || strings.TrimSpace(present) != strconv.Itoa(fullCheckoutFiles) {
-		s.fail("find in %s counts %q files and links outside .git and .jj (%v), where %d are wanted", ws, present, err, fullCheckoutFiles)
+		s.fail("find in %s counts %q files and links outside .git, .jj and .codegraph (%v), where %d are wanted", ws, present, err, fullCheckoutFiles)
 	}
 	f.report.WorkingTreeFiles = fullCheckoutFiles
 	files, err := f.asShim("bash", "-c", "set -o pipefail; git ls-files | wc -l")
@@ -488,6 +496,51 @@ func (f *fullCheckoutRun) watchmanCannotServe(s *fullCheckoutStep) {
 		told, len(restarts), restarts[len(restarts)-1])
 }
 
+// fullCheckoutWarmupEnds are the words of each line the implementer's CodeGraph warm-up ends on
+// (workspace's codegraph warm-up): built, timed out, capped, killed, failed, skipped or not run.
+var fullCheckoutWarmupEnds = []string{"built the index", "timed out after", "ended at its memory cap", "was ended by", "failed for",
+	"skipped", "could not run", "ended with its process before"}
+
+// codegraphWarmupEnded waits for the end of the CodeGraph warm-up the implementer's shim runs over
+// the workspace in the background at its start, which reads the whole tree for up to 30 minutes:
+// run beside the probes and not beside the round's read, it would make the probes slower than the
+// read. The launcher's log carries the warm-up's line behind the role's name, and its lease under
+// the index is gone once it ends.
+func (f *fullCheckoutRun) codegraphWarmupEnded(s *fullCheckoutStep) {
+	prefix := string(claim.RoleImplementer) + ": [legion] codegraph"
+	ended := s.await(fullCheckoutWarmupWait, "the end of the implementer's CodeGraph warm-up over "+f.report.Workspace, func() (bool, string) {
+		logged, err := f.kube.CoreV1().Pods(f.pod.Namespace).GetLogs(f.pod.Name, &corev1.PodLogOptions{Container: runtime.IssuePodContainer}).DoRaw(testwait.Context(f.t))
+		if err != nil {
+			s.fail("read the launcher's log of pod %s: %v", f.pod.Name, err)
+		}
+		last := ""
+		for line := range strings.Lines(string(logged)) {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, prefix) || !strings.Contains(line, f.report.Workspace) {
+				continue
+			}
+			last = line
+			if slices.ContainsFunc(fullCheckoutWarmupEnds, func(end string) bool { return strings.Contains(line, end) }) {
+				return true, line
+			}
+		}
+		return false, fmt.Sprintf("the last warm-up line: %q", last)
+	})
+	f.codegraphLeaseGone(s)
+	f.report.CodegraphWarmup = ended
+	s.note("the implementer's CodeGraph warm-up ended: %q", ended)
+}
+
+// codegraphLeaseGone fails the step where a CodeGraph warm-up still holds its lease in the
+// workspace's index, as the shim sees it.
+func (f *fullCheckoutRun) codegraphLeaseGone(s *fullCheckoutStep) {
+	lease := f.report.Workspace + "/.codegraph/legion-warm.lock"
+	there, err := f.asShim("sh", "-c", `if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi`, "lease", lease)
+	if err != nil || there != "absent" {
+		s.fail("the CodeGraph warm-up's lease %s is %q as the shim sees it (%v), where no warm-up runs", lease, there, err)
+	}
+}
+
 // probe times the round read's snapshot of the working copy three times as the shim runs it, and
 // sets the small slow_command_timeout_seconds a third of the fastest, in whole seconds.
 func (f *fullCheckoutRun) probe(s *fullCheckoutStep) {
@@ -511,8 +564,8 @@ func (f *fullCheckoutRun) snapshots(s *fullCheckoutStep) []time.Duration {
 	for range 3 {
 		out, err := f.asShim("sh", "-c", fullCheckoutProbe, "probe", fullCheckoutSnapshotTemplate)
 		fields := strings.Fields(out)
-		if err != nil || len(fields) != 3 || (fields[2] != "true" && fields[2] != "false") {
-			s.fail("the snapshot probe printed %q (%v), not its nanoseconds, the working copy's commit and whether it is empty", out, err)
+		if err != nil || len(fields) != 3 || fields[2] != "true" {
+			s.fail("the snapshot probe printed %q (%v), not its nanoseconds, the working copy's commit and true for a working copy that holds no change", out, err)
 		}
 		took, err := strconv.ParseInt(fields[0], 10, 64)
 		if err != nil || took <= 0 {
@@ -603,7 +656,7 @@ func recordSays(rec loggedRecord, text string) bool {
 // no other turn followed and no provider error ended, and the daemon lists the implementer working
 // in the turn the restarted daemon recorded.
 func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
-	f.oneTurn(s)
+	f.oneTurn(s, time.Now())
 	if holding := f.model.holdingTurns(); holding != 1 {
 		s.fail("the stand-in holds %d turns, where it holds the implementer's first turn", holding)
 	}
@@ -614,13 +667,13 @@ func (f *fullCheckoutRun) heldTurnStands(s *fullCheckoutStep) {
 }
 
 // oneTurn fails the step unless the stand-in was asked for the implementer's first turn alone, so
-// no second task was sent, and no turn of the implementer ended in a provider error.
-func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep) {
+// no second task was sent, and no turn of the implementer ended in a provider error before before.
+func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep, before time.Time) {
 	if turns := f.model.turnsTaken(); turns != 1 {
 		s.fail("the stand-in was asked for %d turns, where it was asked for the implementer's first turn alone", turns)
 	}
 	if errored := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool {
-		return rec.Message == providerErroredMessage && rec.Attrs["claim"] == string(f.implementer)
+		return rec.Message == providerErroredMessage && rec.Attrs["claim"] == string(f.implementer) && rec.at.Before(before)
 	}); errored != nil {
 		s.fail("a turn of the implementer ended in a provider error: %+v", errored.Attrs)
 	}
@@ -631,6 +684,7 @@ func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep) {
 func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	f.heldTurnStands(s)
 	f.watchmanCannotServe(s)
+	f.codegraphLeaseGone(s)
 	if decline := f.decline(s); decline != nil {
 		s.fail("the issue holds a decline before the round, %+v, which would hold the round back", decline)
 	}
@@ -725,8 +779,9 @@ func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
 		return
 	}
 	// The replacement deleted the pod that held the turn: no other turn was asked for before the
-	// outcome, and every poll before it read the turn held (above).
-	f.oneTurn(s)
+	// outcome, no turn ended in a provider error before it, and every poll before it read the turn
+	// held (above).
+	f.oneTurn(s, outcome.at)
 	f.replaced(s, round, read, by, outcome.Attrs["atTheBound"], outcome.at.Sub(bound))
 }
 
@@ -852,6 +907,12 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 	}
 	if fromBound < 0 || fromBound >= fullCheckoutRoundBudget+fullCheckoutSweep {
 		s.fail("the round's outcome came %s after its bound, not within 0 and %s and a sweep", fromBound.Round(time.Second), fullCheckoutRoundBudget)
+	}
+	// The read began at or after the bound, so it took at most the time to the line: a line within
+	// the small setting shows a read the setting alone would have held too.
+	if fromBound < f.small {
+		s.void("the round's line came %s after its bound, under the small setting %s: the read finished within the setting, so this run shows nothing of the round's budget",
+			fromBound.Round(time.Millisecond), f.small)
 	}
 	if decline := f.decline(s); decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID {
 		s.fail("the issue holds a workspace_unread decline of the pod %s: %+v", f.pod.PodUID, decline)
