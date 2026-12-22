@@ -31,9 +31,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	testplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -114,6 +119,55 @@ func freezeBackgroundMessage(marker string) string {
 func freezeForeverWriterCommand(file, writer, role string) string {
 	return `f="$PWD/` + file + `"; printf '# copy=%s writer=` + writer + ` role=` + role + `\n' "$PWD" >> "$f"; ` +
 		`while :; do printf '%s\n' "$(date -u +%s.%N)" >> "$f"; sleep 1; done`
+}
+
+// seedFreezePlan gives issue the real-agent mode's plan, as seedFirstMessagePlan gives its own:
+// task p, the implementer's, whose block is inTurn, and task q, a tester's alone, whose block is
+// background, with no need between them, so the daemon starts both steps at once and each agent's
+// work is its own task's block. It ends the issue's open runs, writes the plan and seeds p and q at
+// the issue's standing.
+func seedFreezePlan(t *testing.T, r *rig, issue string, owner claim.Token, inTurn, background string) {
+	t.Helper()
+	now := time.Now().UTC()
+	roles := testplan.BuiltinRoles()
+	steps := []record.PlanStep{
+		{Issue: issue, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: roles["implementer"].Type, Agent: "implementer"},
+		{Issue: issue, Generation: 1, Task: "q", Position: 1, Role: "tester", Type: roles["tester"].Type, Agent: "tester"},
+	}
+	version := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: now}
+	tasks := []record.PlanTask{
+		{Issue: issue, Generation: 1, Task: "p", PlanVersion: 1, BlockText: inTurn, State: record.TaskWaiting},
+		{Issue: issue, Generation: 1, Task: "q", PlanVersion: 1, BlockText: background, State: record.TaskWaiting},
+	}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		held, err := r.records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if held == nil {
+			return fmt.Errorf("the store holds no issue %s to give a plan", issue)
+		}
+		runs, err := r.records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if err := r.records.DeletePlan(ctx, tx, issue, held.Generation); err != nil {
+			return err
+		}
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		_, err = seedIssueAt(ctx, tx, r.records, *held, held.Phase)
+		return err
+	}); err != nil {
+		t.Fatalf("store the two tasks' steps: %v", err)
+	}
 }
 
 // freezeFindFile is file in the issue's working copy copyDir or in one of its agents' own copies

@@ -178,12 +178,15 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 		pointFreezeProfileAt(t, r, model.url)
 	}
 
-	testerTask := ""
+	seedFreezeSingle(t, r, issue, inTurnTask, repo)
 	if realAgents {
-		testerTask = backgroundMessage
+		// Two tasks with no need between them: the implementer's and a tester's alone, each with
+		// its work as its block, so the daemon starts both at once and each real agent takes its
+		// work from its own task.
+		seedFreezePlan(t, r, issue, implementer, inTurnTask, backgroundMessage)
+	} else {
+		seedFirstMessagePlan(t, r, issue, implementer)
 	}
-	seedFreezeSingle(t, r, issue, inTurnTask, testerTask, repo)
-	seedFirstMessagePlan(t, r, issue, implementer)
 	var (
 		queue   freezeQueue
 		standin *freezeQueueStandin
@@ -492,10 +495,8 @@ func freezeLineV115(v freezeVerdict, run, model, queue string) string {
 
 // seedFreezeSingle seeds issue as seedFreezePod does, in the repository and on the branch the
 // run's git server holds: in implementing, admitted to a slot of its own, its lifecycle open, and
-// its implementer's claim mid-launch with task pending, which the boot launches. With testerTask,
-// its tester's claim is seeded the same way, with that task: a real agent takes work from its
-// task, and reads another session's message as data, not as work.
-func seedFreezeSingle(t *testing.T, r *rig, issue, task, testerTask string, repo firstMessageRepository) {
+// its implementer's claim mid-launch with task pending, which the boot launches.
+func seedFreezeSingle(t *testing.T, r *rig, issue, task string, repo firstMessageRepository) {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(issue, "in_progress")
@@ -512,24 +513,12 @@ func seedFreezeSingle(t *testing.T, r *rig, issue, task, testerTask string, repo
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	seeded := []struct {
-		role claim.Role
-		task string
-	}{{claim.RoleImplementer, task}}
-	if testerTask != "" {
-		seeded = append(seeded, struct {
-			role claim.Role
-			task string
-		}{claim.RoleTester, testerTask})
+	token := r.admitLaunching(issue, claim.RoleImplementer)
+	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "freeze-proof-" + randomSuffix(t), Task: task, Generation: 1,
+		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
+		t.Fatal(err)
 	}
-	for _, s := range seeded {
-		token := r.admitLaunching(issue, s.role)
-		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "freeze-proof-" + randomSuffix(t), Task: s.task, Generation: 1,
-			Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-			t.Fatal(err)
-		}
-		writePrompt(t, r.cfg, token)
-	}
+	writePrompt(t, r.cfg, token)
 }
 
 // pointFreezeProfileAt points the rig's profile, which every pane runs, at endpoint: the
