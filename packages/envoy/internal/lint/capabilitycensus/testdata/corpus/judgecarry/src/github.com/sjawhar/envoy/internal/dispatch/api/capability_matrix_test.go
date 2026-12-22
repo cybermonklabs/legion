@@ -12,6 +12,8 @@ type capabilityMatrixStates map[string]capabilityMatrixState
 // census's matrix check reports none of them.
 var _ = capabilityMatrixStates{
 	"api.blankRefusal":               {noFixture: "a rule of the corpus's judgecarry tree"},
+	"api.mapSharedMove":              {noFixture: "a rule of the corpus's judgecarry tree"},
+	"api.laterMapper":                {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.unboundRefusal":             {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.unnamedRefusal":             {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.unwrappedRefusal":           {noFixture: "a rule of the corpus's judgecarry tree"},
@@ -26,6 +28,7 @@ var _ = capabilityMatrixStates{
 	"api.wrappedRefusal":             {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.callbackDroppedRefusal":     {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.callbackRefusal":            {noFixture: "a rule of the corpus's judgecarry tree"},
+	"api.passedBeneathRefusal":       {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.writeOnlyRefusal":           {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.groupRefusal":               {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.droppedConflictOf":          {noFixture: "a rule of the corpus's judgecarry tree"},

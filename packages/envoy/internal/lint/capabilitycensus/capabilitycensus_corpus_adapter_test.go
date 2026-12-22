@@ -78,6 +78,7 @@ func (table corpusTable) census(pins string) Census {
 	}
 	census.CarryHelpers = table.carryHelpers
 	census.Translations = siteKeys(table.translations)
+	census.Later = siteKeys(table.later)
 	census.Joins = siteKeys(table.joins)
 	census.Results = siteKeys(table.results)
 	census.Contexts = table.contexts

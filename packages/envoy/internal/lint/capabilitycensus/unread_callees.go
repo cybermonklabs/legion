@@ -48,7 +48,9 @@ func (r *run) judgeWalkFrom(origins ...*node) *walk {
 }
 
 // dispatchedTo reports whether w reached n through a call that does not name it, whose caller
-// makes no refusal of a constructor n is (madeIn), so its refusal is its own.
+// makes no refusal of a constructor n is (madeIn), so its refusal is its own. One such call makes
+// n a rule of the whole write's walk (walk.rules): a wider reading of a write's rules asks more of
+// its judge and never less.
 func (w *walk) dispatchedTo(n *node) bool {
 	return w.args != nil && w.args.dispatched[n]
 }
