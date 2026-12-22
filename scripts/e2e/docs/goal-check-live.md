@@ -19,6 +19,8 @@ The pull-request reads use `curl` and `jq` against the scratch GitHub service.
 ```sh
 bash scripts/e2e/goal-check-live.sh --stage-only
 bash scripts/e2e/goal-check-live.sh
+bash scripts/e2e/goal-check-live.sh --part faulty
+bash scripts/e2e/goal-check-live.sh --part clean
 bash scripts/e2e/goal-check-live.sh --part role
 bash scripts/e2e/goal-check-live.sh --control suppressed
 bash scripts/e2e/goal-check-live.sh --control summary-only
@@ -28,10 +30,13 @@ bash scripts/e2e/goal-check-live.sh --part role --control role
 
 `--stage-only` checks both sets of fixtures without launching a pane or calling a model.
 The live check waits for the production timer's ten-minute interval on each root.
+In the faulty and clean scenarios, the fixture refuses ordinary notices to the root architect at the listener boundary.
+The goal notice still uses the real listener, and the driver reads the root's phase and slot immediately before forwarding it.
 It reads the receipt at the listener, the architect's turn, the council transcripts and the new `goal-check.md` version.
 The first root starts with a faulty plan.
 During the council, the driver approves the next spec version, which replaces CSV export with newline-delimited JSON.
-A fresh reader compares that approval with the plans Legion ran before and after the check.
+A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
+The plan verdict runs separately from the council transcript and document checks, so a failed council assertion does not hide the registered plan.
 The second root starts with a clean plan, which must stay unchanged.
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
 The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.

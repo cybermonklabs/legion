@@ -6,7 +6,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/live-rig.sh"
 
 usage() {
-  printf '%s\n' 'Usage: goal-check-live.sh [--stage-only] [--part check|role] [--control suppressed|summary-only|false-link|role]'
+  printf '%s\n' 'Usage: goal-check-live.sh [--stage-only] [--part check|faulty|clean|role] [--control suppressed|summary-only|false-link|role]'
 }
 
 part=check
@@ -22,11 +22,11 @@ while (($#)); do
   esac
 done
 case "$part:$control" in
-  check:|check:suppressed|check:summary-only|check:false-link|role:|role:role) ;;
+  check:|faulty:|clean:|check:suppressed|check:summary-only|check:false-link|role:|role:role) ;;
   *) refuse "invalid part or control: $part:$control" ;;
 esac
 if [[ $mode == stage && ( $part != check || -n $control ) ]]; then
-  refuse '--stage-only stages the check fixtures, not a role or control run'
+  refuse '--stage-only stages both check fixtures; omit --part and --control'
 fi
 for tool in curl jq; do
   command -v "$tool" >/dev/null || refuse "$tool is required for the scratch GitHub reads"
