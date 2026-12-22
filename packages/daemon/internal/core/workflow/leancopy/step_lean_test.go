@@ -5661,6 +5661,36 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 	})
 }
 
+func TestStaleEntryOweAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	const claim = "LEG-7/linter"
+	lint := workflow.LineStep{Role: "linter", Claim: claim, Phase: workflow.StepPhase}
+	checked := workflow.Run{Task: "m", Place: 2, Role: "linter", Claim: claim, Entry: 2, Given: true}
+	start := workflow.State{Issue: "LEG-7", Generation: 3, Tasks: []workflow.Task{
+		{ID: "m", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{{Role: "checker", Phase: workflow.StepPhase}, lint}},
+		{ID: "t", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{{Role: "checker", Phase: workflow.StepPhase}}},
+	}, Runs: []workflow.Run{
+		checked, {Task: "t", Place: 2, Role: "linter", Claim: claim, Entry: 1, Given: true},
+	}, Owed: []workflow.Owed{{Effect: 1, Task: "m", Place: 2, Role: "linter", Claim: claim, Entry: 2}}, LastEffect: 1}
+	event := workflow.NewReport(200, workflow.Report{Key: "old-lint", Task: "t", Role: "linter", Claim: claim,
+		Serving: 3, Generation: 3, Entry: 1})
+	d, err := compareWithLean(leancopy.Copy, goWorkflow, start, []workflow.Event{event},
+		func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+			wantKinds(t, "stale entry", effects, workflow.EffectOweEntry, workflow.EffectRefuse)
+			owe := effects[0].Owe
+			if owe.Task != "m" || owe.Place != 2 || owe.Phase != workflow.StepPhase || !owe.Resent {
+				t.Fatalf("both cores owe %+v; want m:2 phase %q resent", owe, workflow.StepPhase)
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d != nil {
+		t.Fatal(d)
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
