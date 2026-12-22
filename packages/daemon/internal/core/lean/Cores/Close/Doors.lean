@@ -27,6 +27,10 @@ control.
   judged. The judge closes on the checks only where its wait is done.
 - A person's todo goes to the request or reentry path; it need not start another change.
 - The merge enters verifying, where the judge decides, in a tree that lingers too.
+- A child held because its task stopped can take its own merge as soon as it is ready. A live
+  merge, boot sweep, task completion, attestation settlement, or link release can take it.
+  The owning architect's done only goes to set-back and judgment; it never takes the merge.
+  A board park is not a stopped-task hold and the automatic entry leaves it alone.
 - A task completion that would write done leaves an active next change to its judge. Otherwise,
   if this generation's own pull request merged in its run, it enters verifying and starts the wait.
 
@@ -137,6 +141,33 @@ structure TaskCompletion where
   ownPullRequestMergedInRun : Bool
   deriving DecidableEq, Repr
 
+/-- Where the engine rechecks the recorded merge of a stopped child. The task and attestation
+cues are after the writes that can resolve another task; the boot and link cues are after
+the corresponding link reads. Each cue uses the same merge decision. -/
+inductive StoppedMergeCue where
+  | liveMerge
+  | bootSweep
+  | taskCompletion
+  | attestationSettlement
+  | linkRelease
+  deriving DecidableEq, Repr
+
+/-- Inputs of Go's `takeRecordedMerge` (`pullrequest.go:2193`) and `takeStoppedMerge`
+(`pullrequest.go:2249`). An own merge excludes a stacked merge or the earlier merge
+this change follows. `otherTasksDone` is the counted result of `inputDone` for the
+remaining tasks, ignoring tasks already left. -/
+structure StoppedMergeEvidence where
+  isChild : Bool
+  heldForStoppedTask : Bool
+  boardStatus : String
+  ownMergedPullRequest : Bool
+  otherTasksDone : Bool
+  hasMergingPlace : Bool
+  linksRead : Bool
+  pullRequestHolds : Bool
+  rowEntersVerifying : Bool
+  deriving DecidableEq, Repr
+
 /-- A door to the close of a merged issue whose close waits. -/
 inductive Door where
   /-- A status `status` written in Dispatch by `writer`. -/
@@ -145,6 +176,8 @@ inductive Door where
   | statusEvent (event : StatusEvent) (wait : CloseWait)
   /-- The merge of the issue's pull request, in a tree that lingers or not. -/
   | merge (lingers : Bool)
+  /-- A stopped child's recorded merge, rechecked by one of its actual Go entry points. -/
+  | stoppedMerge (cue : StoppedMergeCue) (evidence : StoppedMergeEvidence)
   /-- The close's judge (`judgeClose`), which every event that changes an input of the wait calls. -/
   | judge
   /-- An authorized todo that resumes a controller's park, after validating the parked issue. -/
@@ -179,6 +212,14 @@ inductive Action where
   | judgeOpenChange
   /-- No close-specific diversion; the standing writer keeps its ordinary decision. -/
   | writeTaskStanding
+  /-- The stopped merge does not move the issue or change its board status. -/
+  | keepStanding
+  /-- The merging task has no merging place in its walk. -/
+  | invalidMergeWalk
+  /-- The daemon has not read the running issues' pull request links. -/
+  | waitForBootLinks
+  /-- Pull requests of the child's set still hold the merge. -/
+  | waitForPullRequestLinks
   deriving DecidableEq, Repr
 
 /-- How a door wrote done. -/
@@ -195,6 +236,15 @@ private def decideStatus (writer : Writer) (s : String) (personMayClose : Bool) 
     else .setBackAndJudge
   else if writer == .person && s == "todo" then .request else .setBack
 
+private def decideStoppedMerge (f : StoppedMergeEvidence) : Action :=
+  if !f.isChild || !f.heldForStoppedTask || outOfWorkflow f.boardStatus ||
+      !f.ownMergedPullRequest || !f.otherTasksDone then .keepStanding
+  else if !f.hasMergingPlace then .invalidMergeWalk
+  else if !f.linksRead then .waitForBootLinks
+  else if f.pullRequestHolds then .waitForPullRequestLinks
+  else if !f.rowEntersVerifying then .keepStanding
+  else .enterVerifying
+
 /-- The engine's decision of each door. -/
 def decide : Door → Action
   | .status writer s => decideStatus writer s (writer == .person)
@@ -205,6 +255,7 @@ def decide : Door → Action
       let writer := if event.actor == .person then .outsideSession else event.actor
       decideStatus writer event.status false
   | .merge _ => .enterVerifying
+  | .stoppedMerge _ evidence => decideStoppedMerge evidence
   | .judge => .judgeClose
   | .resumeParked => .resumeWait
   | .taskCompletion c =>
@@ -223,7 +274,8 @@ def writesDone (a : Action) (f : Rules.Facts) : Option DoneBy :=
   | .personsClose => some .personsClose
   | .closeAtMerge => if (Rules.closeWaitOf f).done then some .atMerge else none
   | .request | .setBack | .enterVerifying | .parkWait | .resumeWait
-  | .enterVerifyingAndWait | .judgeOpenChange | .writeTaskStanding => none
+  | .enterVerifyingAndWait | .judgeOpenChange | .writeTaskStanding | .keepStanding
+  | .invalidMergeWalk | .waitForBootLinks | .waitForPullRequestLinks => none
 
 /-- The part of a task completion's standing changed by the close: its phase, whether its
 change is open, and whether this action enters a fresh verification wait. -/
@@ -440,6 +492,10 @@ theorem doors_sound : DoorsSound decide := by
       have hs := decideStatus_sound writer event.status false f by_ (by simpa only [decide, hp] using h)
       simpa only [Door.authorizedPersonClose, StatusEvent.closingPerson, hp, Option.any] using hs
   | merge l => simp [decide, writesDone] at h
+  | stoppedMerge _ evidence =>
+    simp only [decide, decideStoppedMerge] at h
+    split at h <;> (try split at h) <;> (try split at h) <;>
+      (try split at h) <;> (try split at h) <;> simp [writesDone] at h
   | judge =>
     simp only [decide, writesDone] at h
     split at h <;> simp_all
