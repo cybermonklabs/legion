@@ -11,15 +11,14 @@ import (
 
 // requestTokens is the size, in input tokens, of the request the window builds next. The newest
 // metered model reply of the window says what its own request held, cache reads and writes
-// included, and an answered reply's output is sent back as history; what the window gained after
-// it is estimated from what a request carries of it: text at four characters a token, each image
-// by the API's own image rule, and no signature, encrypted payload or event a request does not
-// send. With no such reply in the window, the request is estimated whole the same way. The size
-// trigger and the routes' context windows both read this number.
+// included, and an answered reply's output is sent back as history. Events the reply's request
+// did not carry are estimated from their text and images, not signatures, encrypted payloads
+// or anything else absent from the request. With no such reply, estimate the entire window.
+// Both the compaction trigger and the route selection use this estimate.
 func (s *session) requestTokens() int {
 	sizing := s.imageEstimate()
 	evs := s.window.Events
-	n, from := -1, 0
+	n, from, metered := -1, 0, -1
 	for i := len(evs) - 1; i >= 0 && n < 0; i-- {
 		if evs[i].Kind != event.KindModelReply {
 			continue
@@ -28,7 +27,11 @@ func (s *session) requestTokens() int {
 		if err != nil || !r.Usage.Metered {
 			continue
 		}
-		n, from = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1
+		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i
+		// Inputs can commit after the request was built but before its reply arrived.
+		for r.RequestSeq > 0 && from > 0 && evs[from-1].Seq > r.RequestSeq {
+			from--
+		}
 		if r.Fault == nil {
 			n += r.Usage.Output
 		}
@@ -39,8 +42,10 @@ func (s *session) requestTokens() int {
 			n = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems)
 		}
 	}
-	for _, ev := range evs[from:] {
-		n += sizing.eventTokens(ev)
+	for i := from; i < len(evs); i++ {
+		if i != metered {
+			n += sizing.eventTokens(evs[i])
+		}
 	}
 	return n
 }
@@ -76,7 +81,9 @@ func (s *session) imageEstimate() imageEstimate {
 func (s imageEstimate) imageTokens(data, detail, mediaType string) int {
 	if !s.vision {
 		if mediaType == "" {
-			mediaType, _, _ = strings.Cut(strings.TrimPrefix(data, "data:"), ";base64,")
+			if url, ok := strings.CutPrefix(data, "data:"); ok {
+				mediaType, _, _ = strings.Cut(url, ";base64,")
+			}
 		}
 		return modelcall.NoVisionImageTokens(mediaType)
 	}

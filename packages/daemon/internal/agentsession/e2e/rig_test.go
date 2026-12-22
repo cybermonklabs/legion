@@ -190,6 +190,7 @@ func newRig(t *testing.T, m mode) *rig {
       large-window: {vision: true, context_window: 8192}
       tool-narrow: {vision: false, context_window: 300}
       tool-compaction: {vision: true, context_window: 2400}
+      image-window: {vision: true, context_window: 500}
   azure:
     api: azure-anthropic
     base_url: %s

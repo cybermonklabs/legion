@@ -444,6 +444,7 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		}{
 			{"shake leaves the request too large", "mock/large-window", "", strings.Repeat("alpha part ", 1640), strings.Repeat("bravo part ", 1640)},
 			{"summary fits the larger fallback", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("fallback text ", 450), "Trigger soft compaction."},
+			{"summary leaves room for output", "[mock/small-window, mock/large-window]", "compaction: [soft]\n", strings.Repeat("short text ", 75), strings.Repeat("fallback text ", 220)},
 			{"summary bounds the covered transcript", "mock/large-window", "compaction: [soft]\n", strings.Repeat("long supplied context ", 1380), "Trigger soft compaction."},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -503,13 +504,44 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 		})
 		t.Run("no compaction fits the first route", func(t *testing.T) {
 			sid := session(t, "[mock/small-window, mock/large-window]", "")
-			for i, text := range []string{"Ordinary prompt.", strings.Repeat("fallback text ", 450)} {
+			for i, text := range []string{strings.Repeat("Ordinary prompt. ", 40), strings.Repeat("fallback text ", 450)} {
 				got, err := send(t, sid, acp.TextBlock(text))
 				if err != nil || got.Code != string(event.CodeDone) || (i == 1 && got.Model != "large-window") {
 					t.Errorf("prompt %d ended %s on %q (%v), want done, with the second on the larger fallback", i+1, got.Code, got.Model, err)
 				}
 			}
+			checkpoints := ofKind(r.events(sid), event.KindCheckpoint)
+			if len(checkpoints) < 2 {
+				t.Fatalf("found %d checkpoints, want the opening and a compacted window", len(checkpoints))
+			}
+			last := decode[event.Checkpoint](t, checkpoints[len(checkpoints)-1])
+			if last.Method != event.MethodSoft {
+				t.Fatalf("kept %s checkpoint, want the shorter soft checkpoint", last.Method)
+			}
+			var ineffectiveShake bool
+			for _, attempt := range last.Attempts {
+				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake && strings.Contains(attempt.Reason, "left the request"))
+				if attempt.Method == event.MethodSoft {
+					t.Error("the chosen soft method also appears as a rejected attempt")
+				}
+			}
+			if !ineffectiveShake {
+				t.Error("the checkpoint does not explain why shake was skipped")
+			}
 			follow(t, sid, 3)
+		})
+		t.Run("fallback uses its own image token cost", func(t *testing.T) {
+			sid := session(t, "[mock/plain, mock/image-window, mock/large-window]")
+			const label = "Try the image fallback."
+			data := base64.StdEncoding.EncodeToString(pngFixture(t, 768, 768))
+			got, err := send(t, sid, acp.TextBlock(label), acp.ImageBlock(data, "image/png"))
+			if err != nil || got.Code != string(event.CodeDone) || got.Model != "large-window" {
+				t.Fatalf("image fallback ended %s on %q (%v), want done on large-window", got.Code, got.Model, err)
+			}
+			req := inputModelRequest(t, r, "large-window", label)
+			if n := bytes.Count(req, []byte(`"type":"image"`)); n != 1 {
+				t.Errorf("the larger fallback got %d images, want 1", n)
+			}
 		})
 		t.Run("provider image count across turns", func(t *testing.T) {
 			sid := session(t, "mock/provider-count")

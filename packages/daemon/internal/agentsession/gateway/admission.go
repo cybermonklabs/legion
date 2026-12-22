@@ -67,11 +67,6 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 	if largest == 0 {
 		return nil
 	}
-	skills, err := agentdef.LoadSkills(g.opts.SkillDirs, def.Skills)
-	if err != nil {
-		return err
-	}
-	head := reqctx.Head{Role: def.Prompt, Skills: skills, Rules: g.opts.Rules}
 	var text int
 	for _, item := range in.Items {
 		for _, part := range item.Content {
@@ -80,12 +75,23 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 			}
 		}
 	}
+	head := reqctx.Head{Role: def.Prompt, Rules: g.opts.Rules}
 	fixed := modelcall.TextTokens(head.System())
-	if text+fixed > largest {
-		return acp.NewInvalidParams(legionacp.ErrorData{
-			Code: legionacp.ErrPromptTooLarge, SessionID: sid.String(),
-			Detail: fmt.Sprintf("prompt text is about %d tokens and the system prompt about %d; the largest model window is %d tokens", text, fixed, largest),
-		})
+	if text+fixed <= largest {
+		if len(def.Skills) == 0 {
+			return nil
+		}
+		head.Skills, err = agentdef.LoadSkills(g.opts.SkillDirs, def.Skills)
+		if err != nil {
+			return err
+		}
+		fixed = modelcall.TextTokens(head.System())
+		if text+fixed <= largest {
+			return nil
+		}
 	}
-	return nil
+	return acp.NewInvalidParams(legionacp.ErrorData{
+		Code: legionacp.ErrPromptTooLarge, SessionID: sid.String(),
+		Detail: fmt.Sprintf("prompt text is about %d tokens and the system prompt about %d; the largest model window is %d tokens", text, fixed, largest),
+	})
 }

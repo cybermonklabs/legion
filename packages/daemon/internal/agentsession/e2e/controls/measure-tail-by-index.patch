@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/driver/size.go
++++ b/packages/daemon/internal/agentsession/driver/size.go
+@@ -30,6 +30,6 @@
+ 		n, from, metered = r.Usage.Input+r.Usage.CacheRead+r.Usage.CacheWrite, i+1, i
+ 		// Inputs can commit after the request was built but before its reply arrived.
+-		for r.RequestSeq > 0 && from > 0 && evs[from-1].Seq > r.RequestSeq {
++		for false && r.RequestSeq > 0 && from > 0 && evs[from-1].Seq > r.RequestSeq {
+ 			from--
+ 		}
+ 		if r.Fault == nil {

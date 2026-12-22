@@ -71,6 +71,9 @@ func (r request) contextFault(window int) string {
 		n += utf8.RuneCountInString(m.text())
 	}
 	tokens := (n + 3) / 4
+	for _, m := range r.Messages {
+		tokens += imageTokens(m.blocks())
+	}
 	for _, tool := range r.Tools {
 		tokens += (utf8.RuneCountInString(tool.Name) + utf8.RuneCountInString(tool.Description) + utf8.RuneCount(tool.Schema) + 3) / 4
 	}
@@ -81,6 +84,19 @@ func (r request) contextFault(window int) string {
 		return fmt.Sprintf("prompt is too long: %d tokens for a window of %d", tokens, window)
 	}
 	return ""
+}
+
+func imageTokens(blocks []block) int {
+	var tokens int
+	for _, b := range blocks {
+		switch b.Type {
+		case "image":
+			tokens += 800
+		case "tool_result":
+			tokens += imageTokens((message{Content: b.Content}).blocks())
+		}
+	}
+	return tokens
 }
 
 // imageFault models the provider's limits on a complete Messages request, including history.

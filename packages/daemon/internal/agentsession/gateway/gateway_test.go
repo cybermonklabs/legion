@@ -296,6 +296,13 @@ func TestAnUncheckablePromptStillCommits(t *testing.T) {
 	if res.Seq != r.waitInput(sid, "missing-skill") {
 		t.Fatalf("submit did not return the committed sequence: %+v", res)
 	}
+	_, err = c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
+		SessionID: sid.String(), DeliveryID: "oversized-with-missing-skill",
+		Prompt: []acp.ContentBlock{acp.TextBlock(strings.Repeat("text", 4001))},
+	})
+	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrPromptTooLarge {
+		t.Fatalf("the oversized prompt answered %v despite exceeding the window without any skills", err)
+	}
 }
 
 // The submit method answers once the input is committed, with the seq the log gave it, the first

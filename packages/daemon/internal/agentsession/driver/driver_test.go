@@ -1668,6 +1668,65 @@ func noisePNG(t *testing.T, size int) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
+func TestMeteredSizeCountsInputCommittedDuringTheCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/small", "fake/big")
+	started, release := make(chan struct{}), make(chan struct{})
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "first" {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return agentloop.CallResult{}, ctx.Err()
+			}
+			reply := say("first answer")
+			reply.Step.Usage = agentloop.Usage{Input: 100, Output: 10, Metered: true}
+			return reply, nil
+		}
+		return say(req.model + " answered"), nil
+	}
+	r.start("driver", func(c *Config) {
+		withWindows(4000, 500)(c)
+		c.CompactAt = 0
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	r.send(sid, "first", "first")
+	select {
+	case <-started:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the first model request did not start")
+	}
+	gap := r.send(sid, "during-model-call", strings.Repeat("large text ", 200))
+	close(release)
+	end := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1)))
+	reply := r.await(sid, "the metered reply", func(ev event.Event) bool {
+		return ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Usage.Metered
+	})
+	if metered := decode[event.ModelReply](t, reply); metered.RequestSeq >= gap || gap >= reply.Seq {
+		t.Fatalf("expected request_seq < input seq < metered reply seq; got %d, %d, %d", metered.RequestSeq, gap, reply.Seq)
+	}
+	if end.Code != event.CodeDone {
+		t.Fatalf("the turn taking the late input ended %s, want done", end.Code)
+	}
+	calls := r.model.seen()
+	if len(calls) != 2 {
+		t.Fatalf("made %d model calls, want two", len(calls))
+	}
+	if calls[1].model != "big" {
+		t.Errorf("the metering-gap request went to %q, want big", calls[1].model)
+	}
+}
+
+func TestNonVisionToolImageUsesTheMarkerSize(t *testing.T) {
+	raw := strings.Repeat("AAAA", 1<<18)
+	n := (imageEstimate{}).imageTokens(raw, "", "")
+	if n <= 0 || n > 100 {
+		t.Fatalf("tool image marker estimated at %d tokens, want 1–100", n)
+	}
+}
+
 // The request size is the newest reply's reported input and output, plus what the window gained
 // after it as a request carries it: an image by the API's image rule, not its base64, and no
 // thinking signature. So a fallback whose window holds the real request is kept although the

@@ -235,3 +235,27 @@ go_control_test(
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/treat-all-images-as-wide.patch",
 )
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_summary_output_tokens",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/ignore-summary-output-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_ignore_fallback_image_tokens",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/modelcall",
+    patch = "controls/ignore-fallback-image-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_measure_tail_by_index",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/measure-tail-by-index.patch",
+)

@@ -160,9 +160,15 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 			return out, err
 		}
 		req, images, imagesChanged := routeImages(req, route)
-		if window > 0 && ((i > 0 && images > 0) || (imagesChanged && size > window)) {
-			// Keep the primary's metered estimate unless omitting images can rescue an oversized request.
-			size = RequestTokens(req, route.Model.Endpoint.Kind)
+		if window > 0 {
+			switch {
+			case imagesChanged && size > window:
+				// Omitting images can make an otherwise oversized request sendable.
+				size = RequestTokens(req, route.Model.Endpoint.Kind)
+			case i > 0 && images > 0:
+				// The fallback's image cost can raise the estimate, but not erase measured usage.
+				size = max(size, RequestTokens(req, route.Model.Endpoint.Kind))
+			}
 		}
 		skip := window > 0 && size > window
 		var a Attempt

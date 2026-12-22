@@ -14,9 +14,15 @@ context_windows:
   tight-plain: 600
   tool-narrow: 300
   tool-compaction: 2400
+  image-window: 500
 request_bytes:
   claude-byte-budget: 32000000
 rules:
+  - name: primary-image-fallback
+    match: Try the image fallback.
+    model: plain
+    steps:
+      - fail: server
   - name: tool-identity
     match: e2e-tool-identity
     steps:
