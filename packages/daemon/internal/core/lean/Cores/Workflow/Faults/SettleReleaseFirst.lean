@@ -20,6 +20,11 @@ def settle (s : State) (at_ : Core.Time) : State × List Effect :=
     (returnLacking (joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none)))) none
   (st.s, st.effects)
 
+theorem joinedAgain_prefix {C D : Stepping} (h : JoinedAgain C D) : ∃ l, D.effects = C.effects ++ l := by
+  cases hl : C.s.lingers
+  · rw [h.2 hl]; exact ⟨_, rfl⟩
+  · rw [h.1 hl]; exact ⟨[], by simp⟩
+
 /-- Every `Settle` the passes give, in the rule's order, of `settleState` writes the stopped `end_step` of `a`'s
 retro run; the fault writes none. -/
 theorem refutes :

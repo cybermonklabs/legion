@@ -267,6 +267,23 @@ func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
 	settleReleaseFirst.Check(t, "Workflow.Faults.SettleReleaseFirst.refutes")
 }
 
+var releaseDuringVerifying = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseDuringVerifying",
+	"Workflow.Faults.ReleaseDuringVerifying.verifying_keeps_blocker",
+	"Workflow.Faults.ReleaseDuringVerifying.no_verifier_rejoins_blocker",
+	"Workflow.Faults.ReleaseDuringVerifying.refutes")
+
+func TestLean_Faults_ReleaseDuringVerifying_verifying_keeps_blocker(t *testing.T) {
+	releaseDuringVerifying.Check(t, "Workflow.Faults.ReleaseDuringVerifying.verifying_keeps_blocker")
+}
+
+func TestLean_Faults_ReleaseDuringVerifying_no_verifier_rejoins_blocker(t *testing.T) {
+	releaseDuringVerifying.Check(t, "Workflow.Faults.ReleaseDuringVerifying.no_verifier_rejoins_blocker")
+}
+
+func TestLean_Faults_ReleaseDuringVerifying_refutes(t *testing.T) {
+	releaseDuringVerifying.Check(t, "Workflow.Faults.ReleaseDuringVerifying.refutes")
+}
+
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
 	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")

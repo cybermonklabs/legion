@@ -100,6 +100,7 @@
       "Cores.Workflow.Faults.ProgressLinkedRejection",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
       "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "Cores.Workflow.Faults.ReleaseDuringVerifying",
       "Cores.Workflow.Faults.ReleaseForgotten",
       "Cores.Workflow.Progress",
       "Cores.Workflow.ProgressAttestPass",
@@ -481,6 +482,21 @@
       "name": "Workflow.Faults.SettleReleaseFirst.refutes",
       "module": "Cores.Workflow.Faults.SettleReleaseFirst",
       "test": "TestLean_Faults_SettleReleaseFirst_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReleaseDuringVerifying.verifying_keeps_blocker",
+      "module": "Cores.Workflow.Faults.ReleaseDuringVerifying",
+      "test": "TestLean_Faults_ReleaseDuringVerifying_verifying_keeps_blocker"
+    },
+    {
+      "name": "Workflow.Faults.ReleaseDuringVerifying.no_verifier_rejoins_blocker",
+      "module": "Cores.Workflow.Faults.ReleaseDuringVerifying",
+      "test": "TestLean_Faults_ReleaseDuringVerifying_no_verifier_rejoins_blocker"
+    },
+    {
+      "name": "Workflow.Faults.ReleaseDuringVerifying.refutes",
+      "module": "Cores.Workflow.Faults.ReleaseDuringVerifying",
+      "test": "TestLean_Faults_ReleaseDuringVerifying_refutes"
     },
     {
       "name": "Workflow.settle_run_end_owes",
@@ -8843,6 +8859,16 @@
       "refutes": "Workflow.settle_passes",
       "witness": "Workflow.Faults.SettleReleaseFirst.refutes",
       "test": "TestLean_Faults_SettleReleaseFirst_refutes"
+    },
+    {
+      "id": "settle-release-during-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReleaseDuringVerifying",
+      "refutes": "Workflow.settle_passes",
+      "witness": "Workflow.Faults.ReleaseDuringVerifying.refutes",
+      "test": "TestLean_Faults_ReleaseDuringVerifying_refutes",
+      "valid": "Workflow.Faults.ReleaseDuringVerifying.verifying_keeps_blocker",
+      "valid_test": "TestLean_Faults_ReleaseDuringVerifying_verifying_keeps_blocker"
     },
     {
       "id": "c5-release-keeps-owed",
