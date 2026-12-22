@@ -1238,8 +1238,7 @@ tools:
 
   # jq 1.7.1, the release the ubuntu-24.04 runners' apt jq is, as a binary a test or a build action
   # runs as a declared input in place of the runner's (bazel/tools/defs.bzl's jq tool):
-  # intake_test runs scripts/e2e/consumer-lag-judge.sh, which reads its sample with jq, and the
-  # plugin packs' build actions (bazel/bun/defs.bzl's bun_output tools) run
+  # Plugin packs' build actions (bazel/bun/defs.bzl's bun_output tools) run
   # scripts/e2e/lib/pack-plugin.sh, which rewrites each manifest with it. The build is statically
   # linked, so no library of the runner's is read. ci_tools_archive reads this row and the -aarch64
   # row below for the repositories jq_linux_amd64 and jq_linux_arm64. Its own pin. The release

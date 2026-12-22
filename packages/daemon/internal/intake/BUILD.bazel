@@ -88,7 +88,6 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
-    "//scripts:e2e/consumer-lag-judge.sh",
 ]
 
 go_test(
@@ -107,7 +106,6 @@ go_test(
         "checks_statuses_test.go",
         "ci_copies_test.go",
         "commit_outcome_test.go",
-        "consumer_lag_judge_test.go",
         "consumer_lag_test.go",
         "converted_store_test.go",
         "cut_test.go",
@@ -157,7 +155,6 @@ go_test(
         "kept_hold_delivery_test.go",
         "kept_test.go",
         "label_setter_test.go",
-        "lag_test.go",
         "legacy_subjects_test.go",
         "linked_pull_requests_test.go",
         "lock_order_test.go",
