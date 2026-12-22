@@ -117,6 +117,10 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitUnionsManyJobs",
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
+    "telemetry_containers_13_test": [
+        "TestStageVisitSegmentsEndAStepsLockAtAStepslessGateChange",
+        "TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits",
+    ],
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
     ],

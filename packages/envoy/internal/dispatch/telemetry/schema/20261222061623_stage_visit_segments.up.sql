@@ -10,8 +10,10 @@
 --      queue_stays), to no end while it stays;
 --   3. spec_lock: the daemon holding the issue's work on its spec: a closed design gate of any
 --      step (the state lane's designGate change, value closed), to the gate's next change of that
---      step or to the issue's next designGate change that names no step, whichever comes first,
---      and the root waiting on a person's review of a spec version (waitingOn, kind gate);
+--      step or to the issue's next designGate change that names no step (to any value, null
+--      among them), whichever comes first in the lane's order; and the root waiting on a person's
+--      review of a spec version (waitingOn, kind gate). A stepless change opens no lock itself;
+--      after it, only waitingOn of kind gate marks new lock time;
 --   4. other: the rest of the visit.
 -- One row per visit with a start and per segment, the four segments of every such visit, a
 -- segment no moment takes with 0 seconds; a visit whose start is missing has no length to split
@@ -24,9 +26,11 @@
 -- events.stage_visits, whose analysis inside a parameterized view would take its second of 2 CPUs
 -- at each read: the visits are as the refresh last computed them (computed_at), and an issue no
 -- refresh has stored yet has no row. The issue's claims on its time come from one row of UNION ALL
--- parts, aggregated with no GROUP BY, so the row exists even when no part has a claim; each visit
--- is cut by them in arrays, the way events.issue_intervals cuts an issue's open time. A claim is a
--- tuple (from, to, rank), and an open claim runs to no_end, past any visit's end.
+-- parts, aggregated with no GROUP BY, so the row exists even when no part has a claim. A claim is a
+-- tuple (from, to, rank), and an open claim runs to no_end, past any visit's end. Each visit is cut
+-- by one sweep over its claims' ends, sorted once, as events.issue_ci_summary unions its
+-- intervals: a running count of the claims of each rank open after each end, so the cost grows
+-- with the claims, not with claims times ends (8,000 jobs give 16,000 claims).
 CREATE OR REPLACE VIEW events.stage_visit_segments
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
@@ -46,16 +50,24 @@ FROM (
         c.private_repo_count AS private_repo_count,
         assumeNotNull(v.started_at) AS t0,
         greatest(t0, ifNull(v.ended_at, as_of)) AS t1,
-        -- The visit's cuts: its ends and every claim's ends inside it. A claim covers each piece
-        -- between two cuts whole or not at all, so the piece's start tells.
-        arraySort(arrayDistinct(arrayConcat([t0, t1], arrayFilter(t -> t > t0 AND t < t1,
-            arrayConcat(arrayMap(x -> x.from_at, c.claims), arrayMap(x -> x.to_at, c.claims)))))) AS cuts,
-        arrayMap(j -> arrayMin(arrayConcat([toUInt8(4)],
-                arrayMap(x -> x.rank, arrayFilter(x -> x.from_at <= cuts[j] AND x.to_at > cuts[j], c.claims)))),
-            range(1, length(cuts))) AS ranks,
-        -- Neighbouring pieces of one rank are one run: (from, to, rank).
-        arrayFilter(j -> j = 1 OR ranks[j] != ranks[j - 1], arrayEnumerate(ranks)) AS firsts,
-        arrayMap(n -> (cuts[firsts[n]], cuts[if(n = length(firsts), length(cuts), firsts[n + 1])], ranks[firsts[n]]),
+        arrayFilter(x -> x.from_at < t1 AND x.to_at > t0, c.claims) AS inside,
+        -- Each end of a claim inside the visit, with what it adds to the open claims of ranks 1, 2
+        -- and 3, and the visit's own ends, sorted by time.
+        arraySort(b -> b.1, arrayConcat([(t0, toInt64(0), toInt64(0), toInt64(0)), (t1, toInt64(0), toInt64(0), toInt64(0))],
+            arrayMap(x -> (greatest(x.from_at, t0), toInt64(x.rank = 1), toInt64(x.rank = 2), toInt64(x.rank = 3)), inside),
+            arrayMap(x -> (least(x.to_at, t1), -toInt64(x.rank = 1), -toInt64(x.rank = 2), -toInt64(x.rank = 3)), inside))) AS ends,
+        arrayCumSum(arrayMap(b -> b.2, ends)) AS open_ci,
+        arrayCumSum(arrayMap(b -> b.3, ends)) AS open_queue,
+        arrayCumSum(arrayMap(b -> b.4, ends)) AS open_lock,
+        -- The pieces between neighbouring ends, each of the first rank open after its start (4,
+        -- other, where none is); a piece between two ends at one instant has no length and goes.
+        arrayFilter(p -> p.2 > p.1, arrayMap(i -> (ends[i].1, ends[i + 1].1,
+                toUInt8(multiIf(open_ci[i] > 0, 1, open_queue[i] > 0, 2, open_lock[i] > 0, 3, 4))),
+            range(1, length(ends)))) AS pieces,
+        -- Neighbouring pieces of one rank are one run: (from, to, rank). The pieces are contiguous,
+        -- so a run ends where the next run's first piece starts.
+        arrayFilter(j -> j = 1 OR pieces[j].3 != pieces[j - 1].3, arrayEnumerate(pieces)) AS firsts,
+        arrayMap(n -> (pieces[firsts[n]].1, if(n = length(firsts), pieces[length(pieces)].2, pieces[firsts[n + 1]].1), pieces[firsts[n]].3),
             arrayEnumerate(firsts)) AS runs
     FROM (
         SELECT project, issue_key, s.stage AS stage, s.visit AS visit, s.vid AS vid, s.started_at AS started_at,
@@ -110,21 +122,31 @@ FROM (
             FROM events.issue_pull_requests
             WHERE project = {project:String} AND issue_key = {issue_key:String}
             UNION ALL
-            -- 3. Each closed design gate, ended at the issue's next designGate change that names no
-            -- step where that comes before the gate's own next change, and each wait of the root
-            -- on a person's review of a spec version.
-            SELECT arrayConcat(
-                    arrayMap(g -> CAST((g.1, least(ifNull(g.2, no_end), arrayMin(arrayConcat([no_end], arrayFilter(o -> o > g.1, stepless)))), 3), claim_row),
-                        gates),
-                    arrayMap(w -> CAST((w.1, ifNull(w.2, no_end), 3), claim_row), waits)), toUInt64(0)
+            -- 3. Each closed design gate, read from the state lane itself as
+            -- events.issue_state_spans reads it, but keeping every change, a change to null among
+            -- them: a step's change to closed runs to the next designGate change of the same step or
+            -- of no step, to any value, in the lane's order (commit time, store, sequence, place in
+            -- the event), so a change later in that order at the same instant still ends it.
+            SELECT arrayMap(i -> CAST((g[i].1,
+                        if(arrayExists((x, j) -> j > i AND (x.5 = g[i].5 OR x.5 = ''), g, arrayEnumerate(g)),
+                            arrayFirst((x, j) -> j > i AND (x.5 = g[i].5 OR x.5 = ''), g, arrayEnumerate(g)).1, no_end), 3), claim_row),
+                    arrayFilter(i -> g[i].5 != '' AND g[i].6 = 'closed', arrayEnumerate(g))), toUInt64(0)
             FROM (
-                SELECT groupArrayIf((started_at, ended_at), field = 'designGate' AND value = 'closed') AS gates,
-                    groupArrayIf(started_at, field = 'designGate' AND step = '') AS stepless,
-                    groupArrayIf((started_at, ended_at), field = 'waitingOn' AND value = 'gate') AS waits
-                FROM events.issue_state_spans
-                WHERE project = {project:String} AND issue_key = {issue_key:String}
-                    AND field IN ('designGate', 'waitingOn')
+                SELECT arraySort(x -> (x.1, x.2, x.3, x.4), groupArray((at, state_id, seq, place, step, new_text))) AS g
+                FROM (
+                    SELECT at, state_id, seq, place, JSONExtractString(change, 'step') AS step,
+                        if(JSONType(change, 'new') = 'String', JSONExtractString(change, 'new'), '') AS new_text
+                    FROM events.legion_state_events FINAL
+                    ARRAY JOIN JSONExtractArrayRaw(event, 'changes') AS change, arrayEnumerate(JSONExtractArrayRaw(event, 'changes')) AS place
+                    WHERE kind = 'change' AND project = {project:String} AND issue_key = {issue_key:String}
+                        AND JSONExtractString(change, 'field') = 'designGate'
+                )
             )
+            UNION ALL
+            -- Each wait of the root on a person's review of a spec version.
+            SELECT groupArray(CAST((started_at, ifNull(ended_at, no_end), 3), claim_row)), toUInt64(0)
+            FROM events.issue_state_spans
+            WHERE project = {project:String} AND issue_key = {issue_key:String} AND field = 'waitingOn' AND value = 'gate'
             UNION ALL
             -- The issue's credited pull requests in a private repository.
             SELECT CAST([], concat('Array(', claim_row, ')')), uniqExactIf(repo, repo IN (SELECT repository FROM events.private_repositories))

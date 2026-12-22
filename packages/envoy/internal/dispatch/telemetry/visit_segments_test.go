@@ -142,3 +142,78 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		t.Errorf("an issue whose pull request is in a private repository: the reader sees %s rows, want none", got)
 	}
 }
+
+// stepGateFixture is three issues, each one architect's visit 10:00 to 11:00 in which the spec
+// step's gate closes at 10:10 and the issue's next designGate change names no step: to null at
+// 10:20 (TL-82), to open at 10:10 in a later message of the same instant (TL-83), and to closed at
+// 10:20 (TL-84).
+func stepGateFixture(t *testing.T) *timelineFixture {
+	f := newTimelineFixture(t)
+	at := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
+	for _, c := range []struct {
+		issue, when string
+		to          any
+	}{{"TL-82", "10:20", nil}, {"TL-83", "10:10", "open"}, {"TL-84", "10:20", "closed"}} {
+		launch := strings.ToLower(c.issue) + "-architect"
+		f.issue(c.issue, "issue.created", at("09:00"), at("09:00"), "in_progress", []string{"type:spec-change"}, []string{}, "ann@example.com")
+		f.comment(c.issue, at("10:00"), farm, "Stage started: architect "+launch+"\nSession: ses_"+launch+"\nModel: model-a")
+		f.state(c.issue, at("10:10"), map[string]any{"field": "designGate", "step": "spec", "old": nil, "new": "closed"})
+		f.state(c.issue, at(c.when), map[string]any{"field": "designGate", "old": nil, "new": c.to})
+		f.comment(c.issue, at("11:00"), farm, "Stage ended: "+launch+", exit 0")
+	}
+	return f
+}
+
+// A stepless designGate change ends a step's spec lock whatever its value, null among them, and a
+// change later in the lane's order at the same instant ends it there; it opens no lock itself. So
+// spec_lock reads 600, 0 and 600 s of each one-hour visit.
+func TestStageVisitSegmentsEndAStepsLockAtAStepslessGateChange(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	stepGateFixture(t).send(store)
+	refreshTimeline(t, store)
+	for issue, want := range map[string]string{"TL-82": "600\t3000", "TL-83": "0\t3600", "TL-84": "600\t3000"} {
+		query := "SELECT sumIf(seconds, segment = 'spec_lock'), sumIf(seconds, segment = 'other') FROM events.stage_visit_segments(project = 'TL', issue_key = '" + issue + "')"
+		if got := timelineRows(t, store, query); got != want {
+			t.Errorf("%s's spec_lock and other seconds: got %q, want %q", issue, got, want)
+		}
+	}
+}
+
+// 8,000 jobs, seeded as TestIssueCIWaitUnionsManyJobs seeds them (a one-second queue and a
+// one-second run each, end to end from 10:00 to 14:26:40), inside one visit of 10:00 to 15:00: the
+// segments answer under legion_dispatch_reader's limits, the CI in one span of 16,000 s and the
+// rest of the visit, 2,000 s, in other. The cut grows with the claims, not with claims times cuts:
+// a cut that filtered every claim for every piece needed 1.93 GiB here.
+func TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	f := newTimelineFixture(t)
+	at := func(hm string) string { return "2026-12-16T" + hm + ":00Z" }
+	f.issue("TL-87", "issue.created", at("09:00"), at("09:00"), "in_progress", []string{"type:proof"}, []string{}, "")
+	f.dispatch("TL-87", "issue.pull_request_attribution_changed", at("09:00"), daemon, map[string]any{"repo": "acme/many", "number": 87, "to": "TL-87"})
+	f.github("pull_request", at("09:00"), map[string]any{
+		"action": "opened", "number": 87,
+		"pull_request": map[string]any{"number": 87, "state": "open", "head": map[string]any{"sha": "8787878787878787878787878787878787878787", "ref": "work"}},
+		"repository":   map[string]any{"full_name": "acme/many"}, "sender": map[string]any{"login": "octo"},
+	})
+	f.comment("TL-87", at("10:00"), farm, "Stage started: implementer tl-87-implementer\nSession: ses_impl87\nModel: model-a")
+	f.comment("TL-87", at("15:00"), farm, "Stage ended: tl-87-implementer, exit 0")
+	f.send(store)
+	const insert = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,created_at,started_at,completed_at,received_at)
+SELECT 'acme/many','8787878787878787878787878787878787878787',number+1,number+1,1,4,'completed','success','job',
+    toDateTime64('2026-12-16 10:00:00',3,'UTC')+toIntervalSecond(number*2),
+    toDateTime64('2026-12-16 10:00:00',3,'UTC')+toIntervalSecond(number*2+1),
+    toDateTime64('2026-12-16 10:00:00',3,'UTC')+toIntervalSecond(number*2+2),now64(3)
+FROM numbers(8000)`
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), insert); err != nil {
+		t.Fatal(err)
+	}
+	refreshTimeline(t, store)
+	const query = "SELECT segment, seconds, visit_seconds, length(spans) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-87') " +
+		"ORDER BY indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
+	want := "ci\t16000\t18000\t1\nmerge_queue\t0\t18000\t0\nspec_lock\t0\t18000\t0\nother\t2000\t18000\t1"
+	if got := timelineRows(t, store, query); got != want {
+		t.Errorf("TL-87's segments under the reader's limits:\ngot  %q\nwant %q", got, want)
+	}
+}
