@@ -3007,17 +3007,18 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 
 // actSessionFromBody records on actor's act the session the request body names, for the
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
-// recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
-// createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
-// the follower routes (askFollowerActor), the subscriber removals (subscriptionRemover), and the
-// step write and the commits write of an assignee's acceptance (requireStepWriter). A
-// credential that proved no session of its own - a personal token - names its agent nowhere else
-// on a route whose body is already read, so the body's actor is taken for it, exactly as
-// `?session=` is taken on every other route (actingPerson). A credential that did prove one - a
-// broker-issued token - decides it, and a body naming another session is the disagreement
-// bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather than a
-// write recorded as a session the caller merely asked for. The act keeps SessionProven only when
-// the body names the session the credential proved; a session the body alone names is not proven.
+// recordDecline), its reword (rewordAsk), its resolve or retract (askCloser), document reviews
+// (recordArtifactReview, createArtifactReviewV2), the issue state (putUserState), an issue mark's
+// write (planMarkWrite), the follower routes (askFollowerActor), the subscriber removals
+// (subscriptionRemover), and the step write and the commits write of an assignee's acceptance
+// (requireStepWriter). A credential that proved no session of its own - a personal token - names
+// its agent nowhere else on a route whose body is already read, so the body's actor is taken for
+// it, exactly as `?session=` is taken on every other route (actingPerson). A credential that did
+// prove one - a broker-issued token - decides it, and a body naming another session is the
+// disagreement bearerSessionActor and actingPerson both refuse, 403 ACTOR_SESSION_MISMATCH, rather
+// than a write recorded as a session the caller merely asked for. The act keeps SessionProven
+// only when the body names the session the credential proved; a session the body alone names is
+// not proven.
 //
 // Only those routes read it: decodeJSON ignores a member the route's input struct does not
 // declare (it logs the member at debug and decodes the rest), so a body actor on any other route
@@ -3060,10 +3061,11 @@ func warnLoneCRActSession(r *http.Request, actor model.Actor, supplied *model.Ac
 // question every check inside a handler asks that a person's own credential must pass as the
 // person at a browser passes it: taking a live holder's claim and releasing anyone's claim
 // (issue_claim.go), following or unfollowing an ask for any session (ask_followers.go),
-// rewording any ask (asks.go) and reading any direct conversation (messages.go). None of them
-// can read it off the actor they hold: a bearer's recorded actor is the session it acts for,
-// and actorFrom drops the credential from what it hands back (model.Actor.Recorded). A caller
-// that does not resolve at all holds nothing, and the route's own gate answers it.
+// rewording any ask (asks.go), closing another session's ask as its person (askCloser) and
+// reading any direct conversation (messages.go). None of them can read it off the actor they
+// hold: a bearer's recorded actor is the session it acts for, and actorFrom drops the credential
+// from what it hands back (model.Actor.Recorded). A caller that does not resolve at all holds
+// nothing, and the route's own gate answers it.
 func (s *server) callerHoldsScope(r *http.Request, scope string) bool {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
