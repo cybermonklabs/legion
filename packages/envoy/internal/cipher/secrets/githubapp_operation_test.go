@@ -123,8 +123,8 @@ func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 			if row.name == "no answer begun" && !errors.Is(failed, secrets.ErrAppUnanswered) {
 				t.Fatalf("an App operation GitHub never began to answer failed with %v; want ErrAppUnanswered", failed)
 			}
-			if sent := len(requests); sent != 1 {
-				t.Fatalf("an App operation on a stalled GitHub sent %d requests, want one", sent)
+			if more := len(requests); more != 0 {
+				t.Fatalf("an App operation on a stalled GitHub sent %d more requests after its first, want one in all", more)
 			}
 		})
 	}
