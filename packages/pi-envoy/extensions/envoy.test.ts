@@ -25826,6 +25826,21 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
+      // The host keeps one roster entry for the top-level session across a switch, whose live
+      // id moves with it, and lists the subagent with the id of the main session it spawned under.
+      let parentID = "ses_parent";
+      const liveParent = { sessionManager: { getSessionId: () => parentID } };
+      testAgentRoster().push(
+        { id: "Main", kind: "main", session: liveParent, sessionFile: null },
+        {
+          id: "Scout",
+          kind: "sub",
+          parentId: "Main",
+          history: { rootSessionId: "ses_parent" },
+          session: liveSession("ses_child"),
+          sessionFile: null,
+        }
+      );
       const host = await subagentProcess("switched-parent", "ses_parent", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -25833,6 +25848,7 @@ describe("envoy OMP extension", () => {
       );
       // A /fork or /handoff mints a new id for the same conversation; the parent's instance
       // republishes it, and the subagent's reply address must move with it.
+      parentID = "ses_parent_next";
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25969,7 +25985,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a session that switches transcripts leaves no record for a subagent of the old one", async () => {
+  test("a subagent of a session that switches transcripts follows it, never to the id it retired", async () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
@@ -25979,8 +25995,9 @@ describe("envoy OMP extension", () => {
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_a/Scout.jsonl")
       );
       // ses_a forks into a new id under a new transcript, and a second top-level session runs
-      // beside it, so nothing is unambiguous any more: the entry under ses_a's old transcript
-      // must be gone, or this subagent would be handed an id its session has retired.
+      // beside it. The record keeps the transcripts ses_a's instance has held, so this subagent
+      // resolves to that instance under the id it holds now: never ses_a, which it retired, and
+      // never ses_b.
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25993,17 +26010,17 @@ describe("envoy OMP extension", () => {
 
       const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
       const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
-      expect(result?.details).toMatchObject({ sessionID: "" });
+      expect(result?.details).toMatchObject({ sessionID: "ses_a_next" });
       await child.tools
         .find((tool) => tool.name === "envoy_send")
         ?.execute(
           "call-send",
-          { session_id: "ses_target", message: "orphaned by the fork" },
+          { session_id: "ses_target", message: "after the fork" },
           undefined,
           undefined,
           child.context
         );
-      expect(posted[0]?.body).not.toHaveProperty("source_session");
+      expect(posted.map((request) => request.body.source_session)).toEqual(["ses_a_next"]);
     } finally {
       fixture.remove();
     }
@@ -26036,6 +26053,65 @@ describe("envoy OMP extension", () => {
           child.context
         );
       expect(posted[0]?.body).not.toHaveProperty("source_session");
+    } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a task subagent resolves its direct relay after a lazy parent gets an id", async () => {
+    const fixture = transcriptFixture();
+    const posted = recordingMessages();
+    const standIn = rowFetch();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    let parentID = "";
+    const parentFile = fixture.transcript("2026-09-23T00-01-00-000Z_ses_parent.jsonl");
+    const childFile = fixture.transcript("2026-09-23T00-02-00-000Z_ses_old/Scout.jsonl");
+    testAgentRoster().push(
+      {
+        id: "Main",
+        kind: "main",
+        session: { sessionManager: { getSessionId: () => parentID } },
+        sessionFile: parentFile,
+      },
+      {
+        id: "Scout",
+        kind: "sub",
+        parentId: "Main",
+        session: liveSession("ses_child"),
+        sessionFile: childFile,
+      }
+    );
+    try {
+      const host = await subagentProcess("late-direct-parent", "", fixture.transcript);
+      const child = await host.boot("ses_child", childFile);
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const before = await whoami?.execute("before", {}, undefined, undefined, child.context);
+        expect(before?.details).toMatchObject({ sessionID: "" });
+        parentID = "ses_parent";
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "fork" },
+          sessionWithTranscript(parentID, parentFile, host.heartbeats)
+        );
+        const send = child.tools.find((tool) => tool.name === "envoy_send");
+        await send?.execute(
+          "send",
+          { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+          undefined,
+          undefined,
+          child.context
+        );
+        expect(posted).toMatchObject([
+          { body: { source_session: "subagent~c2VzX3BhcmVudA~ses_child" } },
+        ]);
+      } finally {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
     } finally {
       fixture.remove();
     }
@@ -26232,6 +26308,44 @@ describe("envoy OMP extension", () => {
 
     expect(registrations).toEqual(["ses_ephemeral"]);
     expect(heartbeats).toHaveLength(1);
+  });
+
+  test("a task subagent without root history subscribes through its live roster parent", async () => {
+    const parent = sessionContext("ses_roster_parent");
+    const other = sessionContext("ses_roster_other");
+    const child = sessionContext("ses_roster_child");
+    testAgentRoster().push(
+      { id: "Other", kind: "main", session: other, sessionFile: null },
+      { id: "Main", kind: "main", session: parent, sessionFile: null },
+      { id: "Scout", kind: "sub", parentId: "Main", session: child, sessionFile: null }
+    );
+    const registrations = recordingRegistrations();
+    // Load after the stand-in host installs its provider mocks.
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-roster-parent");
+    const fixtures = [];
+    try {
+      for (const context of [other, parent, child]) {
+        const fixture = createPi();
+        fixtures.push({ fixture, context });
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+      }
+      const subscribe = fixtures[2]?.fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+      const topic = "notifications.team.deploys";
+      const result = await subscribe?.execute(
+        "call-1",
+        { topics: [topic] },
+        undefined,
+        undefined,
+        child
+      );
+      expect(result?.details.added).toEqual([topic]);
+      expect(registrations).toEqual(["ses_roster_other", "ses_roster_parent", "ses_roster_parent"]);
+    } finally {
+      for (const { fixture, context } of fixtures.reverse()) {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
   });
 
   test("registers the session title from the host and refreshes it on heartbeat", async () => {
