@@ -28,6 +28,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"unrelated_package", "unrelated", "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
 		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
 		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_failed_build", "failed-build", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
 		{"singleton_without_artifact", "missing", "", "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -39,7 +40,7 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			left = slices.DeleteFunc(left, func(l mergebot.StagingLeftTold) bool { return l.Staging != s.ID })
-			if s.Verdict != row.want || len(s.Pushes) != 1 || len(s.Pushes[0].Retry) != 0 {
+			if s.Verdict != row.want || len(s.Pushes) != 1 || s.Pushes[0].HasRetry {
 				t.Fatalf("staging %+v: want %s and no keyed retry", s, row.want)
 			}
 			if row.want == mergebot.StagingLeaves {
@@ -84,12 +85,18 @@ func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
 			{true, job + "-red-with-agent-pass"},
 			{false, job + "-green-without-agent-result"},
 		} {
-			if *mergeBotRuntimeControl == "agent-pass-for-red-group" {
+			if !runtimeSelect(t, "group-ci-and-results", row.name) {
+				continue
+			}
+			switch *mergeBotRuntimeControl {
+			case "agent-pass-for-red-group":
 				if !row.red {
 					continue
 				}
-			} else if !runtimeSelect(t, "group-ci-and-results", row.name) {
-				continue
+			case "green-group-for-agent-result":
+				if row.red {
+					continue
+				}
 			}
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -187,6 +194,7 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 		return
 	}
 	h.assert("green-group-leaves-dispatch-check-unsatisfied", runtimeGroupCheckProof, []string{"green-group-for-agent-result"},
-		check.PassStands.Answer == "no" && check.PassStands.Reason == "no_result" &&
-			len(check.CI) == 0 && check.Results != nil && len(check.Results) == 0, read)
+		check.PassStands.Answer == "no" && check.PassStands.Reason == "no_result", read)
+	h.assert("green-group-derives-no-dispatch-result", runtimeGroupCheckProof, nil,
+		len(check.CI) == 0 && check.Results != nil && len(check.Results) == 0, read)
 }

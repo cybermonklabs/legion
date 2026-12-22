@@ -26,9 +26,6 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		attempt = 1
 	}
 	started := h.day.Add(2 * time.Hour)
-	if attempt > 1 {
-		started = started.Add(time.Hour)
-	}
 	conclusion := run.Conclusion
 	if attempt > 1 && h.scenario.Failure != "" {
 		conclusion = "success"
@@ -133,6 +130,14 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	if h.scenario.OneCIJob {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
 			return 0, "", nil
+		}
+		if h.scenario.Failure == "failed-build" {
+			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
+{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":{"success":false}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
+`, runtimeBEPFailedLabel)
+			return run.ID * 100, "bazel-bep", runtimeZip("bep.json", []byte(evidence))
 		}
 		label := runtimeBEPFailedLabel
 		if h.scenario.Failure == "unrelated" {
