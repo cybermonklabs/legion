@@ -59,7 +59,7 @@ func outageIssueProjects(value string) ([]string, error) {
 	projects := strings.Fields(value)
 	for i, project := range projects {
 		if !projectKeyPattern.MatchString(project) {
-			return nil, fmt.Errorf("%s entry %d (%q) is no project key", setting, i+1, project)
+			return nil, fmt.Errorf("%s entry %d (%q) is no project key: %s", setting, i+1, project, contracts.ProjectKeyRule)
 		}
 		if slices.Contains(projects[:i], project) {
 			return nil, fmt.Errorf("%s names project %s twice", setting, project)

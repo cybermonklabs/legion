@@ -95,7 +95,7 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 	controllerClaim, _ := firstMessageRecordedClaim(t, r, controller)
 	issueCreatePods(t, r, f.client, arm.namespace, controllerPod, architectClaim, controllerClaim)
 
-	got := readIssueCreateResults(t, r, standin, f.front, architect, controller, controllerClaim.Session)
+	got := readIssueCreateResults(t, r, standin, f.front, architectClaim, controllerClaim)
 	writeEvidenceJSON(t, filepath.Join(f.evidence, "probes.json"), got)
 	failed := ""
 	for _, check := range got.Checks {
@@ -164,9 +164,9 @@ type issueCreateVerdict struct {
 
 // readIssueCreateResults reads what each session's calls printed, what the front recorded of each
 // create, the project's issues and the controller's issue's first event, and reads the check.
-func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *issueCreateDispatchFront, architect, controller claim.Token, session string) issueCreateResult {
+func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *issueCreateDispatchFront, architect, controller supervise.Claim) issueCreateResult {
 	t.Helper()
-	got := issueCreateResult{Architect: s.results(architect), Controller: s.results(controller), Session: session}
+	got := issueCreateResult{Architect: s.results(architect.Token), Controller: s.results(controller.Token), Session: controller.Session}
 	for name, result := range got.Architect {
 		r.note("the architect's %s printed: %s", name, strings.TrimSpace(result.Output))
 	}
@@ -252,24 +252,27 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 				break
 			}
 		}
-		actor.Pass = session != "" && created.Kind == "session" && created.ID == session && created.Proven
-		actor.Detail = fmt.Sprintf("%s's issue.created event's actor is %s; the daemon's controller claim is session %q", got.ControllerKey, got.CreatedEvent, session)
+		actor.Pass = controller.Session != "" && created.Kind == "session" && created.ID == controller.Session && created.Proven
+		actor.Detail = fmt.Sprintf("%s's issue.created event's actor is %s; the daemon's controller claim is session %q", got.ControllerKey, got.CreatedEvent, controller.Session)
 	}
 	got.Checks = append(got.Checks, actor)
-	// Each session's own whoami: the architect's token names the project and holds no scope, the
-	// controller's names the project and holds issue-create alone.
+	// The control changes scope enforcement, not which session makes each call.
 	for _, who := range []struct {
-		name, step string
-		results    map[string]issueCreateStepResult
-		want       []string
+		name, step, session string
+		results             map[string]issueCreateStepResult
+		want                []string
 	}{
-		{"architect-whoami", "icp-architect-whoami", got.Architect, []string{}},
-		{"controller-whoami", "icp-controller-whoami", got.Controller, []string{"issue-create"}},
+		{"architect-whoami", "icp-architect-whoami", architect.Session, got.Architect, []string{}},
+		{"controller-whoami", "icp-controller-whoami", controller.Session, got.Controller, []string{"issue-create"}},
 	} {
-		scopes, project, err := issueCreateWhoami(who.results[who.step].Output)
+		caller, err := issueCreateWhoami(who.results[who.step].Output, who.session)
+		if err != nil {
+			t.Errorf("%s: %v", who.name, err)
+		}
 		got.Checks = append(got.Checks, issueCreateVerdict{Name: who.name,
-			Pass:   err == nil && slices.Equal(scopes, who.want) && project == r.cfg.Project,
-			Detail: fmt.Sprintf("dispatch api --path /api/v1/whoami answers scopes %q and project %q (%v); want %q and %q", scopes, project, err, who.want, r.cfg.Project)})
+			Pass: err == nil && slices.Equal(caller.Scopes, who.want) && caller.Project == r.cfg.Project,
+			Detail: fmt.Sprintf("dispatch api --path /api/v1/whoami answers session %q, project %q and scopes %q (%v); want %q, %q and %q",
+				caller.Session, caller.Project, caller.Scopes, err, who.session, r.cfg.Project, who.want)})
 	}
 	return got
 }

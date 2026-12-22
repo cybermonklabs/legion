@@ -241,6 +241,10 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	if architect != "" {
 		standin.script(architect, "architect", "", nil)
 	}
+	// Register even launches with no probe steps so ownTopic does not attribute their turns to their owner.
+	if implementer != "" {
+		standin.script(implementer, "implementer", "", nil)
+	}
 	configureKindPodModel(t, r, client, standin.url, "issue-create", arm.modelFiles...)
 
 	o := r.overrides()
@@ -404,31 +408,6 @@ func exitOf(result issueCreateStepResult) int {
 // title holds the word issue-create too, so the word alone shows nothing.
 func namesIssueCreateScope(text string) bool {
 	return strings.Contains(text, `scope="issue-create"`) || strings.Contains(text, "issue-create scope")
-}
-
-// issueCreateWhoami reads the scopes and the project of the JSON a `dispatch api --path
-// /api/v1/whoami` call printed, "" for a project of null. An answer with no scopes array is an
-// error, so a missing key never reads as a credential that holds no scope.
-func issueCreateWhoami(output string) ([]string, string, error) {
-	start, end := strings.Index(output, "{"), strings.LastIndex(output, "}")
-	if start < 0 || end < start {
-		return nil, "", fmt.Errorf("the call printed no JSON object")
-	}
-	var caller struct {
-		Scopes  []string `json:"scopes"`
-		Project *string  `json:"project"`
-	}
-	if err := json.Unmarshal([]byte(output[start:end+1]), &caller); err != nil {
-		return nil, "", err
-	}
-	if caller.Scopes == nil {
-		return nil, "", fmt.Errorf("the answer holds no scopes array")
-	}
-	project := ""
-	if caller.Project != nil {
-		project = *caller.Project
-	}
-	return caller.Scopes, project, nil
 }
 
 // issueCreateRequest is what the front recorded of one call: when it answered, the method and path,

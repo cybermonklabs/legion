@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The default-off input must leave existing pods unchanged. When enabled it reaches only the
@@ -62,11 +64,18 @@ func TestTheIssueCreateOutageProjectsInputRendersTheSetting(t *testing.T) {
 			require.Equal(t, "LEGION ACME", appEnv(t, m)["DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"])
 			requireOnlyTheAppEnvDiffers(t, unset, m, "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS")
 
-			for _, projects := range [][]string{{"legion"}, {"LEGION", "LEGION"}} {
-				args = mode.args()
-				args.IssueCreateOutageProjects = projects
+			for _, row := range []struct {
+				projects []string
+				want     string
+			}{
+				{[]string{"legion"}, contracts.ProjectKeyRule},
+				{[]string{"LEGION", "LEGION"}, "issueCreateOutageProjects names LEGION twice"},
+			} {
+				args := mode.args()
+				args.IssueCreateOutageProjects = row.projects
 				_, err := runDispatch(t, args, true)
 				require.ErrorContains(t, err, "issueCreateOutageProjects")
+				require.ErrorContains(t, err, row.want)
 			}
 		})
 	}

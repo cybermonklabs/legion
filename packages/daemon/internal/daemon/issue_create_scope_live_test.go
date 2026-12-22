@@ -145,10 +145,11 @@ func (f *issueCreateLive) scopeTurn(t *testing.T, token claim.Token, step issueC
 
 func (f *issueCreateLive) scopeCredential(t *testing.T, token claim.Token, project, scope string) {
 	t.Helper()
-	_, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v1/whoami"})
-	scopes, named, err := issueCreateWhoami(result.Output)
-	if err != nil || exitOf(result) != 0 || named != project || !slices.Equal(scopes, strings.Fields(scope)) {
-		t.Fatalf("%s credential: project %q, scopes %v (%v); want %s with %q", token, named, scopes, err, project, scope)
+	launch, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v1/whoami"})
+	caller, err := issueCreateWhoami(result.Output, launch.Session)
+	if err != nil || exitOf(result) != 0 || caller.Project != project || !slices.Equal(caller.Scopes, strings.Fields(scope)) {
+		t.Fatalf("%s credential: session %q, project %q, scopes %v (%v); want session %q, project %q and scopes %q",
+			token, caller.Session, caller.Project, caller.Scopes, err, launch.Session, project, scope)
 	}
 }
 

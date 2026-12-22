@@ -990,7 +990,7 @@ var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 	for i, project := range projects {
 		if !dispatchProjectKey.MatchString(project) {
-			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects[%d] %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, project)
+			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects[%d] %q is no Dispatch project key: %s", i, project, contracts.ProjectKeyRule)
 		}
 		if slices.Contains(projects[:i], project) {
 			return nil, core.InputErrorf("issueCreateOutageProjects", "issueCreateOutageProjects names %s twice", project)
