@@ -298,7 +298,7 @@ func loopVerdictOp(t *testing.T, call loopWriteCall) (find, with string) {
 // the page's paragraph with the next generation of it, and its summary carries the run's
 // marker, so the artifact.version it commits is the write's own event.
 func TestLoopVerdictWritesAReviewPageVersion(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
 	originalBody := loopPageBody(0, page.Index, 2, page.Bytes)
@@ -341,6 +341,53 @@ func TestLoopVerdictWritesAReviewPageVersion(t *testing.T) {
 	}
 }
 
+func eventTestSeedProposals() []loopSeedProposal {
+	return []loopSeedProposal{
+		{
+			Index: 0, Name: "alpha", Key: "LOOP-1", LiveInDriver: true, IDs: 300,
+			Parts: []loopSeedPart{
+				{Index: 0, ArtifactID: "part-a0", Slug: "part-001.md"},
+				{Index: 1, ArtifactID: "part-a1", Slug: "part-002.md"},
+			},
+			LastPart:    1,
+			SpareQuotes: []string{loopSpareRow(0, 0), loopSpareRow(0, 1), loopSpareRow(0, 2)},
+			ReviewPages: []loopSeedPage{
+				{Index: 0, ArtifactID: "page-a0", Bytes: loopPageMedian},
+				{Index: 1, ArtifactID: "page-a1", Bytes: loopPageMean},
+			},
+			ReviewIndex:     "index-a",
+			OpenThreads:     []string{"open-a0", "open-a1"},
+			ResolvedThreads: []string{"done-a0", "done-a1"},
+		},
+		{
+			Index: 1, Name: "beta", Key: "LOOP-2", IDs: 100,
+			Parts:           []loopSeedPart{{Index: 0, ArtifactID: "part-b0", Slug: "part-001.md"}},
+			LastPart:        0,
+			SpareQuotes:     []string{loopSpareRow(1, 0)},
+			OpenThreads:     []string{"open-b0"},
+			ResolvedThreads: []string{"done-b0"},
+		},
+		{Index: 2, Name: "gamma", Key: "LOOP-3", LastPart: -1},
+	}
+}
+
+// eventTestSeed is that seed, prepared: the weighted draws are built and the proposals with no
+// issue key are gone, as a step's own seed is when it starts.
+func eventTestSeed(t *testing.T) *loopSeed {
+	t.Helper()
+	ls := &loopSeed{
+		Plan: "loopseed.plan.json", PlanID: strings.Repeat("ab", 32) + ".7", Project: "LOOP",
+		ThreadsPerProposal: loopThreadSample,
+		SearchTerms:        []string{"alpha", "beta", "gamma"},
+		StatusTerms:        loopStatusNames[:],
+		Proposals:          eventTestSeedProposals(),
+	}
+	if dropped := ls.prepare(); dropped != 0 {
+		t.Fatalf("prepare dropped %d proposals of a seed whose proposals all have a key", dropped)
+	}
+	return ls
+}
+
 // generationOf is what loopPageGeneration read of a page, for a failure to name.
 func generationOf(text string) any {
 	if n, ok := loopPageGeneration(text); ok {
@@ -355,7 +402,7 @@ func generationOf(text string) any {
 // a review page; a step whose verdicts grew it would send a load the loop never sends and would
 // walk the page towards the 1 MiB markdown cap.
 func TestLoopVerdictCarriesThePageAndLeavesItTheSameSize(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
 	stub.hold(page.ArtifactID, loopPageText(0, page.Index, 0, page.Bytes))
@@ -408,7 +455,7 @@ func TestLoopVerdictCarriesThePageAndLeavesItTheSameSize(t *testing.T) {
 // response this run lost, a page another run wrote - re-reads the page for the generation it
 // stands at, so the next verdict on it finds its text; the step's summary counts that.
 func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
 	// The page stands five generations on from the seed's, where this run's verdict will not
@@ -457,7 +504,7 @@ func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
 // looks for the text the one before it wrote, which is why the page's lock is held across the
 // request and not only across the draw.
 func TestLoopVerdictsOnOnePageSerialise(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
 	stub.hold(page.ArtifactID, loopPageText(0, page.Index, 0, page.Bytes))
@@ -501,7 +548,7 @@ func TestLoopVerdictsOnOnePageSerialise(t *testing.T) {
 // TestLoopRequirementAnchorsOnASpareQuoteRow: a requirement thread is one anchored comment on the
 // proposal's last part document, on a row no write has taken yet, of the size the plan drew.
 func TestLoopRequirementAnchorsOnASpareQuoteRow(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	ctx := context.Background()
@@ -541,7 +588,7 @@ func TestLoopRequirementAnchorsOnASpareQuoteRow(t *testing.T) {
 // which is counted by its code; the next requirement write opens a part document of its own, with
 // a fresh inventory of quote rows, rather than anchoring into the full one again.
 func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	stub.refuse = func(path string, n int) (int, string) {
 		if n == 1 {
@@ -596,7 +643,7 @@ func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
 // TestLoopRequirementOpensANewPartWhenTheRowsRunOut: an inventory with no row left is replaced the
 // same way, so a step never anchors two threads on one row.
 func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	ctx := context.Background()
@@ -625,7 +672,7 @@ func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
 // TestLoopStatusRepliesAndResolves: a status change is a reply in an open thread and then its
 // resolve, two requests, both counted; the reply alone is the form that reopens a resolved thread.
 func TestLoopStatusRepliesAndResolves(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	rec := w.do(context.Background(), eventPlan{marker: 5, kind: kindStatus, issue: 0, replyTo: "open-a1", body: 124})
@@ -658,7 +705,7 @@ func TestLoopStatusRepliesAndResolves(t *testing.T) {
 // holds resolved, which reopens it in the reply's own transaction
 // (createCommentFor in internal/dispatch/api/comment_create.go); it sends no resolve.
 func TestLoopStatusReopensAResolvedThread(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	w.do(context.Background(), eventPlan{marker: 6, kind: kindStatus, issue: 0, replyTo: "done-a0", body: 124, reopen: true})
@@ -681,7 +728,7 @@ func TestLoopStatusReopensAResolvedThread(t *testing.T) {
 // TestLoopStatusSendsNoResolveAfterARefusedReply: the resolve follows the reply, so a reply the
 // deployment refused resolves nothing.
 func TestLoopStatusSendsNoResolveAfterARefusedReply(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	stub.refuse = func(string, int) (int, string) { return http.StatusBadRequest, "INVALID_COMMENT" }
 	w := loopWriteTestWriter(t, stub, ls)
@@ -697,7 +744,7 @@ func TestLoopStatusSendsNoResolveAfterARefusedReply(t *testing.T) {
 // TestLoopEventPlanDrawsItsShares: the planner draws the reopen form at its measured share and
 // never lands a kind on a proposal that holds nothing for it.
 func TestLoopEventPlanDrawsItsShares(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	mix, err := parseEventMix("spec-loop-2026-11-03")
 	if err != nil {
 		t.Fatal(err)
