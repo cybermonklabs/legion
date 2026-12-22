@@ -431,19 +431,32 @@ func testingSequences() []sequence {
 	lintFailed := FailingCheck{Check: "lint", State: "no", Reason: "failed"}
 	const lintFailedWords = "these checks do not pass at h2: lint: no (failed)"
 	// readAt is the change a read of task a's own pull request brings, answered at at, after the
-	// report, at h3, the head the record holds.
-	readAt := func(at core.Time) func(*State) { return func(s *State) { s.Tasks[0].PullReadAt = at } }
-	// pushedWith is the change before a head move: a push of task a's own pull request to h4, which
-	// clears the read of its head, with ci's state at h2 once its CI job ended there. The push alone
-	// decides nothing, since no read proves the pull request left h2: the head move decides on the
-	// states the record holds when it comes.
-	pushedWith := func(state, reason string) func(*State) {
+	// report, at the head the record holds, with the record then holding tested where any is given:
+	// a read brings no state, so it decides on the states the record holds when it comes.
+	readAt := func(at core.Time, tested ...TestedStates) func(*State) {
+		return func(s *State) {
+			s.Tasks[0].PullReadAt = at
+			if tested != nil {
+				s.Tested = tested
+			}
+		}
+	}
+	// pushed is the change before a head move: a push of task a's own pull request to h4, which
+	// clears the read of its head, with the record then holding tested. The push alone decides
+	// nothing, since no read proves the pull request left h2: the head move decides on the states
+	// the record holds when it comes.
+	pushed := func(tested ...TestedStates) func(*State) {
 		return func(s *State) {
 			s.PullRequest.Head = "h4"
 			s.Tasks[0].PullHead, s.Tasks[0].PullReadAt = "h4", 0
-			s.Tested = []TestedStates{statesHeld("a", "h2", true, []string{"ci", "unit"},
-				CheckState{Check: "ci", State: state, Reason: reason, CICase: "unit", Ended: true}, yes("unit"))}
+			s.Tested = tested
 		}
+	}
+	// ciEndedAs is what the record holds at h2 once ci's CI job ended there, ci reading state for
+	// reason.
+	ciEndedAs := func(state, reason string) TestedStates {
+		return statesHeld("a", "h2", true, []string{"ci", "unit"}, CheckState{Check: "ci", State: state, Reason: reason, CICase: "unit", Ended: true},
+			yes("unit"))
 	}
 	headMove := func(at core.Time) Event { return NewTesting(at, CauseHeadMove, TestingWait{}) }
 	headRead := func(at core.Time) Event { return NewTesting(at, CauseHeadRead, TestingWait{}) }
@@ -971,11 +984,11 @@ func testingSequences() []sequence {
 			start: movedAway,
 			steps: []step{
 				headReport,
-				{headMove(300), movedOn(with(movedTaken, pushedWith(stateYes, "")), 300, 5),
+				{headMove(300), movedOn(with(movedTaken, pushed(ciEndedAs(stateYes, ""))), 300, 5),
 					append([]Effect{readTested(4, waitOf(3))}, statesPassed(5, passHandoff)...)},
-				{boundEvent(310, waitOf(3)), fired(movedOn(with(movedTaken, pushedWith(stateYes, "")), 300, 5)), nil},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(movedTaken, pushed(ciEndedAs(stateYes, ""))), 300, 5)), nil},
 			},
-			changes: map[int]func(*State){1: pushedWith(stateYes, "")},
+			changes: map[int]func(*State){1: pushed(ciEndedAs(stateYes, ""))},
 		},
 		{
 			name:    "a head move that comes with ci's state at the tested head after the bound told the wait for the read of the head still decides",
@@ -984,10 +997,124 @@ func testingSequences() []sequence {
 			steps: []step{
 				headReport,
 				{boundEvent(340, waitOf(3)), boundTold(movedTaken, 4), []Effect{waitTold(4, "tests pass", "h2", WaitsForHead, boundWords+headWords, "ci")}},
-				{headMove(400), returnedTo(with(boundTold(movedTaken, 4), pushedWith("no", "failed")), 400, 2, 6),
+				{headMove(400), returnedTo(with(boundTold(movedTaken, 4), pushed(ciEndedAs("no", "failed"))), 400, 2, 6),
 					append([]Effect{readTested(5, waitOf(3))}, statesReturned(6, 2, passHandoff, ciFailedWords, ciFailed)...)},
 			},
-			changes: map[int]func(*State){2: pushedWith("no", "failed")},
+			changes: map[int]func(*State){2: pushed(ciEndedAs("no", "failed"))},
+		},
+		{
+			name:    "a state event that brings ci's state before the bound decides the wait for the read of the head, and the bound then tells nothing",
+			control: "a state event decides no report that waits for the head, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   movedAway,
+			steps: []step{
+				headReport,
+				{stateEvent(300), movedOn(with(movedTaken, bringing(ciEndedAs(stateYes, ""))), 300, 4), statesPassed(4, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(movedTaken, bringing(ciEndedAs(stateYes, ""))), 300, 4)), nil},
+			},
+			changes: map[int]func(*State){1: bringing(ciEndedAs(stateYes, ""))},
+		},
+		{
+			name:    "a state event that brings ci's state after the bound told the wait for the read of the head still decides",
+			control: "a report whose bound told is decided no more; or a state event decides no report that waits for the head",
+			start:   movedAway,
+			steps: []step{
+				headReport,
+				{boundEvent(340, waitOf(3)), boundTold(movedTaken, 4), []Effect{waitTold(4, "tests pass", "h2", WaitsForHead, boundWords+headWords, "ci")}},
+				{stateEvent(400), returnedTo(with(boundTold(movedTaken, 4), bringing(ciEndedAs("no", "failed"))), 400, 2, 5),
+					statesReturned(5, 2, passHandoff, ciFailedWords, ciFailed)},
+			},
+			changes: map[int]func(*State){2: bringing(ciEndedAs("no", "failed"))},
+		},
+		{
+			name:    "a head move that comes with the set before the bound decides the wait for the set, and the bound then tells nothing",
+			control: "a head move decides no report that waits for the set, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   statesTesting(noSet),
+			steps: []step{
+				setReport,
+				{headMove(300), movedOn(with(setWaits, pushed(allYes)), 300, 4), append([]Effect{readTested(3, waitOf(3))}, statesPassed(4, passHandoff)...)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(setWaits, pushed(allYes)), 300, 4)), nil},
+			},
+			changes: map[int]func(*State){1: pushed(allYes)},
+		},
+		{
+			name:    "a head move that comes with the set after the bound told the wait for the set still decides",
+			control: "a report whose bound told is decided no more; or a head move decides no report",
+			start:   statesTesting(noSet),
+			steps: []step{
+				setReport,
+				{boundEvent(310, waitOf(3)), boundTold(setWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForSet, boundWords+setWords)}},
+				{headMove(400), movedOn(with(boundTold(setWaits, 3), pushed(allYes)), 400, 5),
+					append([]Effect{readTested(4, waitOf(3))}, statesPassed(5, passHandoff)...)},
+			},
+			changes: map[int]func(*State){2: pushed(allYes)},
+		},
+		{
+			name:    "a read that comes with the set before the bound decides the wait for the set, and the bound then tells nothing",
+			control: "a read decides no report that waits for the set, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   statesTesting(noSet),
+			steps: []step{
+				setReport,
+				{headRead(300), movedOn(with(setWaits, readAt(290, allYes)), 300, 3), statesPassed(3, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(setWaits, readAt(290, allYes)), 300, 3)), nil},
+			},
+			changes: map[int]func(*State){1: readAt(290, allYes)},
+		},
+		{
+			name:    "a read that comes with the set after the bound told the wait for the set still decides",
+			control: "a report whose bound told is decided no more; or a read decides no report",
+			start:   statesTesting(noSet),
+			steps: []step{
+				setReport,
+				{boundEvent(310, waitOf(3)), boundTold(setWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForSet, boundWords+setWords)}},
+				{headRead(400), movedOn(with(boundTold(setWaits, 3), readAt(390, allYes)), 400, 4), statesPassed(4, passHandoff)},
+			},
+			changes: map[int]func(*State){2: readAt(390, allYes)},
+		},
+		{
+			name:    "a head move that comes with the check's state before the bound decides the wait for it, and the bound then tells nothing",
+			control: "a head move decides no report that waits for a check, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   statesTesting(lintMissing),
+			steps: []step{
+				lintReport,
+				{headMove(300), movedOn(with(lintWaits, pushed(allYes)), 300, 4), append([]Effect{readTested(3, waitOf(3))}, statesPassed(4, passHandoff)...)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(lintWaits, pushed(allYes)), 300, 4)), nil},
+			},
+			changes: map[int]func(*State){1: pushed(allYes)},
+		},
+		{
+			name:    "a head move that comes with the check's state after the bound told the wait for it still decides",
+			control: "a report whose bound told is decided no more; or a head move decides no report",
+			start:   statesTesting(lintMissing),
+			steps: []step{
+				lintReport,
+				{boundEvent(310, waitOf(3)), boundTold(lintWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForChecks, boundWords+lintWords, "lint")}},
+				{headMove(400), returnedTo(with(boundTold(lintWaits, 3), pushed(lintFails)), 400, 2, 5),
+					append([]Effect{readTested(4, waitOf(3))}, statesReturned(5, 2, passHandoff, lintFailedWords, lintFailed)...)},
+			},
+			changes: map[int]func(*State){2: pushed(lintFails)},
+		},
+		{
+			name:    "a read that comes with the check's state before the bound decides the wait for it, and the bound then tells nothing",
+			control: "a read decides no report that waits for a check, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   statesTesting(lintMissing),
+			steps: []step{
+				lintReport,
+				{headRead(300), movedOn(with(lintWaits, readAt(290, allYes)), 300, 3), statesPassed(3, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(with(lintWaits, readAt(290, allYes)), 300, 3)), nil},
+			},
+			changes: map[int]func(*State){1: readAt(290, allYes)},
+		},
+		{
+			name:    "a read that comes with the check's state after the bound told the wait for it still decides",
+			control: "a report whose bound told is decided no more; or a read decides no report",
+			start:   statesTesting(lintMissing),
+			steps: []step{
+				lintReport,
+				{boundEvent(310, waitOf(3)), boundTold(lintWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForChecks, boundWords+lintWords, "lint")}},
+				{headRead(400), returnedTo(with(boundTold(lintWaits, 3), readAt(390, lintFails)), 400, 2, 4),
+					statesReturned(4, 2, passHandoff, lintFailedWords, lintFailed)},
+			},
+			changes: map[int]func(*State){2: readAt(390, lintFails)},
 		},
 		{
 			name:    "the bound of a wait for a CI check whose job has not ended names the check and that its CI job has not ended",
