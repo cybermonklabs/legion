@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
   printf '%s\n' 'usage: prod-run.sh --scenario rehearsal --build-ref COMMIT --evidence-dir DIR'

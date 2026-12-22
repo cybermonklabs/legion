@@ -36,6 +36,7 @@ bash scripts/e2e/prod-run.sh --scenario rehearsal --build-ref "$MAIN_COMMIT" --e
 
 The output directory must not exist, and its parent must exist.
 The run keeps build information, the saved plan, Dispatch CLI output, the actual refusal and the shared rig's logs in that directory.
+On Linux, the launcher uses the repository's process subreaper so an unrelated process with an unreadable environment does not fail the run's cleanup check.
 Share only sanitized excerpts; raw logs are private run material.
 
 ## Reading acceptance records
