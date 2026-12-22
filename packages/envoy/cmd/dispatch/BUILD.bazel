@@ -95,10 +95,9 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag of every server build the tests ask cmdtest for, the tag serverTag (main_test.go)
-# gives cmdtest. The go_binary rules below that stand for those builds build with it, and the cmdtest
-# manifests below (_TEST_BINARIES among them) name it in the flags of each build they declare, so
-# both name one tag.
+# The same tag as serverTag (main_test.go). dispatch_test_plain and the stamped dispatch_test_* rules
+# below build with it, and the cmdtest manifests below name it in the flags of each Dispatch server
+# build they declare, so both name one tag.
 # keep
 _SERVER_TAG = "testhooks"
 
@@ -275,17 +274,9 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The tagged go_binary builds of the server that tests start: dispatch_test_plain, unstamped, for the
-# tests of this module and of the daemon, the browser and stack bundles (//packages/envoy) and
-# pi-legion's rows, and the stamped dispatch_test_* below. Each is built with testhooks, which
-# compiles in any test hook that builds only under that tag; :dispatch, the production build, has no
-# tag. Tests also start builds with testhooks that no go_binary here stands for, such as
-# :checkout_builds' (checkout-builds.sh) and :dispatch_next_release_builds'
-# (packages/envoy/scripts/defs.bzl). And tests start builds without testhooks, for example:
-# //docs/site:build starts :dispatch for its screenshots; //packages/dispatch:e2e_verified_github
-# starts dispatch_test's test binary (dispatch_test_inner, as dispatch-iap-e2e) as its signed-IAP
-# server; and dispatch_memory_test starts its own test binary, built with the memory tag and
-# without testhooks, as its server.
+# dispatch_test_plain, unstamped, for the tests of this module and of the daemon, the browser and
+# stack bundles (//packages/envoy) and pi-legion's rows, and the stamped dispatch_test_* below build
+# the server with _SERVER_TAG; :dispatch, the production build, has no tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",

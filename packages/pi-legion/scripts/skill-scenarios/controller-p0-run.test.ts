@@ -124,8 +124,8 @@ interface RigBuild {
 }
 
 /** rig.sh's own build of NAME, `go build PKG` in packages/envoy (rig_program), which builds ./cmd/dispatch
- *  with -tags testhooks, as Bazel builds the server the rows start (dispatch_test_plain, with
- *  _SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel). */
+ *  with -tags testhooks, as dispatch_test_plain is built (_SERVER_TAG in
+ *  packages/envoy/cmd/dispatch/BUILD.bazel). */
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
   const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
   return {

@@ -80,9 +80,8 @@ trap cleanup EXIT
 
 # The broker and both arms' Dispatch, static, since they run in the worker image (the broker in a
 # pod, Dispatch in the driver's container). The control's tree is that commit's archive, and the
-# candidate's is this checkout. Each Dispatch is built with -tags testhooks, as
-# packages/daemon/internal/testbuild builds the Dispatch it gives a test and as dispatch_test_plain
-# is built (_SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel); the trusted identity header the
+# candidate's is this checkout. Each Dispatch is built with -tags testhooks, as dispatch_test_plain
+# is (_SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel); the trusted identity header the
 # driver's person calls use is DISPATCH_IDENTITY_HEADER_TRUSTED's, and the control's tree builds the
 # same either way.
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/bin/cipherd" ./cmd/cipherd ||

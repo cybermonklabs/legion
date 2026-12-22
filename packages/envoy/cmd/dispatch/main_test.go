@@ -1962,11 +1962,8 @@ var dispatchTestParallelism = 8
 
 var twoBuildCLIDir string
 
-// serverTag is the build tag of every Dispatch server these tests build, as it is of
-// dispatch_test_plain and the stamped dispatch_test_* targets (_SERVER_TAG in BUILD.bazel):
-// testhooks, which compiles in any test hook that builds only under that tag. A memory test builds
-// no server: it starts this test binary (memoryTestServeEnv), which its target builds with the
-// memory tag and without testhooks.
+// serverTag is the build tag these tests give cmdtest for each Dispatch server build they ask it
+// for: testhooks, the same tag as _SERVER_TAG in BUILD.bazel.
 const serverTag = "testhooks"
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that

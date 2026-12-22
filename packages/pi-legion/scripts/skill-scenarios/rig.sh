@@ -1837,8 +1837,8 @@ current_prebuilt() {
 
 # rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
 # or builds the checkout's own program. A supplied path must already be executable. It builds
-# ./cmd/dispatch with -tags testhooks, as Bazel builds the Dispatch it supplies
-# (dispatch_test_plain, with _SERVER_TAG in packages/envoy/cmd/dispatch/BUILD.bazel), and any other
+# ./cmd/dispatch with -tags testhooks, as dispatch_test_plain is built (_SERVER_TAG in
+# packages/envoy/cmd/dispatch/BUILD.bazel), and any other
 # program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
 # of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
 # write the program to the third.
