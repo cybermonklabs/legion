@@ -43,8 +43,9 @@ import (
 // as under its new one, in either order of the release and the deployment change. The control is
 // the same load with the setting unset, which logs no such line. That the old setting marks no
 // pod is kubernetes' TestLoadMarksIssueCreatePods.
+//
+//nolint:paralleltest // it captures the process's default logger (logtest.SetDefault).
 func TestLoadIgnoresTheOldIssueCreateSettingWithAWarning(t *testing.T) {
-	// Not parallel: it captures the process's default logger (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	e := validEnv()

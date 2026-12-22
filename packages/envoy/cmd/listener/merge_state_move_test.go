@@ -15,8 +15,9 @@ import (
 
 // The same session/head identity must survive both a completed send and a crash
 // after storing the send but before the old record acknowledged it.
+//
+//nolint:paralleltest // consumer.Fetch holds a 100 ms quiet window for a repeated receipt after the move.
 func TestMergeStateMoveRetainsSentAndQueuedIdentity(t *testing.T) {
-	// Not parallel: consumer.Fetch holds a 100 ms quiet window for a repeated receipt after the move.
 	for _, acknowledged := range []bool{true, false} {
 		name := "crash-after-publish"
 		if acknowledged {
