@@ -262,17 +262,30 @@ def dispatch_rig_test(script, size, deadline, natsd, fixturebuckets, data):
 # a database of its own, beside the fake Envoy listener (and the fake GitHub where it reads one),
 # and drives it with Bun clients. Each is medium, but verification-results, whose uncached runs on
 # the build cluster took 126 s and 158 s, which is large.
-_FAKE_SERVICES = "//packages/dispatch:reads_scripts_e2e"
+_FAKE_ENVOY = "//packages/dispatch:fake_envoy"
+_FAKE_GITHUB = "//packages/dispatch:fake_github"
+_LISTENER_TOKEN = "//packages/dispatch:e2e/fake-listener-account-token"
 
 DISPATCH_RIG_PROOFS = {
-    "answers-cursor.sh": struct(natsd = True, fixturebuckets = True, data = ["e2e/answers-cursor.ts", _FAKE_SERVICES]),
+    "answers-cursor.sh": struct(natsd = True, fixturebuckets = True, data = [
+        "e2e/answers-cursor.ts",
+        "//scripts/e2e/lib:answers-cursor-timing.ts",
+        "//scripts/e2e/lib:dispatch-results-rig.ts",
+        _FAKE_ENVOY,
+    ]),
     # It records each check's result with the `dispatch result` command a tester runs.
     "check-states-publish.sh": struct(natsd = True, fixturebuckets = True, data = [
         "e2e/check-states-publish.ts",
         "e2e/check-states-publish-processes.ts",
-        _FAKE_SERVICES,
+        _FAKE_ENVOY,
+        _FAKE_GITHUB,
     ] + _DISPATCH_CLI),
-    "dispatch-claimant-delivery.sh": struct(natsd = True, fixturebuckets = False, data = ["e2e/dispatch-claimant-delivery.ts", _FAKE_SERVICES]),
+    "dispatch-claimant-delivery.sh": struct(natsd = True, fixturebuckets = False, data = [
+        "e2e/dispatch-claimant-delivery.ts",
+        "//scripts/e2e/lib:port-range.sh",
+        _FAKE_ENVOY,
+        _LISTENER_TOKEN,
+    ]),
     "typed-block-parity.sh": struct(natsd = False, fixturebuckets = False, data = [
         "e2e/typed-block-parity.ts",
         "//scripts/e2e/lib:reads_typed_block_parity",
@@ -282,7 +295,11 @@ DISPATCH_RIG_PROOFS = {
     "verification-results.sh": struct(size = "large", natsd = True, fixturebuckets = False, data = [
         "e2e/testdata/quoted-metadata-neutral.json",
         "e2e/verification-results.ts",
-        _FAKE_SERVICES,
+        "//scripts/e2e/lib:dispatch-results-rig.ts",
+        "//scripts/e2e/lib:port-range.sh",
+        _FAKE_ENVOY,
+        _FAKE_GITHUB,
+        _LISTENER_TOKEN,
     ] + _DISPATCH_CLI),
 }
 

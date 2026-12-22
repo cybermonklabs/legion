@@ -201,19 +201,23 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# What lib/rig.sh's Dispatch proofs read in their Bazel targets (proofs.bzl): the rig, the helpers it
-# and the scripts source, the port keeper, the loopback guard's parser, the result readers the Bun
-# drivers import, and Envoy's exec-env.sh and pg-url.sh.
+exports_files(
+    [
+        "answers-cursor-timing.ts",
+        "dispatch-results-rig.ts",
+        "port-range.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# Shell inputs common to all five Dispatch server proofs.
 filegroup(
     name = "reads_dispatch_rig",
     srcs = [
-        "answers-cursor-timing.ts",
-        "dispatch-results-rig.ts",
         "held-port.py",
         "loopback-dsn.py",
         "loopback-dsn.sh",
         "port-file.sh",
-        "port-range.sh",
         "process-tree.sh",
         "report-port.sh",
         "rig.sh",
