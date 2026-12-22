@@ -14,11 +14,14 @@ import (
 )
 
 // treeFenceVersion is the tree fence migration, and treeFenceLockBudget the time its header gives
-// its tries to take every fenced table's lock before it gives up.
+// its tries to take every fenced table's lock before it gives up. blockerMergeReadsVersion is
+// 20261222161319_blocker_merge_reads, whose tables' triggers call the fence's function, so it
+// applies after the fence and its way back runs before the fence's.
 const (
-	treeFenceVersion    = 20261222035058
-	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 2 * 85 // one row and one statement trigger per fenced table
+	treeFenceVersion         = 20261222035058
+	treeFenceLockBudget      = 15 * time.Second
+	treeFenceTriggers        = 2 * 85 // one row and one statement trigger per fenced table
+	blockerMergeReadsVersion = 20261222161319
 )
 
 // fenceWriterStore opens a database at the migration immediately before the tree fence. It
