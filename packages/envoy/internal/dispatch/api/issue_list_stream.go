@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -107,7 +107,7 @@ type issueStream struct {
 	blockSize   int
 	// issues holds one fetch's issues, which fetch resets and refills: each block is written
 	// before the next fetch reads its rows.
-	issues  []model.IssueSummary
+	issues  []displaymodel.IssueSummary
 	row     issueSummaryRow
 	targets []any
 	actors  actorDecodeCache
@@ -144,7 +144,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 		roster:    s.routeRosterOrUnknown(r.Context()),
 		blockSize: cmp.Or(s.issueStreamBlockSize, defaultIssueStreamBlockSize),
 	}
-	stream.issues = make([]model.IssueSummary, 0, stream.blockSize)
+	stream.issues = make([]displaymodel.IssueSummary, 0, stream.blockSize)
 	stream.targets = stream.row.targets()
 	stream.actors = make(actorDecodeCache)
 	stream.encoder = json.NewEncoder(&stream.block)
@@ -218,6 +218,10 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 			}
 			release()
 		}
+		// Each block carries its rows' components reason trees as the buffered answer does. While
+		// the transaction holds the connection the reader neither reads nor stores the table
+		// (storedTrees, treesStorable), so it takes no second connection.
+		stream.s.shapeComponentsReasons(stream.r, issues)
 		if err := stream.write(issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
@@ -231,7 +235,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 // rows the fetch read, of which the block holds those route_status keeps. A row the listing
 // refuses while it resolves it ends the block's read: the block is resolved whole before any of
 // it is written.
-func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) ([]model.IssueSummary, int, error) {
+func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) ([]displaymodel.IssueSummary, int, error) {
 	// Described and run each time rather than prepared and cached by its text: the statement's
 	// result is the cursor's, which belongs to this transaction.
 	rows, err := tx.Query(ctx, fetch, pgx.QueryExecModeDescribeExec)
@@ -275,7 +279,7 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 // the fetch filled is flushed once the first flush would carry compressibleMinimum bytes, so the
 // client reads it while the stream reads the next; the last block is not, since the answer ends
 // with it, and a list that one block holds is one write.
-func (stream *issueStream) write(issues []model.IssueSummary, last bool) error {
+func (stream *issueStream) write(issues []displaymodel.IssueSummary, last bool) error {
 	stream.block.Reset()
 	for index := range issues {
 		if stream.opened {

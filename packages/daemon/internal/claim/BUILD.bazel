@@ -14,7 +14,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/claim",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/fault"],
+    deps = [
+        "//packages/daemon/internal/fault",
+        "//packages/envoy/listenerwire",
+    ],
 )
 
 go_test(

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -22,10 +23,10 @@ import (
 )
 
 // issueListItemV2 is one row of GET /api/v2/issues and GET /api/v2/projects/{key}/issues:
-// model.IssueSummary beside the id of the issue's newest event, null where the issue has none.
-// model.IssueSummary and /api/v1 answers do not change.
+// displaymodel.IssueSummary beside the id of the issue's newest event, null where the issue has
+// none. displaymodel.IssueSummary and /api/v1 answers do not change.
 type issueListItemV2 struct {
-	model.IssueSummary
+	displaymodel.IssueSummary
 	LastEventID *int64 `json:"last_event_id"`
 }
 
@@ -68,6 +69,19 @@ func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int
 		ChangedThrough:  &through,
 		ChangedComplete: &complete,
 	}
+}
+
+// writeIssueListPageV2 writes page, every /api/v2 issue-list answer that can hold rows, with the
+// tree of each item's components reason where its attachment touches none and the caller asked
+// for the trees, as the /api/v1 listings carry it (shapeComponentsReasons).
+func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2) {
+	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
+		for index := range page.Items {
+			componentsReasonOf(reader, &page.Items[index].IssueSummary)
+		}
+		reader.resolve()
+	}
+	WriteJSON(w, http.StatusOK, page)
 }
 
 // issueListRowV2 scans one /api/v2 listing row: issueSummaryRow followed by the issue's
@@ -1982,7 +1996,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 		if !ok {
 			return
 		}
-		WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
 		return
 	}
 
@@ -2007,7 +2021,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
 }
 
 // readOneSnapshot are the options of a /api/v2 issue list's transaction, `repeatable read, read
@@ -2192,7 +2206,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
 }
 
 // answerPlainRouteStatusListV2 answers a plain /api/v2 issue-list request with route_status in one
@@ -2228,7 +2242,7 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
 }
 
 // changedAfterCursor is a changed_after page's cursor members where its page did not fill, from
@@ -2267,7 +2281,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
-		WriteJSON(w, http.StatusOK, newChangedAfterPageV2(nil, read.page, horizon, true))
+		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(nil, read.page, horizon, true))
 		return
 	}
 	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
@@ -2315,7 +2329,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		if !ok {
 			return
 		}
-		WriteJSON(w, http.StatusOK, newChangedAfterPageV2(items, read.page, through, complete))
+		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
 		return
 	}
 
@@ -2355,7 +2369,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newChangedAfterPageV2(items, read.page, through, complete))
+	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
 }
 
 // checkV2KeyBound enforces the raw-occurrence bound on repeated `key=` parameters.

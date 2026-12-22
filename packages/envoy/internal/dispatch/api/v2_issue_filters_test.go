@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,9 +48,9 @@ import (
 var baseListIssuesV2PageSQL string
 
 // v2IssueListTestItem decodes one item of /api/v2/issues and /api/v2/projects/{key}/issues,
-// asserting that last_event_id is always present (integer or null) beside model.IssueSummary.
+// asserting that last_event_id is always present (integer or null) beside displaymodel.IssueSummary.
 type v2IssueListTestItem struct {
-	model.IssueSummary
+	displaymodel.IssueSummary
 	LastEventID *int64 `json:"last_event_id"`
 }
 
@@ -2696,14 +2697,6 @@ func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2Cha
 		}
 	}
 	return page
-}
-
-// withQuery is target with query added to its query string.
-func withQuery(target, query string) string {
-	if strings.Contains(target, "?") {
-		return target + "&" + query
-	}
-	return target + "?" + query
 }
 
 // fromCursor is target read with changed_after=cursor.
