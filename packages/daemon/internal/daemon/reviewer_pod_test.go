@@ -246,7 +246,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),
 				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
-			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
 			}
 			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
@@ -430,7 +430,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		return err
 	}
 
-	if err := attempt(); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 		t.Fatalf("the notice to %s in a pod below the review-commits capability = %v, want a routine wait for the pod's replacement", numbered, err)
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {

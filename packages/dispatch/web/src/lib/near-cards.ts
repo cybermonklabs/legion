@@ -16,7 +16,8 @@ import { keyedListeners } from "./keyed-listeners";
  * `features/conversation/use-follow-latest.ts` watches its newest card), with a margin of two
  * screens above and below the screen (`NEAR_MARGIN`): the page's, or that of the scroller the
  * list is drawn in, since an observer of the page's screen sees nothing of a card its own
- * scroller clips. A card that comes inside it is near, and its work runs before a scroll brings
+ * scroller clips, and a scroller's margins are read in pixels of its height, again whenever its
+ * height changes. A card that comes inside it is near, and its work runs before a scroll brings
  * it on screen. In the Conversation it is near for good; a list that names a wider band
  * (`NearCardsWatch.release`) has a second observer count a near card far again once it leaves
  * that band, so its work is let go while the reader is far from it, and the gap between the two
@@ -32,6 +33,17 @@ export const FIRST_CARDS = 20;
 
 /** How far above and below the screen a card counts as near: two screens each way. */
 const NEAR_MARGIN = "200% 0px";
+
+/** `margin`, a root margin of percents of the screen above and below it (`"200% 0px"`), in pixels
+ *  of `root`'s height. The specification resolves a percent root margin against the root's width,
+ *  even on its vertical edges, and engines differ
+ *  (https://github.com/w3c/IntersectionObserver/issues/391). A root not laid out keeps the
+ *  percents. */
+function marginOf(margin: string, root: Element | null): string {
+  const percent = /^(-?\d+(?:\.\d+)?)% 0px$/.exec(margin);
+  if (root === null || percent === null || root.clientHeight <= 0) return margin;
+  return `${(Number(percent[1]) / 100) * root.clientHeight}px 0px`;
+}
 
 /** The cards of one list that have come near the screen (`useNearCards`). */
 export interface NearCards {
@@ -94,55 +106,79 @@ function nearCardsStore(): NearCardsStore {
     subscribe: listeners.subscribe,
     watch: (list, { attribute, release, root }) => {
       if (!watches) return () => {};
-      const screen = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            screen.unobserve(entry.target);
-            band?.observe(entry.target);
-            const id = entry.target.getAttribute(attribute);
-            if (id === null) continue;
-            released.delete(id);
-            comeNear(id);
-          }
-        },
-        { root, rootMargin: NEAR_MARGIN }
-      );
-      const band =
-        release === undefined
-          ? null
-          : new IntersectionObserver(
-              (entries) => {
-                for (const entry of entries) {
-                  const id = entry.target.getAttribute(attribute);
-                  if (entry.isIntersecting || id === null || !near.has(id)) continue;
-                  band?.unobserve(entry.target);
-                  screen.observe(entry.target);
-                  near.delete(id);
-                  released.add(id);
-                  listeners.tell(id);
-                }
-              },
-              { root, rootMargin: release }
-            );
+      let screen: IntersectionObserver | null = null;
+      let band: IntersectionObserver | null = null;
       // Each card drawn now, by the id that names it, so a card `keep` marks near after it was
       // drawn moves from the screen's observer to the band's, as one the screen reports does.
       const drawnCards = new Map<string, Element>();
-      keptNear = (id) => {
-        const card = drawnCards.get(id);
-        if (card === undefined) return;
-        screen.unobserve(card);
-        band?.observe(card);
-      };
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
         const id = card.getAttribute(attribute);
         if (id === null) return;
         drawnCards.set(id, card);
-        if (!near.has(id)) screen.observe(card);
+        if (!near.has(id)) screen?.observe(card);
         else band?.observe(card);
       };
+      let margins = "";
+      // The observers of the root's margins now, made again when its height changes them; a
+      // report an observer made before it was replaced is not read.
+      const watchMargins = () => {
+        const nearMargin = marginOf(NEAR_MARGIN, root);
+        const releaseMargin = release === undefined ? undefined : marginOf(release, root);
+        if (`${nearMargin}|${releaseMargin}` === margins) return;
+        margins = `${nearMargin}|${releaseMargin}`;
+        screen?.disconnect();
+        band?.disconnect();
+        const nearScreen = new IntersectionObserver(
+          (entries) => {
+            if (nearScreen !== screen) return;
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              nearScreen.unobserve(entry.target);
+              band?.observe(entry.target);
+              const id = entry.target.getAttribute(attribute);
+              if (id === null) continue;
+              released.delete(id);
+              comeNear(id);
+            }
+          },
+          { root, rootMargin: nearMargin }
+        );
+        const releaseBand =
+          releaseMargin === undefined
+            ? null
+            : new IntersectionObserver(
+                (entries, observer) => {
+                  if (observer !== band) return;
+                  for (const entry of entries) {
+                    const id = entry.target.getAttribute(attribute);
+                    if (entry.isIntersecting || id === null || !near.has(id)) continue;
+                    observer.unobserve(entry.target);
+                    nearScreen.observe(entry.target);
+                    near.delete(id);
+                    released.add(id);
+                    listeners.tell(id);
+                  }
+                },
+                { root, rootMargin: releaseMargin }
+              );
+        screen = nearScreen;
+        band = releaseBand;
+        for (const card of drawnCards.values()) observe(card);
+      };
+      watchMargins();
+      keptNear = (id) => {
+        const card = drawnCards.get(id);
+        if (card === undefined) return;
+        screen?.unobserve(card);
+        band?.observe(card);
+      };
       for (const card of list.children) observe(card);
+      const resized =
+        root !== null && typeof ResizeObserver === "function"
+          ? new ResizeObserver(watchMargins)
+          : null;
+      if (root !== null) resized?.observe(root);
       const drawn = new MutationObserver((records) => {
         for (const record of records) {
           record.addedNodes.forEach(observe);
@@ -150,7 +186,7 @@ function nearCardsStore(): NearCardsStore {
             if (!(card instanceof Element)) return;
             const id = card.getAttribute(attribute);
             if (id !== null && drawnCards.get(id) === card) drawnCards.delete(id);
-            screen.unobserve(card);
+            screen?.unobserve(card);
             band?.unobserve(card);
           });
         }
@@ -159,8 +195,11 @@ function nearCardsStore(): NearCardsStore {
       return () => {
         keptNear = null;
         drawn.disconnect();
-        screen.disconnect();
+        resized?.disconnect();
+        screen?.disconnect();
         band?.disconnect();
+        screen = null;
+        band = null;
       };
     },
   };

@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import { memo, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { FIRST_CARDS, type NearCards, useNearCards } from "../../lib/near-cards";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { HeldUntilNear } from "./held-until-near";
@@ -25,10 +26,14 @@ const Card = memo(function Card({ id }: { id: string }): ReactNode {
   );
 });
 
-/** A list of `ids`, each card wrapped as the Conversation wraps its cards. */
-function List({ ids }: { ids: readonly string[] }): ReactNode {
+/** A list of `ids`, each card wrapped as the Conversation wraps its cards, watched against the
+ *  screen of `root`, the scroller it is drawn in, or the page's. */
+function List({ ids, root }: { ids: readonly string[]; root?: Element }): ReactNode {
   const [list, setList] = useState<HTMLElement | null>(null);
-  const cards = useNearCards(list);
+  const cards = useNearCards(
+    list,
+    root === undefined ? undefined : { attribute: "data-turn", root }
+  );
   return (
     <ol ref={setList}>
       {ids.map((id, index) => (
@@ -140,5 +145,41 @@ test("a card the screen reports near between its render and its commit stops hol
     expect(holds("late")).toBe("false");
   } finally {
     view.unmount();
+  }
+});
+
+// A percent root margin resolves against the root's width in some engines, even on its vertical
+// edges, so a scroller's two screens are pixels of its height, read again as it changes.
+test("a list in a scroller watches two of its heights above and below it, again as its height changes, and a list of the page's screen two screens", () => {
+  const control = installIntersectionObserver();
+  const resize = installResizeObserver();
+  const Stub = globalThis.IntersectionObserver;
+  const options: (IntersectionObserverInit | undefined)[] = [];
+  globalThis.IntersectionObserver = class extends Stub {
+    constructor(callback: IntersectionObserverCallback, init?: IntersectionObserverInit) {
+      super(callback, init);
+      options.push(init);
+    }
+  };
+  const scroller = document.createElement("div");
+  let height = 669;
+  Object.defineProperty(scroller, "clientHeight", { get: () => height });
+  document.body.append(scroller);
+  try {
+    const view = render(<List ids={DRAWN} root={scroller} />, { container: scroller });
+    expect(options.at(-1)?.rootMargin).toBe("1338px 0px");
+    expect(options.at(-1)?.root).toBe(scroller);
+    height = 500;
+    resize.resize(scroller);
+    expect(options.at(-1)?.rootMargin).toBe("1000px 0px");
+
+    view.rerender(<List ids={DRAWN} />);
+    expect(options.at(-1)).toEqual({ root: null, rootMargin: "200% 0px" });
+    expect(resize.live()).toBe(0);
+    view.unmount();
+  } finally {
+    scroller.remove();
+    control.restore();
+    resize.restore();
   }
 });
