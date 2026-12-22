@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merger reports a defect that no check shows and no conflict explains, then continues merging unless another cause requires a return. If the merger returns the task, it names the cause and any unreported defects it found beside that cause in the return reason instead of filing them separately.
+time: 2026-12-21T09:13:36Z
+custom:
+    Issue: pr11548

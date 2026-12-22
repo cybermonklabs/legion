@@ -882,7 +882,7 @@ func (t *trimmer) intervalReading(set shimwire.LauncherVolumeTrim, left int) (vo
 // down (riseAt), so it costs at most 3 × ⌊(100 − A) / 5⌋ such notices, nine at the default high
 // mark of 85, besides its recovery episode's reports, which come at most one an hour. What fills
 // of a given shape cost a pod in a day, measured through this loop and those bounds, is in
-// docs/kubernetes.md, in the paragraph on `runtime.kubernetes.volume_trim` under "Configuration"
+// docs/kubernetes/configuration.md, in the paragraph on `runtime.kubernetes.volume_trim` under "Configuration"
 // of "Kubernetes runtime: the Go daemon on Agent Sandbox".
 func (t *trimmer) episodeOf(percent float64, set shimwire.LauncherVolumeTrim) {
 	// Marked before either line below is written, so a panic of that line leaves the volume

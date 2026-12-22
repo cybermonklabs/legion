@@ -683,7 +683,7 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 // person's write of the root's priority to 0 answers 200, and each of the 2,600 issues has
 // exactly one new issue.updated, stored with notify false, naming changed [resolved_priority] and
 // carrying resolved_priority 0 from the root, each with the created_at of the root's own event.
-// No time bound is asserted (docs/testing.md); the write's time is logged for the pull request.
+// No time bound is asserted (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md); the write's time is logged for the pull request.
 func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T) {
 	t.Parallel()
 	const descendants = 2600

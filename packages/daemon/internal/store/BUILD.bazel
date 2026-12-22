@@ -90,7 +90,10 @@ go_test(
     deadline = 900,  # keep
     embed = [":store"],
     services = ["postgres"],
+    # The test and its Postgres server used nearly four CPUs at their busiest.
     tags = [
+        "cpu:4",
+        "resources:memory:1000",
         "x86_64",
     ],  # keep
     deps = [
@@ -126,7 +129,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
