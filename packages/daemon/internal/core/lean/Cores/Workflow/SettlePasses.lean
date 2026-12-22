@@ -11,8 +11,8 @@ where the issue is in the workflow and its tree neither lingers nor waits, each 
 retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
 each carried join is made again; then the tasks whose own head's read lacks an input return (`returnLacking`, whose
 rule `LackingRules.returnLacking_spec` states); then the attesters holding the agent a held start of a returned input
-waits for are rejoined (INFRA-6532); then each open run that is over ends again. `settle_passes` states that a
-`Settle` is these seven passes in this order, each one from the stepping the one before it left:
+waits for are rejoined, since their runs are stale; then each open run that is over ends again. `settle_passes`
+states that a `Settle` is these seven passes in this order, each one from the stepping the one before it left:
 `AttestationsRepeated` (the settle of the attestations: its pass, `AttestationsSettled`, what `settle_moves` states,
 keeping the time, the open runs and the settings, repeated until a pass changes nothing), `RunsEnded`, `HeldReleased`,
 `JoinedAgain`, the return pass (the copy's `returnLacking`, applied as a function), `AgentsReleased` and `RunsEnded`;
@@ -589,7 +589,7 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   show B.s.attests = A.s.attests
   rw [hB]
 
-/-! ## The release of the attesters holding an agent a returned input waits for (INFRA-6532)
+/-! ## The release of the attesters holding an agent a returned input waits for
 
 Go's `releaseBlockingAttesters` (`settle.go`), the sixth pass, read from the stepping `D` it begins with. Each test
 below reads `D`: the pass rejoins a task only where, in `D`, a held start passes the release's test
@@ -621,7 +621,7 @@ def waiterIdentity (s : State) (w : AgentWaiter) : AgentIdentity :=
 of the issue's children, implements nothing, its step there is no owner's and no merge and attests `input`
 (`attestedInputs`), its agent there (`startIdentity` with its claim, `claimOf`) matches `identity` (`agentsMatch`),
 and `s.openRuns` holds a run of the issue's generation of `t` at its place and its step's role. Whether `t`'s own work
-is on main is not read (LEGION 2026-12-18 20:16Z). -/
+is on main is not read: a task that implements nothing rejoins without replaying work already on main. -/
 def BlockingAttester (s : State) (input : String) (identity : AgentIdentity) (t : Task) : Prop :=
   (stepAt t t.«at»).2 = true ∧ t.id ≠ input ∧ t.state = TaskRunning ∧ t.wait = "" ∧
     t.agentHeldByChildren = false ∧ implements t = false ∧ (stepAt t t.«at»).1.owner = false ∧
@@ -678,7 +678,7 @@ last effect id. -/
 def releaseFrame (s : State) : State :=
   { s with tasks := [], owed := [], rows := [], linked := [], lastEffect := 0 }
 
-/-- Go's `releaseBlockingAttesters` (`settle.go`, INFRA-6532), from the stepping `D` to `E`. On a plan that does not
+/-- Go's `releaseBlockingAttesters` (`settle.go`), from the stepping `D` to `E`. On a plan that does not
 attest, or a tree that lingers, nothing. Else the event's time is kept, and every field of the state but its tasks,
 owed tasks, rows, linked pull requests and last effect id (`releaseFrame`: the open runs, the generation, the settings,
 the held starts and the running agents among them); there are as many tasks; each task some held start of `D` releases
@@ -1470,7 +1470,7 @@ task that implements, passed or at the merge's gate, no run of which stands at i
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
 states); then, where the plan attests and the tree does not linger, each attester holding the agent that a start the
-core holds for a returned input waits for is rejoined (INFRA-6532, `AgentsReleased`: every test read in the stepping
+core holds for a returned input waits for is rejoined (`AgentsReleased`: every test read in the stepping
 the return pass left, the rejoins in the pass's order, each exact); then each open run that is over ends again, in
 `OpenRuns`' order (`RunsEnded`). Each pass works on the stepping the pass before it left, and the `Settle`'s state and
 effects are the last one's.

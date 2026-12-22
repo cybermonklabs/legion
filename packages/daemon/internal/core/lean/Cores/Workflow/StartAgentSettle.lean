@@ -366,7 +366,7 @@ theorem rejoinBlockingAttesters_keeps (st : Stepping) (input : String) (identity
   · exact hb
   · exact calm_keeps (rejoin_calm b ti) hb
 
-/-- The settle's release of the agents returned inputs wait for (INFRA-6532) keeps the invariant: it only rejoins
+/-- The settle's release of the agents returned inputs wait for keeps the invariant: it only rejoins
 attesters (`rejoinBlockingAttesters_keeps`). -/
 theorem releaseBlockingAttesters_keeps (st : Stepping) (h : AgentInv st.s) :
     AgentInv (releaseBlockingAttesters st).s := by

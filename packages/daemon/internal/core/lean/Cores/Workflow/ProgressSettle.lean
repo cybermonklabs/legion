@@ -399,7 +399,7 @@ theorem returnLacking_keeps_of
         · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
       · exact hb
 
-/-- **The release of the agents returned inputs wait for keeps the invariant** (INFRA-6532), given what a rejoin
+/-- **The release of the agents returned inputs wait for keeps the invariant**, given what a rejoin
 (`rejoinAttester`) keeps: it only rejoins attesters. -/
 theorem releaseBlockingAttesters_keeps_of
     (hRJ : ∀ (Q : List (String × Int64)) (st : Stepping) (ti : Nat), ProgressEntry.Keeps Q st →

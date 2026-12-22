@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The agent/input cycle (INFRA-6532): a task's implementer and a tester of that task's work share
+// The agent/input cycle: a task's implementer and a tester of that task's work share
 // the agent key k. A reviewer sends the input u back to its implementation while the tester w
 // still runs on k; u waits for k, and w cannot report on u while u runs. These tests start with
 // a registered plan and real completions, through the engine's own return (review.go, then the
@@ -87,7 +87,7 @@ func agentInputCycle(t *testing.T, implementerKey string, shared bool) {
 		t.Fatalf("w's run = %+v, want its tester's open run", wRun)
 	}
 
-	// x's reviewer requests changes on u's PR, then submits its report failing u.
+	// x's reviewer requests changes on x's own pull request, then submits its report failing u.
 	xPR := pullRequestsOf(t, pool, root.Key)[45]
 	apply := applyFactsRaw(t, pool, engine)
 	mustTake(t, "x's review rejection", apply("x-rejection", intake.PullRequestReview{

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The agent/input cycle (INFRA-6532): task u went back to its implementation step and its start
+// The agent/input cycle: task u went back to its implementation step and its start
 // waits for agent k (a wait the core owns, episode 7); task w tests u on agent k and holds k in an
 // open run of generation 3, so w cannot report while u runs and u cannot start while w runs.
 func attesterAgentCycle() State {
@@ -104,9 +104,9 @@ func TestSettleReleasesOnlyTheBlockingAttester(t *testing.T) {
 		{name: "a wait the core does not own", edit: func(s *State) { s.AgentWaiters[0].Episode = 0 }},
 		{name: "a wait of another generation", edit: func(s *State) { s.AgentWaiters[0].Generation = 2 }},
 		{name: "a wait the issue's children hold", edit: func(s *State) { s.AgentWaiters[0].ChildrenHeld = true }},
-		// w's own pull request merged to main, as the settle's own rejoin leaves an attester it joins
-		// again (merged_stands_table_test.go, site1_stale_join_running_merged): it is released as an
-		// attester whose work is open is, and on another agent it keeps its run.
+		// w's own pull request merged to main: a task that implements nothing rejoins without
+		// replaying its merged work, so it is released as an attester whose work is open is, and on
+		// another agent it keeps its run.
 		{name: "attester on main", edit: func(s *State) { s.Tasks[1].PullState = PullRequestMerged }, wantRelease: true, starts: 1},
 		{name: "attester on main on another agent", edit: func(s *State) {
 			s.Tasks[1].PullState = PullRequestMerged

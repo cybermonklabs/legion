@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
 
-// attesterCycle is the agent/input cycle (INFRA-6532): u went back to its implementation step and
+// attesterCycle is the agent/input cycle: u went back to its implementation step and
 // its start waits for agent k on a wait the core owns; w tests u on agent k in an open run of
 // generation 3. Where shared is false u's step runs as another agent.
 func attesterCycle(shared bool) workflow.State {

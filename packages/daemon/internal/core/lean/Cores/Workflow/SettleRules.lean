@@ -54,7 +54,7 @@ instance (s : State) (starting : Option StartPlace) (r : OpenRun) : Decidable (R
 
 /-- doc.go: a move of the same step already ended `r`, writing an `end_step` of its Task and Place among the effects
 `before` the run end. A move ends only a run of the issue's Generation, and its `end_step` is never stopped: a stopped
-one is an earlier run end's of the same step (INFRA-6532: a settle runs two), which ends no other run. -/
+one is an earlier run end's of the same step (a settle runs two), which ends no other run. -/
 def MoveEnded (s : State) (before : List Effect) (r : OpenRun) : Prop :=
   r.generation = s.generation ∧
     ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.result ≠ ResultStopped ∧ e.step.task = r.task ∧

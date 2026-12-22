@@ -1110,9 +1110,9 @@ an open run is rejoined. It is a task other than `input` that runs at a step of 
 none of the issue's children, that implements nothing, whose step there is no owner's and no merge and attests `input`
 (`attestedInputs`), whose agent there (`startIdentity`) matches `identity`, and of which `openRuns` holds a run of the
 issue's generation at its place and that step's role. It is rejoined (`rejoinAttester`), as the attestation settle
-rejoins a task, whether or not its own work is on main (LEGION 2026-12-18 20:16Z); its step then waits for its join, so
-the record's running steps, which each load reads again, hold it no more. An attester of another input, or on another
-agent, keeps its run. -/
+rejoins a task, whether or not its own work is on main (a task that implements nothing replays no merged work); its
+step then waits for its join, so the record's running steps, which each load reads again, hold it no more. An
+attester of another input, or on another agent, keeps its run. -/
 def rejoinBlockingAttesters (st : Stepping) (input : String) (identity : AgentIdentity) : Stepping := Id.run do
   let mut st := st
   for ti in [0:st.s.tasks.length] do
@@ -1127,8 +1127,8 @@ def rejoinBlockingAttesters (st : Stepping) (input : String) (identity : AgentId
     st := rejoinAttester st ti
   return st
 
-/-- Go's `releaseBlockingAttesters` (`settle.go`, INFRA-6532; LEGION's ruling (ii) on the agent/input cycle, by
-INFRA-3570's R24 on stale passes): for each start the core holds waiting for its agent (`episode` not 0, of the
+/-- Go's `releaseBlockingAttesters` (`settle.go`): an input sent back to implementation cannot pass while a stale
+attester's run holds its agent. For each start the core holds waiting for its agent (`episode` not 0, of the
 issue's generation, a valid wait, `invalidAgentWait`, held by none of the issue's children) whose task runs at its last
 implementation step, not held for its children, the attesters of that task holding the agent the start runs under
 (`startIdentity`, as `agentWaitReady` reads it) are rejoined (`rejoinBlockingAttesters`). The settle's run end after it

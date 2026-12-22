@@ -429,7 +429,7 @@ theorem Kept.rejoinBlockingAttesters {st : Stepping} {input : String} {identity 
   kept_unfold [Workflow.rejoinBlockingAttesters]
   repeat' kept_step
 
-/-- The release of the agents returned inputs wait for (INFRA-6532) keeps the time, the open runs and the settings: it
+/-- The release of the agents returned inputs wait for keeps the time, the open runs and the settings: it
 only rejoins attesters. -/
 theorem Kept.releaseBlockingAttesters {st : Stepping} (h : Kept a st) : Kept a (releaseBlockingAttesters st) := by
   kept_unfold [Workflow.releaseBlockingAttesters]

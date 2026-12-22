@@ -3786,7 +3786,7 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- The release's rejoin of the attesters of `input` holding `identity` (INFRA-6532): each a rejoin as the attestation
+/-- The release's rejoin of the attesters of `input` holding `identity`: each a rejoin as the attestation
 settle rejoins a task. -/
 theorem Ok.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : AgentIdentity} (h : Ok s e A st)
     (he : e.kind = EventSettle) (ha : s.attests = true) (hl : s.lingers = false) :
@@ -3802,7 +3802,7 @@ theorem Ok.rejoinBlockingAttesters {st : Stepping} {input : String} {identity : 
   · exact hb
   · exact Ok.rejoinAttester hb (Or.inr he) ha hl
 
-/-- A `Settle`'s release of the agents its returned inputs wait for (INFRA-6532): each attester it frees is rejoined
+/-- A `Settle`'s release of the agents its returned inputs wait for: each attester it frees is rejoined
 (`Ok.rejoinBlockingAttesters`). -/
 theorem Ok.releaseBlockingAttesters {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (releaseBlockingAttesters st) := by

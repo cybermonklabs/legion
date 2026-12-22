@@ -46,8 +46,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 }
 
 // releaseBlockingAttesters frees the agent an input sent back to implementation waits for from
-// that input's stale attesters (INFRA-6532; LEGION's ruling (ii) on the agent/input cycle, by
-// INFRA-3570's R24 on stale passes). For each start the core holds waiting for its agent (a wait it
+// that input's stale attesters. For each start the core holds waiting for its agent (a wait it
 // owns, Episode not 0, of the issue's generation, still valid, invalidAgentWait, and held by none of
 // the issue's children) whose task runs at its last implementation step, the task is such an
 // input, and it needs the agent that start runs under (startIdentity, as agentWaitReady reads it).
@@ -88,9 +87,9 @@ func (st *stepping) releaseBlockingAttesters() {
 // issue's children, that implements nothing, whose step there holds an agent (no owner's step, no
 // merge) and attests input (attestedInputs), whose agent there (startIdentity) matches identity, and
 // that has an open run of the issue's generation at that place and role. It is rejoined
-// (rejoinAttester), as the attestation settle rejoins a task, whether or not its own work is on main
-// (LEGION 2026-12-18 20:16Z: the rejoin sends none of its merged work back, since it implements
-// nothing). An attester of another input, or on another agent, keeps its run.
+// (rejoinAttester), as the attestation settle rejoins a task, whether or not its own work is on main:
+// a task that implements nothing rejoins without replaying work already on main. An attester of
+// another input, or on another agent, keeps its run.
 func (st *stepping) rejoinBlockingAttesters(input string, identity agentIdentity) {
 	for i, t := range st.s.Tasks {
 		step, ok := stepAt(t, t.At)

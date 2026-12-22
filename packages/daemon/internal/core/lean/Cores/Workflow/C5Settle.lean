@@ -526,7 +526,7 @@ theorem AddsOwes.rejoinBlockingAttesters {a x : Stepping} {input : String} {iden
   ok_unfold [Workflow.rejoinBlockingAttesters]
   repeat' adds_step
 
-/-- The release pass of a `Settle` (INFRA-6532) emits no run-end effect and owes no task. -/
+/-- The release pass of a `Settle` emits no run-end effect and owes no task. -/
 theorem AddsOwes.releaseBlockingAttesters {a x : Stepping} (h : AddsOwes a x) :
     AddsOwes a (releaseBlockingAttesters x) := by
   ok_unfold [Workflow.releaseBlockingAttesters]

@@ -826,7 +826,7 @@
 //   - Where Attests and Lingers is false, each start the core holds waiting for its agent (its
 //     Episode not 0, of Generation, still a valid wait, not held by the issue's children) whose
 //     task runs at its last implementation step, not AgentHeldByChildren, frees that agent from the
-//     task's stale attesters (INFRA-6532; LEGION's ruling (ii), by R24 on stale passes): each other
+//     task's stale attesters, whose runs read a head the task no longer stands at: each other
 //     task, in the state's order, that runs at a step of its line with Wait "", not
 //     AgentHeldByChildren, implements nothing, whose step there is no owner's and no merge and
 //     attests the waiting task, that runs as the agent the waiting start runs under (either name
