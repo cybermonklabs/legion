@@ -9,12 +9,16 @@ package daemon
 // recordedDue), one a launch makes as the round's own as the launch's reading of the round answers
 // it (roundPodEndsAtLaunch), and a launch's own replacement before its suspension
 // (recordLaunchTakes, runtime.LaunchTakes). The record holds the read of the
-// workspace made before the act. Once the act is made the record goes, in the transaction that
-// queues the issue's architect's workspace-taken notice where the read found work or failed
-// (finishReplacement), so the notice is queued exactly once whatever fails or stops between, and
-// the finish takes every record of a target the act took with it (store.PodReplacement.Targets),
-// so one act is told once. A record still standing at a sweep is one whose call failed, whose
-// daemon stopped, or whose notice the store refused: the sweep has
+// workspace made before the act. The record's write reads the stops of the project's
+// pauses in its own transaction (store.PauseStopFence): a stop that
+// covers the act's pod and committed after the daemon's last reading of the stops refuses the
+// record over any read but the clean read of every head of the pod's disk, and the act is not
+// made (recordRoundReplacement, recordLaunchTakes). Once the act is made the record goes, in the
+// transaction that queues the issue's architect's workspace-taken notice where the read found
+// work or failed (finishReplacement), so the notice is queued exactly once whatever fails or
+// stops between, and the finish takes every record of a target the act took with it
+// (store.PodReplacement.Targets), so one act is told once. A record still standing at a sweep is
+// one whose call failed, whose daemon stopped, or whose notice the store refused: the sweep has
 // the runtime read whether the act was made, under the pod's launch turn and from the cluster's API
 // (runtime.ActReader), and finishes a replacement whose suspension landed from the read made
 // before it, never from a new read, and never as a keep, or forgets one whose target is still in
@@ -60,11 +64,13 @@ type replacementRecord struct {
 
 // heldRead is the stored form of the read of the issue's workspace a record holds: the fields its
 // JSON carries, what the read found, or Failed, the error it failed with as the store keeps a far
-// side's error (storetext.FarSideErrorEnds). work decodes it, for a pod, into the work and the
-// error it holds. Confirmed is the person's confirmation a round's replacement went on by where
-// the read found no path of the pod that can read the workspace (workspaceRead.confirmed), nil for
-// every other read; a release before it decodes the record leniently (json.Unmarshal), so it
-// reads such a record as the failed read it holds.
+// side's error (storetext.FarSideErrorEnds), and AllHeads, whether the read was the launcher's read
+// of every head of the disk, so a finish after a daemon restart names the read's scope.
+// A record written before the daemon kept the scope carries none and reads as the ordinary read.
+// work decodes it, for a pod, into the work and the error it holds. Confirmed is the person's
+// confirmation a round's replacement went on by where the read found no path of the pod that can
+// read the workspace (workspaceRead.confirmed), nil for every other read. An older release decodes
+// the record leniently (json.Unmarshal), so it reads such a record as the failed read it holds.
 type heldRead struct {
 	Repository string            `json:"repository,omitempty"`
 	Head       string            `json:"head,omitempty"`
@@ -72,6 +78,7 @@ type heldRead struct {
 	Commits    []string          `json:"commits,omitempty"`
 	Count      int               `json:"count,omitempty"`
 	Failed     string            `json:"failed,omitempty"`
+	AllHeads   bool              `json:"allHeads,omitempty"`
 	Confirmed  *heldConfirmation `json:"confirmed,omitempty"`
 }
 
@@ -93,9 +100,10 @@ func heldConfirmationOf(confirmed store.PodReleaseConfirmation) heldConfirmation
 	return heldConfirmation{ID: confirmed.ID, ConfirmedBy: confirmed.ConfirmedBy, Source: confirmed.Source, ConfirmedAt: confirmed.ConfirmedAt}
 }
 
-// heldReadOf keeps the work, the error and the repository the read concerns together.
-func heldReadOf(work runtime.WorkspaceWork, err error, repo string) heldRead {
-	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo}
+// heldReadOf keeps the work, the error, the repository the read concerns and its scope together.
+func heldReadOf(work runtime.WorkspaceWork, err error, repo string, allHeads bool) heldRead {
+	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo,
+		AllHeads: allHeads}
 }
 
 // failedText is the error of a read as the record keeps it, "" for a read that was made.
@@ -112,7 +120,7 @@ func failedText(err error) string {
 // round's replacement is the suspension of the issue's Sandbox over the pod, so it takes the pod,
 // and the pod's uid is its target (GPT-6.1 Sol's point 4).
 func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store.PodReplacement, error) {
-	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
+	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty(), read.allHeads)
 	held.Confirmed = read.confirmed
 	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
 		Role: read.role, At: read.at.UTC(), heldRead: held})
@@ -125,8 +133,12 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 // launchRecordOf is the record of a launch's own replacement, as the runtime hands it, under the
 // operation identity the runtime gave it, with what the act takes, its target, and whether it takes
 // the live pod of its Sandbox with the volume (store.PodReplacement.WithPod, which the row holds).
+// It records no scope of the read (heldRead.AllHeads false): runtime.TakenPod carries none, though
+// the launch hands it the read of every head where a stop covers the pod and the ordinary read
+// otherwise (internal/runtime/sandbox's launchTaken), and no finish of a launch's record names a
+// scope (taken, launchTakenMessage).
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository)})
+	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository, false)})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -144,7 +156,8 @@ func (r heldRead) work(pod string) (runtime.WorkspaceWork, error) {
 }
 
 // read is a round's record as the read it holds (workspaceRead), of pod, with the repository the
-// round's pod was built from as its origin. A repository that does not parse is none, as a pod
+// round's pod was built from as its origin and the read's scope as the record holds it, the
+// ordinary read for a record that holds none. A repository that does not parse is none, as a pod
 // that names none (repositoryDrift): this daemon writes only names that parse.
 func (r replacementRecord) read(pod string) workspaceRead {
 	by := viaProcess
@@ -154,7 +167,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, pod: pod, at: r.At, allHeads: r.AllHeads, confirmed: r.Confirmed}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -267,20 +280,50 @@ func launchMessage(taken runtime.TakenPod) func(recordedRead) string {
 // (GPT-6.1 Sol's point 1 on #5285 at fa9deb04), and a pod the runtime finds gone at the call is a
 // replacement whose record stands, and whose notice goes out (the Legion reviewer's minor point
 // 3). A record that cannot be encoded or written is logged, and nothing is replaced: a reading
-// nobody recorded may not delete a disk. It answers the record, and false where none is written.
-func (s *supervision) recordRoundReplacement(ctx context.Context, issue, round, pod, reasons string, read workspaceRead) (store.PodReplacement, bool) {
+// nobody recorded may not delete a disk. It answers the record, and the error where none is
+// written.
+//
+// The write reads the stops of the project's pauses in its own transaction, fenced on the pod and
+// on whether read is the clean read of every head of its disk (allHeadsClean): a stop that covers
+// the pod and committed after the round's last reading of the stops, the reading after its
+// workspace read, refuses the record over any other read (runtime.ErrPauseStopCovers). That is
+// no failure of the store's: it is logged as a keep for now (replacementFencedLine), nothing is
+// replaced, and the round stays open for the next sweep, whose reading of the stops finds the stop
+// and reads every head of the pod's disk (roundClock.needsAllHeads).
+func (s *supervision) recordRoundReplacement(ctx context.Context, issue, round, pod, reasons string, read workspaceRead) (store.PodReplacement, error) {
 	recorded, err := roundRecordOf(issue, pod, read, reasons)
 	if err == nil {
-		err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded)
+		err = s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, allHeadsClean(read))
 	}
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: write the record of this update round's replacement; nothing is replaced, and the round stays open",
-				"issue", issue, "round", round, "pod", pod, "replacer", read.by.String(), "error", err)
-		}
-		return store.PodReplacement{}, false
+	switch {
+	case err == nil:
+		return recorded, nil
+	case errors.Is(err, runtime.ErrPauseStopCovers):
+		s.log.Info(replacementFencedLine, append([]any{"issue", issue, "round", round, "pod", pod, "replacer", read.by.String()}, read.attrs()...)...)
+	case ctx.Err() == nil:
+		s.log.Error("supervise: write the record of this update round's replacement; nothing is replaced, and the round stays open",
+			"issue", issue, "round", round, "pod", pod, "replacer", read.by.String(), "error", err)
 	}
-	return recorded, true
+	return store.PodReplacement{}, err
+}
+
+// replacementFencedLine is the line the daemon writes where the record of an update round's
+// replacement read a stop of a project's pause that covers the round's pod (recordRoundReplacement,
+// runtime.ErrPauseStopCovers), with the issue, the round, the pod, who would have replaced it and
+// the read the replacement was decided over.
+const replacementFencedLine = "supervise: a project's pause stopped a role in the pod of this update round after the round's last reading of the stops, and the record of the replacement read the stop; the replacement was decided over no clean read of every head of the pod's disk, so nothing is replaced and the round stays open"
+
+// launchRecordFencedReason is why a launch into an update round's pod keeps the pod where the
+// record of the round's replacement read a stop of a project's pause that covers it
+// (roundPodEndsAtLaunch, runtime.ErrPauseStopCovers).
+const launchRecordFencedReason = "the record of the replacement read a stop of a project's pause that covers the pod, committed after the launch's last reading of the stops, over no clean read of every head of the pod's disk"
+
+// allHeadsClean is whether read, the read a round's replacement is decided over, is the launcher's
+// read of every head of the pod's disk that found nothing origin lacks: the one read over which a
+// stop lets the pod go (allHeadsRefusal), so the record of the replacement reads no stop over it
+// (store.Store.RecordPodReplacement).
+func allHeadsClean(read workspaceRead) bool {
+	return read.allHeads && read.clean()
 }
 
 // recordedDue is due, a replacement's last word, for the replacement whose record, recorded, the
@@ -382,6 +425,14 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 // replacement takes anything, where the read before it found work that origin does not hold or
 // could not be made (runtime.TakenPod.Tells). A replacement over a read that found nothing owes
 // nobody a notice, and is not recorded. An error fails the launch.
+//
+// The write reads the stops of the project's pauses in its own transaction, fenced on the pod the
+// replacement takes (store.PauseStopFence): a record is written only over a read that found work
+// or failed, never the clean read of every head, so a stop that covers the pod refuses it. Such a
+// stop committed after the launch's last reading of the stops (runtime.PauseStopCovers, under the
+// pod's launch turn), and the refusal, runtime.ErrPauseStopCovers, keeps the pod and has the
+// launch wait for the pod's update round rather than charge its claim a failure
+// (internal/runtime/sandbox's pauseStopAtRecord).
 func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.TakenPod) error {
 	if !taken.Tells() {
 		return nil
@@ -390,7 +441,7 @@ func (s *supervision) recordLaunchTakes(ctx context.Context, taken runtime.Taken
 	if err != nil {
 		return fmt.Errorf("encode the record of the replacement of %s's pod %s: %w", taken.Issue, taken.PodUID, err)
 	}
-	return s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded)
+	return s.supervisor.store.RecordPodReplacement(ctx, s.plan.project, recorded, false)
 }
 
 // tellLaunchTook is the daemon's runtime.LaunchTook, its word of a launch's own replacement of an
