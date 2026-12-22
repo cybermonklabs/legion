@@ -311,7 +311,9 @@ func WithStreamMaxBytes(n int64) ConnectOption {
 // replica count, which the keeper of a ConnectOwningStream client raises back to WithReplicas'
 // count each period (keep). Each name must be a bucket the program's NATS grant covers: the
 // keeper reads and updates each one's stream. A named bucket that does not exist yet is skipped
-// until the program creates it.
+// until the program creates it. A Connect client runs no keeper: a bucket it names only shares
+// the reading of a refused request of the bucket (bucket_grant.go), as ConnectPrivateProjects'
+// does.
 func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }

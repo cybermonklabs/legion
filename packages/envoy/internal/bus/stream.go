@@ -105,13 +105,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key per private project, its value the repositories
-	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects. It is deliberately
-	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
-	// grants its calls, so a hub that runs none refuses both its write and its read, which both
-	// sides read as no project being private.
-	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. The topology provisioner creates
+	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
+	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
+	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
+	// unsynced bucket is absent; thereafter either is a failed read.
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// SessionConsumersBucket records each listener session's consumer name on the notification
 	// stream (envoy-infra consumer-names). The NATS writer hold protects it: only the operator
 	// writes it, and only inside a hold (envoy-infra hold).
@@ -1315,9 +1318,13 @@ func subjectsOverlap(a, b string) bool {
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package: cmd/listener's reduction test reads it to check that each of its
-// rows overlaps as the case says (TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut).
-// A caller that weighs each subject against many others splits it once and calls TokensOverlap.
+// a caller outside this package. No production code calls it: the listener weighs a session's
+// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
+// are the listener's reduction test, which checks that each of its rows overlaps as the case says
+// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
+// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
+// the stream's retention keeper against the CI copies' pattern. A caller that weighs each subject
+// against many others splits it once and calls TokensOverlap.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }

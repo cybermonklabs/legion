@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-noskip] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-noskip] [-compile <dir>] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -9,8 +9,8 @@
 # shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
 # package, and builds the tests against the copy through
 # a replace directive (go refuses an -overlay of a file in the module cache). A module of the
-# workspace (go.work) builds in a copy of the workspace file, with absolute `use` paths and the
-# replace added, so every other module version is the one CI's own build of it links, except
+# workspace (go.work) builds with a private copy of the workspace file that resolves the same
+# `use` paths and adds the replacement, so every other module version is the one CI links, except
 # where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
 # changes no other version. A workspace that does not use the module, or that replaces a
 # module with a directory, is refused. Replacements whose targets are module versions remain in
@@ -43,6 +43,9 @@
 #                    Without it a test may skip, as tests do by design where a nats-server version
 #                    has no hook point they hold at.
 #
+#   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
+#                    mode in a build action, then runs the binaries without the Go compiler.
+#
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
@@ -67,12 +70,13 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-noskip] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-noskip] [-compile <dir>] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+output=""
 drops=()
 noskip=false
 while [ $# -gt 0 ]; do
@@ -104,6 +108,12 @@ while [ $# -gt 0 ]; do
       noskip=true
       shift
       ;;
+    -compile)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-compile names no output directory"
+      output="$(realpath -m -- "$2")"
+      shift 2
+      ;;
     -h | --help) usage ;;
     -*)
       echo "forced-order.sh: unknown flag $1" >&2
@@ -119,7 +129,12 @@ command -v jq >/dev/null || die "jq is not installed, and the script reads go's 
 cd "$module"
 [ -f go.mod ] || die "$module holds no go.mod"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+workfile=""
+cleanup() {
+  if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 
 # The workspace and its `use` paths, decoded from go's own JSON and made absolute. A module under
 # a workspace that does not use it, or a workspace that replaces a module with a directory (whose
@@ -145,17 +160,24 @@ if [ -n "$workspace" ] && [ "$workspace" != off ]; then
     die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
 fi
 
-# The copy every go command of this script reads and may write in place of the repository's own
-# files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
-# go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-# checksums go.work.sum lacks), so that read goes to the copy too.
+# Go commands read and can update checksums, so build against a copy of go.work or go.mod and
+# its sum file, not the originals.
 if [ -n "$in_workspace" ]; then
-  cp "$workspace" "$work/go.work"
-  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$work/go.work.sum"
-  for use in "${uses[@]}"; do
-    go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
-  done
-  go_cmd=(env "GOWORK=$work/go.work" go)
+  if [ -n "$output" ]; then
+    # The build action owns this source tree. Keep the workspace relative to it, so Go
+    # does not rebase its use paths through the build sandbox's temporary directories.
+    workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
+  else
+    workfile="$work/go.work"
+  fi
+  cp "$workspace" "$workfile"
+  [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+  if [ -z "$output" ]; then
+    for use in "${uses[@]}"; do
+      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+    done
+  fi
+  go_cmd=(env "GOWORK=$workfile" go)
   modflags=()
   build="a copy of $workspace"
 else
@@ -240,11 +262,17 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 if [ -n "$in_workspace" ]; then
-  go work edit -replace="$nats_server=$copy" "$work/go.work"
+  go work edit -replace="$nats_server=$copy" "$workfile"
 else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+
+if [ -n "$output" ]; then
+  mkdir -p "$output"
+  "${go_cmd[@]}" test "${flags[@]}" -c -trimpath -buildvcs=false -o "$output/" "$@"
+  exit
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.

@@ -88,6 +88,25 @@ func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
+// The browser fixture reports readiness only after the private-projects topology row exists.
+func TestNatsdProvisionsThePrivateProjectsBucket(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "natsd")
+	proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream", "-private-projects"))
+	proc.WaitForOutput(t, "natsd: provisioned KV_envoy_private_projects")
+	address := regexp.MustCompile(`Listening for client connections on (127\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)`).FindStringSubmatch(proc.Output.String())
+	require.Len(t, address, 2)
+	conn := testnats.Connect(t, "nats://"+address[1])
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	info, err := js.StreamInfo("KV_envoy_private_projects")
+	require.NoError(t, err)
+	require.Equal(t, 1, info.Config.Replicas)
+	require.Equal(t, int64(1), info.Config.MaxMsgsPerSubject)
+	require.Zero(t, info.Config.MaxAge)
+}
+
 func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "natsd")

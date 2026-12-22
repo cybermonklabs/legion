@@ -377,13 +377,16 @@ CLIENT
 #!/usr/bin/env bash
 set -euo pipefail
 run="${0%/bin/*}"
-if [[ $# != 2 || "$1" != -url || "$2" != "nats://$(cat "$run/nats-endpoint")" ||
-  ! -f "$run/nats-open" ]] || ! kill -0 "$(cat "$run/nats-pid")" 2>/dev/null; then
+if [[ ( $# != 2 && $# != 3 ) || "$1" != -url || "$2" != "nats://$(cat "$run/nats-endpoint")" ||
+  ( $# == 3 && "$3" != -private-projects ) || ! -f "$run/nats-open" ]] || ! kill -0 "$(cat "$run/nats-pid")" 2>/dev/null; then
   echo "fake fixturebuckets: no unauthenticated NATS at the supplied endpoint" >&2
   exit 1
 fi
 store="$(cat "$run/nats-store-path")"
 touch "$store/copied-buckets"
+if [[ $# == 3 ]]; then
+  touch "$store/private-projects"
+fi
 FIXTUREBUCKETS
       chmod +x "$target"
       continue
@@ -523,6 +526,7 @@ assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
 grep -qx 'fake listener: operator-made=' "${work_dir1}/logs/listener.log" || fail "instance 1, run without --callout, set its listener's ENVOY_STREAMS_OPERATOR_MADE"
 grep -qx 'fake dispatch: operator-made=' "${work_dir1}/logs/dispatch.log" || fail "instance 1, run without --callout, set Dispatch's ENVOY_STREAMS_OPERATOR_MADE"
+[[ -f "$work_dir1/nats-store/private-projects" ]] || fail "instance 1 did not provision the private-projects bucket"
 
 # The broker, the listener and Dispatch are started with exactly the settings env -i gave
 # them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
@@ -554,6 +558,17 @@ if grep -qF -- "$listener_token" "$argv1"; then
 fi
 printf 'PASS: instance 1 started its broker, listener and Dispatch with exactly the settings env -i gave them, and neither the database URL'"'"'s password nor the listener'"'"'s token in any process'"'"'s arguments\n'
 
+kill -TERM "$instance_pid"
+wait_for_exit
+
+log_cold="${temporary_dir}/cold.log"
+psql_calls_cold="${temporary_dir}/psql-calls-cold"
+argv_cold="${temporary_dir}/argv-cold"
+: >"$argv_cold"
+DEV_STACK_TEST_ARGV_FILE="$argv_cold" run_instance "$log_cold" "$psql_calls_cold" --no-private-projects-bucket
+assert_instance_ready 'cold startup' "$log_cold" "$psql_calls_cold"
+[[ ! -e "$work_dir/nats-store/private-projects" ]] || fail "cold startup provisioned the private-projects bucket"
+printf 'PASS: cold startup leaves the private-projects bucket absent\n'
 kill -TERM "$instance_pid"
 wait_for_exit
 

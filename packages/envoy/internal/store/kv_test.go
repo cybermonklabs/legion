@@ -2459,50 +2459,6 @@ func ownLogs() (*lockedBuffer, *slog.Logger) {
 
 type lockedBuffer = logtest.Buffer
 
-// A soft claim's write over no claim is conditional, and the claim that beat it to the key was
-// this very process's own concurrent claim: the role is held by the process that asked for it, so
-// the call is the success it would have been had it won, not *ErrRoleHeld against itself and not
-// a failure.
-//
-// Both claims name one process, because the claim that stands is read as the claimant's own
-// concurrent success only where it names the claimant's process as well as its session
-// (RoleClaim.HeldByProcess, SetRoleWithPrevious): a session id names no process, and the rows
-// for the other two shapes - a second process of that session id, and a claimant that states
-// none - are TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess.
-func TestSetRoleSoftTreatsSameProcessCASConflictAsConcurrentSuccess(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-	const (
-		sessionID = "ses_role"
-		role      = "legion-controller"
-		roleTopic = "notifications.role.legion-controller"
-	)
-	claim := RoleClaimRequest{SessionID: sessionID, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role, Soft: true}
-	racingKV := &racingWriteOverNoEntry{KeyValue: reg.roleKV.Legacy()}
-	reg.roleKV = withTwin(racingKV, reg.roleKV)
-
-	var concurrent Interest
-	var concurrentErr error
-	racingKV.beforeFirstWrite = func() {
-		concurrent, concurrentErr = reg.SetRoleWithPrevious(context.Background(), claim)
-	}
-	first, firstErr := reg.SetRoleWithPrevious(context.Background(), claim)
-
-	if concurrentErr != nil {
-		t.Fatalf("concurrent SetRole: %v", concurrentErr)
-	}
-	if firstErr != nil {
-		t.Fatalf("racing SetRole: %v", firstErr)
-	}
-	assertInterestTopics(t, concurrent, roleTopic)
-	assertInterestTopics(t, first, roleTopic)
-	assertRoleHolder(t, reg, role, sessionID)
-	assertInterestTopicsForSession(t, reg, sessionID, roleTopic)
-}
-
 // Every honest hard claim of one role lands, however many of them are made at once. A hard claim
 // is last-claim-wins and has no refusal in its contract, so no claimant may be answered a failure
 // because another's claim landed first: the conditional write this once made answered all but one

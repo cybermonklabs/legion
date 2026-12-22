@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -72,7 +73,7 @@ type hub struct {
 func startHub(t *testing.T) *hub {
 	t.Helper()
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.Servers[0].URL())
+	conn := testnats.Connect(t, cluster.Servers[0].URL(), nats.CustomInboxPrefix(natsgrant.TopologyInbox))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -297,8 +298,7 @@ type writeWatch struct {
 	writes chan *nats.Msg
 }
 
-// watchWrites starts the write watch, once the server holds its subscriptions. A test starts it
-// after its admin's own writes, which it would otherwise receive.
+// watchWrites starts the write watch, once the server holds its subscriptions.
 func (h *hub) watchWrites(t *testing.T) *writeWatch {
 	t.Helper()
 	conn := testnats.Connect(t, h.cluster.Servers[0].URL())
@@ -315,11 +315,15 @@ func (h *hub) watchWrites(t *testing.T) *writeWatch {
 	return &writeWatch{conn: conn, writes: writes}
 }
 
-// requireNone fails t naming each write request the watch received during call. Member 0 sends the
-// watch a copy of each request the topology's connection sends as it takes the request, before
-// JetStream answers it, and the call returned only after every answer it waited for. So a flush
-// of the watch's connection, which member 0 answers after every copy it queued for it, leaves
-// each copy in the channel.
+// requireNone fails t naming each write request of the topology's connection that the watch
+// received during call: each request whose reply is under natsgrant.TopologyInbox, the inbox
+// prefix of that connection. nats-server's own requests carry other replies, and a stream's leader
+// itself sends the consumer create that sets up a source on the JetStream API's subjects
+// (nats-server's stream.go, trySetupSourceConsumer), which is no write of the topology's. Member
+// 0 sends the watch a copy of each request the topology's connection sends as it takes the
+// request, before JetStream answers it, and the call returned only after every answer it waited
+// for. So a flush of the watch's connection, which member 0 answers after every copy it queued for
+// it, leaves each copy in the channel.
 func (w *writeWatch) requireNone(t *testing.T, call string) {
 	t.Helper()
 	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -329,7 +333,9 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 	for {
 		select {
 		case msg := <-w.writes:
-			subjects = append(subjects, msg.Subject)
+			if strings.HasPrefix(msg.Reply, natsgrant.TopologyInbox+".") {
+				subjects = append(subjects, msg.Subject)
+			}
 			continue
 		default:
 		}
@@ -353,6 +359,7 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_envoy_private_projects"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},
@@ -1446,6 +1453,7 @@ func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_envoy_private_projects"},
 		{Stream: "ENVOY_CI_EVENTS"},
 		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},

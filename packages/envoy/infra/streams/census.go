@@ -104,7 +104,9 @@ type ConsumerSet struct {
 // durables, in the shape its intakes build them on (bus.DispatchDeliveryConsumer,
 // bus.DispatchJobConsumer, bus.DispatchLegionStateConsumer), and the delivery durable also in the
 // fallback form its intake creates while its grant refuses the shape's filters, one push consumer
-// over bus.DispatchDeliveryFallbackFilter; the merge bot's runner durable
+// over bus.DispatchDeliveryFallbackFilter; Dispatch's CI intake's durable (bus.DispatchCIDurable),
+// in the shape the intake creates it (bus.DispatchCIDurableConfig), a pull consumer with explicit
+// acknowledgement over the CI filters; the merge bot's runner durable
 // (bus.DispatchMergeBotRunnerDurable), a pull consumer with explicit acknowledgement under the run
 // subject of its deployment's project token, which the census does not know; the OSS Verify
 // runner's durable (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement
@@ -121,9 +123,9 @@ type ConsumerSet struct {
 // including Dispatch's CI revisions pull durable; the intake's two route durables on its
 // delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
-// or any listener machine's edge prefix. A push consumer under any of the merge bot runner, OSS
-// Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape: a deliver
-// subject is its creator's choosing, so it is removed.
+// or any listener machine's edge prefix. A push consumer under any of the CI intake, merge bot
+// runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
+// a deliver subject is its creator's choosing, so it is removed.
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -150,8 +152,9 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 			Push: true, DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
 		})
 	}
-	clickHouse, retention := bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
+	ci, clickHouse, retention := bus.DispatchCIDurableConfig(), bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
 	shapes = append(shapes,
+		ConsumerShape{Stream: bus.Stream, Name: ci.Durable, FilterSubjects: filterSubjects(ci), AckPolicy: ci.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchMergeBotRunnerDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.ConsumerDrillDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},

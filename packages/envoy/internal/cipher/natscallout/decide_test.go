@@ -262,7 +262,8 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 // A service's platform token, from an account the deployment lists, is answered with its kind's
 // grant from natsgrant as the auth service answers it once the broker's
 // BROKER_NATS_STREAMS_OPERATOR_MADE is on (natsgrant.ForCallout), named <kind>/<machine id or
-// account>, expiring with the token.
+// account>, expiring with the token: Dispatch's and the listeners' with the private-projects
+// bucket's calls after it (dispatchAnswer, listenerAnswer, webhookListenerAnswer).
 func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -275,9 +276,9 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens), StreamsOperatorMade: true}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(natsgrant.Dispatch("example-dispatch")), Expires: now.Add(time.Hour)},
-		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(natsgrant.Listener("example-hub")), Expires: now.Add(time.Hour)},
-		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(natsgrant.WebhookListener("example-webhook")), Expires: now.Add(time.Hour)},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(dispatchAnswer("example-dispatch")), Expires: now.Add(time.Hour)},
+		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Expires: now.Add(time.Hour)},
+		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.ForCallout(webhookListenerAnswer("example-webhook")), Expires: now.Add(time.Hour)},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Expires: now.Add(30 * time.Minute)},
 		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.ForCallout(natsgrant.Measure()), Expires: now.Add(time.Hour)},
 	} {
@@ -562,7 +563,7 @@ func TestOnlyTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	stub.set(rowOf(signer.reading(t, 4, natsgrant.OperatorPhasePrepare, "h-1")))
 	listener, err := Decide(t.Context(), deps, services, serviceRequest("listener-token"))
 	require.NoError(t, err)
-	require.Equal(t, natsgrant.ForCallout(natsgrant.Listener("example-hub")), listener.Grant)
+	require.Equal(t, natsgrant.ForCallout(listenerAnswer("example-hub")), listener.Grant)
 	require.Empty(t, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds a stream create or update")
 }
 
@@ -761,6 +762,7 @@ func TestTheTopologyServiceLosesOnlyItsStreamCallsWhenStreamsAreOperatorMade(t *
 				"$JS.API.STREAM.INFO.KV_envoy_listener",
 				"$JS.API.STREAM.INFO.ENVOY_MEASURE",
 				"$JS.API.STREAM.INFO.KV_legion_tasks",
+				"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 				"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
 				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
 				"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
@@ -854,9 +856,9 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 
 // The lane deny reaches the services the auth service admits: a listener's grant denies a publish
 // on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
-// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane
-// and the listener's resume lane, keeping the CI lane open (natsgrant.Dispatch says why). The deny
-// is in the grant's PublishDeny, which the answer's user carries
+// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies the
+// listener's resume lane alone, keeping GitHub's lane and the CI lane open (natsgrant.Dispatch says
+// why). The deny is in the grant's PublishDeny, which the answer's user carries
 // (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
 // listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
@@ -870,7 +872,7 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for raw, deny := range map[string][]string{
 		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
 		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
+		"dispatch-token":         {"notifications.envoy.resume.>"},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
@@ -1367,7 +1369,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				want Decision
 			}{
 				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
-				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(natsgrant.Listener("example-hub")), Expires: now.Add(time.Hour)}},
+				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.ForCallout(listenerAnswer("example-hub")), Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
 			for _, other := range others {
