@@ -34,7 +34,9 @@ const repositoryCIVersion = 20261222064550
 // whose label names no cores and a GitHub-hosted runner; on 2026-12-12 CI also ran by hand, and a
 // push's Lint run completed while its job's last delivery says it is still running. Its workflow
 // Check ran on pull request 32 on 2026-12-10 and by hand on 2026-12-12; on 2026-12-12 the store
-// also holds a job of a run it does not hold, and a marker.
+// also holds a job of a run it does not hold, and a marker. In acme/forks, the build job of pull
+// request 41 ran 300 s and 600 s on it and 2,400 s on a fork's run that names no pull request, then
+// 300 s in its merge group.
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
 ('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
@@ -111,7 +113,17 @@ INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, act
 ('acme/later', 2203, 1, 22031, 'in_progress', 3, 'in_progress', '', 'lint', 'Lint', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 33', '2026-12-12 10:00:05', '2026-12-12 10:00:10', NULL, 'j22031', '2026-12-12 10:00:10', now64(3), 'GitHub Actions', 'main', [], 1),
 ('acme/later', 2299, 1, 22991, 'completed', 4, 'completed', 'success', 'lost', 'Lost', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 34', '2026-12-12 11:00:05', '2026-12-12 11:00:10', '2026-12-12 11:01:00', 'j22991', '2026-12-12 11:01:00', now64(3), 'GitHub Actions', 'main', [], 1);
 INSERT INTO events.ci_markers (repository, delivery_id, event, object_id, action, head_sha, body_bytes, reason, received_at, written_at) VALUES
-('acme/later', 'm1', 'workflow_job', 22992, 'completed', '7777777777777777777777777777777777777777', 2000000, 'too large to publish whole', '2026-12-12 12:00:01', now64(3));`
+('acme/later', 'm1', 'workflow_job', 22992, 'completed', '7777777777777777777777777777777777777777', 2000000, 'too large to publish whole', '2026-12-12 12:00:01', now64(3));;
+INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
+('acme/forks', 4100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'one', 'abababababababababababababababababababab', [41], '2026-12-10 10:00:00', '2026-12-10 10:00:01', '2026-12-10 10:05:10', 'r4100', '2026-12-10 10:05:10', now64(3)),
+('acme/forks', 4101, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'one', 'acacacacacacacacacacacacacacacacacacacac', [41], '2026-12-10 11:00:00', '2026-12-10 11:00:01', '2026-12-10 11:10:10', 'r4101', '2026-12-10 11:10:10', now64(3)),
+('acme/forks', 4102, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'fork', 'adadadadadadadadadadadadadadadadadadadad', [], '2026-12-10 12:00:00', '2026-12-10 12:00:01', '2026-12-10 12:40:10', 'r4102', '2026-12-10 12:40:10', now64(3)),
+('acme/forks', 4103, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'merge_group', 'gh-readonly-queue/main/pr-41-afafafafafafafafafafafafafafafafafafafaf', 'aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae', [], '2026-12-10 13:00:00', '2026-12-10 13:00:01', '2026-12-10 13:05:10', 'r4103', '2026-12-10 13:05:10', now64(3));
+INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, status, conclusion, name, workflow_name, head_branch, head_sha, labels, runner_name, created_at, started_at, completed_at, delivery_id, received_at, written_at, runner_group_name, default_branch, steps, steps_read) VALUES
+('acme/forks', 4100, 1, 41001, 'completed', 4, 'completed', 'success', 'build', 'CI', 'one', 'abababababababababababababababababababab', ['ubuntu-24.04'], 'GitHub Actions 41', '2026-12-10 10:00:05', '2026-12-10 10:00:05', '2026-12-10 10:05:05', 'j41001', '2026-12-10 10:05:05', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/forks', 4101, 1, 41011, 'completed', 4, 'completed', 'success', 'build', 'CI', 'one', 'acacacacacacacacacacacacacacacacacacacac', ['ubuntu-24.04'], 'GitHub Actions 42', '2026-12-10 11:00:05', '2026-12-10 11:00:05', '2026-12-10 11:10:05', 'j41011', '2026-12-10 11:10:05', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/forks', 4102, 1, 41021, 'completed', 4, 'completed', 'success', 'build', 'CI', 'fork', 'adadadadadadadadadadadadadadadadadadadad', ['ubuntu-24.04'], 'GitHub Actions 43', '2026-12-10 12:00:05', '2026-12-10 12:00:05', '2026-12-10 12:40:05', 'j41021', '2026-12-10 12:40:05', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/forks', 4103, 1, 41031, 'completed', 4, 'completed', 'success', 'build', 'CI', 'gh-readonly-queue/main/pr-41-afafafafafafafafafafafafafafafafafafafaf', 'aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae', ['ubuntu-24.04'], 'GitHub Actions 44', '2026-12-10 13:00:05', '2026-12-10 13:00:05', '2026-12-10 13:05:05', 'j41031', '2026-12-10 13:05:05', now64(3), 'GitHub Actions', 'main', [], 1);`
 
 // repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
 const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
@@ -404,11 +416,14 @@ func TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow(t *testing.
 // acme/later's 10:00 hour holds two completed runs, one of whose jobs never completed, so half of
 // them hold every job ended, and its 11:00 hour holds only a job of a run it does not hold and its
 // 12:00 hour only a marker. Check ran by hand on 2026-12-12 and on a pull request on 2026-12-10
-// alone, so it is a pull-request workflow in a read of 2026-12-12 to 2026-12-19. Controls: with
+// alone, so it is a pull-request workflow in a read of 2026-12-12 to 2026-12-19. In acme/forks the
+// merge group's build job is a double run over 10 minutes: its 90th percentile on pull requests,
+// over 300, 600 and a fork's 2,400 s, is 2,400 s. Controls: with
 // cancelled jobs among the ended runs, the cancelled apply job's 21,600 s sets a ceiling of 360
 // minutes; with a pull-request workflow read from the window's runs alone, Check's run by hand is
 // not counted; and with the hours of the run attempts alone, the orphan job's and the marker's
-// hours are gone.
+// hours are gone; and with jobs that name no pull request left out of a job's pull-request
+// percentile, acme/forks' merge-group build is not over 10 minutes.
 func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
@@ -444,6 +459,14 @@ func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 	} else {
 		t.Log("control: with cancelled jobs among the ended runs, the cancelled apply job sets a ceiling of 360 minutes")
 	}
+	const forks = "SELECT job_id, over_ten FROM events.repository_ci_double_runs(repository = 'acme/forks', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00')"
+	if got := query(forks); got != "41031\t1" {
+		t.Errorf("acme/forks' double run: %q, want job 41031 over 10 minutes, the fork's 2,400 s run in its pull-request percentile", got)
+	}
+	const forkCount = "SELECT items, runner_minutes FROM events.repository_ci_r5_counts(repository = 'acme/forks', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00') WHERE figure = 'double run over 10 minutes'"
+	if got := query(forkCount); got != "1\t5" {
+		t.Errorf("acme/forks' R5 double runs over 10 minutes: %q, want 1 of 5 minutes", got)
+	}
 	if got := query(handRuns); got != "2" {
 		t.Errorf("runs by hand of a pull-request workflow in 2026-12-12 to 2026-12-19: %s, want 2, Check's among them", got)
 	}
@@ -454,6 +477,13 @@ func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 		t.Errorf("control: with a pull-request workflow read from the window's runs alone, the runs by hand are %s, want 1", got)
 	} else {
 		t.Log("control: with a pull-request workflow read from the window's runs alone, Check's run by hand on 2026-12-12 is not counted")
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_double_runs",
+		"WHERE ran = 1 AND kind IN ('pull_request', 'merge_group')", "WHERE ran = 1 AND pull_request > 0 AND kind IN ('pull_request', 'merge_group')")
+	if got := query(forks); got != "41031\t0" {
+		t.Errorf("control: with jobs that name no pull request out of the percentile, acme/forks' double run reads %q, want 41031 not over 10 minutes", got)
+	} else {
+		t.Log("control: with jobs that name no pull request out of the percentile, acme/forks' double run is not over 10 minutes")
 	}
 	replaceRepositoryCIView(t, store, "repository_ci_completeness", "GROUP BY hour", "GROUP BY hour HAVING sum(run) > 0")
 	if got := query(completeness); got == wantCompleteness || strings.Contains(got, "11:00:00") || strings.Contains(got, "12:00:00") {

@@ -444,20 +444,21 @@ WHERE action = 'dequeued' AND is_merge = 0 AND at >= {since:DateTime64(3, 'UTC')
 
 -- Each job that ran in a pull request's merge group after a job of the same workflow file and name
 -- ran on that pull request, with over_ten where that job's 90th percentile on pull requests in the
--- window is over 10 minutes, which INFRA-4858's R5 forbids. events.repository_ci_rework and
+-- window is over 10 minutes, which INFRA-4858's R5 forbids. That percentile is over every
+-- pull-request run of the job, a fork's run that names no pull request among them; only the match of
+-- a merge group's job to its pull request's needs the number. events.repository_ci_rework and
 -- events.repository_ci_r5_counts read it.
 CREATE OR REPLACE VIEW events.repository_ci_double_runs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH jobs AS (
     SELECT * FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
-    WHERE ran = 1 AND pull_request > 0 AND kind IN ('pull_request', 'merge_group')
+    WHERE ran = 1 AND kind IN ('pull_request', 'merge_group')
 )
 SELECT g.run_id AS run_id, g.run_attempt AS run_attempt, g.job_id AS job_id, g.workflow AS workflow, g.path AS path, g.name AS name,
     g.head_sha AS head_sha, g.pull_request AS pull_request, g.runner_minutes AS runner_minutes, toUInt8(ifNull(t.p90 > 600, false)) AS over_ten
-FROM (SELECT * FROM jobs WHERE kind = 'merge_group') AS g
+FROM (SELECT * FROM jobs WHERE kind = 'merge_group' AND pull_request > 0) AS g
 INNER JOIN (
-    SELECT pull_request, path, name, arraySort(groupArrayIf(assumeNotNull(job_seconds), counted = 1)) AS times
-    FROM jobs WHERE kind = 'pull_request' GROUP BY pull_request, path, name
+    SELECT pull_request, path, name FROM jobs WHERE kind = 'pull_request' AND pull_request > 0 GROUP BY pull_request, path, name
 ) AS p ON p.pull_request = g.pull_request AND p.path = g.path AND p.name = g.name
 LEFT JOIN (
     SELECT path, name, toNullable(times[toUInt64(ceil(0.9 * length(times)))]) AS p90
