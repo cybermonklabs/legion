@@ -222,16 +222,19 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 }
 
 // rootBesideTesterAddingLostX is walkedMergeBesideTasks' root with a passed and t, as
-// rootVerifyingBesideTester stands it, whose version 3 adds x, waiting at no act, with one step of
-// the checker, a role the rig's deployment does not define (lostChecker's reading of it). With
-// merged, m's own pull request merged first, so the root's close waits in verifying; without it the
-// root stands at its merge, at work. It answers the rig and the run's generation.
+// rootVerifyingBesideTester stands it, whose version 3 adds x, waiting at no act, with a step of
+// the plan's checker on a model the deployment no longer lists. With merged, m's own pull
+// request merged first, so the root's close waits in verifying; without it the root stands at its
+// merge, at work. It answers the rig and the run's generation.
 func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 	t.Helper()
 	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 	}, []string{"t"})
+	if rig.engine.cfg.Deployment.Lists(lostSinkModel) {
+		t.Fatalf("setup: the deployment lists %s, want x's model unavailable", lostSinkModel)
+	}
 	if merged {
 		mergeOwnPullRequest(rig)
 	}
@@ -246,9 +249,10 @@ func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 	return rig, gen
 }
 
+const lostSinkModel = "m-b"
+
 // putVersionAddingLostSink writes version 3 of the root's plan at gen as putVersionAddingSink does,
-// except that x's one step names the checker, a role no deployment of these tests defines, so the
-// boot's stop of lost roles reaches x (Walk.lostStep).
+// except x's step uses a role the plan defines on an unlisted model, so the boot's stop reaches x.
 func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 	t.Helper()
 	ctx, store := t.Context(), record.NewStore()
@@ -269,12 +273,18 @@ func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
 		Needs: []string{"m"}, State: record.TaskWaiting})
 	steps = append(steps, record.PlanStep{Issue: waitRoot, Generation: gen, Task: "x", Position: 1, Role: "checker",
 		Type: plan.TypeTesting, Agent: "check-x"})
-	return store.PutPlan(ctx, tx, version, rows, steps)
+	if err := store.PutPlan(ctx, tx, version, rows, steps); err != nil {
+		return err
+	}
+	return store.PutPlanRoles(ctx, tx, waitRoot, gen, version.Version, []record.PlanRole{
+		{Issue: waitRoot, Generation: gen, PlanVersion: version.Version, Role: "checker",
+			Type: plan.TypeTesting, Model: lostSinkModel, Prompt: "Check the work."},
+	})
 }
 
 // The daemon's boot stops no task while a task of its issue verifies. The root's own pull request
-// merged, so m verifies, and its version 3 added x, waiting at no act, whose one step names a role
-// the deployment does not define (rootBesideTesterAddingLostX). The boot's stop of lost roles
+// merged, so m verifies, and its version 3 added x, waiting at no act, whose step uses a plan
+// role on an unlisted model (rootBesideTesterAddingLostX). The boot's stop of lost roles
 // (stopLostRoles) passes x over: x waits as it stood, and the root stands in verifying with its own
 // state verifying. The control: the same plan on a root at its merge, whose close does not wait,
 // where the boot stops x at its lost step.
