@@ -169,7 +169,7 @@ The test of `auth.ForwardedAddress` for a peer outside every range that fails wi
 ```sh
 base=$(mktemp -d "$TMPDIR/served-addresses-base.XXXXXX")
 git -C <the checkout> archive d871b84a1739ae79852f93b22ccc839883846d89 | tar -x -C "$base"
-go -C "$base/packages/envoy" build -o "$base/envoy-dispatch" ./cmd/dispatch
+go -C "$base/packages/envoy" build -tags testhooks -o "$base/envoy-dispatch" ./cmd/dispatch
 (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
 LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy-dispatch" \
   bash scripts/e2e/dispatch-served-addresses.sh

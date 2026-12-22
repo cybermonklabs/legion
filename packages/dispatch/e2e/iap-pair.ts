@@ -5,7 +5,7 @@
  *  Each process is the test-only IAP process entry `DISPATCH_E2E_IAP_SERVER_BIN` names: the
  *  cmd/dispatch test binary (`dispatch-iap-e2e` of
  *  `//packages/envoy:dispatch_e2e_verified_github_binaries` in the Bazel target, or
- *  `go test -c ./cmd/dispatch` in a run outside Bazel) run in its
+ *  `go test -c -tags testhooks ./cmd/dispatch` in a run outside Bazel) run in its
  *  IAP fixture role (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go), which starts the real
  *  application with the proxy's key set as `bootConfig.IAPKeySetURL`. Production's issuer,
  *  audience, ES256 and expiry checks stay; nothing in a production build can name another key set.
@@ -75,7 +75,7 @@ export async function startIapPair(
   if (binary === "") {
     throw new Error(
       "The signed-IAP account rows need DISPATCH_E2E_IAP_SERVER_BIN: the test-only IAP process " +
-        "entry, `go test -c -o <build>/dispatch-iap-e2e ./cmd/dispatch` from packages/envoy, built " +
+        "entry, `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` from packages/envoy, built " +
         "remotely beside the server (packages/envoy/cmd/dispatch/iap_fixture_entry_test.go)."
     );
   }
