@@ -242,7 +242,7 @@ func (g *factsGen) coherent() record.CloseFacts {
 		ProductionOn: g.chance(2)}
 	readGeneration := uint64(2)
 	for range g.r.IntN(4) {
-		switch g.r.IntN(21) {
+		switch g.r.IntN(22) {
 		case 0:
 			f.Merge = g.merge()
 		case 1:
@@ -280,6 +280,9 @@ func (g *factsGen) coherent() record.CloseFacts {
 			})
 		case 13:
 			answer.Results.Checks[2].PassStands.Subjects = nil
+			answer.Results.Checks[2].ComparedWith = []dispatch.CheckBasis{
+				{Kind: dispatch.CheckBasisPullRequest, Commit: "h1", Merged: true},
+			}
 			answer.AtMergeHead = &dispatch.IssueResults{Checks: []dispatch.CheckBlock{{BlockID: "c3", When: dispatch.CheckBeforeMerge,
 				ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: pick(g, "h1", "H1", "h2")}},
 				PassStands:   dispatch.PassStands{Answer: pick(g, genAnswers...), Reason: pick(g, genReasons...)}}}}
@@ -314,6 +317,14 @@ func (g *factsGen) coherent() record.CloseFacts {
 		case 20:
 			// An open check reason of a check the read lists and passes, or of one it does not list.
 			f.Defects = []record.Defect{{ID: 5, Kind: record.DefectKindCheck, Check: pick(g, "c1", "c9")}}
+		case 21:
+			basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: "h9", Merged: g.chance(2)}
+			check := &answer.Results.Checks[2]
+			check.Branches, check.CIRepo = nil, ""
+			check.ComparedWith = []dispatch.CheckBasis{basis}
+			check.PassStands = dispatch.PassStands{Answer: dispatch.PassStandsYes, Subjects: []dispatch.PassStandsSubject{
+				{Basis: basis, Answer: dispatch.PassStandsYes},
+			}}
 		}
 	}
 	f.Read = &record.CheckRead{Issue: "LEG-1", Generation: readGeneration, ReadAt: time.Unix(5, 0), Answer: g.stored(answer)}
