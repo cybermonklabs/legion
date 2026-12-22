@@ -368,7 +368,7 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
-	answer, err := h.server.readLegionIssue(ctx, viewer, spec.issue)
+	answer, err := h.server.readLegionIssue(ctx, viewer, spec.issue, nil)
 	if err != nil {
 		return nil, err
 	}
