@@ -13,9 +13,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // listener answers every write with the status and body the test sets for its path, and records
@@ -63,7 +63,7 @@ func (l *listener) writes() []written {
 }
 
 // logged is a Writer's log, one line per record.
-type logged struct{ testlog.Buffer }
+type logged struct{ logtest.Buffer }
 
 func (l *logged) lines(containing ...string) []string {
 	var found []string

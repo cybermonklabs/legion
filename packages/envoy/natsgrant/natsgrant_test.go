@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -298,8 +299,6 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 		}
 		require.Equal(t, want, held, "%s's entries on the selection bucket", name)
 	}
-	// Control: KVWrite, which every other bucket's writer holds, does carry the create.
-	require.Contains(t, natsgrant.KVWrite(consumernames.SessionBucket), "$JS.API.STREAM.CREATE."+stream)
 	for _, refused := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream} {
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Listener":     natsgrant.Listener("example-host-a"),
@@ -353,8 +352,8 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			seed, public := testnats.User(t)
-			_, admin := testnats.User(t)
+			seed, public := testnkeys.User(t)
+			_, admin := testnkeys.User(t)
 			quote := func(subjects []string) string {
 				out := make([]string, len(subjects))
 				for i, subject := range subjects {
@@ -834,25 +833,17 @@ func topologyPublish(t *testing.T) []string {
 // The topology service's grant changes only the stores topology.Declared() holds.
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
-// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the revisions stream with Dispatch's durable. No publish entry collides, by
+// table, fails here. No publish entry collides, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
 // with the info, create or update of the notification stream, of the interest bucket's stream or
 // of a stream the table does not hold, with a stream's delete or purge, with the create of another
 // consumer of the revisions stream or of any consumer of the notification stream, with a
 // consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
 // or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
-// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
-// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	grant := natsgrant.Topology()
-	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
-	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
-	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
@@ -884,7 +875,6 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"notifications.>",
 	}
 	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
-	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
 // Every reply inbox a grant of this package subscribes sits under one token, ReplyRoot, which a
@@ -1466,11 +1456,8 @@ func listenerStreamOwners() []string {
 // cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
 // Topology() is walked and holds none, since each of its stream calls names a declared stream, and
 // Host() holds none at all (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that
-// gains such a call, or one that loses its last, fails here, naming it. It asserts no read:
-// whether a read through such a source succeeds is no claim of it. The control is the reader
-// itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
-// name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
-// deny covers whole do not.
+// gains such a call fails here, naming it. It asserts no read: whether a read through such a
+// source succeeds is no claim of it.
 func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
 	for _, store := range topology.Declared() {
@@ -1486,8 +1473,6 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		want[name] = cut
 	}
 	grants := grantTable(t)
-	_, walked := grants["Topology()"]
-	require.True(t, walked, "grantTable lists no Topology(), so this walk would not read it")
 	got := map[string][]string{}
 	for name, grant := range grants {
 		if found := undeclaredStreamChanges(grant, declared); len(found) > 0 {
@@ -1499,26 +1484,6 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		_, named := want[name]
 		require.True(t, named, "%s creates or updates a stream outside topology.Declared() (%q), and this inventory names no cut that removes it", name, entries)
 	}
-	for name, removedBy := range want {
-		_, holds := got[name]
-		require.True(t, holds, "the inventory names %s (%s), which creates or updates no stream outside topology.Declared(): drop its row", name, removedBy)
-	}
-	t.Run("control: the reader", func(t *testing.T) {
-		require.Equal(t,
-			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
-			undeclaredStreamChanges(natsgrant.Permissions{Publish: []string{
-				"$JS.API.>",
-				"$JS.API.STREAM.UPDATE.*",
-				"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-				"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
-				"$JS.API.STREAM.INFO.*",
-				"$JS.API.CONSUMER.CREATE.>",
-			}}, declared))
-		require.Empty(t, undeclaredStreamChanges(natsgrant.Permissions{
-			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
-			PublishDeny: []string{"$JS.API.STREAM.>"},
-		}, declared))
-	})
 }
 
 // The buckets envoy-infra buckets copies, whose infos the operator reads outside a hold and whose

@@ -24,6 +24,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -101,7 +103,7 @@ func (m *timedMarks) writesOf(issue string, controller bool) []timedWrite {
 type markBoot struct {
 	liveProof
 	rt   *timedMarks
-	logs *syncBuffer
+	logs *logtest.Buffer
 	o    overrides
 }
 
@@ -111,7 +113,7 @@ func newMarkBoot(t *testing.T) *markBoot {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	r := &markBoot{liveProof: proof, rt: &timedMarks{Runtime: fake.NewRuntime()}, logs: &syncBuffer{}}
+	r := &markBoot{liveProof: proof, rt: &timedMarks{Runtime: fake.NewRuntime()}, logs: &logtest.Buffer{}}
 	// The runtime provisions each claim's workspace itself (InPod), as the Sandbox runtime does.
 	r.rt.InPod = true
 	r.o = fakeRuntime(r.rt, &built{})

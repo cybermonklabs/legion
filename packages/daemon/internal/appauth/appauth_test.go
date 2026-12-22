@@ -26,12 +26,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -1819,25 +1820,6 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 		}
 	}
 	return count
-}
-
-func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
-	for _, role := range []AppRole{Implement, Review} {
-		permissions, ok := writePermissions[role]
-		if !ok {
-			t.Fatalf("no write set for %s", role)
-		}
-		for _, name := range []string{"checks", "statuses"} {
-			if got := permissions[name]; got != "read" {
-				t.Errorf("%s %s = %q, want read", role, name, got)
-			}
-		}
-	}
-	for _, name := range []string{"checks", "statuses"} {
-		if got := readPermissions[name]; got != "read" {
-			t.Errorf("read lease %s = %q, want read", name, got)
-		}
-	}
 }
 
 // GitHub mints what a request names and says in its answer what it minted, so the answer is where

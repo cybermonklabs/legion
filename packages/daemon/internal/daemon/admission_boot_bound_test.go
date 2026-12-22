@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -87,7 +89,7 @@ func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = repositoriesGitHub(t)
 	o.admissionReconcileBound = 3 * time.Second
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel, done := runTo(t, cfg, o, &logs)
 	returned := false
 	t.Cleanup(func() {

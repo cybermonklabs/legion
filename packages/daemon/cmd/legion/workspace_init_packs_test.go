@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +61,7 @@ type packsCacheRun struct {
 	base           string
 	double         *fakegcs.Server
 	skew           atomic.Int64
-	stdout, stderr *lockedBuffer
+	stdout, stderr *logtest.Buffer
 	stop           func() int
 }
 
@@ -80,7 +82,7 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	// are, so the remote is packed first: the cache's clone then holds a pack and its index, as a
 	// clone from GitHub does.
 	v.git(t, "--git-dir="+remote, "repack", "-a", "-d", "--quiet")
-	cache := &packsCacheRun{stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
+	cache := &packsCacheRun{stdout: &logtest.Buffer{}, stderr: &logtest.Buffer{}}
 	double, err := fakegcs.New(fakegcs.Options{Root: t.TempDir(), Email: repocache.EmulatorEmail, Now: func() time.Time { return time.Now().Add(time.Duration(cache.skew.Load())) }})
 	if err != nil {
 		t.Fatal(err)

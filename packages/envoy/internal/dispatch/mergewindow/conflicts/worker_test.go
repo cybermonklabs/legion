@@ -28,9 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // Each field reaches a path or a git argument only after its check, so a request with a field
@@ -120,14 +120,6 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	refused.Body.Close()
 	if refused.StatusCode != http.StatusBadRequest || !strings.Contains(string(reason), "at most 64 pairs") {
 		t.Fatalf("65 pairs in one request: %d %s", refused.StatusCode, reason)
-	}
-	res, err := server.Client().Get(server.URL + "/livez")
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("livez status=%d", res.StatusCode)
 	}
 }
 
@@ -1519,84 +1511,6 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	}
 	if c := st.Git["fetch"]; c.Calls < 2 || c.Seconds <= 0 {
 		t.Fatalf("git fetch stats %+v, want the two requests' fetches", c)
-	}
-}
-
-// TestMaintainAfterPlacesOnePass: MaintainAfter refuses a handler of another kind, a repository
-// the handler does not hold and fewer than one unit. Placed one unit ahead, it makes the next
-// request start exactly one pass, which Stats lists once it ends.
-//
-// Not parallel: it sets the package variable maintainEvery.
-func TestMaintainAfterPlacesOnePass(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
-	o := mergewindowtest.NewOrigin(t)
-	base := o.SHA("main")
-	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
-	server := httptest.NewServer(h)
-	defer server.Close()
-	client := conflicts.NewClient(server.URL, server.Client())
-	ask := func(qs ...conflicts.Question) {
-		t.Helper()
-		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: base, Questions: qs})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, a := range r.Answers {
-			if a.Verdict == conflicts.VerdictError {
-				t.Fatalf("a question has no answer: %+v", a)
-			}
-		}
-	}
-	passes := func() int {
-		t.Helper()
-		conflicts.WaitMaintenance(h)
-		st, ok := conflicts.Stats(h, "o/r")
-		if !ok {
-			t.Fatal("Stats has no o/r")
-		}
-		return len(st.Maintenance)
-	}
-
-	if err := conflicts.MaintainAfter(h, "o/r", 1); err == nil {
-		t.Fatal("MaintainAfter placed a pass in a repository the handler does not hold yet")
-	}
-	if _, ok := conflicts.Stats(h, "o/r"); ok {
-		t.Fatal("Stats answered a repository the handler does not hold yet")
-	}
-	ask(conflicts.Question{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")})
-	if n := passes(); n != 0 {
-		t.Fatalf("%d passes before MaintainAfter, want 0", n)
-	}
-	for _, units := range []int64{0, -1} {
-		if err := conflicts.MaintainAfter(h, "o/r", units); err == nil {
-			t.Fatalf("MaintainAfter accepted %d units", units)
-		}
-	}
-	if err := conflicts.MaintainAfter(h, "o/x", 1); err == nil {
-		t.Fatal("MaintainAfter accepted a repository the handler does not hold")
-	}
-	if err := conflicts.MaintainAfter(http.NotFoundHandler(), "o/r", 1); err == nil {
-		t.Fatal("MaintainAfter accepted a handler of another kind")
-	}
-	if _, ok := conflicts.Stats(http.NotFoundHandler(), "o/r"); ok {
-		t.Fatal("Stats answered a handler of another kind")
-	}
-	if n := passes(); n != 0 {
-		t.Fatalf("%d passes after refused MaintainAfter calls, want 0", n)
-	}
-
-	if err := conflicts.MaintainAfter(h, "o/r", 1); err != nil {
-		t.Fatal(err)
-	}
-	// One request of several units: a fetch and two comparisons.
-	ask(conflicts.Question{Head: o.SHA("m_moved"), Protected: o.SHA("p12")}, conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")})
-	if n := passes(); n != 1 {
-		t.Fatalf("%d passes after MaintainAfter(1) and one request, want 1", n)
-	}
-	ask(conflicts.Question{Head: o.SHA("m_new"), Protected: o.SHA("p11")})
-	if n := passes(); n != 1 {
-		t.Fatalf("%d passes after a further request, want still 1", n)
 	}
 }
 

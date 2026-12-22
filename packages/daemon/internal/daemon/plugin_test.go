@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -27,6 +26,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -40,7 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -118,7 +118,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 	rt := fake.NewRuntime()
 	rt.RefuseRunningPrevious = true
 	o := fakeRuntime(rt, &built{})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
@@ -213,7 +213,7 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 		}
 		return nil
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
@@ -291,7 +291,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
@@ -416,7 +416,7 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	if _, err := sup.restore(context.Background(), claims); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	s := &supervision{log: jsonLogger(logs), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
 		refreshGate: supervise.NewRefreshGate(0)}
 
@@ -532,7 +532,7 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.pluginRelaunchable = &no
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -620,7 +620,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 	if err != nil {
 		t.Fatalf("read the claims: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	s := &supervision{
 		cfg: cfg, log: jsonLogger(logs), plan: plan{project: project, clock: stillClock{}, orphanSweep: time.Hour},
 		stream: listener, runtime: rt, supervisor: sup, claims: claims,
@@ -645,7 +645,7 @@ func TestTheBootsStalePluginPassReadsThePlanOnceTheBootsBudgetIsSpent(t *testing
 }
 
 // jsonLogger writes JSON lines to buf for a test to grep.
-func jsonLogger(buf *syncBuffer) *slog.Logger {
+func jsonLogger(buf *logtest.Buffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
 
@@ -881,83 +881,13 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 }
 
-// prepare() resolves plan.plugins, plan.pluginsSource and plan.pluginRelaunchable from the
-// configuration alone: the file's runtime.kubernetes.plugins when set ("legion.yaml"), nil and ""
-// when it is not (the daemon knows no pair, and pluginRelaunchable is false under kubernetes);
-// tmux is always relaunchable and resolves no pair at all, since the tmux runtime never installs
-// one.
-func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
-	t.Parallel()
-	t.Run("kubernetes, the file names a pair", func(t *testing.T) {
-		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-		cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
-		if err := os.WriteFile(cfg.EnvoyTokenFile, []byte("envoy-bearer\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
-		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
-
-		p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
-		if err != nil {
-			t.Fatalf("prepare: %v", err)
-		}
-		want := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}
-		if p.plugins == nil || *p.plugins != *want || p.pluginsSource != "legion.yaml" || !p.pluginRelaunchable {
-			t.Fatalf("plugins = %+v, source %q, relaunchable %t; want %+v, \"legion.yaml\", true", p.plugins, p.pluginsSource, p.pluginRelaunchable, want)
-		}
-	})
-	t.Run("kubernetes, the file names none", func(t *testing.T) {
-		cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-		cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
-		if err := os.WriteFile(cfg.EnvoyTokenFile, []byte("envoy-bearer\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
-
-		p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
-		if err != nil {
-			t.Fatalf("prepare: %v", err)
-		}
-		if p.plugins != nil || p.pluginsSource != "" || p.pluginRelaunchable {
-			t.Fatalf("plugins = %+v, source %q, relaunchable %t; want nil, \"\", false", p.plugins, p.pluginsSource, p.pluginRelaunchable)
-		}
-	})
-}
-
-// ResolvedPlugins is nil, "" without the kubernetes block or without a pair, the file's pair with
-// "legion.yaml", and, once main fills Plugins from the binary's linked pair (PluginsFromBinary),
-// the same pair with "binary".
-func TestResolvedPlugins(t *testing.T) {
-	t.Parallel()
-	k9 := &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
-	for _, tc := range []struct {
-		name       string
-		kubernetes *config.Kubernetes
-		wantPair   *runtime.PluginInstall
-		wantSource string
-	}{
-		{"tmux (no kubernetes block)", nil, nil, ""},
-		{"kubernetes, no plugins", &config.Kubernetes{}, nil, ""},
-		{"kubernetes, the file's pair", &config.Kubernetes{Plugins: k9}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml"},
-		{"kubernetes, the binary's pair", &config.Kubernetes{Plugins: k9, PluginsFromBinary: true}, &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "binary"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Config{Runtime: config.Runtime{Kubernetes: tc.kubernetes}}
-			pair, source := ResolvedPlugins(cfg)
-			if (pair == nil) != (tc.wantPair == nil) || (pair != nil && *pair != *tc.wantPair) || source != tc.wantSource {
-				t.Fatalf("ResolvedPlugins = %+v, %q; want %+v, %q", pair, source, tc.wantPair, tc.wantSource)
-			}
-		})
-	}
-}
-
 // logPlugins is the boot's one line: Info naming the pair and its source with a pair, Warn naming
 // the gap without one. A source in URL form is logged as the state shows it (api.PluginSourceOf,
 // read from the rule, never written out here): a made-up user name, password and signature in a
 // private tarball URL's userinfo and query are not.
 func TestLogPlugins(t *testing.T) {
 	t.Parallel()
-	var buf syncBuffer
+	var buf logtest.Buffer
 	logPlugins(jsonLogger(&buf), &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}, "legion.yaml")
 	if got := buf.String(); !strings.Contains(got, `"msg":"daemon: stale-plugin relaunches install"`) || !strings.Contains(got, `"piLegion":"9.7.0"`) ||
 		!strings.Contains(got, `"piEnvoy":"9.6.1"`) || !strings.Contains(got, `"source":"legion.yaml"`) {

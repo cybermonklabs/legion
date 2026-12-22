@@ -9,8 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // Typing a room holds when its document is retired (RetireDocument) is kept and versions nothing:
@@ -21,7 +20,7 @@ import (
 // the retired document; the document holds the versions it held before the typing, and no more.
 func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T) {
 	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the save's line.
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -75,7 +74,7 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 // (joinLiveWrite), the lock the retirement takes: it writes no version and no update.
 func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T) {
 	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the refusal's line.
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "First.\n")

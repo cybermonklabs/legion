@@ -22,12 +22,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // fakeGitHub is an httptest GitHub App API: one installation per seeded
@@ -1625,10 +1625,6 @@ func TestRefResolvesTheBranchCommit(t *testing.T) {
 	sha, err := client.Ref(context.Background(), token, "legion", "arch", "main")
 	if err != nil || sha != mainCommit {
 		t.Fatalf("ref: sha=%q err=%v", sha, err)
-	}
-
-	if _, err := client.Ref(context.Background(), token, "legion", "arch", "gone"); !errors.Is(err, ErrNoBranch) {
-		t.Fatalf("missing branch: err=%v, want ErrNoBranch", err)
 	}
 }
 

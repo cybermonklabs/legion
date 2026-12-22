@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // StreamExists reports absence only when the stream info request answers not-found. A copy that
@@ -41,7 +42,7 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 		}
 	})
 	t.Run("info request denied", func(t *testing.T) {
-		seed, user := testnats.User(t)
+		seed, user := testnkeys.User(t)
 		grant := testnats.StartNkeyGranted(t, user, "_INBOX.>", jsAPI("INFO"))
 		client := connectForStreamRead(t, grant.URL, WithEnvironment(testnats.SeedOnly(seed)))
 		if exists, err := client.StreamExists(testwait.Context(t)); exists || !errors.Is(err, ErrPublishDenied) {

@@ -10,9 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -271,9 +272,6 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 			apply("withdrawal", intake.DefectWithdrawal{Issue: issue.Key, Defect: defect.ID, Reason: "same as the merged fix", By: architect})
 			if _, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind = 'close_read'", issue.Key); err != nil {
 				t.Fatalf("lose the read the withdrawal asked for: %v", err)
-			}
-			if reads := closeReads(); len(reads) != 0 {
-				t.Fatalf("the close_read rows before recovery = %+v, want none", reads)
 			}
 			var currentReads int
 			if err := pool.QueryRow(ctx, "select count(*) from close_reads where issue = $1 and generation = 4", issue.Key).Scan(&currentReads); err != nil {

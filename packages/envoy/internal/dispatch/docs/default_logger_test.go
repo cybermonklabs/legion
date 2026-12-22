@@ -11,8 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A service built with no logger (Deps.Logger nil) writes each line where the default logger
@@ -30,7 +29,7 @@ func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T)
 	// Not parallel: it sets the process's default logger (logtest.SetDefault), which is what it tests.
 	ctx := context.Background()
 	// setDefault makes a log of the row's own the default logger's, at WARN, until the row ends.
-	setDefault := func(t *testing.T) *storetest.LockedLog {
+	setDefault := func(t *testing.T) *logtest.Buffer {
 		logs, logger := testLogger(slog.LevelWarn)
 		logtest.SetDefault(t, logger.Handler())
 		return logs

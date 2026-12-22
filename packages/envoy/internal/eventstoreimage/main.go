@@ -44,7 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy

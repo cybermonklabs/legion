@@ -31,6 +31,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -84,7 +86,7 @@ type stepRecordsRig struct {
 	logTo io.Writer
 	// logs is the daemon's JSON log across every boot of the rig, which usedReads and emptyReads
 	// read.
-	logs *syncBuffer
+	logs *logtest.Buffer
 	// readClock bounds each read of an agent's calls at every boot (overrides.totalsClock). It
 	// starts on the wall clock, and use swaps it.
 	readClock *switchClock
@@ -377,7 +379,7 @@ func (r *stepRecordsRig) seedArchitect() {
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs, r.readClock = &logtest.Buffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
@@ -2288,7 +2290,7 @@ var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	g.url = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if g.reviews.serve(w, r) {
 			return
 		}

@@ -11,6 +11,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -56,7 +58,7 @@ func checkCredentialStart(t *testing.T, g *rig, name string, token claim.Token, 
 // the same token and role does not rewrite the Secret or log a second wait.
 func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))
 		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
@@ -116,7 +118,7 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 // the digest if a refresh wrote the credential before it.
 func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))
 		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
@@ -185,7 +187,7 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 
 func TestALaunchIntoAKeptPodNamesNoCredentialToALauncherThatDoesNotWait(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, func(g *rig, o *Options) {
 		g.legacyCredentialHello = true
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))

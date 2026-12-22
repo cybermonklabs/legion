@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +38,7 @@ func (r *mainPathRig) nextChange() record.Issue {
 }
 
 // watchFence gives the rig's outbox a log the test reads, and returns it.
-func (r *mainPathRig) watchFence() *syncBuffer {
+func (r *mainPathRig) watchFence() *logtest.Buffer {
 	logs, log := watchedLog()
 	r.runner.log = log
 	return logs
@@ -56,7 +58,7 @@ func (r *mainPathRig) newestArchitectStart() entryStartRow {
 // was queued to do: bring the claim back from its release, holding task where task is not empty.
 // The fence finishes a root architect's start of any generation but its tree's run without
 // acting, and the claim then stays released.
-func (r *mainPathRig) assertBackOnTheTreesRun(logs *syncBuffer, start entryStartRow, root record.Issue, what, task string) {
+func (r *mainPathRig) assertBackOnTheTreesRun(logs *logtest.Buffer, start entryStartRow, root record.Issue, what, task string) {
 	r.t.Helper()
 	held := r.machine().Claim()
 	dropped := count(logs, fenceDropLine)

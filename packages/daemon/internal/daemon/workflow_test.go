@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testnkeys"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 // The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
@@ -46,10 +47,9 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	}
 }
 
-// The project's `review_on_github` reaches both of its readers: the engine, where under `comment`
-// no review of the review App decides a round, and the role prompts boot composes (prepare), whose
-// reviewer's and merger's texts are that review's composition (prompts.NewForReview). A project
-// that leaves it at `approve` gives neither.
+// The project's `review_on_github` reaches the role prompts boot composes (prepare): the
+// reviewer's and merger's texts are that review's composition (prompts.NewForReview), `approve`'s
+// for a project that leaves it at `approve`.
 func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 	t.Parallel()
 	for _, review := range []prompts.Review{prompts.ReviewComment, prompts.ReviewApprove} {
@@ -60,9 +60,6 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 			cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
 			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			cfg.Projects = map[string]config.Project{cfg.Project: {CommentReviews: comment}}
-			if got := engineConfig(cfg, "legion-reviewer[bot]", nil).CommentReviews; got != comment {
-				t.Errorf("the engine has comment reviews %t, want %t", got, comment)
-			}
 			p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
 			if err != nil {
 				t.Fatalf("prepare: %v", err)

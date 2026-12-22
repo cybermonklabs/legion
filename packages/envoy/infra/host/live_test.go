@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The live tests apply Pulumi YAML programs with the pulumi CLI against this machine's Docker. Each
@@ -57,6 +59,71 @@ func containerName(t *testing.T) string {
 	_, err := rand.Read(b)
 	require.NoError(t, err)
 	return "envoy-listener-live-" + hex.EncodeToString(b)
+}
+
+// healthResult is one read of a listener's /healthz: the HTTP code, and the status and error its
+// body names (listenerwire.Health), or err, what kept the read or the decode of its body from
+// ending. code is 0 when no answer came.
+type healthResult struct {
+	code    int
+	status  string
+	errText string
+	err     error
+}
+
+// healthAnswer reads url, a listener's /healthz, once, with a 3-s client, and decodes the status
+// and the error of its body whatever the HTTP code: the answer that names a refusal of the
+// listener's NATS credential is a 503 with the body every answer has (natsStart.healthz in
+// cmd/listener).
+func healthAnswer(url string) healthResult {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return healthResult{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body listenerwire.Health
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return healthResult{code: resp.StatusCode, err: err}
+	}
+	return healthResult{code: resp.StatusCode, status: body.Status, errText: body.Error}
+}
+
+// healthVerdict is what one /healthz answer tells the negative control of a listener whose NATS
+// credential the server refuses (requireRefused).
+type healthVerdict int
+
+const (
+	// verdictWait: the answer proves neither outcome, so the control reads /healthz again.
+	verdictWait healthVerdict = iota
+	// verdictRefused: the answer names the server's refusal of the credential, so the control ends.
+	verdictRefused
+	// verdictHealthy: the listener answers healthy, so the control fails at once.
+	verdictHealthy
+)
+
+// natsCredentialRefused opens the error of the 503 a listener answers while its start waits out a
+// refusal of its NATS credential (natsStart.healthz in cmd/listener).
+const natsCredentialRefused = "nats credential refused: "
+
+// refusalVerdict reads one /healthz answer of a listener whose NATS credential the server refuses.
+// An answer whose status is healthy fails the control whatever its code: a listener answers
+// healthy only once its NATS connection is up. A 503 unhealthy whose error names the refusal of
+// the credential ends it. Every other answer, a dial or read that failed and a body that does not
+// decode prove neither, so the control reads again: starting comes before the first refusal, and
+// a degraded answer or an unhealthy one that names another fault is no proof that NATS refused
+// the credential.
+func refusalVerdict(r healthResult) healthVerdict {
+	switch {
+	case r.err != nil:
+		return verdictWait
+	case r.status == listenerwire.HealthHealthy:
+		return verdictHealthy
+	case r.code == http.StatusServiceUnavailable && r.status == listenerwire.HealthUnhealthy &&
+		strings.HasPrefix(r.errText, natsCredentialRefused):
+		return verdictRefused
+	}
+	return verdictWait
 }
 
 // healthLogger returns a function that logs a /healthz reading of the listener on port when it
@@ -283,7 +350,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 func TestLiveSeedReachesNATS(t *testing.T) {
 	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	// No listener creates a bucket it copies, so the server holds them before the seeded listener
 	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's

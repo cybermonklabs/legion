@@ -7,7 +7,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMergeBotGroupSizesRender(t *testing.T) {
@@ -81,7 +81,7 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 // supplied as a string value, without including it in the refusal.
 func TestMergeBotGroupSizesRefuseSeededConstructInputs(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name   string
 		values map[string]property.Value

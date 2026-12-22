@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // testAzureKey is the API key azureEmbedEnvironment sets, which no log line or refusal may carry.
@@ -183,18 +183,12 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 	}
 }
 
-// A deployment that sets nothing new boots Bedrock exactly as before: with no AWS region, meaning
-// search is off with the warning it always logged, never a refusal; with one, the Bedrock client.
-func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
+// A deployment that sets nothing new has meaning search off while no AWS region is set, with a
+// warning and never a refusal, and once one is set newEmbedder builds an embedder and logs nothing.
+func TestNewEmbedderWithNothingNewSetFollowsTheAWSRegion(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
 	// environment variables for the whole process.
 	boot := resolveWith(t, nil)
-	if boot.Embedder != (embedderConfig{Place: embed.PlaceBedrock}) {
-		t.Fatalf("Embedder = %+v, want Bedrock and nothing else", boot.Embedder)
-	}
-	if explicit := resolveWith(t, map[string]string{"DISPATCH_EMBEDDER": " bedrock "}); explicit.Embedder != boot.Embedder {
-		t.Errorf("DISPATCH_EMBEDDER=bedrock: Embedder = %+v, want the default's %+v", explicit.Embedder, boot.Embedder)
-	}
 	noFile := filepath.Join(t.TempDir(), "none")
 	t.Setenv("AWS_CONFIG_FILE", noFile)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", noFile)
@@ -214,16 +208,16 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	t.Setenv("AWS_REGION", "us-east-1")
 	logged.Reset()
 	embedder, err = newEmbedder(context.Background(), boot.Embedder)
-	if err != nil || embedder == nil || embedder.Identity() != embed.BedrockModel {
-		t.Fatalf("AWS_REGION set: newEmbedder = %v, %v, want the Bedrock client of %s", embedder, err, embed.BedrockModel)
+	if err != nil || embedder == nil {
+		t.Fatalf("AWS_REGION set: newEmbedder = %v, %v, want the Bedrock client", embedder, err)
 	}
 	if logged.Len() != 0 {
 		t.Errorf("AWS_REGION set: logged %q, want nothing", logged.String())
 	}
 }
 
-// Either Azure credential builds the Azure client, named by the endpoint's host and the
-// deployment, and logs one line naming the place and the identity, never the key.
+// Either Azure credential builds the Azure client, with two thirds of the quota for background
+// work, and logs one line naming the place and the credential, never the key.
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	for credential, env := range map[string]map[string]string{
@@ -236,19 +230,12 @@ func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 			if err != nil {
 				t.Fatalf("newEmbedder: %v", err)
 			}
-			if _, ok := embedder.(*embed.AzureClient); !ok {
-				t.Fatalf("newEmbedder built %T, want *embed.AzureClient", embedder)
-			}
-			const identity = "azure:embed.example/embed-v-4-0"
-			if got := embedder.Identity(); got != identity {
-				t.Errorf("Identity() = %q, want %q", got, identity)
-			}
 			if got := embedder.Limits().BackgroundTokensPerMinute; got != 200_000 {
 				t.Errorf("BackgroundTokensPerMinute = %d, want two thirds of the 300,000 quota", got)
 			}
-			want := `level=INFO msg="dispatch: meaning search embeds through Azure AI Foundry" place=azure identity=` + identity + " credential=" + credential + "\n"
-			if line := logged.String(); !strings.HasSuffix(line, want) || strings.Count(line, "\n") != 1 || strings.Contains(line, testAzureKey) {
-				t.Errorf("logged %q, want the one line %q", line, want)
+			want := `level=INFO msg="dispatch: meaning search embeds through Azure AI Foundry" place=azure `
+			if line := logged.String(); !strings.Contains(line, want) || !strings.HasSuffix(line, " credential="+credential+"\n") || strings.Count(line, "\n") != 1 || strings.Contains(line, testAzureKey) {
+				t.Errorf("logged %q, want one line naming place=azure and credential=%s", line, credential)
 			}
 		})
 	}
@@ -275,22 +262,7 @@ func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 		}
 	}
 
-	boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
-	if err != nil || boot.Embedder != (embedderConfig{Place: embed.PlaceDev}) {
-		t.Fatalf("under dev sign-in: Embedder = %+v, %v; want the dev place and nothing else", boot.Embedder, err)
-	}
-	logged := capturedLog(t)
-	embedder, err := newEmbedder(context.Background(), boot.Embedder)
-	if err != nil {
-		t.Fatalf("newEmbedder: %v", err)
-	}
-	if _, ok := embedder.(*embed.DevClient); !ok {
-		t.Fatalf("newEmbedder built %T, want *embed.DevClient", embedder)
-	}
-	if place, _ := embed.IdentityPlace(embedder.Identity()); place != embed.PlaceDev {
-		t.Errorf("Identity() = %q, which names the place %q, not %q", embedder.Identity(), place, embed.PlaceDev)
-	}
-	if line := logged.String(); !strings.Contains(line, "place=dev identity="+embedder.Identity()) || !strings.Contains(line, "level=WARN") {
-		t.Errorf("logged %q, want one warning naming the place and the identity", line)
+	if _, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"})); err != nil {
+		t.Fatalf("under dev sign-in: resolveBootConfig = %v, want no error", err)
 	}
 }

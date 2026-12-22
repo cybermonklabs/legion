@@ -16,11 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 // startFirstMessageRig is the rig a first-message proof runs on (scripts/e2e/first-message-*.sh):

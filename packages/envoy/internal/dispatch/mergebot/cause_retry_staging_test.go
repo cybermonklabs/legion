@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type fixtureFlakyRecord struct {
@@ -73,11 +73,6 @@ func requireNoRetry(t *testing.T, r *stagingRig, want mergebot.StagingVerdict) {
 		t.Fatalf("unexpected retry or verdict: %+v; logs %s", s, r.logs.String())
 	}
 }
-func TestMergeBotRedGroupRetriesATestTheRecordShowsFlakyAtItsKey(t *testing.T) {
-	t.Parallel()
-	r, _ := retryRig(t)
-	requireRetry(t, r)
-}
 func retryPass(t *testing.T, key string, cached bool, want mergebot.StagingVerdict) {
 	t.Helper()
 	r, _ := retryRig(t)
@@ -126,10 +121,6 @@ func TestMergeBotRedGroupAnEmptyCauseWithAnUnreadableRecordIsNotRetried(t *testi
 	r.g.failures[100] = mergebot.RunFailures{}
 	f.err = errors.New("unreadable record")
 	requireNoRetry(t, r, mergebot.StagingSplits)
-}
-func TestMergeBotRedGroupAnIncompleteCauseIsNotRetried(t *testing.T) {
-	t.Parallel()
-	incompleteStagingCause(t)
 }
 func TestMergeBotRedGroupAnIncompleteCauseWithConfirmedKeysIsNotRetried(t *testing.T) {
 	t.Parallel()

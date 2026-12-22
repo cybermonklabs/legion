@@ -48,13 +48,13 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -256,7 +256,7 @@ func (n *rigNATS) start() {
 	if err != nil {
 		t.Fatalf("open the nats-server's log %s: %v", n.log, err)
 	}
-	output := &testlog.Buffer{}
+	output := &logtest.Buffer{}
 	cmd := exec.Command(n.binary, "-c", config)
 	cmd.Stdout = io.MultiWriter(logFile, output)
 	cmd.Stderr = cmd.Stdout

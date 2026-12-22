@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -335,7 +337,7 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	raw := record.NewStore()
-	var logs syncBuffer
+	var logs logtest.Buffer
 	records := projectRecords{Store: raw, project: "LEGION", log: jsonLogger(&logs)}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	later := now.Add(time.Hour)

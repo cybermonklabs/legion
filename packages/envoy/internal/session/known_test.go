@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // openKnown opens the known-session store on the package's shared NATS server, with a clock the
@@ -455,7 +457,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 // backoff for unanswered requests. Extra options belong to the calling test.
 func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
@@ -463,7 +465,7 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSe
 	}
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	options := append([]KnownSessionsOption{
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
@@ -717,7 +719,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
 	const openLine = "the known-session bucket is open"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
@@ -753,7 +755,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 
 	// The grant goes away, as it is away on every listener started before it is applied.
 	grant.Grant(t, "nothing.this.store.uses")
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	logged := logs.String
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
@@ -842,7 +844,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 // the bucket opens and the create request of its watcher's consumer is dropped.
 func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {

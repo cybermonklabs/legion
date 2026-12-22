@@ -81,10 +81,10 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/websearch",
+        "//packages/envoy/logtest",
         "//packages/envoy/testexec",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({

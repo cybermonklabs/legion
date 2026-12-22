@@ -15,11 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // knownRig is a listener's routes over one NATS server with the known-session store on a clock the
@@ -367,9 +368,9 @@ const deniedBucketOpenWait = 50 * time.Millisecond
 // given (deniedBucketOpenWait).
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
-	connectionLog := &cmdtest.LockedBuffer{}
+	connectionLog := &logtest.Buffer{}
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the
 	// harness's stores opened on it end their bucket calls when the server answers them. The store's
 	// request for the bucket the grant refuses is nats.go's own, bounded by deniedBucketOpenWait,
@@ -382,7 +383,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	storeLog := &cmdtest.LockedBuffer{}
+	storeLog := &logtest.Buffer{}
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
 		session.WithKnownSessionOpenWait(deniedBucketOpenWait))

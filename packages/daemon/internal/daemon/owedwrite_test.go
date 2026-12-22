@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testpool"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -392,7 +393,7 @@ type owedWriteRig struct {
 	// logs is what the machines wrote, which is where a write the database did not take is
 	// reported: the mark itself is supervise's own memory, and the log line is what internal/daemon
 	// and an operator read it by.
-	logs  *syncBuffer
+	logs  *logtest.Buffer
 	write time.Duration
 	// extend is what a test sets in each boot's Deps beside the rig's own, before the boot
 	// restores a claim (supervise.NewMachine copies its Deps), nil for nothing: the hook a refused
@@ -445,7 +446,7 @@ func (r *owedWriteRig) boot() {
 	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, "LEGION", time.Now().UTC()); err != nil {
 		r.t.Fatalf("hold the recorded session names: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	switcher := &switchStore{target: r.real}
 	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{

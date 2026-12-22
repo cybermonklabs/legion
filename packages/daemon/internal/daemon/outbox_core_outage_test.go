@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -95,7 +97,7 @@ func TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.CoreOutage{Project: "LEGION", Action: "join", Item: 3, Effect: 41,
 				Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/1/implementer/1", Episode: 7}, LastError: "launch refused"}, now))
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			runner := &outbox{
 				project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 				pool: pool, records: records, dispatch: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)),

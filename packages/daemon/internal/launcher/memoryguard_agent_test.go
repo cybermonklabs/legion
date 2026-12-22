@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -308,7 +309,7 @@ const (
 // connection to the test's daemon end (serve, not serveUntil, so its end stops no generation: this
 // one is no process of the test's, and a stop of noMemoryKill's, of generation 1, finds no
 // generation of its), which it answers with the connections, by role, and the launcher's log.
-func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *lockedBuffer) {
+func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *logtest.Buffer) {
 	t.Helper()
 	exe := launcherExe(t)
 	launcher := os.Getpid()
@@ -327,7 +328,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	rig := useGuardPod(t, pod, nil)
 	cfg, tokens := issueRolesConfig(t, false, "tester", "reviewer")
 	listener := listenForLauncher(t, tokens...)
-	stderr := &lockedBuffer{}
+	stderr := &logtest.Buffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)

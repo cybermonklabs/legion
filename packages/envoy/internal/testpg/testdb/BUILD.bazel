@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testdb",
     srcs = [
-        "skip.go",
         "slots.go",
         "teardown.go",
         "testdb.go",
@@ -33,6 +32,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testskip",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_sys//unix",

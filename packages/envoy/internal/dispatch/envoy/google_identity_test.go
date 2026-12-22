@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/googleidentity"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // metadataServer stands in for a Google machine's metadata server (googleidentity.MetadataHostVar

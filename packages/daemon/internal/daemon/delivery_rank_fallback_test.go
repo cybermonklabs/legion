@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -148,7 +150,7 @@ func TestADeliveryRankDecisionOrdersTheLine(t *testing.T) {
 // unread and starts nothing.
 func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderRelease(t *testing.T) {
 	t.Parallel()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, nil)))
 	w.dispatch = rankReaderDispatch{read: func(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
 		return dispatch.DeliveryRankAnswer{}, dispatch.ErrNoDeliveryRankRoute
@@ -202,7 +204,7 @@ func TestADeliveryRankReadThatFailsOtherwiseStartsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			w := rankLineAtBoot(t, slog.New(slog.NewJSONHandler(logs, nil)))
 			w.dispatch = rankReaderDispatch{read: func(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error) {
 				return tc.answer, tc.err

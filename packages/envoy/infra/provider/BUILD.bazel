@@ -32,7 +32,7 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
-        "//packages/envoy/internal/testnats",
+        "//packages/envoy/testnkeys",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",

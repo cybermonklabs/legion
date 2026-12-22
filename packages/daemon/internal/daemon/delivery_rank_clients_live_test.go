@@ -15,9 +15,9 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 // c-clients: the Codex plugin's dispatch tool and a session's own dispatch command (this

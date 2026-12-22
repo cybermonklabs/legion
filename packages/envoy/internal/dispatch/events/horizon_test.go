@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The xmax hole, scripted with the counterexample the package documentation names. T2 took
@@ -366,7 +367,7 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 	for i := range 4 {
 		db.script = append(db.script, scriptedObservation{newest: 5, writer: 10, xid: uint64(20 + i)})
 	}
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
@@ -434,7 +435,7 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	for i := range observations {
 		db.script = append(db.script, scriptedObservation{newest: 5, writer: 10, xid: uint64(20 + i)})
 	}
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
@@ -550,7 +551,7 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("horizon pool: dial refused")
 	db := &scriptedHorizonDB{}
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
@@ -1806,7 +1807,7 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 		t.Fatalf("name the holder: %v", err)
 	}
 	insertHorizonEvent(ctx, t, holder)
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	horizon := NewHorizon(database.Pool)
 	horizon.stallAfter = 0
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
@@ -1824,7 +1825,7 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 
 // waitForStallWarnings waits for logged to hold at least want stall warnings, which a Horizon logs
 // on a goroutine of its own, and returns how many it holds then.
-func waitForStallWarnings(t *testing.T, logged *storetest.LockedLog, want int) int {
+func waitForStallWarnings(t *testing.T, logged *logtest.Buffer, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d stall warnings in the log", want), func() (int, bool) {
 		got := strings.Count(logged.String(), StallWarning)

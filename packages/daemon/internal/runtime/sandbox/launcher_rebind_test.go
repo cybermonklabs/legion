@@ -18,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -227,7 +229,7 @@ func TestAHelloBindsNoPodWhoseLaunchTurnIsHeld(t *testing.T) {
 // that fails is, and it is not declined, so it holds the pod off (heldOffCalls).
 func TestABindingAtAHelloThatCannotReadItsPodIsLogged(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withBreakableFeeds(), withOptions(func(o *Options) { o.Log = slogTo(logs) }))
 	first := g.spawn(workerSpec(t))
 	name := first.Sandbox.Name

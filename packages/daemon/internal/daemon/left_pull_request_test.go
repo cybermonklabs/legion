@@ -13,10 +13,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -206,7 +208,7 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 					http.NotFound(w, r)
 				}
 			}})
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 			if tc.renamed {
 				w.engineUnder(record.NewStore(), ghrepo.MustRenames(ghrepo.MustRename("acme/widgets", "acme/gizmos")))

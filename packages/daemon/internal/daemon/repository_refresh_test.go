@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -1278,7 +1280,7 @@ func TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	var waits []time.Duration
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w, client, installs, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = 10*time.Millisecond, 80*time.Millisecond
 	}), func(w *workflowRuntime) {
@@ -1336,7 +1338,7 @@ func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	var mu sync.Mutex
 	var asked []time.Duration
 	released := false
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w, client, installs, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = initial, 80*time.Millisecond
 	}), func(w *workflowRuntime) {
@@ -1384,7 +1386,7 @@ const recoverAgainLine = "workflow: recovering again the issues of the repositor
 
 // recoveryRuns is the wait each run of the recovery of its own waited, in the order they ran, read
 // from the lines the refresher logged.
-func recoveryRuns(t *testing.T, logs *syncBuffer) []time.Duration {
+func recoveryRuns(t *testing.T, logs *logtest.Buffer) []time.Duration {
 	t.Helper()
 	var waited []time.Duration
 	for _, line := range loggedMessages(t, logs.String(), recoverAgainLine) {
@@ -2448,7 +2450,7 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		// served on the branch its anchor holds, so nothing else reads zeta/tools again.
 		var reset atomic.Int64
 		github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 2*time.Second, &reset))
-		w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, &syncBuffer{}))
+		w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, &logtest.Buffer{}))
 		resetAt := time.Unix(reset.Load(), 0)
 		if !recordsOn(w, "zeta/tools") {
 			t.Fatalf("zeta/tools is not recorded on through the limit (entry %+v), want it served on the branch its record holds", w.repositories.entryOf("zeta/tools"))

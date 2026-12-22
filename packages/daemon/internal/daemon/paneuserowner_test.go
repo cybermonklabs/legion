@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -364,7 +366,7 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
 				t.Errorf("legion config check refused what was left at %s: %v", left, err)
 			}
-			var logged syncBuffer
+			var logged logtest.Buffer
 			if _, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o); err != nil {
 				t.Fatalf("the boot refused what was left at %s: %v", left, err)
 			}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -80,7 +81,7 @@ func cutoverOf(t testing.TB, pool *pgxpool.Pool, family, marker string) {
 
 // rigFamily is the selection store family of the rig's project (consumerSpec's): daemon/<project>.
 func rigFamily() string {
-	family, err := consumernames.DaemonFamily(consumerSpec(&lockedBuffer{}).Project)
+	family, err := consumernames.DaemonFamily(consumerSpec(&logtest.Buffer{}).Project)
 	if err != nil {
 		panic(err)
 	}
@@ -320,7 +321,7 @@ func (c *consumerCalls) noNameCreatedTwice(t testing.TB, project string) {
 }
 
 // errorLines are the daemon's ERROR lines for a failed name step in logs, each decoded.
-func errorLines(t testing.TB, logs *lockedBuffer) []map[string]any {
+func errorLines(t testing.TB, logs *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for line := range strings.SplitSeq(logs.String(), "\n") {
@@ -340,7 +341,7 @@ func errorLines(t testing.TB, logs *lockedBuffer) []map[string]any {
 
 // oneErrorLine fails t unless logs hold exactly one ERROR line for a failed name step, naming
 // logical and op, with exactly the line's fields, and returns it.
-func oneErrorLine(t testing.TB, logs *lockedBuffer, logical string, op consumernames.Operation) map[string]any {
+func oneErrorLine(t testing.TB, logs *logtest.Buffer, logical string, op consumernames.Operation) map[string]any {
 	t.Helper()
 	lines := errorLines(t, logs)
 	if len(lines) != 1 {

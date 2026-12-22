@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
@@ -71,12 +72,12 @@ func TestAServerURLThatDoesNotParseIsNeverPrinted(t *testing.T) {
 }
 
 // testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset, and
-// failing it on GitHub Actions, whose testdb_test starts its server (SkipOutsideCI).
+// failing it on GitHub Actions, whose testdb_test starts its server (testskip.SkipOutsideCI).
 func testServer(t *testing.T) string {
 	t.Helper()
 	admin := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if admin == "" {
-		SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
+		testskip.SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
 	}
 	return admin
 }

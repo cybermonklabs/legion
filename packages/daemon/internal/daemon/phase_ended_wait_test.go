@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,11 +25,11 @@ const phaseEndedUndeliveredLine = "outbox phase-ended message finished undeliver
 // session holds, as the listener answers a publish that names no source session: every publish to
 // the tester's topic is refused notify.ErrNoHolder until the test hands the role to a session
 // (holderPublisher.setAbsent with no topic). Its log is logs.
-func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
+func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *logtest.Buffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 	publisher.setAbsent(topic)
@@ -43,7 +45,7 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 }
 
 // endedLines is each line of logs that ends a phase-ended row undelivered.
-func endedLines(logs *syncBuffer) []string {
+func endedLines(logs *logtest.Buffer) []string {
 	var ended []string
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, phaseEndedUndeliveredLine) {
@@ -127,21 +129,21 @@ var keptReleasedRows = []struct {
 	enqueue func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
 	// ended fails unless the row's end was told as its kind tells it; waiting fails unless no end
 	// was told.
-	ended, waiting func(t *testing.T, pool *store.Pool, logs *syncBuffer)
+	ended, waiting func(t *testing.T, pool *store.Pool, logs *logtest.Buffer)
 }{
 	{
 		kind: "a hook prompt", role: claim.RoleImplementer, at: phase.Implementing, rows: record.OutboxKindHookPrompt,
 		enqueue: func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
 			hookRowMadeAt(t, runner, pool, firedHook, made)
 		},
-		ended: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
+		ended: func(t *testing.T, pool *store.Pool, _ *logtest.Buffer) {
 			held := heldMessages(t, pool)
 			if len(held) != 1 {
 				t.Fatalf("messages on the issue = %+v, want one naming the prompt", held)
 			}
 			requireSays(t, held[0].body, "the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt)
 		},
-		waiting: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
+		waiting: func(t *testing.T, pool *store.Pool, _ *logtest.Buffer) {
 			if held := heldMessages(t, pool); len(held) != 0 {
 				t.Fatalf("messages on the issue = %+v, want none while the role's wake is under way", held)
 			}
@@ -150,12 +152,12 @@ var keptReleasedRows = []struct {
 	{
 		kind: "a phase-ended message", role: claim.RoleTester, at: phase.Testing, rows: record.OutboxKindPhaseEnded,
 		enqueue: phaseEndedRowMadeAt,
-		ended: func(t *testing.T, _ *store.Pool, logs *syncBuffer) {
+		ended: func(t *testing.T, _ *store.Pool, logs *logtest.Buffer) {
 			if ended := endedLines(logs); len(ended) != 1 {
 				t.Fatalf("the row's end lines are %q, want one", ended)
 			}
 		},
-		waiting: func(t *testing.T, _ *store.Pool, logs *syncBuffer) {
+		waiting: func(t *testing.T, _ *store.Pool, logs *logtest.Buffer) {
 			if ended := endedLines(logs); len(ended) != 0 {
 				t.Fatalf("the row logged its end %q, want none while the role's wake is under way", ended)
 			}
@@ -185,7 +187,7 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				publisher := &holderPublisher{}
-				logs := &syncBuffer{}
+				logs := &logtest.Buffer{}
 				runner, _, pool := runnerIn(t, message.at, tc.status, publisher, slog.New(slog.NewJSONHandler(logs, nil)))
 				holdSlot(t, pool, "LEGION-208")
 				publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", message.role)))

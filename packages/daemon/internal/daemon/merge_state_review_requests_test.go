@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -511,7 +513,7 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 		http.Error(w, `{"message":"API rate limit exceeded for installation ID 171972716."}`, http.StatusForbidden)
 	}))
 	t.Cleanup(server.Close)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := readRuntime(pool, server.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 	w.mergeStateRetry = readRigWait
 	ctx, cancel := context.WithCancel(context.Background())

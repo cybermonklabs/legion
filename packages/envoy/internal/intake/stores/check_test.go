@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/stores"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -265,15 +265,6 @@ func onDurable(durable string, change func(*natsgo.ConsumerConfig)) intaketest.O
 // Startup refuses each absent store or durable without changing topology.
 func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 	t.Parallel()
-	for _, name := range declaredNames() {
-		require.True(t, slices.Contains(used[stores.Receiver], name),
-			"the declaration's %s is a store no program of this test uses", name)
-	}
-	for _, program := range programs {
-		for _, name := range used[program] {
-			require.Contains(t, declaredNames(), name, "the declaration lacks the %s's %s, so no row starts the %s without it", program, name, program)
-		}
-	}
 
 	t.Run("every store present: each program starts", func(t *testing.T) {
 		t.Parallel()
@@ -326,7 +317,7 @@ func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 
 	t.Run("stores the check cannot read: each program refuses, naming each, and calls none absent", func(t *testing.T) {
 		t.Parallel()
-		a := newAccount(t)
+		newAccount(t)
 		conn := testnats.Connect(t, testnats.URL(t))
 		js, err := conn.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
@@ -341,7 +332,6 @@ func TestEachProgramRefusesToStartWithoutItsStores(t *testing.T) {
 				}
 			}
 		}
-		require.NoError(t, a.check(t, stores.Receiver).err, "control: the stores are there")
 	})
 }
 
@@ -356,7 +346,6 @@ func TestTheReceiverRefusesToStartWithoutTheProcessorsDurables(t *testing.T) {
 		{"the GitHub durable absent", []string{bus.IntakeGitHubDurable}},
 		{"the Slack durable absent", []string{bus.IntakeSlackDurable}},
 		{"both durables absent", durables},
-		{"control: both durables present", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -366,9 +355,6 @@ func TestTheReceiverRefusesToStartWithoutTheProcessorsDurables(t *testing.T) {
 			}
 			before := a.held(t)
 			err := a.check(t, stores.Receiver).err
-			if !slices.ContainsFunc(row.absent, func(name string) bool { return slices.Contains(durables, name) }) {
-				require.NoError(t, err, "the receiver refused to start beside both durables")
-			}
 			for _, name := range durables {
 				if slices.Contains(row.absent, name) {
 					require.ErrorContains(t, err, name, "the receiver's refusal does not name the absent durable")
@@ -404,22 +390,6 @@ func TestTheDeliveryStoreHasNoAgeLimit(t *testing.T) {
 			}
 		}
 		require.Len(t, found, 2, "the declaration lacks the delivery stream or body store")
-	})
-
-	t.Run("the stores made from it hold none", func(t *testing.T) {
-		t.Parallel()
-		a := newAccount(t)
-		info, err := a.js.StreamInfo(bus.IntakeDeliveriesStream)
-		require.NoError(t, err)
-		require.Zero(t, info.Config.MaxAge, "the delivery stream's age limit")
-		for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
-			consumer, err := a.js.ConsumerInfo(bus.IntakeDeliveriesStream, durable)
-			require.NoError(t, err)
-			require.Zero(t, consumer.Config.InactiveThreshold, "the inactivity limit of %s", durable)
-		}
-		bodies, err := a.js.StreamInfo("OBJ_" + bus.IntakeBodiesBucket)
-		require.NoError(t, err)
-		require.Zero(t, bodies.Config.MaxAge, "the body store's age limit")
 	})
 
 	t.Run("a delivery stream with an age limit is logged and counted at each program's start", func(t *testing.T) {

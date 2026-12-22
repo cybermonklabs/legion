@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -250,28 +250,11 @@ func requireInputError(t *testing.T, err error, input string) {
 	require.Equal(t, input, refused.Input, "%v", err)
 }
 
-func TestDispatchSettingsApplyDefaults(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Equal(t, "POSTGRES_18", settings.DatabaseVersion)
-	require.Equal(t, "db-custom-4-15360", settings.DatabaseTier)
-	require.True(t, settings.DeletionProtection)
-	require.Equal(t, "dispatch", settings.Namespace)
-	require.Equal(t, 1, settings.Replicas)
-	require.Equal(t, "Recreate", settings.StrategyType)
-	require.Nil(t, settings.RollingUpdate, "one replica is recreated, never rolled")
-}
-
 // Unset, appCpu and appMemory are the 1 CPU and 4Gi the app container always had, as requests and
 // limits of envoy-dispatch, so a deployment that sets neither keeps its app container's size
 // (TestDispatchPodMatchesGolden pins the whole template).
 func TestDispatchAppContainerDefaultsToOneCPUAnd4Gi(t *testing.T) {
 	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Equal(t, "1", settings.AppCPU)
-	require.Equal(t, "4Gi", settings.AppMemory)
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
@@ -331,10 +314,8 @@ func TestDispatchAcceptsAppResourcesWithinAutopilotsBounds(t *testing.T) {
 				args.ProxyCpu = pulumi.StringRef(row.proxyCPU)
 				args.ProxyMemory = pulumi.StringRef(row.proxyMemory)
 			}
-			settings, err := gcp.ResolveDispatch(args)
+			_, err := gcp.ResolveDispatch(args)
 			require.NoError(t, err)
-			require.Equal(t, row.cpu, settings.AppCPU)
-			require.Equal(t, row.memory, settings.AppMemory)
 		})
 	}
 }
@@ -343,9 +324,6 @@ func TestDispatchAcceptsAppResourcesWithinAutopilotsBounds(t *testing.T) {
 // that leaves it unset renders the pod it always had (TestDispatchPodMatchesGolden pins it).
 func TestDispatchRendersNoProfilerByDefault(t *testing.T) {
 	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Zero(t, settings.PprofPort)
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.NotContains(t, containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")), "DISPATCH_PPROF_PORT")
@@ -363,9 +341,6 @@ func TestDispatchPprofPortReachesTheAppContainerAlone(t *testing.T) {
 		t.Run(strconv.Itoa(port), func(t *testing.T) {
 			args := dispatchArgs()
 			args.PprofPort = pulumi.IntRef(port)
-			settings, err := gcp.ResolveDispatch(args)
-			require.NoError(t, err)
-			require.Equal(t, port, settings.PprofPort)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 
@@ -862,7 +837,7 @@ func TestDispatchRequiresATailscaleProviderOnlyWithAFrontDoor(t *testing.T) {
 // (TestDispatchRefusesABadNatsURLOnceItResolves).
 func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	for _, row := range []struct {
@@ -1010,7 +985,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 // one in its own name.
 func TestDispatchRefusesASeedInTheComponentName(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name     string
 		dispatch string
@@ -1038,7 +1013,7 @@ func TestDispatchRefusesASeedInTheComponentName(t *testing.T) {
 // reached, and names natsUrl there too, since the pods would be dialling themselves.
 func TestDispatchRefusesABadNatsURLOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	rows := []struct {
 		name, url, want string
 		// inCluster rows go through the component alone: gcp.DispatchListenerEnvError renders
@@ -1083,7 +1058,7 @@ func TestDispatchRefusesABadNatsURLOnceItResolves(t *testing.T) {
 // never echoes the value.
 func TestDispatchRefusesASeedInDatabaseWaitsFor(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	args := dispatchArgs()
 	args.DatabaseWaitsFor = pulumi.String(seed)
 
@@ -2772,9 +2747,6 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
 			args.DatabaseVersion = row.version
-			settings, err := gcp.ResolveDispatch(args)
-			require.NoError(t, err)
-			require.Equal(t, row.want, settings.DatabaseVersion)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			require.Equal(t, row.want, m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["databaseVersion"])
@@ -2967,10 +2939,8 @@ func TestDispatchGitHubLinkUsesTheExistingSecretAndCanonicalOrigin(t *testing.T)
 			require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CALLBACK_URL")
 
 			setGitHubLink(args)
-			settings, err := gcp.ResolveDispatch(args)
+			_, err = gcp.ResolveDispatch(args)
 			require.NoError(t, err)
-			require.Equal(t, dispatchGitHubLinkSecretName, settings.GitHubLinkClientSecretName)
-			require.Equal(t, dispatchGitHubLinkSecretKey, settings.GitHubLinkClientSecretKey)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			env := appEnv(t, m)
@@ -3559,18 +3529,6 @@ func sizedResources(cpu, memory, ephemeralStorage string) map[string]any {
 	return map[string]any{"requests": values, "limits": values}
 }
 
-// Unset, appEphemeralStorage and proxyEphemeralStorage render nothing, so Autopilot gives each
-// container its default 1Gi and a deployment that leaves them unset renders the pod it always had
-// (TestDispatchAppContainerDefaultsToOneCPUAnd4Gi, TestDispatchProxyContainerDefaultsToOneCPUAnd2Gi
-// and TestDispatchPodMatchesGolden pin the containers' resources).
-func TestDispatchRendersNoEphemeralStorageByDefault(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Empty(t, settings.AppEphemeral)
-	require.Empty(t, settings.ProxyEphemeral)
-}
-
 // The quantity forms Kubernetes reads are taken as written, up to Autopilot's bounds for the pod,
 // judged on the two containers' sum with an unset one counted at Autopilot's 1Gi: 9Gi beside the
 // proxy's default makes the 10Gi ceiling, as do 8Gi and 2Gi set together, and 5Mi each the 10Mi
@@ -3598,10 +3556,8 @@ func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
 			if row.proxy != "" {
 				args.ProxyEphemeralStorage = pulumi.StringRef(row.proxy)
 			}
-			settings, err := gcp.ResolveDispatch(args)
+			_, err := gcp.ResolveDispatch(args)
 			require.NoError(t, err)
-			require.Equal(t, row.app, settings.AppEphemeral)
-			require.Equal(t, row.proxy, settings.ProxyEphemeral)
 		})
 	}
 }

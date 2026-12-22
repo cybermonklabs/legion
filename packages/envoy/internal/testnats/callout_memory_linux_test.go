@@ -11,13 +11,14 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A callout cluster keeps file-backed replicas under the memory filesystem and honours its file
 // store limit, while admitting the same static user as the disk-backed fixture.
 func TestCalloutClusterKeepsFileStoresInMemory(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	cluster := testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem(t, 3, keys, testnats.StaticUser{
 		NKey: public, Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"},
 	})

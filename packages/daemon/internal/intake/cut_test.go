@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -75,7 +77,7 @@ type cutRig struct {
 
 func newCutRig(t *testing.T) *cutRig {
 	t.Helper()
-	r := &cutRig{pool: migratedPool(t), spec: consumerSpec(&lockedBuffer{})}
+	r := &cutRig{pool: migratedPool(t), spec: consumerSpec(&logtest.Buffer{})}
 	admin := testnats.JetStream(t)
 	testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
 	r.p = testnats.NewCutProxy(t, strings.TrimPrefix(admin.Conn().ConnectedUrl(), "nats://"))

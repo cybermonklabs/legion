@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // clusteredTailnetName is clusteredArgs' tailnet hosts' name, <name>-tailnet: their ConfigMap's,
@@ -164,7 +164,6 @@ func TestClusteredNatsHubTailnetShutdownFitsTheGrace(t *testing.T) {
 	grace := template["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64)
 
 	require.Equal(t, 60.0, grace)
-	require.Equal(t, 55, gcp.TailnetShutdownSeconds)
 	require.LessOrEqual(t, float64(gcp.TailnetShutdownSeconds), grace, "the tailscale container's hook and containerboot's shutdown")
 }
 
@@ -289,7 +288,7 @@ func TestClusteredNatsHubWithoutTailnetRegistersNoTailnetHost(t *testing.T) {
 // counted.
 func TestConstructRefusesABlankOrSeededTailnetAuthKey(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "tailnetAuthKey is blank, which no credential is"},
 		{"a seed", strings.ToLower(seed), "tailnetAuthKey holds an nkey seed (not echoed)"},

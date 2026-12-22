@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -254,7 +256,7 @@ func (l *testLock) rollback(t *testing.T) {
 
 // receiveBeforeReturn is one receive from ch, what the test waits for. A daemon that returns first
 // fails the test with the error run returned, and so does the test binary's deadline.
-func receiveBeforeReturn[T any](t *testing.T, what string, ch <-chan T, done <-chan error, logs *syncBuffer) T {
+func receiveBeforeReturn[T any](t *testing.T, what string, ch <-chan T, done <-chan error, logs *logtest.Buffer) T {
 	t.Helper()
 	var v T
 	select {
@@ -313,7 +315,7 @@ func holdUnheldName(t *testing.T, cfg config.Config, st *store.Store) *testLock 
 // stop's 5 s; a call with no report does not stop the test there, which notes it and stops the
 // daemon all the same. After the stop it requires the report, with the call's bound bound
 // (requireBound).
-func stopDuringBootCall(t *testing.T, calls *bootCallRecorder, call string, bound time.Duration, cancel context.CancelFunc, done <-chan error, logs *syncBuffer) {
+func stopDuringBootCall(t *testing.T, calls *bootCallRecorder, call string, bound time.Duration, cancel context.CancelFunc, done <-chan error, logs *logtest.Buffer) {
 	t.Helper()
 	if report, told := calls.report(call); !told {
 		t.Logf("bootCallBegan was told of no call %q by the stop (it was told of %q); the test stops the daemon all the same", call, calls.told())
@@ -655,7 +657,7 @@ func (l *lockOnCall) take() {
 // hold waits for the daemon's call to ask for the lock, takes the lock statement takes on what
 // (holdLock) and lets the call go on. A daemon that returns first fails the test with the error
 // run returned, and so does the test binary's deadline.
-func (l *lockOnCall) hold(t *testing.T, poolConfig *pgxpool.Config, done <-chan error, logs *syncBuffer, what, statement string, args ...any) *testLock {
+func (l *lockOnCall) hold(t *testing.T, poolConfig *pgxpool.Config, done <-chan error, logs *logtest.Buffer, what, statement string, args ...any) *testLock {
 	t.Helper()
 	receiveBeforeReturn(t, "the boot's ask for the lock on "+what, l.asked, done, logs)
 	lock := holdLock(t, poolConfig, what, statement, args...)
@@ -735,7 +737,7 @@ func (r *rowRuntime) heldCall(ctx context.Context, call string, token claim.Toke
 type rowBoot struct {
 	cancel context.CancelFunc
 	done   chan error
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	calls  *bootCallRecorder
 	call   string
 	bound  time.Duration
@@ -869,7 +871,7 @@ func (b rowBoot) requireWarnedAtBound(t *testing.T, pool *store.Pool, lock *test
 // awaitLogged waits, asking every lockPoll until until, for the daemon to log msg, and answers the
 // time of that line. A daemon that logs instead first ("" for none) fails the test at once, and so
 // does one that has logged neither by until.
-func awaitLogged(t *testing.T, logs *syncBuffer, msg, instead string, until time.Time) time.Time {
+func awaitLogged(t *testing.T, logs *logtest.Buffer, msg, instead string, until time.Time) time.Time {
 	t.Helper()
 	tick := time.NewTicker(lockPoll)
 	defer tick.Stop()

@@ -4,7 +4,6 @@ go_library(
     name = "githubtest",
     srcs = [
         "ghshim.go",
-        "githubtest.go",
         "gitrepo.go",
         "lost.go",
         "world.go",
@@ -21,7 +20,6 @@ go_library(
 go_test(
     name = "githubtest_test",
     srcs = [
-        "gitrepo_test.go",
         "lost_test.go",
         "main_test.go",
         "world_test.go",
@@ -35,7 +33,6 @@ go_test(
     tools = ["gh"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/testbin",
     ],

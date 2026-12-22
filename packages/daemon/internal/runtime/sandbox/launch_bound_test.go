@@ -10,6 +10,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -141,7 +143,7 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 	g := newRig(t, nil)
 	g.autoStart.Store(false)
 	spec := workerSpec(t)
-	log := &lockedLog{}
+	log := &logtest.Buffer{}
 	machine, _, _ := loggedSandboxMachine(t, g, spec, supervise.Claim{
 		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
 	}, log)

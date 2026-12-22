@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A move whose run is over is no failure to repair in the background: the run is superseded and
@@ -78,7 +79,7 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 			}
 			known, err := OpenKnownSessions(t.Context(), client.Conn,
 				WithKnownSessionReplicas(1),
-				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil))),
 				// A retry the move arms waits an hour before its first attempt, so nothing retires
 				// it while the test reads it.
 				withKnownSessionRetry(time.Hour, time.Hour))

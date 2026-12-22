@@ -15,11 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -44,7 +45,7 @@ func token(t *testing.T, issue string, role claim.Role) claim.Token {
 }
 
 // logs is a logger's output, safe to read while the logger writes.
-type logs struct{ testlog.Buffer }
+type logs struct{ logtest.Buffer }
 
 // lines is every line holding each of fragments.
 func (l *logs) lines(fragments ...string) []string {

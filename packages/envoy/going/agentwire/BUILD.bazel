@@ -20,7 +20,7 @@ go_test(
     ],
     embed = [":agentwire"],
     deps = [
-        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/testtmp",
         "@org_uber_go_goleak//:goleak",
     ],
 )

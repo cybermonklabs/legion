@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // markers stand for each part of a configured address that can carry a credential: its user

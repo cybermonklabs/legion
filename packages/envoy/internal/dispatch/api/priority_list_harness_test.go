@@ -22,8 +22,6 @@ import (
 // sent, a server whose one connection runs every statement under a forced plan, and that
 // statement's plan and counts on that connection. Its readers are
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
-// TestTheListsBoundFailsAPlanThatScansEveryIssue,
-// TestTheListsBufferBoundFailsEachPlantedRead,
 // TestAPriorityListAnswersWhileAWriterHoldsItsTables,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill,
@@ -218,24 +216,9 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 	return reading
 }
 
-// explainPlanted reads statement's plan on the forced plan's connection, as explain does, for a
-// statement no request sends, so with no count of the runs the connection made of it.
-func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
-	t.Helper()
-	connection, err := p.store.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
-	}
-	defer connection.Release()
-	reading := forcedPlanReading{mode: p.mode}
-	analysed(t, connection, statement, &reading)
-	return reading
-}
-
 // analysed runs statement on connection as a prepared statement, with its arguments, under
 // EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON), and fills reading's plan, its execution
-// time and the shared buffers sending its rows read. It is the one reading of a plan every caller
-// takes, so a control and the arm it controls measure the same way.
+// time and the shared buffers sending its rows read.
 func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, reading *forcedPlanReading) {
 	t.Helper()
 	ctx := context.Background()

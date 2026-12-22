@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -477,7 +479,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 		Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	// The cancel names the roles it queued a resume for, which is the one place that set is
 	// read after the fact: a resume the lane has already run leaves no row behind.
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	rig.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	rig.runner.handlers = []intake.Handler{engine}
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)

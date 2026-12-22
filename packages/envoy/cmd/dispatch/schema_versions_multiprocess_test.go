@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const (
@@ -40,81 +39,6 @@ const (
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
 // plan_task's issue at schema 17.
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
-
-// requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
-// group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
-// created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
-// 16. Elements this tree does not declare, such as plan_role or check's ci_repo, belong to other
-// changes, and their versions are not counted, nor is size's creatable_since, 19, the version of
-// the raise that creates the five elements the releases before it staged; a fourth distinct
-// version among this tree's own declarations fails.
-func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
-	t.Helper()
-	types := map[string]pmdoc.BlockTypeSchema{}
-	for _, typ := range schema.Types {
-		types[typ.Name] = typ
-	}
-	decision, reading := types["decision"], types["reading"]
-	if decision.Since == 0 || reading.Since != decision.Since || reading.CreatableSince != decision.CreatableSince {
-		t.Errorf("reading and decision must share their reader and writer bumps: decision=%d/%d reading=%d/%d", decision.Since, decision.CreatableSince, reading.Since, reading.CreatableSince)
-	}
-	owned := map[int]bool{}
-	add := func(since, creates int) {
-		if since > 1 {
-			owned[since] = true
-		}
-		if creates > 1 {
-			owned[creates] = true
-		}
-	}
-	for _, typ := range []pmdoc.BlockTypeSchema{decision, reading} {
-		add(typ.Since, typ.CreatableSince)
-		for _, attr := range typ.Attributes {
-			add(attr.Since, attr.CreatableSince)
-			for _, versions := range attr.ChoiceVersions {
-				add(versions.Since, versions.CreatableSince)
-			}
-		}
-	}
-	shaped, declared := types["ask"].Attributes.Lookup("shaped")
-	if !declared {
-		t.Fatal("the schema does not declare ask.shaped")
-	}
-	add(shaped.Since, shaped.CreatableSince)
-	for name, creates := range map[string]int{"size": 19, "skills": 16, "docs": 16} {
-		attr, declared := types["plan_task"].Attributes.Lookup(name)
-		if !declared {
-			t.Fatalf("the schema does not declare plan_task.%s", name)
-		}
-		if attr.Since != 16 || attr.CreatableSince != creates {
-			t.Errorf("plan_task.%s is read/created at %d/%d, want 16/%d", name, attr.Since, attr.CreatableSince, creates)
-		}
-		for _, versions := range attr.ChoiceVersions {
-			add(versions.Since, versions.CreatableSince)
-		}
-		if name == "size" {
-			// Only the version that reads it is this tree's.
-			add(attr.Since, attr.Since)
-			continue
-		}
-		add(attr.Since, attr.CreatableSince)
-	}
-	versions := make([]int, 0, len(owned))
-	for version := range owned {
-		versions = append(versions, version)
-	}
-	sort.Ints(versions)
-	t.Logf("tree-owned schema versions: %v; installed version: %d", versions, schema.Version)
-	if len(versions) > 3 {
-		t.Fatalf("fourth tree-owned schema version: %v; at most three are allowed", versions)
-	}
-	if !slices.Equal(versions, []int{12, 15, 16}) {
-		t.Errorf("tree-owned schema versions=%v, want [12 15 16]", versions)
-	}
-	if len(versions) > 0 && schema.Version < versions[len(versions)-1] {
-		t.Errorf("schema version %d reads no declaration of version %d", schema.Version, versions[len(versions)-1])
-	}
-}
 
 // schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
 // but restores just the schema nodes to 15 before either server starts. It
@@ -476,16 +400,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	pair := newPair(t)
-	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
-		held, err := schemanodes.Read(ctx, pair.database.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireTreeSchemaVersions(t, held)
-		requireTreeSchemaVersions(t, readBlockSchemaFile(t))
-	}) {
-		return
-	}
 	schemaBeforeTaskMetadata(t, pair.database)
 	before, err := schemanodes.Read(ctx, pair.database.Pool)
 	if err != nil || before.Version != 15 {

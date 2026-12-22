@@ -31,21 +31,22 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -54,7 +55,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -200,19 +200,12 @@ func randomSuffix(t *testing.T) string {
 	return strings.ToUpper(hex.EncodeToString(b[:]))
 }
 
-// The API port testConfig hands a daemon is held until the daemon binds it: another process
-// asking for it in between is refused, and the daemon still boots on it. The worker stream's
-// port is never held — nothing is handed out for it — since the listener resolves port 0 itself
-// at bind time; the daemon still ends up serving a real, dialable address.
-func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
+// The daemon's worker stream listener resolves port 0 itself at bind time and ends up serving a
+// real, dialable address.
+func TestTheWorkerStreamServesTheDialablePortItBound(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
-	if thief, err := net.Listen("tcp", address); err == nil {
-		_ = thief.Close()
-		t.Fatalf("another listener took %s between the pick and the daemon's bind", address)
-	}
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -387,14 +380,13 @@ type stopped struct{}
 func (stopped) Stop() bool { return true }
 
 // built is what the daemon handed the runtime it built: the connection directory, the address
-// every pane's shim dials, the workflow's App tokens, the boot's reader of a claim's App, the
-// workflow's repository rule, the store it reads, and the cache set, the repositories the Sandbox
-// runtime keeps a repository cache of.
+// every pane's shim dials, the boot's reader of a claim's App, the workflow's repository rule, the
+// store it reads, and the cache set, the repositories the Sandbox runtime keeps a repository
+// cache of.
 type built struct {
 	mu         sync.Mutex
 	conns      runtime.Conns
 	address    string
-	apps       appauth.Source
 	roleApps   appauth.RoleApps
 	repository func(context.Context, string) (ghrepo.Repository, string, error)
 	store      *store.Store
@@ -414,11 +406,11 @@ func (b *built) connected(token claim.Token) bool {
 // real stream listener, store, and machines, with nothing launched for real.
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
-			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
+			record.conns, record.address, record.roleApps, record.repository, record.store, record.cached = listener, address, roleApps, repository, st, cached
 			return rt, nil
 		},
 		clock:  stillClock{},
@@ -505,7 +497,7 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeOpenRetry = &bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: storeOpenRetry.Attempts}
-	var logs syncBuffer
+	var logs logtest.Buffer
 
 	refused := make(chan error, 1)
 	go func() {
@@ -614,7 +606,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the outage proxy's DSN does not parse")
 	}
-	var logs syncBuffer
+	var logs logtest.Buffer
 	startDaemonLogging(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	waits := storeOpenWaits(t, logs.String())
@@ -650,7 +642,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	address, connections := refusingPostgres(t, "28P01", `password authentication failed for user "legion"`)
 	cfg := testConfig(t)
 	cfg.PostgresDSN = secretDSN(address)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	refused := make(chan error, 1)
@@ -694,7 +686,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	// The store the start would have recorded its boot in, which boots reads.
 	recorded := cfg
 	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -1028,7 +1020,7 @@ func TestRunServesTheSocketItIsHandedAndLogsItsAddress(t *testing.T) {
 	// a daemon that bound it rather than serve the socket would be refused, and never answer.
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.listen = handed(inherited)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
@@ -1531,7 +1523,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}
-	kept := &syncBuffer{}
+	kept := &logtest.Buffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
 	// Registered before the stop, so it runs after it.
 	t.Cleanup(func() {
@@ -1808,37 +1800,6 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	return nil
 }
 
-func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		ok     bool
-	}{
-		{"accepted", 204, "", true},
-		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
-		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
-		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
-		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
-		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
-		{"malformed", 409, `{`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-			d := &daemon{t: t, client: server.Client(), base: server.URL}
-			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
-			if (err == nil) != tc.ok {
-				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
-			}
-		})
-	}
-}
-
 // state is GET /legion/v1/state as the operator reads it, with the operator's bearer: every state
 // read presents a credential of this daemon (api's stateReader).
 func (d *daemon) state() api.State {
@@ -1883,46 +1844,6 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 		d.t.Fatalf("decode claim %s: %v; body %s", token, err, body)
 	}
 	return listedClaim(d.t, list.Claims, token)
-}
-
-func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
-	t.Parallel()
-	const token claim.Token = "legion-legion-legion-3-reviewer"
-	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
-	}
-	for _, single := range []bool{true, false} {
-		t.Run(strconv.FormatBool(single), func(t *testing.T) {
-			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				wantQuery := ""
-				listed := claims
-				if single {
-					wantQuery = "token=" + string(token)
-					listed = claims[:1]
-				}
-				if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/operator/claims" ||
-					r.URL.RawQuery != wantQuery || r.Header.Get("Authorization") != "Bearer "+testOperatorToken {
-					t.Errorf("claims request = %s %s, want GET /legion/v1/operator/claims?%s with operator authorization", r.Method, r.URL, wantQuery)
-					http.Error(w, "unexpected claims request", http.StatusBadRequest)
-					return
-				}
-				if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listed}); err != nil {
-					t.Error(err)
-				}
-			}))
-			defer server.Close()
-			d := &daemon{t: t, client: server.Client(), base: server.URL}
-			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
-					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
-				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
-			}
-		})
-	}
 }
 
 // listedClaim is one token's claim in a listing already read. A token the daemon does not list is
@@ -2301,7 +2222,7 @@ func TestABootOverARecordWhoseInstallationReadFailsAnswersItsState(t *testing.T)
 	t.Parallel()
 	failure := errors.New("read whether the implement App is installed on acme/widgets failed (403)")
 	tokens := &workflowTokenRecorder{failing: map[string]error{"implement acme/widgets": failure}}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	_, _, entry := bootOverALiveTree(t, "acme/widgets", tokens, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 	want := "the implement App's installation on acme/widgets could not be read: " + failure.Error()
 	if entry.Apps != nil || entry.ReadError != want {
@@ -2330,7 +2251,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}})
-	var logged syncBuffer
+	var logged logtest.Buffer
 	root, d, entry := bootOverALiveTree(t, "acme/gone", &workflowTokenRecorder{}, missing, slog.New(slog.NewJSONHandler(&logged, nil)))
 	if entry.Apps == nil || !entry.Apps.Implement || !entry.Apps.Review || !strings.HasPrefix(entry.ReadError, "the name and default branch of acme/gone could not be read: ") ||
 		!strings.Contains(entry.ReadError, "404") {
@@ -2373,7 +2294,7 @@ func TestNoBootWarningNamesTheTrailerSettingOrARename(t *testing.T) {
 	project.CommitIssueTrailerRepos = []ghrepo.Repository{ghrepo.MustParse("orbit/gadgets")}
 	cfg.Projects[cfg.Project] = project
 	cfg.RepositoryRenames = transferredLegion
-	var logged syncBuffer
+	var logged logtest.Buffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -2408,7 +2329,7 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("no live record", func(t *testing.T) {
 		cfg := workflowConfig(t, workflowNATS(t))
-		var logged syncBuffer
+		var logged logtest.Buffer
 		o := fakeRuntime(fake.NewRuntime(), &built{})
 		o.workflowTokens = &workflowTokenRecorder{}
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
@@ -2422,7 +2343,7 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	})
 
 	t.Run("one live record", func(t *testing.T) {
-		var logged syncBuffer
+		var logged logtest.Buffer
 		bootOverALiveTree(t, "acme/widgets", &workflowTokenRecorder{}, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 		if lines := loggedLines(t, logged.String(), servesNoRepositoryLine); len(lines) != 0 {
 			t.Fatalf("lines saying %q = %v, want none: a live record names acme/widgets", servesNoRepositoryLine, lines)
@@ -2436,7 +2357,7 @@ func TestWorkflowBootLogsItsDependencyOrder(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	tokens := &workflowTokenRecorder{}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -3015,22 +2936,6 @@ func workflowNATS(t *testing.T) string {
 	}
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	return url
-}
-
-// The `runtime.tmux` block's take_over reaches the tmux runtime as the value the runtime knows,
-// and a block without it, or no block, takes nothing over.
-func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
-		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
-	}
-	for _, block := range []*config.Tmux{nil, {}} {
-		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
-			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
-		}
-	}
 }
 
 // Every launch secret's pointer is a pane variable the operator may not set

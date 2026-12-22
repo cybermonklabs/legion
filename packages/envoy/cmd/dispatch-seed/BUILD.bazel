@@ -114,7 +114,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/logtest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],

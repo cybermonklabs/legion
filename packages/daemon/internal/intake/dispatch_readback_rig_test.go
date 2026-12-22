@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -204,7 +206,7 @@ func (f *dispatchFeed) prepared() []feedStep {
 // spec is the consumers' spec of project ACME as the daemon's connect sets it (a NakDelay of 1 s,
 // the production bound) with the feed's reader and preparers, its lines written as JSON to logs,
 // at readBackNow.
-func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
+func (f *dispatchFeed) spec(logs *logtest.Buffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
@@ -284,7 +286,7 @@ type readBack struct {
 	t     *testing.T
 	raw   *pgxpool.Pool
 	pool  *refusingClearPool
-	logs  *lockedBuffer
+	logs  *logtest.Buffer
 	feed  *dispatchFeed
 	facts *factsHandler
 	run   consumerRun
@@ -299,7 +301,7 @@ func newReadBack(t *testing.T) *readBack {
 func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	t.Helper()
 	feed := newDispatchFeed()
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec, err := normalizedSpec(feed.spec(logs))
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)

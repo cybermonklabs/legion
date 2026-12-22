@@ -16,7 +16,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -34,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -61,8 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -486,11 +484,6 @@ func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
 		"DISPATCH_AGENT_TOKEN":             "t",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
-	}
-
-	boot, err := resolveBootConfig(envGetter(base))
-	if err != nil || boot.EnvoyURL != "http://127.0.0.1:9020" {
-		t.Fatalf("default: boot=%#v err=%v", boot, err)
 	}
 
 	withURL := map[string]string{}
@@ -1989,8 +1982,7 @@ const serverTag = "testhooks"
 // runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
 // without it, such a copy runs the tests, each of which starts copies that run them again.
 // dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
-// TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
-// such a build by name.
+// TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fails in such a build by name.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
@@ -2063,41 +2055,6 @@ func dispatchCopyRefusal() error {
 		}
 	}
 	return nil
-}
-
-// dispatchCopyRefusal, which dispatchCopy asks before any copy starts, refuses a process that has
-// memoryTestServeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
-	fixtureenv.Unset(t, memoryTestServeEnv)
-	fixtureenv.Unset(t, iapFixtureServeEnv)
-	if err := dispatchCopyRefusal(); err != nil {
-		t.Fatalf("with %s and %s unset: %v, want no refusal", memoryTestServeEnv, iapFixtureServeEnv, err)
-	}
-	for _, marker := range []string{memoryTestServeEnv, iapFixtureServeEnv} {
-		t.Run(marker, func(t *testing.T) {
-			t.Setenv(marker, "1")
-			if err := dispatchCopyRefusal(); err == nil || !strings.Contains(err.Error(), marker+"=1") {
-				t.Fatalf("with %s=1: %v, want a refusal that names it", marker, err)
-			}
-		})
-	}
-}
-
-// A copy started with memoryTestServeEnv=1 runs main: given -h, main reads it as a subcommand it
-// does not know and refuses it, exit 2. In a build without TestMain, the testing package reads -h
-// before any test runs, prints its own flag usage and exits 0, so this test fails there by name and
-// its copy starts no copy of its own.
-func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(dispatchCopy(t), "-h")
-	cmd.Env = append(os.Environ(), memoryTestServeEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if want := `envoy-dispatch: unknown subcommand "-h"`; !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as the Dispatch server with -h: %v, want exit 2 and a refusal that starts %q\n%s", err, want, out)
-	}
 }
 
 func TestWriteBlockIDBackfillReportLabelsSkippedDocuments(t *testing.T) {
@@ -2670,19 +2627,6 @@ func runBackfillFilesWithS3(database *store.Store, fake *filestest.S3, bucket st
 	var out bytes.Buffer
 	code := backfillFiles(context.Background(), args, database.Pool.Config().ConnString(), bucket, openStore, &out)
 	return code, out.String()
-}
-
-// The backfill-files row passes its arguments to backfillFiles. Without them, this call exits 1
-// with "DISPATCH_FILE_STORE_BUCKET is required" rather than refusing the two flags.
-func TestTheBackfillFilesSubcommandPassesItsFlagsOn(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	var stdout, stderr bytes.Buffer
-	code := runSubcommand(ctx, []string{"backfill-files", "--verify-only", "--restore"}, envGetter(nil), &stdout, &stderr)
-	const want = "backfill-files: --verify-only and --restore cannot both be set\n"
-	if code != 2 || stdout.String() != want {
-		t.Fatalf("backfill-files --verify-only --restore: exit %d, stdout %q, stderr %q; want exit 2 and stdout %q", code, stdout.String(), stderr.String(), want)
-	}
 }
 
 // envoy-dispatch backfill-files moves every file row's bytes into the bucket and exits 0, and

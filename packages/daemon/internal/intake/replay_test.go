@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,7 +32,7 @@ var replayNow = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 // is a hang guard, not the subject: it bounds each statement a replay makes, which consumerSpec's
 // 200 ms cuts on a loaded runner and any fixed span lets the machine decide, so it is what is left
 // of the test binary's deadline less 30 s (testwait.Remaining, docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
-func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSpec {
+func replaySpec(t *testing.T, logs *logtest.Buffer, feed *dispatchFeed) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
 	spec.Clock = clocktest.New(replayNow)
@@ -188,7 +190,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	raw := migratedPool(t)
 	pool := store.NewPool(raw)
 	js, stream := testJetStream(t)
-	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)
+	spec := boundSpec(&logtest.Buffer{}, 1, time.Nanosecond)
 	spec.AckWait = testwait.Remaining(t)
 	var prepared atomic.Int32
 	spec.PrepareRepository = func(_ context.Context, issue DispatchIssue) (DispatchIssue, error) {
@@ -258,7 +260,7 @@ func TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	handler := &keysHandler{}
 	feed := newDispatchFeed()
 	giveUps := giveUpsOf(t, pool, replaySpec(t, logs, feed), handler)
@@ -333,7 +335,7 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			feed := newDispatchFeed()
-			spec := replaySpec(t, &lockedBuffer{}, feed)
+			spec := replaySpec(t, &logtest.Buffer{}, feed)
 			if row.heard != nil {
 				spec.Repositories = row.heard
 			}
@@ -368,7 +370,7 @@ func TestAReplayOfAReviewOfAnUnrecordedPullRequestKeepsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	feed := newDispatchFeed()
-	spec := replaySpec(t, &lockedBuffer{}, feed)
+	spec := replaySpec(t, &logtest.Buffer{}, feed)
 	handler := &keysHandler{}
 	given := storedGiveUp(t, pool, githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review",
 		capturedGitHubEnvelope(t, "review.json"), 7, 21)
@@ -418,7 +420,7 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			spec := replaySpec(t, &lockedBuffer{}, newDispatchFeed())
+			spec := replaySpec(t, &logtest.Buffer{}, newDispatchFeed())
 			message := intakeTestMessage(githubConsumerName("CAPTURE"), "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"), 7)
 			message.StreamCreated = row.streamCreated
 			given := storedGiveUpOf(t, pool, message, 21)
@@ -470,7 +472,7 @@ func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 			feed := newDispatchFeed()
 			given := row.given(t, pool, feed)
 			handler := &keysHandler{fail: map[string]bool{"CAPTURE-3": true}}
-			answer, err := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
+			answer, err := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), handler).Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
 			if err != nil {
 				t.Fatalf("replay give-up %d: %v", given.ID, err)
 			}
@@ -502,7 +504,7 @@ func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 			ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, feed, key, int64(7000+seq)), seq, 21).ID
 		}
 		handler := &keysHandler{fail: map[string]bool{"CAPTURE-30": true}}
-		answer, err := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), handler).Replay(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 50}, "operator")
+		answer, err := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), handler).Replay(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 50}, "operator")
 		if err != nil {
 			t.Fatalf("replay %s through 50: %v", dispatch, err)
 		}
@@ -532,7 +534,7 @@ func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 			key := fmt.Sprintf("CAPTURE-%d", seq)
 			storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, feed, key, int64(7000+seq)), seq, 21)
 		}
-		answer, err := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), &keysHandler{}).Replay(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 1000}, "operator")
+		answer, err := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), &keysHandler{}).Replay(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 1000}, "operator")
 		if err != nil {
 			t.Fatalf("replay %s through 1000: %v", dispatch, err)
 		}
@@ -565,7 +567,7 @@ func TestARecordAReplayClaimsIsNeitherReplayedAgainNorDiscarded(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), handler)
+	giveUps := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), handler)
 	limit := giveUps.spec.HandlerLimit
 
 	type replayed struct {
@@ -628,7 +630,7 @@ func TestADiscardNeedsAReasonAndClosesTheRecord(t *testing.T) {
 	pool := &beginCountingPool{Pool: raw}
 	handler := &keysHandler{}
 	feed := newDispatchFeed()
-	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), handler)
+	giveUps := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), handler)
 	given := storedGiveUp(t, raw, dispatchConsumerName("CAPTURE"), replayIssueSubject("CAPTURE-3"), replayIssueEnvelope(t, feed, "CAPTURE-3", 7003), 7, 21)
 	selector := record.IntakeSelector{ID: given.ID}
 
@@ -673,7 +675,7 @@ func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T)
 	pool := migratedPool(t)
 	dispatch, github := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")
 	feed := newDispatchFeed()
-	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), &keysHandler{})
+	giveUps := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), &keysHandler{})
 	ids := map[uint64]int64{}
 	for _, seq := range []uint64{20, 10, 30, 5} {
 		key := fmt.Sprintf("CAPTURE-%d", seq)
@@ -714,7 +716,7 @@ func TestADiscardedRecordCanBeReplayedAndKeepsItsDiscard(t *testing.T) {
 	dispatch := dispatchConsumerName("CAPTURE")
 	handler := &keysHandler{fail: map[string]bool{"CAPTURE-20": true}}
 	feed := newDispatchFeed()
-	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), handler)
+	giveUps := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), handler)
 	ids := map[uint64]int64{}
 	for _, seq := range []uint64{10, 20, 30} {
 		key := fmt.Sprintf("CAPTURE-%d", seq)
@@ -759,7 +761,7 @@ func TestAClosedRecordIsRefusedWithHowAndWhenItClosed(t *testing.T) {
 	pool := migratedPool(t)
 	dispatch := dispatchConsumerName("CAPTURE")
 	feed := newDispatchFeed()
-	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), &keysHandler{})
+	giveUps := giveUpsOf(t, pool, replaySpec(t, &logtest.Buffer{}, feed), &keysHandler{})
 	replayed := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-10"), replayIssueEnvelope(t, feed, "CAPTURE-10", 7010), 10, 21)
 	discarded := storedGiveUp(t, pool, dispatch, replayIssueSubject("CAPTURE-20"), replayIssueEnvelope(t, feed, "CAPTURE-20", 7020), 20, 21)
 	if answer, err := giveUps.Replay(ctx, record.IntakeSelector{ID: replayed.ID}, "operator"); err != nil || answer.Replayed[0].Outcome != ReplayApplied {

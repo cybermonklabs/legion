@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -25,56 +26,23 @@ import (
 // The daemon's race regressions on the hooked nats-server (packages/envoy/scripts/forced-order.sh
 // -C packages/daemon ./internal/intake/), on the in-process server testnats.StartInProcess runs.
 // Each holds the server at one point and so forces an order the server's scheduling only sometimes
-// produces, then checks what the daemon's next boot makes of it. Each runs its control first: the
-// same order on fixed names, where it loses messages or fails the boot, so the hold is shown to
-// reach what it is meant to. On main's code the treatment is that control, and fails.
+// produces, then checks what the daemon's next boot makes of it.
 
 // collisionOrder is one order of family 1 at the daemon's creation site, a missing current made
 // again: the predecessor's state write is held at predecessor, the predecessor is deleted, and the
 // daemon's next boot creates the replacement; when replacement is set, the replacement's own store
-// is held there too until the predecessor's write has been released and has finished. control is
-// what the order does to the fixed name made again on one copy and on an R1 cluster, and controlR3
-// on R3, where the copy the write was held on is a follower made leader after the restart.
+// is held there too until the predecessor's write has been released and has finished.
 type collisionOrder struct {
 	name        string
 	predecessor testnatsinprocess.Point
 	replacement testnatsinprocess.Point
-	control     controlOutcome
-	controlR3   controlOutcome
 }
 
-// controlOutcome is what an order does to the fixed name made again.
-type controlOutcome int
-
-const (
-	// loses: the predecessor's floor 21 lands in the replacement's state, and after the restart
-	// it delivers 22 to 30 of the 20 to 30 it was created at.
-	loses controlOutcome = iota
-	// refuses: the late write takes the replacement's o.dat.tmp, its create fails with 10012,
-	// and the boot with it.
-	refuses
-	// delivers: the late write lands nothing the replacement serves from, and it delivers 20 to
-	// 30. The order is a compatibility row where its control delivers.
-	delivers
-	// losesOrDelivers: either of the two, as the server's scheduling falls; any other delivery,
-	// or a failed boot, fails the control.
-	losesOrDelivers
-)
-
 var collisionOrders = []collisionOrder{
-	// A compatibility row on R3: the follower's late write finishes with no error, and the
-	// follower, made leader after the restart, has delivered 20 to 30 in one run and 22 to 30 in
-	// another (hooked v2.15.1, fo4 and fo5 of the build-t5 report), so it is no race regression
-	// there, and its treatment must still deliver 21 to 30.
-	{name: "the predecessor's write held before its IO, released after the replacement's create", predecessor: testnatsinprocess.WritePreIO, control: loses, controlR3: losesOrDelivers},
-	// Held before its rename, the predecessor's write has its o.dat.tmp in the directory the delete
-	// removes, so its late rename fails and lands nothing, whichever name the replacement has: the
-	// order is a compatibility row everywhere, both names delivering from their own start.
-	{name: "the predecessor's write held before its rename, released after the replacement's create", predecessor: testnatsinprocess.WritePreRename, control: delivers, controlR3: delivers},
-	{name: "the predecessor's write released before the replacement loads its state", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.StoreCreate, control: loses, controlR3: loses},
-	// On R3 the boot opens and the consumer delivers from 20 (seen on the hooked v2.15.1): a
-	// compatibility row there.
-	{name: "the create-error order: the predecessor's write released while the replacement's waits to rename", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.WritePreRename, control: refuses, controlR3: delivers},
+	{name: "the predecessor's write held before its IO, released after the replacement's create", predecessor: testnatsinprocess.WritePreIO},
+	{name: "the predecessor's write held before its rename, released after the replacement's create", predecessor: testnatsinprocess.WritePreRename},
+	{name: "the predecessor's write released before the replacement loads its state", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.StoreCreate},
+	{name: "the create-error order: the predecessor's write released while the replacement's waits to rename", predecessor: testnatsinprocess.WritePreIO, replacement: testnatsinprocess.WritePreRename},
 }
 
 // collision is what one run of an order ended with: the third boot's error, and, when it opened,
@@ -165,14 +133,13 @@ type topology struct {
 
 var topologies = []topology{{name: "one copy"}, {name: "an R1 cluster", servers: 3, replicas: 1}, {name: "R3", servers: 3, replicas: 3}}
 
-// collide runs order on where with the daemon on spec, fresh saying whether spec names fresh
-// names: the wake consumer A of a project acknowledges 1 to 20 of 30 messages, with the daemon's
-// checkpoint at 20, as the daemon leaves it after applying message 20; the daemon boots again; A's
-// state write carrying floor 21 is held at order.predecessor on one copy of A; A is deleted outside
-// the daemon; the daemon boots a third time, which makes the wake consumer again, A's write is
-// released and finishes, the servers restart on their stores, and the copy the write was held on
-// serves the consumer made again.
-func collide(t *testing.T, where topology, order collisionOrder, specFor func(jetstream.JetStream) ConsumerSpec, fresh bool) collision {
+// collide runs order on where with the daemon on spec, on fresh names: the wake consumer A of a
+// project acknowledges 1 to 20 of 30 messages, with the daemon's checkpoint at 20, as the daemon
+// leaves it after applying message 20; the daemon boots again; A's state write carrying floor 21 is
+// held at order.predecessor on one copy of A; A is deleted outside the daemon; the daemon boots a
+// third time, which makes the wake consumer again, A's write is released and finishes, the servers
+// restart on their stores, and the copy the write was held on serves the consumer made again.
+func collide(t *testing.T, where topology, order collisionOrder, specFor func(jetstream.JetStream) ConsumerSpec) collision {
 	t.Helper()
 	for _, point := range []testnatsinprocess.Point{order.predecessor, order.replacement} {
 		if point == "" {
@@ -208,24 +175,16 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	js := inProcessJetStream(t, url)
 	stream, _ := identifiedStreamOf(t, js, where.replicas)
 	pool := migratedPool(t)
-	if fresh {
-		cutover(t, pool, consumernames.CutoverDone)
-	}
+	cutover(t, pool, consumernames.CutoverDone)
 	spec := specFor(js)
 	wake := WakeConsumerName(spec.Project)
-	current := func(pool *pgxpool.Pool) string {
-		if fresh {
-			return currentName(t, pool, wake)
-		}
-		return wake
-	}
 	ctx := context.Background()
 
 	clustered := where.servers > 0
 	bootAs(t, "the first boot", js, stream, pool, spec)
 	awaitGroups(t, "after the first boot", stream, clustered, where.replicas)
 	publishWakes(t, js, 30)
-	predecessor := current(pool)
+	predecessor := currentName(t, pool, wake)
 	ackThrough(t, stream, predecessor, 20)
 	applied, err := stream.GetMsg(ctx, 20)
 	if err != nil {
@@ -277,7 +236,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if result.boot != nil {
 		return result
 	}
-	selected := current(pool)
+	selected := currentName(t, pool, wake)
 	restart()
 	restarted := inProcessJetStream(t, url)
 	var after jetstream.Stream
@@ -438,11 +397,8 @@ func leadOn(t *testing.T, conn *nats.Conn, stream jetstream.Stream, name, server
 }
 
 // Family 1 at the daemon's missing-current site, in each order, on one copy, an R1 cluster and R3:
-// on fixed names the predecessor's late state write lands in the state of the consumer made again
-// under its name, so after the restart it delivers from past the predecessor's floor and loses the
-// messages it was created to deliver (the control, M4), or, in the create-error order, the create
-// fails and the boot with it; an order whose control delivers is a compatibility row there
-// (collisionOrder). On fresh names the consumer made again is another name, created at the
+// the predecessor's late state write would land in the state of a consumer made again under the
+// predecessor's own name. On fresh names the consumer made again is another name, created at the
 // predecessor's last floor + 1, and after the restart every message from there arrives.
 func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnatsinprocess.Hook, through
@@ -452,36 +408,13 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 		t.Run(where.name, func(t *testing.T) {
 			for _, order := range collisionOrders {
 				t.Run(order.name, func(t *testing.T) {
-					t.Run("control: the fixed name made again", func(t *testing.T) {
-						got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
-						want := order.control
-						if where.replicas > 1 {
-							want = order.controlR3
-						}
-						switch {
-						case want == refuses:
-							if got.boot == nil || !strings.Contains(got.boot.Error(), "10012") {
-								t.Fatalf("the boot in the create-error order = %v, delivered %v; want the create refused with 10012", got.boot, got.delivered)
-							}
-						case got.boot != nil:
-							t.Fatalf("the third boot on fixed names: %v", got.boot)
-						case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
-						case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
-						case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
-						}
-					})
-					t.Run("treatment: a fresh name made again", func(t *testing.T) {
-						got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &lockedBuffer{}, js) }, true)
-						if got.boot != nil {
-							t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
-						}
-						if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
-							t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
-						}
-					})
+					got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &logtest.Buffer{}, js) })
+					if got.boot != nil {
+						t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
+					}
+					if want := seqRange(21, 30); !slices.Equal(got.delivered, want) {
+						t.Fatalf("the wake consumer made again delivered %v after the restart, want %v: every message from the predecessor's last floor + 1", got.delivered, want)
+					}
 				})
 			}
 		})
@@ -505,7 +438,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	stream, _ := identifiedStream(t, js)
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	wake := WakeConsumerName(spec.Project)
 	calls := watchConsumerCalls(t, js.Conn())

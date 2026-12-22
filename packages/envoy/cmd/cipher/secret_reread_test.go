@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestASecretFormSignsItsRereadAsThisProcesssSession: a form run where this process has a broker
@@ -468,7 +468,7 @@ func TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing(t *testing.T) 
 				}
 				calls := recordBrokerCalls(t)
 				useStdin(t, "v1")
-				stdout, stderr := &cmdtest.LockedBuffer{}, &cmdtest.LockedBuffer{}
+				stdout, stderr := &logtest.Buffer{}, &logtest.Buffer{}
 				ended := make(chan struct{})
 				var code int
 				go func() {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The smoke's synthetic markers. Every case's document holds both in its text, and every
@@ -269,7 +270,7 @@ func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 }
 
 // runRoomLoadCase runs row on its own document of service, served at serverURL.
-func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore, serverURL string, logs *storetest.LockedLog, row roomLoadCase) {
+func runRoomLoadCase(t *testing.T, service *Service, faults *roomLoadFaultStore, serverURL string, logs *logtest.Buffer, row roomLoadCase) {
 	artifactID := createDocument(t, service.store, "")
 	seedServiceText(t, service, artifactID, "# Synthetic document\n\nIt holds "+roomLoadDocumentMarker+" beside "+roomLoadCredentialMarker+".\n")
 	if service.srv.GetDoc(artifactID) != nil {

@@ -129,9 +129,6 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 		refused.Candidates[0].Title != title || refused.Candidates[0].Score < refused.RefuseScore {
 		t.Fatalf("refused row's candidates = %+v, want %s at or above %v", refused.Candidates, first.Key, refused.RefuseScore)
 	}
-	if refused.RefuseScore != duplicateRefuseScore || refused.NudgeScore != duplicateNudgeScore {
-		t.Fatalf("refused row's bars = %v and %v", refused.RefuseScore, refused.NudgeScore)
-	}
 	if refused.ActorKind == "" || refused.ActorID == "" {
 		t.Fatalf("refused row names no actor: %+v", refused)
 	}

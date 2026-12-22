@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type answeringLane struct {
@@ -38,6 +39,24 @@ func countedAsARefusedPublish(line string) bool {
 		return false
 	}
 	return (words[2] == "github" || words[2] == "slack") && words[3] == "publish" && strings.HasPrefix(words[4], "refused")
+}
+
+// capturedLog reads the lines written to the standard logger since the buffer was created or last
+// reset. Concurrent writes from other goroutines (such as NATS reconnect callbacks) share the
+// embedded logtest.Buffer's mutex; Reset and String are called on the test goroutine alone.
+type capturedLog struct {
+	logtest.Buffer
+	from int
+}
+
+// Reset marks the current end of the buffer so String returns only bytes logged after this call.
+func (l *capturedLog) Reset() {
+	l.from = l.Len()
+}
+
+// String returns everything logged since the buffer was created or last Reset.
+func (l *capturedLog) String() string {
+	return l.Buffer.String()[l.from:]
 }
 
 // captureDatedLog is captureLog with the date and time the alarm filters anchor a line on.

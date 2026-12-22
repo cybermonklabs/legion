@@ -3,7 +3,7 @@ package oauth_test
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // lockedBuffer is the log capturedLog writes into, read back by lines; its writes share the

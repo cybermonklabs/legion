@@ -28,6 +28,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -261,7 +262,7 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 // binary) sends, and the /api/v2 path of the issue's row, which the client reads one issue on.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	t.Parallel()
-	served := &syncBuffer{}
+	served := &logtest.Buffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)
 	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
@@ -331,7 +332,7 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	issue := createScratchDispatchIssue(t, baseURL)
 	r := newRoleHoldersRig(t)
 	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
 
@@ -609,7 +610,7 @@ type scratchDispatch struct {
 	base    string
 	command *exec.Cmd
 	exited  chan error
-	output  *syncBuffer
+	output  *logtest.Buffer
 	// github is the GitHub the server's App calls, empty for a server with no App
 	// (scratchDispatchOptions.github).
 	github string
@@ -747,7 +748,7 @@ func (d *scratchDispatch) start() {
 	)
 	command.Env = append(command.Env, d.env...)
 	command.ExtraFiles = []*os.File{d.socket}
-	output := &syncBuffer{}
+	output := &logtest.Buffer{}
 	command.Stdout = output
 	if d.log != nil {
 		command.Stdout = io.MultiWriter(output, d.log)

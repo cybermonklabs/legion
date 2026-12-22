@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // keptWorld is one database and two processes of it, each with its own pool and its own worker,
@@ -413,7 +413,7 @@ func (w *keptWorld) dump(args ...string) string {
 	w.t.Helper()
 	program, err := exec.LookPath("pg_dump")
 	if err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_dump is not on PATH, and this case dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(w.t, "pg_dump is not on PATH, and this case dumps the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	path := filepath.Join(w.t.TempDir(), "dump")
 	output, err := exec.Command(program, append([]string{"--format=custom", "--file=" + path, "--dbname=" + w.pools[0].Config().ConnString()}, args...)...).CombinedOutput()
@@ -428,7 +428,7 @@ func (w *keptWorld) restore(path string, args ...string) {
 	w.t.Helper()
 	program, err := exec.LookPath("pg_restore")
 	if err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	output, err := exec.Command(program, append(append([]string{"--exit-on-error", "--dbname=" + w.pools[0].Config().ConnString()}, args...), path)...).CombinedOutput()
 	if err != nil {
@@ -445,7 +445,7 @@ func (w *keptWorld) restoreTolerant(path string, args ...string) {
 	w.t.Helper()
 	program, err := exec.LookPath("pg_restore")
 	if err != nil {
-		testdb.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
+		testskip.SkipOutsideCI(w.t, "pg_restore is not on PATH, and this case restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	output, err := exec.Command(program, append(append([]string{"--dbname=" + w.pools[0].Config().ConnString()}, args...), path)...).CombinedOutput()
 	w.t.Logf("pg_restore %v: %v: %s", args, err, output)

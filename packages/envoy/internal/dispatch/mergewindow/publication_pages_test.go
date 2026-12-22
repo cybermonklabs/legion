@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestPublicationObservationFollowsShortHistoryPages(t *testing.T) {

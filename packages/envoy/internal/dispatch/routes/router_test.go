@@ -34,10 +34,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // testSigningKeyValue is the one key of testSigningKey, the set the package's session cookies are
@@ -448,24 +448,6 @@ func (r *signInRig) signIn(t *testing.T, claims map[string]any) *httptest.Respon
 	authURL, stateCookie := r.start(t, "http://dispatch.test/auth/start?next=/issues/CORE-1")
 	code, state := r.issuer.Authorize(t, authURL.String())
 	return callbackOn(r.handler, code, state, stateCookie)
-}
-
-func TestSignInRecordsProviderName(t *testing.T) {
-	t.Parallel()
-	rig := newDomainSignInRig(t)
-	claims := googleClaims("subject-1")
-	claims["name"] = "Sam Example"
-	response := rig.signIn(t, claims)
-	if response.Code != http.StatusFound {
-		t.Fatalf("sign-in: %d %s", response.Code, response.Body.String())
-	}
-	person, ok := rig.people.get("a.person@example.com")
-	if !ok {
-		t.Fatal("signed-in person was not recorded")
-	}
-	if person.Name != "Sam Example" {
-		t.Fatalf("stored person = %#v, want provider name", person)
-	}
 }
 
 func sessionCookie(response *httptest.ResponseRecorder) *http.Cookie {

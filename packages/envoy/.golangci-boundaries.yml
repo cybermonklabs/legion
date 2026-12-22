@@ -107,11 +107,9 @@ linters:
             # subpackage, and textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
-            - github.com/sjawhar/envoy/internal/logtest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testpg/testdb$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/explaintest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/clock/clocktest$ # shared test kit: only Dispatch's test helper packages import it
-            - github.com/sjawhar/envoy/internal/githubtest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testnats$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/eventstoreimage/helper$ # shared test kit: the event store image helper's arguments, which only telemetrytest imports
         # Module rules begin: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -39,7 +41,7 @@ type priorityWakeRig struct {
 	rt      *waveRuntime
 	sup     *supervisor
 	runner  *outbox
-	logged  *syncBuffer
+	logged  *logtest.Buffer
 	issue   int
 }
 
@@ -58,7 +60,7 @@ func newPriorityWakeRig(t *testing.T) *priorityWakeRig {
 // builds again. It takes the fresh bucket's one burst, so the first wake a test raises waits.
 func (r *priorityWakeRig) open() {
 	r.clock = &waveClock{now: wakeOrigin}
-	r.rt, r.logged = newWaveRuntime(r.clock), &syncBuffer{}
+	r.rt, r.logged = newWaveRuntime(r.clock), &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(r.logged, nil))
 	sup := newSupervisor(r.t.Context(), r.st, "legion", "LEGION", r.t.TempDir(), log)
 	sup.deps = supervise.Deps{

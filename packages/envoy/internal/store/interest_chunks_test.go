@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // rawInterests is the interest bucket on conn as a raw handle, which reads what is stored with
@@ -452,7 +453,7 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	ctx := testwait.Context(t)
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	reg, err := openOnScanClock(t, ctx, conn, WithReplicas(1), WithClock(clock.Now), WithLogger(log))
 	if err != nil {

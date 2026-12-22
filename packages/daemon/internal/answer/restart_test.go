@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
@@ -16,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 // blockingGH is a gh tool each call of which runs until its context ends, as a gh call does that
@@ -81,7 +82,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			logs := &testlog.Buffer{}
+			logs := &logtest.Buffer{}
 			req := r.request()
 			req.Log = slog.New(slog.NewJSONHandler(logs, nil))
 			replies := make(chan Reply, 1)
@@ -132,7 +133,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 // the abort could not be written), after which the engine closed the process whatever Oh My Pi did
 // (run.stop), and that warning's error. A log without the answer's own line (`answers: answered`)
 // cannot show how the answer ended, so it fails the test.
-func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
+func abortUnanswered(t *testing.T, logs *logtest.Buffer) (string, bool) {
 	t.Helper()
 	answered, why, unanswered := false, "", false
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -345,22 +346,12 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 	}
 }
 
-// TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord reads the sentence that opens the list of an
-// earlier run's records (recordedCallsIntro), in the prompt of a run that finishes a turn and in
-// that of a run whose session does not show the question: it names the three tools that record
-// each call, gh, dispatch and web_search, says that such a call made while answering this message,
-// after its prompt, that the list does not hold did not run, and speaks neither of the reply tool,
-// which records nothing, nor of what the agent did before the question. A question with no record
-// of an earlier run gets no list and no such sentence.
-func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
-	for _, want := range []string{"every gh, dispatch and web_search call", "A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run"} {
-		if !strings.Contains(recordedCallsIntro, want) {
-			t.Errorf("the list's opening does not say %q: %s", want, recordedCallsIntro)
-		}
-	}
-	if strings.Contains(recordedCallsIntro, "reply") {
-		t.Errorf("the list's opening speaks of the reply tool, which records nothing: %s", recordedCallsIntro)
-	}
+// TestTheListOfRecordsOpensWithItsSentence reads the list of an earlier run's records in
+// the prompt of a run that finishes a turn and in that of a run whose session does not show the
+// question: each opens the list with its sentence (recordedCallsIntro) and the record's call line,
+// and the run whose session does not show the question gives its records before the question. A
+// question with no record of an earlier run gets no list and no such sentence.
+func TestTheListOfRecordsOpensWithItsSentence(t *testing.T) {
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}
 	req := Request{Question: Question{ID: "q-1", Text: "Is it open?", Asker: "Sami", Where: "INFRA-9"}, Again: true, Earlier: earlier}

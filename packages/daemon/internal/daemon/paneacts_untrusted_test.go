@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -75,7 +77,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 			`{"kind":"clone","text":"/etc"}`,
 			`{"kind":"done"}`,
 		}}), tools: rig.tools}
-		var logs syncBuffer
+		var logs logtest.Buffer
 		err := acts.credentialFixUp(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line", err)
@@ -92,7 +94,7 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 			helperLine(t, paneuser.ActLine{Kind: paneuser.LineClone, Text: workspace.CloneRoot(rig.stateDir)}),
 			helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
 		}}), tools: rig.tools}
-		var logs syncBuffer
+		var logs logtest.Buffer
 		err := acts.credentialFixUp(ctx, rig.stateDir, paneuser.Entries{Log: jsonLogger(&logs), Message: rewroteMark}, paneuser.Entries{})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line: the root holds the clones and is none", err)

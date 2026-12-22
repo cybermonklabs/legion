@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -250,7 +251,7 @@ type twoTreeHarness struct {
 	home, profile, proxy, ca, work string
 	process                        *exec.Cmd
 	exited                         chan struct{}
-	logs                           *syncBuffer
+	logs                           *logtest.Buffer
 	daemon                         *daemon
 	helper                         twoTreeBuild
 	environment                    []string
@@ -410,7 +411,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	cmd := exec.Command(path, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
-	h.logs = &syncBuffer{}
+	h.logs = &logtest.Buffer{}
 	cmd.Stdout = h.logs
 	if log := os.Getenv(liveDaemonLogEnv); log != "" {
 		cmd.Stdout = io.MultiWriter(h.logs, evidenceFile(h.t, log))

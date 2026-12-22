@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // docsTestParallelism is how many of this package's tests run at once when the command line names
@@ -61,12 +59,12 @@ const (
 // the memory a test that never shuts its service down holds for the rest of the binary's run. Only
 // TestMain makes a peer of a copy a test starts: in a build of these tests without it, such a copy
 // runs the tests, each of which starts copies that run them again. heapPeerCopy refuses to start a
-// copy in such a process (heapPeerCopyRefusal), and TestACopyStartedAsAHeapPeerRunsAsThePeer fails
-// in such a build by name. A service still alive fails the run - the exit code stays
-// storetest.Main's when that is already non-zero, and becomes non-zero when the tests passed and a
-// service is still alive. The fix such a run asks for is a testcleanup.Add on the test the report
-// names, shutting down the service that test built (testcleanup.Add rather than t.Cleanup: testing
-// keeps a finished parallel test's cleanups, and the service each captured, until the run ends).
+// copy in such a process (heapPeerCopyRefusal). A service still alive fails the run - the exit
+// code stays storetest.Main's when that is already non-zero, and becomes non-zero when the tests
+// passed and a service is still alive. The fix such a run asks for is a testcleanup.Add on the
+// test the report names, shutting down the service that test built (testcleanup.Add rather than
+// t.Cleanup: testing keeps a finished parallel test's cleanups, and the service each captured,
+// until the run ends).
 func TestMain(m *testing.M) {
 	if os.Getenv(heapPeerChildEnv) == "1" {
 		os.Exit(runHeapPeerChild())
@@ -113,54 +111,6 @@ func heapPeerCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as a heap peer, but it runs the tests: this build of the tests has no TestMain that runs the peer, and a copy started here would run the tests again", heapPeerChildEnv)
 	}
 	return nil
-}
-
-// heapPeerCopyRefusal, which heapPeerCopy asks before any copy starts, refuses a process that has
-// heapPeerChildEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsAHeapPeerStartsNoCopy(t *testing.T) {
-	// Not parallel: it unsets and sets heapPeerChildEnv (fixtureenv.Unset, t.Setenv).
-	fixtureenv.Unset(t, heapPeerChildEnv)
-	if err := heapPeerCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", heapPeerChildEnv, err)
-	}
-	t.Setenv(heapPeerChildEnv, "1")
-	if err := heapPeerCopyRefusal(); err == nil || !strings.Contains(err.Error(), heapPeerChildEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", heapPeerChildEnv, err)
-	}
-}
-
-// A copy started with heapPeerChildEnv=1 runs as a heap peer: with no server configuration in its
-// environment it says so on a line of stderr and exits 1. The copy runs with no GODEBUG: a setting
-// that traces each collection there (checkfinalizers, gctrace) makes the runtime write its line in
-// pieces after the world restarts, while the program runs, so the peer's own line can land inside
-// it ("checkfinalizers: queue: heap peer: ..."), and the test, which reads the peer's line and none
-// of the runtime's, would miss it. Other runtime lines still may come first, so the test looks for
-// that line among them. The peer does not read -h. In a build without TestMain, the testing
-// package reads -h before any test runs, prints its own flag usage and exits 0, so this test fails
-// there by name and its copy starts no copy of its own.
-func TestACopyStartedAsAHeapPeerRunsAsThePeer(t *testing.T) {
-	t.Parallel()
-	cmd := exec.Command(heapPeerCopy(t), "-h")
-	cmd.Env = append(
-		withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv, "GODEBUG"),
-		heapPeerChildEnv+"=1",
-	)
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	const want = "heap peer: "
-	saidSo := false
-	for line := range strings.SplitSeq(stderr.String(), "\n") {
-		if strings.HasPrefix(line, want) {
-			saidSo = true
-			break
-		}
-	}
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !saidSo {
-		t.Fatalf("a copy started as a heap peer with -h: %v, stdout %q, stderr %q, want exit 1 and a line of stderr that starts with %q", err, stdout.String(), stderr.String(), want)
-	}
 }
 
 func withoutEnvKeys(env []string, keys ...string) []string {

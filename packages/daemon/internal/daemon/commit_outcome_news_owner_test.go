@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -32,7 +34,7 @@ const (
 type newsSettleRig struct {
 	news  *newsReconcileRig
 	fault *testdb.CommitFault
-	logs  *syncBuffer
+	logs  *logtest.Buffer
 }
 
 func newNewsSettleRig(t *testing.T) *newsSettleRig {

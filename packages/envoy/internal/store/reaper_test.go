@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // storeRoleClaim stores claim under role through the bucket's own handle, which is how a case
@@ -369,7 +370,7 @@ func TestARestoredClaimItsHolderHandedBackTakesNoRestartGrace(t *testing.T) {
 }
 
 // logLine returns the first line of logs carrying msg, for a test that holds what one line says.
-func logLine(t *testing.T, logs *lockedBuffer, msg string) string {
+func logLine(t *testing.T, logs *logtest.Buffer, msg string) string {
 	t.Helper()
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, `msg="`+msg+`"`) {
@@ -382,7 +383,7 @@ func logLine(t *testing.T, logs *lockedBuffer, msg string) string {
 
 // logLines counts the lines of logs carrying msg, for a test that holds how many a pass wrote
 // rather than what one of them says.
-func logLines(logs *lockedBuffer, msg string) int {
+func logLines(logs *logtest.Buffer, msg string) int {
 	count := 0
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, `msg="`+msg+`"`) {

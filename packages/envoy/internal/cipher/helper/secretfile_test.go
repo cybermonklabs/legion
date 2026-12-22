@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -196,7 +197,7 @@ func TestTheBrokersMachineFileLogLinesNameTheSettingNeverThePath(t *testing.T) {
 	}
 	unwritable(t, path)
 
-	var out syncBuffer
+	var out logtest.Buffer
 	resumed := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: first.OperatorFile, MachineFile: path, HTTP: f.srv.Client(),
 		Log: slog.New(slog.NewJSONHandler(&out, nil)), refreshRetry: time.Hour}
 	t.Cleanup(resumed.Close)
@@ -350,7 +351,7 @@ func TestTheSessionRecordsAreNamedBySettingNeverByPath(t *testing.T) {
 	}
 	wantNamedNotPrinted(t, "the decode error", err.Error(), named, secret, goneSecret)
 
-	var out syncBuffer
+	var out logtest.Buffer
 	s := &Server{Registry: NewRegistry(bad), Broker: &Broker{URL: cipheraddr.New("http://127.0.0.1:1")},
 		Hostname: "testhost", PeerOf: PeerOf, Log: slog.New(slog.NewJSONHandler(&out, nil)), MinRenew: time.Second}
 	t.Cleanup(s.Broker.Close)

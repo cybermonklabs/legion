@@ -12,9 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The mention sender writes each of its WARN and ERROR lines through its log: to the logger it was
@@ -57,7 +57,7 @@ func TestTheMentionSenderWritesToItsLoggerAndWithNoneWhereTheDefaultPointsAtEach
 	t.Run("a sender built with a logger writes every line to it and none to the default", func(t *testing.T) {
 		// The default catches any line that goes past the logger the sender was built with.
 		defaults := captureLogs(t)
-		logs := &storetest.LockedLog{}
+		logs := &logtest.Buffer{}
 		lifetime, stop := context.WithCancel(ctx)
 		sender := newMentionSender(lifetime, slog.New(slog.NewTextHandler(logs, nil)), time.Hour,
 			func(_ context.Context, item mentionSend) (mentionSend, bool) { return item, true },

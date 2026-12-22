@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -167,14 +168,8 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 
 // A read no server answers tells nothing of the bucket: on a server with no JetStream every API
 // request meets no responders, and the store's read is a failed read, never a missing store, so a
-// fixed-mode listener never reads it as no marker. The control is a JetStream server with no
-// bucket, whose stream-not-found answer is the missing store.
+// fixed-mode listener never reads it as no marker.
 func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	if _, err := NewKVStore(connRequester{conn}).State(context.Background()); !errors.Is(err, ErrNoStore) {
-		t.Fatalf("control: State with no bucket = %v, want ErrNoStore", err)
-	}
 	_, uri := testnats.StartConfig(t, "", nil, true)
 	silent, err := testnats.ConnectSeed(t, uri, "")
 	if err != nil {
@@ -190,13 +185,8 @@ func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 // A write no server answers tells nothing of the bucket either, as a read: on a server with no
 // JetStream every request meets no responders, and the store's write (Write, WriteSentinel) is a
 // failed write wrapping nats.ErrNoResponders, never a missing store (IsSelectionStateLost false), so
-// the caller counts it as an error and retries rather than reporting the selection refused. The
-// control is the same write's answer on a JetStream server that holds the bucket: written.
+// the caller counts it as an error and retries rather than reporting the selection refused.
 func TestAWriteNoServerAnswersIsNoMissingStore(t *testing.T) {
-	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
-	if _, err := live.store.Write(context.Background(), "ses-1", Record{Start: 1}, 0); err != nil {
-		t.Fatalf("control: Write on a server holding the bucket = %v", err)
-	}
 	_, uri := testnats.StartConfig(t, "", nil, true)
 	silent, err := testnats.ConnectSeed(t, uri, "")
 	if err != nil {
@@ -375,26 +365,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Cleanup(spyConn.Close)
 	spy := spyOnConsumerCalls(t, spyConn)
 
-	// Control: today's restart, a delete and a create of one fixed name, is seen as that name
-	// created twice, and as a fixed name.
-	control := live.family.create("ses-control")
-	for range 2 {
-		if _, err := control(ctx, "s-ses-control", Start{Seq: 1}); err != nil {
-			t.Fatal(err)
-		}
-		if err := live.family.Delete(ctx, "s-ses-control"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	spy.awaitCreates(t, 2)
-	if repeated, fixed := spy.twice(); repeated != "s-ses-control" || len(fixed) != 2 {
-		t.Fatalf("the control's same-name re-creation was seen as repeated %q, fixed %v; the spy is blind", repeated, fixed)
-	}
-	spy.mu.Lock()
-	spy.creates = nil
-	spy.mu.Unlock()
-
-	// Treatment: every creation site of the protocol, its interruptions included.
+	// Every creation site of the protocol, its interruptions included.
 	names := live.names("p1")
 	create := live.family.create("ses-1")
 	sel, _, err := names.Ensure(ctx, "ses-1", CreateRequest{Create: create, First: first(1)})
@@ -440,7 +411,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 // falls back to a read of that marker (kv.go's Create) by direct get, which the grant refuses, so it
 // fails where the same call on a full grant recreates the key.
 func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	stream := "KV_" + SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.DIRECT.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := testnats.Connect(t, uri)

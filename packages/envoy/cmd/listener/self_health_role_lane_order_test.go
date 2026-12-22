@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The tests of how a role lane failure ranks among the self-health probe's other failures. They are
@@ -84,7 +85,7 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 		{name: "no rebuild repairs the durable", repairs: false, wantStopped: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			var probes atomic.Int64
 			var stopped atomic.Bool
 			// lost is read and written on the monitor's goroutine alone: the probe and the rebuild

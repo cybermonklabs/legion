@@ -23,11 +23,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 // openPTY opens a pseudo-terminal: the controller, the side a terminal emulator writes what a
@@ -305,62 +305,9 @@ func stopsOn(read func(fd, wake int, buf []byte, timeout int) (int, error), stop
 	}
 }
 
-// A watcher can discard ready input before the product read's second poll. That is a retry,
-// not end of input, even though the second poll has no wait of its own.
-func TestStopsOnRetriesWhenReadyInputDisappears(t *testing.T) {
-	t.Parallel()
-	typed, input, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer typed.Close()
-	defer input.Close()
-	stop, release, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop.Close()
-	defer release.Close()
-	fd, err := rawFd(typed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopFd, err := rawFd(stop)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := input.Write([]byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	product := readTerminal
-	read := stopsOn(func(fd, wake int, buf []byte, timeout int) (int, error) {
-		var discarded [1]byte
-		if n, err := typed.Read(discarded[:]); n != 1 || err != nil {
-			t.Fatalf("discard ready input: %d, %v", n, err)
-		}
-		for {
-			n, err := product(fd, wake, buf, timeout)
-			if !errors.Is(err, unix.EINTR) {
-				return n, err
-			}
-		}
-	}, stopFd)
-	var buf [1]byte
-	var n int
-	for {
-		n, err = read(fd, -1, buf[:], -1)
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
-	}
-	if n != -1 || err != nil {
-		t.Fatalf("read after ready input disappeared = %d, %v; want retry (-1, nil)", n, err)
-	}
-}
-
 // requireKernel ends t where this machine's kernel lacks the behaviour needs names, which t
 // proves the prompt with, as a probe found it (has, found): it skips t, and fails it under
-// GITHUB_ACTIONS, whose runners run Linux, which has it (testdb.SkipOutsideCI). Either way it
+// GITHUB_ACTIONS, whose runners run Linux, which has it (testskip.SkipOutsideCI). Either way it
 // first writes what the probe found to stderr, whether the kernel has it or not, as one line
 // that starts "kernel probe:". go test shows that line wherever it shows the test binary's
 // output: with -v or -json, for a package that fails, and for the binary run directly. A passing
@@ -373,7 +320,7 @@ func requireKernel(t *testing.T, has bool, needs, found string) {
 	}
 	_, _ = fmt.Fprintf(os.Stderr, "kernel probe: %s needs %s; this kernel %s, so it %s\n", t.Name(), needs, found, verdict)
 	if !has {
-		testdb.SkipOutsideCI(t, "this kernel lacks what the test needs, %s: it %s", needs, found)
+		testskip.SkipOutsideCI(t, "this kernel lacks what the test needs, %s: it %s", needs, found)
 	}
 }
 

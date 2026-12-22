@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -253,7 +254,7 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 		},
 		rows: []record.OutboxRow{queuedStart, queuedPlan},
 	})
-	var logs syncBuffer
+	var logs logtest.Buffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	reported := strandedReportDone(&o)
@@ -319,7 +320,7 @@ func TestABootWithOnlyIdleSuspendedClaimsReportsNothing(t *testing.T) {
 			previousClaim(t, cfg, lingering, lingeringChild, claim.RoleImplementer, supervise.StateSuspended),
 		},
 	})
-	var logs syncBuffer
+	var logs logtest.Buffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	reported := strandedReportDone(&o)

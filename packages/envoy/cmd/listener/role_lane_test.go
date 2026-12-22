@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The role lane's forwarder publishes each holder's forwards in the order the handler handed them
@@ -240,42 +240,6 @@ func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID
 		return fmt.Errorf("status %d: %s", response.StatusCode, answer)
 	}
 	return nil
-}
-
-// The role lane holder's renewal counts an answer a deployed client sends again (a 5xx or a 408)
-// as a missed heartbeat and any other answer but 200 as a failure, against a listener stand-in that
-// gives each answer.
-func TestARoleLaneRenewalCountsWhatAClientSendsAgainAsAMissedHeartbeat(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		status int
-		failed bool
-	}{
-		{http.StatusOK, false},
-		{http.StatusServiceUnavailable, false},
-		{http.StatusInternalServerError, false},
-		{http.StatusRequestTimeout, false},
-		{http.StatusBadRequest, true},
-		{http.StatusConflict, true},
-		{http.StatusTooManyRequests, true},
-	} {
-		t.Run(strconv.Itoa(row.status), func(t *testing.T) {
-			t.Parallel()
-			stand := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(row.status)
-				_, _ = io.WriteString(w, `{"error":"the stand-in's answer"}`)
-			}))
-			t.Cleanup(stand.Close)
-			port, err := strconv.Atoi(stand.URL[strings.LastIndex(stand.URL, ":")+1:])
-			if err != nil {
-				t.Fatalf("read the stand-in's port from %s: %v", stand.URL, err)
-			}
-			err = renewRegistration(testwait.Context(t), &listenerProcess{port: port}, "ses_role_lane_renewal")
-			if (err != nil) != row.failed {
-				t.Fatalf("a renewal answered %d returned %v, want a failure: %t", row.status, err, row.failed)
-			}
-		})
-	}
 }
 
 // roleLaneFrame is a forward a holder stand-in received, with the time it arrived.
@@ -637,7 +601,7 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	t.Parallel()
 	const messages = 20
 	machines := []string{"role-lane-grant-a", "role-lane-grant-b"}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	allow := []string{"_INBOX.>", contracts.AgentTopicPrefix + ">"}
 	for _, machine := range machines {
 		allow = append(allow, contracts.RoleTopicPrefix+"> "+bus.ListenerQueue(machine))

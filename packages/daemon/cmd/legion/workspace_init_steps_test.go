@@ -19,10 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -54,7 +55,7 @@ func stepTenths(t *testing.T, seconds string) int {
 // after it ended. The test binary's deadline is the wait's only bound (testwait.Receive).
 func (v *issueVolume) provisionLog(t *testing.T, issue string) (code int, log string, wall time.Duration) {
 	t.Helper()
-	var output testlog.Buffer
+	var output logtest.Buffer
 	ran := make(chan int, 1)
 	started := time.Now()
 	go func() { ran <- v.runContext(context.Background(), v.args(issue), &output, &output) }()

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -78,7 +80,7 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 func TestTheBootReportAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
 	cfg := oneConnectionDaemonOfAReleasedPod(t)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	reported := strandedReportDone(&o)
 

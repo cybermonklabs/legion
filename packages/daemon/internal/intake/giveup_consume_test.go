@@ -16,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -24,7 +26,7 @@ import (
 // boundSpec is consumerSpec with the bound shortened: a message is given up at its delivery
 // deliveries once its first failure is after old, and naked at delays doubling from 20 ms to a cap
 // of 160 ms.
-func boundSpec(logs *lockedBuffer, deliveries int, after time.Duration) ConsumerSpec {
+func boundSpec(logs *logtest.Buffer, deliveries int, after time.Duration) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.NakDelay, spec.NakDelayCap = 20*time.Millisecond, 160*time.Millisecond
 	spec.GiveUpDeliveries, spec.GiveUpAfter = deliveries, after
@@ -42,7 +44,7 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := boundSpec(logs, 6, time.Second)
 	// The loop below measures the nak schedule: each delivery must come no sooner than the nak
 	// delay before it. A lapsed acknowledgement window is a second way the message falls due
@@ -119,7 +121,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 			raw := migratedPool(t)
 			pool := &failingRecordPool{TxPool: countedFixturePool(raw)}
 			js, stream := testJetStream(t)
-			spec := boundSpec(&lockedBuffer{}, 3, time.Nanosecond)
+			spec := boundSpec(&logtest.Buffer{}, 3, time.Nanosecond)
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
 			handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
@@ -185,7 +187,7 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 			pool := migratedPool(t)
 			js := testnats.JetStream(t)
 			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
-			spec := consumerSpec(&lockedBuffer{})
+			spec := consumerSpec(&logtest.Buffer{})
 			spec.NakDelay, spec.RetentionMargin = 2*time.Second, time.Second
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
@@ -239,7 +241,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			js, stream := testJetStream(t)
-			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
+			spec := boundSpec(&logtest.Buffer{}, 2, time.Nanosecond)
 			stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 				return Result{}, errAlwaysFails
 			}))
@@ -295,7 +297,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
-	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
+	spec := boundSpec(&logtest.Buffer{}, 2, time.Nanosecond)
 	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -350,7 +352,7 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 			defer cancel()
 			pool := migratedPool(t)
 			js, stream := testJetStream(t)
-			spec := boundSpec(&lockedBuffer{}, 4, time.Nanosecond)
+			spec := boundSpec(&logtest.Buffer{}, 4, time.Nanosecond)
 			dispatch := dispatchConsumerName(spec.Project)
 			var calls atomic.Int32
 			paused := make(chan error, 1)
@@ -437,7 +439,7 @@ func TestAFactThatFailsBelowTheBoundAppliesAndLeavesNoRecord(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	data := capturedIssueUpdatedEnvelope(t)
 	var calls atomic.Int32
 	var mu sync.Mutex
@@ -483,7 +485,7 @@ func TestAnotherProjectsUndecodableIssueEventMakesNoRecord(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	defer startConsume(t, js, spec, pool, writeHandler("applied", nil))()
 	publish(t, js, "notifications.dispatch.issue.LEGION-7.issue.updated", []byte(`{`))
@@ -518,7 +520,7 @@ func TestAnAppliedFactDeletesItsOpenFailureInItsOwnTransaction(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			js, stream := testJetStream(t)
-			spec := consumerSpec(&lockedBuffer{})
+			spec := consumerSpec(&logtest.Buffer{})
 			dispatch := dispatchConsumerName(spec.Project)
 			var failing atomic.Bool
 			failing.Store(true)

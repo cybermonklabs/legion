@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The expiry notice's subject for the role these rows use, and the filter every notice matches,
@@ -53,15 +54,15 @@ type expiryGrantHub struct {
 func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	t.Helper()
 	var hub expiryGrantHub
-	listenerSeed, listenerKey := testnats.User(t)
-	dispatchSeed, dispatchKey := testnats.User(t)
-	sessionSeed, sessionKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	daemonSeed, daemonKey := testnats.User(t)
-	edgeSeed, edgeKey := testnats.User(t)
-	listenerHostSeed, listenerHostKey := testnats.User(t)
-	hostSeed, hostKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	dispatchSeed, dispatchKey := testnkeys.User(t)
+	sessionSeed, sessionKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	daemonSeed, daemonKey := testnkeys.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	listenerHostSeed, listenerHostKey := testnkeys.User(t)
+	hostSeed, hostKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	hub.listener, hub.dispatch, hub.session, hub.shared, hub.daemon, hub.edge = listenerSeed, dispatchSeed, sessionSeed, sharedSeed, daemonSeed, edgeSeed
 	hub.listenerHost, hub.host, hub.reader = listenerHostSeed, hostSeed, readerSeed
 	listener, dispatch, daemon, shared := natsgrant.Listener("m"), natsgrant.Dispatch("m"), natsgrant.Daemon(), natsgrant.SessionPattern()

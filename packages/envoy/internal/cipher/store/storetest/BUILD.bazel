@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testservicetiming",
+        "//packages/envoy/testskip",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -48,9 +49,10 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testservicetiming",
+        "//packages/envoy/testskip",
+        "//packages/envoy/testtmp",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

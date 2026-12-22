@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -101,7 +103,7 @@ func TestTheStrandedReportReadsTheProjectsClaimsInOneStatement(t *testing.T) {
 	}
 	trace := &claimsTrace{}
 	st := tracedStore(t, cfg.PostgresDSN, trace)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	reportAt := time.Now().UTC()
 	reportStranded(ctx, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, project,
 		cfg.Gates.Steps(), func() time.Time { return reportAt }, slog.New(slog.NewJSONHandler(&logs, nil)))

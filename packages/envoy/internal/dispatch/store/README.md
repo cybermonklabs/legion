@@ -54,7 +54,7 @@ Any other refusal rolls back the table's transaction and is logged.
 A deferred constraint trigger fires at commit, after the row savepoints, so its refusal rolls back the table rather than one row.
 A table left with one row is compared on that row alone, with no null row for its nullable columns.
 The seed judges empty tables after all tables are processed, because a later trigger can still fill a table.
-`TestTheApplyOrderSeedWritesRowsIntoEveryTable` reports every empty table with the refusal that prevented its seed rows.
+The seed's error names every empty table with the refusal that prevented its seed rows.
 A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
 The entry identifies the constraint, trigger or unsupported column type it handles.
 

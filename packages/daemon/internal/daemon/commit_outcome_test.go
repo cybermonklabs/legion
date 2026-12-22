@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -117,7 +119,7 @@ const listedRoot = "CAPTURE-1"
 type reconcileRig struct {
 	direct  *store.Pool
 	fault   *testdb.CommitFault
-	logged  *syncBuffer
+	logged  *logtest.Buffer
 	w       *workflowRuntime
 	listing []dispatch.IssueSummary
 }
@@ -237,7 +239,7 @@ var releasedLanes = []string{"LEGION-1", "LEGION-1", "LEGION-9"}
 type noticeRig struct {
 	direct *store.Pool
 	fault  *testdb.CommitFault
-	logged *syncBuffer
+	logged *logtest.Buffer
 	wakes  *laneWakes
 	runner *outbox
 	now    time.Time

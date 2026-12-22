@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // StoredKind is one kind of tuple a writer of the store appends: the kind of the node the tuple is
@@ -624,7 +625,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 // wait's give-up copies.
 type seedQueue struct {
 	waiters int
-	output  *cmdtest.LockedBuffer
+	output  *logtest.Buffer
 }
 
 func (q seedQueue) String() string {

@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
@@ -99,7 +101,7 @@ func TestAConsumedPullRequestWhoseHeadIsInAnotherRepositoryLogsItsDrop(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			ctx, spec, names, dropped := dropConsumer(t, logs)
 			var acks atomic.Int64
 			message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: "notifications.github.sjawhar.legion.pr.42",
@@ -115,7 +117,7 @@ func TestAConsumedPullRequestWhoseHeadIsInAnotherRepositoryLogsItsDrop(t *testin
 	}
 	t.Run("a fork's pull request on a branch of no issue", func(t *testing.T) {
 		t.Parallel()
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		ctx, spec, names, dropped := dropConsumer(t, logs)
 		payload := map[string]any{"kind": "pr", "repo": "sjawhar/legion", "number": "42", "action": "opened",
 			"head_ref": "contributor-change", "head_sha": "head", "head_repo": "contributor/legion"}

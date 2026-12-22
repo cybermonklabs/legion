@@ -45,10 +45,10 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
-        "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/logtest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

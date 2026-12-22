@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,7 +33,7 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 
 	next := restartedOverIt(rig)
 	seedHistory(t, next.pool, true)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	next.s.log = slog.New(slog.NewJSONHandler(logs, nil))
 	token := next.tokens[claim.RoleReviewer]
 	claims, err := next.s.sweepClaims(next.ctx)

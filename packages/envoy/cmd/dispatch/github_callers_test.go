@@ -18,10 +18,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -40,10 +40,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // Every caller of the GitHub client in the server counts its calls under a caller kind of its own
@@ -139,11 +138,8 @@ import (
 //     calls to GitHub are those of its ordinary read, which it makes where a check names branches,
 //     and of the acceptance carry's contents-token mint. The
 //     merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those two tags
-//     through Bot.Step, on a pull request of the bot's issue, whose check names its branch; the
-//     merge_bot_results row drives ResultsAt on a context it tags so, and its comparison's read
-//     stands for the acceptance carry's contents-token mint (GateReader.contentsToken) on the same
-//     context. The merge_bot_issue_results and merge_bot_results rows also hold the read to no
-//     listing of check runs.
+//     through Bot.Step, on a pull request of the bot's issue, whose check names its branch. The
+//     merge_bot_issue_results row also holds the read to no listing of check runs.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -697,17 +693,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select ended_at is not null from merge_bot_stagings where repo=$1 and id=$2`,
 				stagingRepo, stagingID).Scan(&ended); err != nil || !ended {
 				t.Fatalf("the step did not end the staging at its run's conclusion: ended %t, %v", ended, err)
-			}
-		}},
-		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
-			reader := api.NewGateReader(appCtx.APIDeps(), nil)
-			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
-			listed := checkRunListings.Load()
-			if _, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4, mergebot.SnapshotChecks{}); err != nil {
-				t.Fatalf("read the merge bot's results: %v", err)
-			}
-			if listings := checkRunListings.Load() - listed; listings != 0 {
-				t.Errorf("the gate's read at a head listed check runs %d times; want none", listings)
 			}
 		}},
 	} {

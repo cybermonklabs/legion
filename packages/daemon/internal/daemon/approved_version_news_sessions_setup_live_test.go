@@ -31,6 +31,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -115,7 +117,7 @@ func (p *sessionsModelProxy) count() int64 { return p.calls.Load() }
 func startSessionsNATS(t *testing.T, logs string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/natsd")
-	output := &syncBuffer{}
+	output := &logtest.Buffer{}
 	command := exec.Command(binary, "-p", "-1", "-js", "-sd", t.TempDir())
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
 	command.Stdout, command.Stderr = sessionsLog(t, logs, "natsd.log", output), sessionsLog(t, logs, "natsd.log", output)

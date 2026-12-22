@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -118,7 +119,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 					<-answer
 				}
 			}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			log := slog.New(slog.NewJSONHandler(logs, nil))
 			o := overrides{listen: heldListen, clock: stillClock{}, workflowTokens: &workflowTokenRecorder{}, githubAPI: admissionIssuesGitHub(t),
 				outboxSweep: time.Second,

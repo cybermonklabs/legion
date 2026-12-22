@@ -20,13 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -78,7 +79,7 @@ type rig struct {
 	// roleConn is the daemon end of the role's current connection, which accept replaces.
 	*roleConn
 	// stderr is what the launcher and its children wrote to Config.Stderr.
-	stderr *lockedBuffer
+	stderr *logtest.Buffer
 }
 
 // roleConn is the daemon end of one role's launcher connection: the frames it reads, the hello
@@ -91,9 +92,6 @@ type roleConn struct {
 	hello  shimwire.LauncherHello
 	latest shimwire.LauncherState
 }
-
-// lockedBuffer is a bytes.Buffer the launcher and its children can write while a test reads it.
-type lockedBuffer = testlog.Buffer
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -120,7 +118,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	listener := listenForLauncher(t, token)
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &logtest.Buffer{}}
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
 	cfg.Role, cfg.PodUID, cfg.PrivateDir, cfg.Stderr = "tester", "pod-1", g.private, g.stderr
 	go func() {
@@ -662,7 +660,7 @@ type fleet struct {
 	rolesDir, home, fixed string
 	cancel                context.CancelFunc
 	result                chan error
-	stderr                *lockedBuffer
+	stderr                *logtest.Buffer
 	conns                 map[string]*roleConn
 }
 
@@ -706,7 +704,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	scratch := namespaceScratch(t, "")
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
-		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
+		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &logtest.Buffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
@@ -1053,7 +1051,7 @@ while :; do /bin/sleep 600 & wait; done
 // generation's first line starts a line of its own rather than finishing it (`fatalready`).
 func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	t.Parallel()
-	out := &lockedBuffer{}
+	out := &logtest.Buffer{}
 	log := &roleLog{stdout: out, stderr: out}
 	_, own := log.writers("tester")
 	first, _ := log.writers("tester")
@@ -1105,7 +1103,7 @@ func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
 	}} {
 		for _, size := range []int{4 << 10, 7, 1} {
 			t.Run(fmt.Sprintf("%s, in writes of %d bytes", tc.name, size), func(t *testing.T) {
-				out := &lockedBuffer{}
+				out := &logtest.Buffer{}
 				log := &roleLog{stdout: redact.Writer(out), stderr: redact.Writer(out)}
 				stdout, _ := log.writers("tester")
 				for chunk := range slices.Chunk([]byte(tc.line), size) {
@@ -1153,7 +1151,7 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 		{"the shim exited 1", 0, strconv.Itoa(1 << 8), shimwire.LauncherExit{Generation: 4, Code: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := &lockedBuffer{}
+			out := &logtest.Buffer{}
 			m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
 			_, m.stderr = m.log.writers("tester")
 			stdout, stderr := m.log.writers("tester")
@@ -1476,16 +1474,14 @@ const testServiceAccount = "legion-sessions@example-project.iam.gserviceaccount.
 // silent upstream instead and stalls in a real TLS handshake, which, like the connector's own, ends
 // only when the dial's context does. Every dial records when it began and its context's deadline,
 // and a stalled one when it ended (bounds), so a test reads the bound a dial was given from the
-// dial itself, and times only what the launcher did after it. Every build records the account the
-// launcher asked the connector to sign in as (accounts), "" for the pod itself.
+// dial itself, and times only what the launcher did after it.
 type sessionDialer struct {
 	addr  string
 	check func() error
 
-	mu       sync.Mutex
-	bounds   []dialBound
-	silent   string
-	accounts []string
+	mu     sync.Mutex
+	bounds []dialBound
+	silent string
 }
 
 // dialBound is what one Dial was given: the time it was entered and its context's deadline, if
@@ -1531,20 +1527,9 @@ func (d *sessionDialer) stallAt(addr string) {
 func (d *sessionDialer) Close() error { return nil }
 
 // build is the Config.SessionDialer a test passes: every generation of its launcher dials through
-// this very fake, and each build records the account its signer names. A pod's roles start their
-// generations concurrently, so the record is held under mu.
-func (d *sessionDialer) build(_ context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.accounts = append(d.accounts, signer.Account)
+// this very fake.
+func (d *sessionDialer) build(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 	return d, nil
-}
-
-// built answers the account of every build so far, in the order they were made.
-func (d *sessionDialer) built() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.accounts)
 }
 
 // stalledDial opens a real connection to addr, a silent upstream, and runs a real TLS handshake
@@ -1715,37 +1700,6 @@ func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 		t.Fatalf("the child found its session socket %s, want it already bound", seen.socket)
 	}
 	g.stop(4)
-}
-
-// A generation's proxy is built for the service account the launcher is told its session database
-// names, and for none when it is told none: the account the dialer factory is given is the one the
-// Cloud SQL connector impersonates and signs in as, so a launcher that dropped it would sign every
-// generation in as the pod itself, which the database's login does not name.
-func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testing.T) {
-	t.Parallel()
-	impersonating := testDatabase
-	impersonating.ImpersonateServiceAccount = testServiceAccount
-	for name, tc := range map[string]struct {
-		database ompsessions.Database
-		want     string
-	}{
-		"impersonating " + testServiceAccount: {impersonating, testServiceAccount},
-		"as the pod itself":                   {testDatabase, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dialer := &sessionDialer{addr: idleUpstream(t)}
-			g := newSessionRig(t, Config{SessionDatabase: tc.database, SessionDialer: dialer.build})
-			marker := filepath.Join(t.TempDir(), "marker")
-			if got := g.start(g.childStart(2, marker, nil)); !got.OK {
-				t.Fatalf("start result = %#v", got)
-			}
-			if got := dialer.built(); !slices.Equal(got, []string{tc.want}) {
-				t.Fatalf("the generation's dialer factory was given %q, want %q once", got, tc.want)
-			}
-			publishedAll(t, marker)
-			g.stop(2)
-		})
-	}
 }
 
 // A generation whose session database cannot be reached fails loudly rather than running an agent

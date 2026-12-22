@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type slowBodyPublisher struct {
@@ -187,7 +187,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 // logged with what the delivery was and how far its body got.
 func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 	// Not parallel: it swaps the log package's output (log.SetOutput).
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	previous := log.Writer()
 	log.SetOutput(logged)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -253,6 +253,3 @@ func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.
 		t.Fatalf("the server closes a connection idle for %v, no longer than the balancer's %v", idle, balancerKeepalive)
 	}
 }
-
-// lockedBuffer is a log destination the server's goroutines and the test can share.
-type lockedBuffer = logtest.Buffer

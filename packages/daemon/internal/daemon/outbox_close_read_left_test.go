@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -77,7 +79,7 @@ type closeReadLeftRig struct {
 	board      *closeReadBoard
 	engine     *workflow.Engine
 	runner     *outbox
-	logs       *syncBuffer
+	logs       *logtest.Buffer
 	reads      atomic.Int64
 	duringRead func()
 }
@@ -85,7 +87,7 @@ type closeReadLeftRig struct {
 func newCloseReadLeftRig(t *testing.T, clock func() time.Time) *closeReadLeftRig {
 	t.Helper()
 	r := &closeReadLeftRig{t: t, ctx: t.Context(), pool: isolatedOutboxPool(t), records: record.NewStore(),
-		entered: clock().Add(-time.Minute).UTC().Truncate(time.Microsecond), logs: &syncBuffer{}}
+		entered: clock().Add(-time.Minute).UTC().Truncate(time.Microsecond), logs: &logtest.Buffer{}}
 	r.board = &closeReadBoard{outboxDispatch: &outboxDispatch{},
 		results: dispatch.IssueResults{Issue: closeReadLeftIssue, Checks: []dispatch.CheckBlock{{BlockID: "c-after", When: dispatch.CheckAfterMerge,
 			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: closeReadLeftMerge}},

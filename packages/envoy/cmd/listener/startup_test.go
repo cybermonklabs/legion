@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // During a rolling deploy the replacement listener cannot bind its durable consumer until the task
@@ -817,7 +818,7 @@ const v1OpenWithoutTheBucket = 9000
 // carries everything, and the grant is then narrowed to the listener's before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	// The provisioning and the child take the seed from env; nothing reads this process's
 	// environment for it.
@@ -859,7 +860,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
 	grant := testnats.ListenerGrant(t, machineID)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	// The child takes its seed in its own environment; nothing in this process reads it.

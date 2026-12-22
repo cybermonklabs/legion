@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -264,9 +264,9 @@ func repairNow(t *testing.T, f repairFixture) IssueAskRepair {
 }
 
 // captureLogs records what the default logger writes until the test ends.
-func captureLogs(t *testing.T) *storetest.LockedLog {
+func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	return logs
 }

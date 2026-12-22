@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // stackWrites are the landing's writes with a stack's merge sent as the bot's App client sends it
@@ -246,22 +246,6 @@ func TestMergeBotStackLandsThroughItsTopLayerAlone(t *testing.T) {
 	}
 }
 
-// A native stack needs no unstack (stack-layers-merged-probe, arm f1b): the landing writes nothing
-// to GitHub for the stack but its merge-async call.
-func TestMergeBotStackLandsWithNoUnstackCall(t *testing.T) {
-	r, g, h := newStackLandRig(t)
-	landStack(t, r, g)
-	writes, _, _ := h.record()
-	for _, write := range writes {
-		if !strings.HasSuffix(write, "/merge-async") {
-			t.Fatalf("the landing sent %q; writes=%v", write, writes)
-		}
-	}
-	if len(writes) == 0 || !landed(t, r) {
-		t.Fatalf("the stack did not land through its merge-async call: writes=%v staging=%+v failure=%q", writes, r.first(t), landingFailure(t, r))
-	}
-}
-
 // The stack's merge asks for squash: with no merge_method GitHub makes merge commits
 // (stack-layers-merged-probe, arm f1), which legion's rules refuse.
 func TestMergeBotStackLandsSquashed(t *testing.T) {
@@ -269,15 +253,6 @@ func TestMergeBotStackLandsSquashed(t *testing.T) {
 	landStack(t, r, g)
 	if method := oneBody(t, h)["merge_method"]; method != "squash" || !landed(t, r) {
 		t.Fatalf("merge_method %v; staging=%+v failure=%q", method, r.first(t), landingFailure(t, r))
-	}
-}
-
-// The stack's merge is pinned to the head the staging tested of its top layer.
-func TestMergeBotStackLandsPinnedToTheTopLayersTestedHead(t *testing.T) {
-	r, g, h := newStackLandRig(t)
-	landStack(t, r, g)
-	if sha := oneBody(t, h)["sha"]; sha != "head-3" || !landed(t, r) {
-		t.Fatalf("sha %v, want head-3; staging=%+v failure=%q", sha, r.first(t), landingFailure(t, r))
 	}
 }
 

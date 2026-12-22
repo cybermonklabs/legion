@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A session reply subject is <inbox>.<session id>.<token>, the token 26 characters of
@@ -48,7 +49,7 @@ func TestASessionReplySubjectNamesItsSessionAndARandomToken(t *testing.T) {
 // deaf.
 func TestASessionsReplyGrantAdmitsItsOwnReplySubjectsAlone(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	config := fmt.Sprintf(`authorization {
   users = [
     { user: watcher, password: watcher }

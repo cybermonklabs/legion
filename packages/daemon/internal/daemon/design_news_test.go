@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -730,7 +732,7 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 	// review list names one, and the member's row takes the person's version.
 	t.Run("a member's row, past approvals that are no person's", func(t *testing.T) {
 		r := newNewsReconcileRig(t)
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 		r.member(reconcileRoot, "", phase.Reviewing)
 		r.member(reconcileChild, reconcileRoot, phase.Implementing)

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1226,7 +1228,7 @@ func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *
 	t.Parallel()
 	const first, second = "LEGION-1", "LEGION-2"
 	rig := newLimitRig(t, first, second)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	rig.s.log = jsonLogger(logs)
 	rig.tick()
 	rig.awaitRounds("the first sweep", first, second)

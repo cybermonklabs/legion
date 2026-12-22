@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // These tests run an issue pod's guard through serveMemoryGuard's roles-dir form and the real
@@ -69,7 +71,7 @@ func (r warmUpRole) command(pid int, anon uint64) guardProcess {
 func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guardRig, []*manager) {
 	t.Helper()
 	rig := useGuardPod(t, pod, nil)
-	log := &roleLog{stderr: &lockedBuffer{}}
+	log := &roleLog{stderr: &logtest.Buffer{}}
 	managers := make([]*manager, len(roles))
 	for i, r := range roles {
 		_, own := log.writers(r.role)

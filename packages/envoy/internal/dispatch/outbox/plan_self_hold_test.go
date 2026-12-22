@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -38,7 +38,7 @@ import (
 // (by.event != event, planChains).
 func TestAWaitingCopyHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	const role = "routed-to-the-session-that-wrote-the-thread-root"

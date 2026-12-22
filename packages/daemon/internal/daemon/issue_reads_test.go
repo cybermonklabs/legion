@@ -16,8 +16,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -471,7 +473,7 @@ func TestTheStartReadLogsEachFactOfARecordThatNoEventBrought(t *testing.T) {
 					http.NotFound(w, r)
 				}
 			}})
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			log := slog.New(slog.NewJSONHandler(logs, nil))
 			w := readRuntime(pool, api.URL, log)
 			if tc.unreadable86 {

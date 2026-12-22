@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // jsonLogger is a JSON logger over a buffer, the shape of the one the listener hands a watcher, and
@@ -21,7 +21,7 @@ import (
 // own logger is missing here.
 func jsonLogger(t *testing.T) (*slog.Logger, func() []map[string]any) {
 	t.Helper()
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logger, func() []map[string]any {
 		var records []map[string]any
@@ -38,8 +38,6 @@ func jsonLogger(t *testing.T) (*slog.Logger, func() []map[string]any) {
 		return records
 	}
 }
-
-type lockedBuffer = logtest.Buffer
 
 // record returns the one record whose msg is msg, failing when there is none or more than one.
 func record(t *testing.T, records []map[string]any, msg string) map[string]any {

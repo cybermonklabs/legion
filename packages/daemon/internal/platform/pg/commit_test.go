@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -110,13 +110,13 @@ func returned(t *testing.T, done <-chan transacted) transacted {
 		return transacted{}
 	}
 }
-func captureLog(t *testing.T, p *testPool) *testlog.Buffer {
+func captureLog(t *testing.T, p *testPool) *logtest.Buffer {
 	t.Helper()
-	var b testlog.Buffer
+	var b logtest.Buffer
 	p.log = slog.New(slog.NewTextHandler(&b, nil))
 	return &b
 }
-func logged(log *testlog.Buffer, message string, fields ...string) int {
+func logged(log *logtest.Buffer, message string, fields ...string) int {
 	n := 0
 	for line := range strings.SplitSeq(log.String(), "\n") {
 		if !strings.Contains(line, message) {

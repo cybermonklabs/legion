@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -931,7 +933,7 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := &lockedBuffer{}
+	output := &logtest.Buffer{}
 	child := exec.Command(self, reentry(t, "TestVolumeGuardNamespaceHelper")...)
 	child.Dir = "/"
 	child.Env = append(os.Environ(), volumeGuardNamespaceEnv+"="+string(plan))

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The five helpers through which the race regressions of durable_names_race_test.go and
@@ -24,7 +25,7 @@ import (
 // freshSpec is spec on fresh names, logging JSON to logs as `legion start`'s daemon does, whose
 // generations' connections dial js's servers under the names intake gives them and are closed when
 // t ends, if the consumers have not closed them first.
-func freshSpec(t testing.TB, logs *lockedBuffer, js jetstream.JetStream) ConsumerSpec {
+func freshSpec(t testing.TB, logs *logtest.Buffer, js jetstream.JetStream) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	spec.Names = consumernames.ModeFresh

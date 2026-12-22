@@ -25,7 +25,7 @@ Both arms run the same head tree, helper, overlay, launcher, supervisor, outer t
 |`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte; then the corrected recipe built again into another directory, which must give the same SHA-256, since that hash is in the cache key of every test of `ci.yaml`'s `test-x86_64` legs|
 |`helpers`|the three C helpers, compiled with the runner's gcc, the overlay, and the frozen test environment|
 |`mechanics`|the mechanics-only arm: the corrected recorder in the fault mode on the disposable helper alone, with no legion kit, under the launcher, supervisor and outer tracer|
-|`corrected-recorder`|on the corrected recorder, with no overlay: `TestPrepushRecorderRequiresAbsoluteTool`, `TestPushStepRecorderRecordsExecs`, and the two named compatibility checks, the served-destination case and `TestPushStepRunsNothingForALocalPush/jj_git_push/a_push_by_path_to_the_listed_local_repository`|
+|`corrected-recorder`|on the corrected recorder, with no overlay: the two named compatibility checks, the served-destination case and `TestPushStepRunsNothingForALocalPush/jj_git_push/a_push_by_path_to_the_listed_local_repository`|
 |`arms`|with the overlay: the kill-only, no-fault baseline on the base recorder, one base fault arm and one corrected fault arm, each `go test -json -count=1 -timeout 20m -overlay <overlay> -run '^TestPushStepTrustsNoUnlistedDestination$/^jj_git_push$/^a_served_repository_the_role_lists_itself$' ./internal/leakguard`|
 |`stop-gate`|the frozen inputs unchanged, then each condition below|
 

@@ -125,7 +125,7 @@
 # claims for this script's process (-claim-for $$; 127.0.0.1 off Linux), read from its log, and
 # check 2's restart (restart_natsd) is given that address and port back with -a and -p. Nothing
 # removes that claim's file: once this script has exited the address is free, and the next claim
-# on this machine sweeps the file (internal/testport's Claim).
+# on this machine sweeps the file (testport's Claim).
 set -Eeuo pipefail
 # The run's shell is a child subreaper, so every process the run starts stays below it
 # (lib/subreaper.sh).

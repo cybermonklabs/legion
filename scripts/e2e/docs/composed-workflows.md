@@ -9,9 +9,6 @@ Run this proof in CI or a build Job, not in an issue pod:
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
-bash scripts/e2e/composed-workflows.sh \
-  --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 \
-  --forms ordinary-child,held-parent --evidence-dir DIR
 ```
 
 The hosted registry invokes the script without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
@@ -20,7 +17,6 @@ The nightly run excludes it.
 
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
-Pinned writer capture also needs a `pg_dump` compatible with that PostgreSQL server.
 The proof starts no database.
 The shared [live-daemon harness](lib/live-daemon-proof.md#liblive-daemon-proofsh) starts NATS, using `LEGION_E2E_NATS_BIN` when supplied.
 Only agents/runtime, the external listener and GitHub's external API have substitutes.
@@ -33,7 +29,7 @@ A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete ca
 Each available case is one `TestComposedWorkflowsLive` subtest.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
 The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
-Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
+Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>`.
 
 The previous Dispatch build creates and migrates the reader case's database.
 The server built with `testhooks` migrates it forward before the case's first step.
@@ -53,28 +49,15 @@ The previous Dispatch build and its CLI then refuse the new stored document with
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
-It records these for both reader and capture runs.
 It also records the previous readers with their overlay's path, hash and build command.
 The evidence holds sanitized HTTP envelopes, version blocks, CLI output, actual process logs and each case's completion record.
-Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence.
-Those dumps stay outside the repository.
-The dump harness removes pgx pool settings through `testdb.DatabaseURL`.
-It uses the [loopback guard](lib/loopback-dsn.md)'s libpq parser to populate the private `PG*` environment.
-Connection strings and passwords appear in neither process arguments nor dump diagnostics.
 
-Copy only the small sanitized captures and their producer records into [`packages/contracts/fixtures/composed-workflows/`](../../../packages/contracts/fixtures/composed-workflows/):
+Copy only the small sanitized captures and their producer records into [`packages/contracts/fixtures/composed-workflows/readers/`](../../../packages/contracts/fixtures/composed-workflows/readers/).
 
-- Reader files go in `readers/`.
-
-- Pinned-producer files go in `capture/`.
-
-Keep `producer-manifest.json` and `producer-archive.sha256` beside each set.
+Keep `producer-manifest.json` and `producer-archive.sha256` beside them.
 Preserve the run's bytes.
 Biome excludes this directory.
-Keep logs, dumps and installed source archives out of the repository.
-The pinned capture overlays one `_test.go` harness on the producer's archive.
-It changes no production source or generated code.
-It accepts only the two forms that producer can write, never owner/part or multi-task states.
+Keep logs and installed source archives out of the repository.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 This overlay compiles that release's `PlanDocument` as a test binary.
 The removal controls apply one patch to a disposable copy of the committed head.

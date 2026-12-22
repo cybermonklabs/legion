@@ -43,8 +43,8 @@ var passedOver = map[string]string{
 		"workflow it skipped under the caller's name alone, where a neutral job, of the same class, ran under its own",
 	"internal/dispatch/delivery/deliveryseed/deliveryseed.go seeding.checkRun if chain *jobs[i].Conclusion": "the seed generator leaves a job it made skipped as it is when it cancels a run",
 	"internal/dispatch/legion/legionbench/delivery.go checkJobsOf if chain *job.conclusion":                 "the benchmark's generator leaves a job it made skipped as it is when it cancels a run",
-	"internal/githubtest/webhook.go Webhook.list if chain status":                                           "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
-	"internal/githubtest/webhook.go Webhook.list switch status":                                             "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"githubtest/webhook.go Webhook.list if chain status":                                                    "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
+	"githubtest/webhook.go Webhook.list switch status":                                                      "the status filter of GitHub's webhook delivery list, an HTTP outcome, no conclusion",
 	"internal/dispatch/mergebot/mergebotgithub/reads.go failedExactly expression cievidence.Conclusion(*conclusion)": "the exact word failure, not its class: " +
 		"the merge bot takes a failed-target file as the explanation of a job only where GitHub concluded the job and its groups step failure; " +
 		"another conclusion of the fail class, a word GitHub does not document or a groups step that timed out, is ambiguous evidence, " +

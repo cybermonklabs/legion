@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/testtransport"
 )
 
@@ -24,7 +23,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(oauthTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(cmdtest.Main(m))
+	os.Exit(m.Run())
 }
 
 // A request on http.DefaultTransport keeps its connection when another test server closes.

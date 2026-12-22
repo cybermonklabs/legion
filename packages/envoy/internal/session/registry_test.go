@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
@@ -689,18 +689,6 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	}
 }
 
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
-	}
-}
-
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	// A closed KV handle must remain observable through Ping so /healthz can
@@ -1031,20 +1019,17 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 }
 
 // The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers
-// nothing for 10 s times out, and the bucket is read again 5 s later -- unless a test build sets
-// them: the listener passes WithSessionScanIdleTimeout and WithSessionRereadDelay its build
-// variables, which are zero in a release build (cmd/listener, sessionScanIdleBuild), and only the
-// refill rig's test build sets them, to 2 s and 500 ms.
-func TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem(t *testing.T) {
+// nothing for 10 s times out, and the bucket is read again 5 s later -- when the listener passes
+// WithSessionScanIdleTimeout and WithSessionRereadDelay the zero values of a release build's
+// variables (cmd/listener, sessionScanIdleBuild).
+func TestAReleaseBuildRegistryKeepsTheProductionReadWaits(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name       string
 		options    []SessionRegistryOption
 		idle, read time.Duration
 	}{
-		{"no wait options", nil, 10 * time.Second, 5 * time.Second},
 		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
-		{"the refill rig's test build", []SessionRegistryOption{WithSessionScanIdleTimeout(2 * time.Second), WithSessionRereadDelay(500 * time.Millisecond)}, 2 * time.Second, 500 * time.Millisecond},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

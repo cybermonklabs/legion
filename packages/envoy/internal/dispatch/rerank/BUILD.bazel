@@ -23,7 +23,7 @@ go_test(
     ],
     embed = [":rerank"],
     deps = [
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testport",
     ],
 )

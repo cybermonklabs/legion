@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // The daemon's race regressions that need no hold point: each leaves the daemon's database and the
@@ -42,7 +43,7 @@ func TestAFirstCreateLostBeforeItReachesTheServerIsCreatedNativelyAgain(t *testi
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	wake := WakeConsumerName(spec.Project)
 
@@ -70,7 +71,7 @@ func TestAMissingCurrentStartsAtItsOwnFloorOfZero(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	wake := WakeConsumerName(spec.Project)
 
 	openIntake(t, js, pool, spec)
@@ -94,7 +95,7 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	wake := WakeConsumerName(spec.Project)
 	selectedAndLost(t, pool, wake)
@@ -127,7 +128,7 @@ func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	dispatch := dispatchConsumerName(spec.Project)
 	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 7, $2)`,
