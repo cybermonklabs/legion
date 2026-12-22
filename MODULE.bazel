@@ -1008,6 +1008,12 @@ alpine_tools(
     arch = "aarch64",
 )
 
+deb_package(
+    name = "zsh",
+    executables = {"zsh": "bin/zsh"},
+    package = "zsh",
+)
+
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
 # @dispatch_build_pins//:pins.bzl's PINS, from packages/envoy/scripts/dispatch-build-pins.txt
 # (bazel/dispatch_pins.bzl), for the builds of packages/envoy/scripts/BUILD.bazel.
