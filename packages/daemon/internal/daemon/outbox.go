@@ -328,16 +328,15 @@ type outbox struct {
 	runs func(record.OutboxLane) bool
 	// The lane registry (outbox_lanes.go). mu guards running, laneCtx and lanes; running is true
 	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
-	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
-	// every lane has.
-	mu             sync.Mutex
-	running        bool
-	laneCtx        context.Context
-	lanes          map[record.LaneKey]*outboxLane
-	laneCount      func(int)
-	permits        *lanePermits
-	backlogPermits *lanePermits
-	wg             sync.WaitGroup
+	// lanes is each live lane by its key. permits bounds the lanes that run at once, every lane's
+	// (laneBound). wg counts the lane goroutines, so Run returns only once every lane has.
+	mu        sync.Mutex
+	running   bool
+	laneCtx   context.Context
+	lanes     map[record.LaneKey]*outboxLane
+	laneCount func(int)
+	permits   *lanePermits
+	wg        sync.WaitGroup
 }
 
 // outboxNotices is the Envoy listener as the outbox uses it: its publishes (notify.Publisher) and

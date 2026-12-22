@@ -40,6 +40,11 @@ func (d *boundedPostingDispatch) hold(record.OutboxRow) bool {
 	return false
 }
 
+// Every lane of every issue runs within laneBound, the backlog lane's among them: each of 1000
+// issues has a message, a start and a backlog stop due, on three lanes, and the hold keeps each row
+// that runs until the bound is reached. The fault it catches is a permit pool of the backlog lane's
+// own beside laneBound's (agents-b-red-revq-backlog-lane-bound.patch), under which twice the bound
+// run together.
 func TestRunningLanesStayWithinTheirBound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -58,11 +63,12 @@ func TestRunningLanesStayWithinTheirBound(t *testing.T) {
 	open := func() { once.Do(func() { close(client.release) }) }
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", records: record.NewStore(), dispatch: client, supervisor: supervisor, hold: client.hold, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock, open)
-	rows := make([]record.OutboxRow, 0, 2000)
+	rows := make([]record.OutboxRow, 0, 3000)
 	for i := 1; i <= 1000; i++ {
 		issue := fmt.Sprintf("LEGION-%d", i)
 		rows = append(rows, mustOutboxRow(t, issue, record.MessagePost{Body: "a message"}, clock.Now()))
 		rows = append(rows, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleArchitect, Generation: 2}, clock.Now()))
+		rows = append(rows, mustOutboxRow(t, issue, record.BacklogStop{Tree: issue, Generation: 1, At: clock.Now()}, clock.Now()))
 	}
 	commitRows(t, pool, wakingRecords(runner), "bound", rows...)
 	testwait.Eventually(t, "lanes reached the bound", func() bool {
@@ -137,7 +143,7 @@ func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	clock := microClock()
 	client := &retryPostingDispatch{postingDispatch: &postingDispatch{}}
-	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{pool: pool, permits: newLanePermits(1, 0), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
 	commitRows(t, pool, wakingRecords(runner), "retry", mustOutboxRow(t, "LEGION-1", record.MessagePost{Body: "retry"}, clock.Now()))
 	testwait.Eventually(t, "retry timer armed", func() bool {
@@ -150,7 +156,7 @@ func TestALaneThatWaitsHoldsNoPermit(t *testing.T) {
 		t.Fatal("the retry ran before its clock was advanced")
 	}
 
-	permits := newLanePermits(4)
+	permits := newLanePermits(4, 0)
 	held := make([]<-chan struct{}, 4)
 	for i := range held {
 		held[i] = permits.ask()
@@ -189,7 +195,7 @@ func TestRunReturnsWhileLanesWaitForAPermit(t *testing.T) {
 	client := &boundedPostingDispatch{postingDispatch: &postingDispatch{}, release: make(chan struct{}), exceeded: make(chan struct{}), bound: 1}
 	var once sync.Once
 	open := func() { once.Do(func() { close(client.release) }) }
-	runner := &outbox{pool: pool, permits: newLanePermits(1), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, hold: client.hold, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{pool: pool, permits: newLanePermits(1, 0), dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, hold: client.hold, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	stop := runLanes(t, runner, clock, open)
 	rows := make([]record.OutboxRow, 21)
 	for i := range rows {
@@ -215,7 +221,7 @@ func TestRunReturnsWhileLanesWaitForAPermit(t *testing.T) {
 
 func TestLanePermitCancellationHandsOffTheGrant(t *testing.T) {
 	t.Parallel()
-	permits := newLanePermits(1)
+	permits := newLanePermits(1, 0)
 	first := permits.ask()
 	cancelled := permits.ask()
 	next := permits.ask()
@@ -237,9 +243,57 @@ func TestLanePermitCancellationHandsOffTheGrant(t *testing.T) {
 	}
 }
 
+// A backlog lane's request (askFirst) goes ahead of every plain one, and plain requests leave the
+// reserved permit to it: of a bound of 3 with 1 reserved, two plain requests are granted and a third
+// waits, a first request takes the third permit, a second first request waits ahead of the plain
+// one, and a release grants it before the plain one. The plain one is granted only once fewer than
+// 2 permits are held, so it never takes the reserved one. At no time are more than 3 held.
+func TestABacklogLanesRequestTakesTheReservedPermitFirst(t *testing.T) {
+	t.Parallel()
+	permits := newLanePermits(3, 1)
+	granted := func(ask <-chan struct{}) bool {
+		select {
+		case <-ask:
+			return true
+		default:
+			return false
+		}
+	}
+	plain := []<-chan struct{}{permits.ask(), permits.ask(), permits.ask()}
+	if !granted(plain[0]) || !granted(plain[1]) || granted(plain[2]) {
+		t.Fatal("of three plain requests at a bound of 3 with 1 reserved, want the first two granted and the third waiting")
+	}
+	first := permits.askFirst()
+	if !granted(first) {
+		t.Fatal("the backlog lane's request did not take the reserved permit")
+	}
+	second := permits.askFirst()
+	if granted(second) || permits.running() != 3 {
+		t.Fatalf("a second backlog request at the bound was granted, or %d permits are held, want 3", permits.running())
+	}
+	permits.release()
+	if !granted(second) || granted(plain[2]) {
+		t.Fatal("a release granted the plain request ahead of the waiting backlog request")
+	}
+	permits.release()
+	if granted(plain[2]) {
+		t.Fatal("with 2 permits held at a bound of 3 with 1 reserved, a plain request took the reserved permit")
+	}
+	permits.release()
+	if !granted(plain[2]) || permits.running() != 2 {
+		t.Fatalf("with 1 permit held the plain request was not granted, or %d permits are held, want 2", permits.running())
+	}
+	for range 2 {
+		permits.release()
+	}
+	if got := permits.running(); got != 0 {
+		t.Fatalf("held permits = %d, want zero", got)
+	}
+}
+
 func TestParkedLanesQueueInWakeOrder(t *testing.T) {
 	t.Parallel()
-	permits := newLanePermits(1)
+	permits := newLanePermits(1, 0)
 	first := permits.ask()
 	runner := &outbox{running: true, permits: permits, lanes: make(map[record.LaneKey]*outboxLane), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lanes := make([]*outboxLane, 50)
@@ -281,7 +335,7 @@ func TestRunGrantedReleasesItsPermitOnEveryExit(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	permits := newLanePermits(1)
+	permits := newLanePermits(1, 0)
 	r := &outbox{permits: permits, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lane := &outboxLane{key: record.LaneKey{Issue: "LEGION-1", Lane: record.LaneBoard}, wake: make(chan struct{}, 1), permit: permits.ask()}
 	<-lane.permit
