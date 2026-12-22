@@ -633,6 +633,25 @@ theorem index_lt_of_implementation {l : List Task} {i : Nat} (h : lastImplementa
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none]
   exact lastImplementation_default
 
+private theorem grows_readForward (st : Stepping) (t : Task) (head : String) :
+    ProgressEntry.Grows st (readForward st t head) :=
+  readForward_of (P := ProgressEntry.Grows st) (ProgressEntry.Grows.refl _)
+    (fun f _ => ProgressEntry.grows_emit st f) t head
+
+private theorem grows_lackingStep (s : State) (t : Task) (st : Stepping) :
+    ProgressEntry.Grows st (lackingStep s t st) := by
+  unfold lackingStep
+  split
+  · split
+    · exact ProgressEntry.grows_waitVerifying _ _
+    · rw [← returnInput_moved]
+      exact ProgressEntry.grows_returnInput _ _ _ _ _
+  · split
+    · exact ProgressEntry.grows_rejoinAttester _ _ _
+    · split
+      · exact grows_readForward _ _ _
+      · exact ProgressEntry.Grows.refl _
+
 /-- The return pass only adds effects. -/
 theorem grows_returnLacking (st : Stepping) : ProgressEntry.Grows st (returnLacking st) := by
   rw [returnLacking_eq]
@@ -640,16 +659,7 @@ theorem grows_returnLacking (st : Stepping) : ProgressEntry.Grows st (returnLack
   · exact ProgressEntry.Grows.refl _
   · refine forIn_invariant _ _ _ (fun x : Stepping => ProgressEntry.Grows st x) (ProgressEntry.Grows.refl _) ?_
     intro t q hq
-    show ProgressEntry.Grows st (lackingStep st.s t q)
-    unfold lackingStep
-    split
-    · split
-      · exact hq.trans (ProgressEntry.grows_waitVerifying _ _)
-      · rw [← returnInput_moved]
-        exact hq.trans (ProgressEntry.grows_returnInput _ _ _ _ _)
-    · split
-      · exact hq.trans (ProgressEntry.grows_rejoinAttester _ _ _)
-      · exact hq
+    exact hq.trans (grows_lackingStep st.s t q)
 
 /-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
 failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
@@ -662,17 +672,7 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
     exact h
   · intro hids
     refine StartAgentMove.loop_keeps _ ?_ ?_ _ st h h0 hids
-    · intro t q
-      show ProgressEntry.Grows q (lackingStep st.s t q)
-      unfold lackingStep
-      split
-      · split
-        · exact ProgressEntry.grows_waitVerifying _ _
-        · rw [← returnInput_moved]
-          exact ProgressEntry.grows_returnInput _ _ _ _ _
-      · split
-        · exact ProgressEntry.grows_rejoinAttester _ _ _
-        · exact ProgressEntry.Grows.refl _
+    · exact grows_lackingStep st.s
     · intro t q hq hq0 hqids
       change IdsPositive (lackingStep st.s t q).effects at hqids
       show AgentInv (lackingStep st.s t q).s
@@ -692,8 +692,12 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
       · split
         · intro _
           exact rejoin_keeps q _ false hq
-        · intro _
-          exact hq
+        · split
+          · intro _
+            exact readForward_of (P := fun x => AgentInv x.s) hq
+              (fun f _ => StartAgentMove.keeps_emit f hq) _ _
+          · intro _
+            exact hq
 
 /-- A whole `Settle` runs the sign-off and attestation rounds before ending runs, releasing retros, queuing carried
 joins and returning inputs. The effects each pass adds supply the id bounds for the next pass. -/

@@ -30,7 +30,7 @@ func TestAttestedGroupReturnWithdrawsTheWaitOfATakenMember(t *testing.T) {
 			if tc.joined {
 				a.GroupTaken = []int64{2, 3}
 			}
-			pr := PullRequest{State: PullRequestOpen, Head: "h2"}
+			pr := PullRequest{State: PullRequestOpen, Head: "h2", Repo: "acme/widgets", Number: 42}
 			s := State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
 				RunningAgentsKnown: true, LastEffect: 10, PullRequest: pr,
 				Tasks: []Task{a, {ID: "b", At: 2, State: TaskPassed, PassedHead: "hb", Line: []LineStep{
@@ -60,7 +60,7 @@ func TestAttestedGroupReturnWithdrawsTheWaitOfATakenMember(t *testing.T) {
 				}
 				s.AgentWaiters = []AgentWaiter{w}
 			}
-			next, effects := Step(s, NewPullRequest(300, PullRequestEvent{Task: "a", Own: true, PullRequest: pr}))
+			next, effects := Step(s, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pr}))
 			if tc.joined && (next.Tasks[0].Wait != WaitAttestation || len(next.Tasks[0].GroupTaken) != 0 || next.Tasks[1].Pass != 1) {
 				t.Fatalf("the attested return did not hold a and return b: %+v", next.Tasks)
 			}

@@ -17,11 +17,13 @@ import (
 // Events): each event of the core is applied to its issue's state in the transaction of the
 // engine's fact, after the fact's own writes, so the core, not the engine, decides what it moves.
 type CoreEvents interface {
-	// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-	// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
-	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
-	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
+	// PullRequest applies the core's pull_request event under key to issue: the pull request pr
+	// names, opened, reopened, moved, merged or closed, wherever task stands, as the record holds it
+	// after the handler's write; the core alone judges where it stands and whether it is the task's
+	// own pull request. tells says that a head other than the commit of the implementer's held
+	// completion is told to the architect. at is GitHub's clock of the fact, the event's source
+	// time.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.
@@ -56,7 +58,7 @@ type CoreEvents interface {
 	// task moved where the core's sign-off pass moves it, in the fact's transaction.
 	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
-	// never written: its refusal, or else the task it accepts.
+	// never written: its refusal and the task held by a join, or else the task it accepts.
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 	// Request has the core judge and apply r, a request it decides on issue (a move back, a retry
 	// of a step's worker, a lost worker), in the fact's transaction, under key ("" for a nonce): the

@@ -145,14 +145,14 @@ func TestAPullRequestTakeLeavesTheFinalJoinAtTheGateUntilItsMerge(t *testing.T) 
 			}
 			open := heldPullRequest("h2")
 			a.PullState, a.PullHead, a.PullRepo, a.PullNumber = open.State, open.Head, open.Repo, open.Number
-			s, effects := Step(s, pullRequestAt(300, open, true, false))
+			s, effects := Step(s, pullRequestAt(300, open, false))
 			if a := s.Tasks[0]; !WaitsAtMergeGate(a) || a.At != 2 || len(a.GroupTaken) != 0 {
 				t.Fatalf("after the pull request released the held implementer: task %+v, want it waiting at the gate without a member take (effects %s)",
 					a, encoded(effects))
 			}
 
 			open.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
-			s, merged := Step(s, pullRequestAt(400, open, true, false))
+			s, merged := Step(s, pullRequestAt(400, open, false))
 			if a := s.Tasks[0]; tc.joined && (!WaitsAtMergeGate(a) || len(merged) != 0) {
 				t.Fatalf("the pull-request event at the joined gate changed the task or emitted effects: %+v, %s", a, encoded(merged))
 			}

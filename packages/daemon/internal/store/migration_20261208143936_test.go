@@ -251,8 +251,9 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, signOffHeadWayBack(t))
-		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+		execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease), signOffHeadWayBack(t))
+		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
+			wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
 			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
@@ -270,6 +271,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, signOffHeadWayBack(t))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
@@ -288,9 +290,9 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, "", "")
 	readsCommits("after the roll forward", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
-		t.Fatalf("after the roll forward of the four the tester's run reads as %s, want %s", got, want)
+		t.Fatalf("after the roll forward the tester's run reads as %s, want %s", got, want)
 	}
 	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
-		t.Fatalf("after the roll forward of the four the reviewer's run reads as %s, want %s", got, want)
+		t.Fatalf("after the roll forward the reviewer's run reads as %s, want %s", got, want)
 	}
 }

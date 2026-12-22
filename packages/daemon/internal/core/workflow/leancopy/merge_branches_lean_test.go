@@ -31,9 +31,12 @@ func joinedBranchCases() []stepCase {
 	step := func(role string, phase workflow.Phase, together bool) workflow.LineStep {
 		return workflow.LineStep{Role: role, Phase: phase, Claim: genClaim(role), Together: together}
 	}
+	pull := func(head string) workflow.PullRequest {
+		return workflow.PullRequest{State: workflow.PullRequestOpen, Head: head, Repo: genRepo, Number: 42, Task: "a"}
+	}
 	start := func(at int64, line ...workflow.LineStep) workflow.State {
 		return workflow.State{Issue: genIssue, Tree: genTree, Owner: genOwner, Generation: 3, LastEffect: 10,
-			PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Task: "a"},
+			PullRequest: pull("h2"),
 			Tasks:       []workflow.Task{{ID: "a", At: at, Line: line, State: workflow.TaskRunning}}}
 	}
 	impl := step(workflow.Implementer, workflow.Implementing, false)
@@ -47,7 +50,7 @@ func joinedBranchCases() []stepCase {
 	}
 	cases := []stepCase{{
 		name: "pull_request_reads_its_joined_members_own_row", start: own,
-		events: []workflow.Event{workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: "a", Own: true, PullRequest: own.PullRequest})},
+		events: []workflow.Event{workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: "a", PullRequest: pull("h2")})},
 		check: func(t *testing.T, s []workflow.State, e [][]workflow.Effect) {
 			if got := s[0].Tasks[0]; got.At != 2 || !slices.Equal(got.GroupTaken, []int64{2}) {
 				t.Fatalf("the pull request did not take the builder's held completion: task %+v, effects %+v", got, e[0])
@@ -194,7 +197,7 @@ func joinedBranchCases() []stepCase {
 		s.Tasks[0].State, s.Tasks[0].Wait = state, workflow.WaitJoin
 		s.Rows = []workflow.Row{{Task: "a", Place: 1, Role: impl.Role, Claim: impl.Claim, Commit: "h2", Completed: 1}}
 		cases = append(cases, stepCase{name: "own_matching_pull_request_" + string(state), start: s,
-			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, Tells: true, PullRequest: s.PullRequest})},
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Tells: true, PullRequest: pull("h2")})},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if state == workflow.TaskPassed {
 					if states[0].Tasks[0].At != 1 || len(effects[0]) != 0 {
@@ -231,7 +234,7 @@ func joinedBranchCases() []stepCase {
 			Generation: s.Generation, Since: 1, Episode: 1,
 			Start: workflow.Owe{Task: "a", Place: place, Role: tail, Claim: tailClaim, Phase: tc.phase}}}
 		cases = append(cases, stepCase{name: tc.name, start: s,
-			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Own: true, PullRequest: s.PullRequest})},
+			events: []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", PullRequest: pull("h2")})},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				after := states[0]
 				if !tc.together {
@@ -354,10 +357,9 @@ func joinedBranchCases() []stepCase {
 			events = []workflow.Event{workflow.NewReport(200, report), workflow.NewSignOff(300, "a")}
 		}
 		if tc.pushes {
-			pull := s.PullRequest
-			pull.Head, report.Commit = "h3", "h3"
+			report.Commit = "h3"
 			events = []workflow.Event{events[0],
-				workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "a", Own: true, PullRequest: pull}),
+				workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "a", PullRequest: pull("h3")}),
 				workflow.NewReport(300, report), workflow.NewSignOff(400, "a")}
 		}
 		cases = append(cases, stepCase{
@@ -392,6 +394,78 @@ func joinedBranchCases() []stepCase {
 		})
 	}
 	return cases
+}
+
+// TestPostCutRetainedKeysAgreeWithLean takes the held-key cases from the native
+// retained_key_handoff_test.go and checks the executable copy on the same events.
+func TestPostCutRetainedKeysAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	const obsoleteRole = "former-reviewer"
+	for _, wait := range []string{workflow.WaitAttestation, workflow.WaitVerifying} {
+		for _, tc := range []struct {
+			name       string
+			headClaim  string
+			oweRole    string
+			taken      bool
+			starts     []int64
+			withdrawal string
+			kind       string
+		}{
+			{name: "obsolete head claim", headClaim: "former-claim", starts: []int64{1, 2}, withdrawal: "L-7/a/1/tester/agent-wait", kind: "start"},
+			{name: "matching head claim", headClaim: "t", starts: []int64{2}},
+			{name: "obsolete sibling role", oweRole: obsoleteRole, starts: []int64{1, 2}, withdrawal: "L-7/a/2/former-reviewer/1", kind: workflow.ObligationStep},
+			{name: "matching sibling role", oweRole: workflow.Reviewer, starts: []int64{1, 2}, withdrawal: "L-7/a/2/reviewer/1", kind: workflow.ObligationStep},
+			{name: "already taken sibling", taken: true},
+		} {
+			t.Run(wait+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				s := workflow.State{Issue: "L-7", Generation: 3, LastEffect: 5, RunningAgentsKnown: true,
+					Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Wait: wait,
+						Line: []workflow.LineStep{
+							{Role: workflow.Tester, Phase: workflow.Testing, Claim: "t", Agent: "x"},
+							{Role: workflow.Reviewer, Phase: workflow.Reviewing, Claim: "r", Agent: "y", Together: true},
+						}}}}
+				if tc.headClaim != "" {
+					s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 1,
+						Role: workflow.Tester, Claim: tc.headClaim, Agent: "x", ClaimAgent: tc.headClaim,
+						Since: 199, Episode: 5, Start: workflow.Owe{Task: "a", Place: 1, Role: workflow.Tester,
+							Phase: workflow.Testing, Claim: tc.headClaim}}}
+				}
+				if tc.oweRole != "" {
+					s.Owed = []workflow.Owed{{Task: "a", Place: 2, Role: tc.oweRole, Claim: "r", Entry: 1, Effect: 5}}
+				}
+				if tc.taken {
+					s.Tasks[0].GroupTaken = []int64{2}
+					s.Owed = []workflow.Owed{{Task: "a", Place: 1, Role: workflow.Planner, Claim: "p", Entry: 7, Effect: 4}}
+				}
+				events := []workflow.Event{workflow.NewAwaitAgent(200,
+					workflow.Owe{Task: "a", Place: 1, Role: workflow.Tester, Phase: workflow.Testing, Claim: "t"})}
+				states, effects := goAnswers(s, events)
+				var starts []int64
+				var withdrawn []core.Moot
+				for _, e := range effects[0] {
+					switch e.Kind {
+					case workflow.EffectOweTask:
+						starts = append(starts, e.Owe.Place)
+					case workflow.EffectMoot:
+						withdrawn = append(withdrawn, e.Moot)
+					}
+				}
+				var want []core.Moot
+				if tc.withdrawal != "" {
+					want = []core.Moot{{Kind: tc.kind, Subject: tc.withdrawal, Episode: 5, By: core.EntrySuperseded}}
+				}
+				if !slices.Equal(starts, tc.starts) || !slices.Equal(withdrawn, want) ||
+					(len(want) != 0 && effects[0][0].Kind != workflow.EffectMoot) {
+					t.Fatalf("native hand-off starts %v, moots %v, state %+v; want starts %v, moots %v", starts, withdrawn, states[0], tc.starts, want)
+				}
+				if diff, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || diff != nil {
+					t.Fatalf("retained-key hand-off differs between Go and Lean: %v %v", diff, err)
+				}
+			})
+		}
+	}
 }
 
 var mergedCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.CaseRules", "Workflow.CaseRules.scopeTask_memberView_named")

@@ -14,6 +14,7 @@ import (
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -40,19 +41,28 @@ func NewEvents(runner EventsRunner, c Core) Events {
 	return Events{runner: runner, core: c}
 }
 
-// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
-// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
-// pull request, and tells that a head other than the commit of the implementer's held completion is
-// told to the architect. at is GitHub's clock of the fact that observed pr, the event's source
-// time.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error {
+// PullRequest applies the core's pull_request event under key to issue: the pull request the record
+// holds under pr's repository and number, which the handler wrote before it raised the event,
+// opened, reopened, moved, merged or closed, wherever task stands; the core alone judges where it
+// stands and whether that pull request is the task's own. The event carries the stored row, as the
+// record names its repository, and not the handler's own record, so the state and merge base the
+// core reads are the record's even where the handler's write changed nothing (a write onto a merged
+// row writes nothing: record.PutPullRequest), and the loader reads the same row as the task's own.
+// A pull request the record does not hold is an error. tells says that a head other than the
+// commit of the implementer's held completion is told to the architect. at is GitHub's clock of the
+// fact that observed pr, the event's source time.
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, tells bool, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	read := e.core.pullRequestOf(stood, pr)
+	stored, err := e.core.storedPullRequest(ctx, tx, pr)
+	if err != nil {
+		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
+	}
+	read := e.core.pullRequestOf(stood, stored)
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Own: own, Tells: tells})))
+		Tells: tells})))
 	if err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
@@ -70,6 +80,22 @@ func heldApply(result corerun.Result[composed.WorkflowEffect], what string) erro
 		return nil
 	}
 	return fmt.Errorf("%s: %w: %s", what, corerun.ErrSubjectHeld, result.Held)
+}
+
+// storedPullRequest is the row the record holds for pr, read in the order a read keyed by a
+// repository takes (ghrepo.Under): under pr's repository, then under the other name of the
+// configured rename that names it. A pull request the record holds under neither is an error.
+func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (record.PullRequest, error) {
+	stored, err := ghrepo.Under(c.flow.RepositoryRenames(), pr.Repo, func(name string) (*record.PullRequest, error) {
+		return c.store.PullRequestByNumber(ctx, tx, name, pr.Number)
+	})
+	if err != nil {
+		return record.PullRequest{}, err
+	}
+	if stored == nil {
+		return record.PullRequest{}, fmt.Errorf("the record holds no pull request %s#%d", pr.Repo, pr.Number)
+	}
+	return *stored, nil
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
@@ -177,8 +203,8 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 // JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
 // names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
 // its kept effects among it (corerun.Runner.StateIn), and never written
-// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
-// task it accepts.
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal and the task
+// held by a join, or else the task it accepts.
 func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
 	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
@@ -190,7 +216,7 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 	s := state.Issues[0]
 	refusal, accepted := workflow.SignOffJudgement(s, task)
 	if refusal != nil {
-		return refusalOf(*refusal), "", nil
+		return refusalOf(*refusal), accepted, nil
 	}
 	return nil, accepted, nil
 }

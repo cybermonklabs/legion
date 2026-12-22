@@ -230,6 +230,10 @@ type Task struct {
 	// The reports themselves are the members' rows (readMember). A move or a stop clears both.
 	GroupTaken    []int64
 	GroupReturnTo int64
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -558,12 +562,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 
@@ -637,6 +641,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.

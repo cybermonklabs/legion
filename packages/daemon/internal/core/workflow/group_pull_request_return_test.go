@@ -17,6 +17,7 @@ import (
 func TestAPullRequestEventThatDecidesAGroupReturnsTheInputItsFailureFailed(t *testing.T) {
 	t.Parallel()
 	start := with(attesting(), func(s *State) {
+		s.PullRequest.Repo = "acme/widgets"
 		s.PullRequest.MergeState = MergeStateClean
 		changeTask(t, s, "c", func(c *Task) {
 			c.Line = []LineStep{
@@ -48,7 +49,7 @@ func TestAPullRequestEventThatDecidesAGroupReturnsTheInputItsFailureFailed(t *te
 
 	pushed := reviewed.PullRequest
 	pushed.Pushes = []Push{{Before: "c1", SHA: "c2"}}
-	onItsWay, effects := Step(reviewed, NewPullRequest(300, PullRequestEvent{Task: "c", Own: true, PullRequest: pushed}))
+	onItsWay, effects := Step(reviewed, NewPullRequest(300, PullRequestEvent{Task: "c", PullRequest: pushed}))
 	if c := taskIn(t, onItsWay, "c"); c.State != TaskRunning || c.At != 1 || !slices.Equal(c.GroupTaken, []int64{1}) {
 		t.Fatalf("c after a push on its way from c1 = %+v (effects %s), want it running at its group: its tester has not reported", c, encoded(effects))
 	}
@@ -68,7 +69,7 @@ func TestAPullRequestEventThatDecidesAGroupReturnsTheInputItsFailureFailed(t *te
 
 	cleared := failed.PullRequest
 	cleared.Pushes = nil
-	after, effects := Step(failed, NewPullRequest(500, PullRequestEvent{Task: "c", Own: true, PullRequest: cleared}))
+	after, effects := Step(failed, NewPullRequest(500, PullRequestEvent{Task: "c", PullRequest: cleared}))
 	if a := taskIn(t, after, "a"); a.State != TaskRunning || a.At != 1 || a.Pass != 1 {
 		t.Fatalf("input a after the pull request settled at c1 = %+v (effects %s), want it running at its implementation step, pass 1", a, encoded(effects))
 	}

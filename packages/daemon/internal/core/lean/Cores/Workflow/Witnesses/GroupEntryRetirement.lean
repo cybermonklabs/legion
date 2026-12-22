@@ -269,6 +269,9 @@ namespace BusyMootCause
 private def implementation : LineStep := { (default : LineStep) with
   role := Implementer, phase := Implementing, claim := "I/impl", agent := "impl", implements := true }
 
+private def openPull : PullRequest :=
+  { (default : PullRequest) with state := PullRequestOpen, repo := "o/r", number := 1 }
+
 private def input (joined : Bool) (oldRole : String) : State :=
   let test : LineStep := { (default : LineStep) with
     role := Tester, phase := Testing, claim := "I/tester", agent := "tester", together := joined }
@@ -278,13 +281,14 @@ private def input (joined : Bool) (oldRole : String) : State :=
     { (default : Task) with id := "u", «at» := 1, state := TaskRunning, line := [implementation] }
   { (default : State) with
     issue := "I", generation := 1, lastEffect := 2, runningAgentsKnown := true, tasks := [t, blocker]
+    pullRequest := openPull
     rows := [{ (default : Row) with task := "t", place := 1, role := Implementer, commit := "held", completed := 1 }]
     runningAgents := [{ (default : AgentOccupant) with task := "u", place := 1, agent := "impl", claimAgent := "I/impl" }]
     owed := [{ (default : Owed) with task := "t", place := 1, role := oldRole, claim := "I/old", effect := 2 }] }
 
 private def closePull : Event :=
   NewPullRequest 3 { (default : PullRequestEvent) with
-    task := "t", own := true, pullRequest := { (default : PullRequest) with state := PullRequestClosed } }
+    task := "t", pullRequest := { openPull with state := PullRequestClosed } }
 
 private def withdrawn (role : String) (f : Effect) : Bool :=
   f.kind == EffectMoot && f.moot.by_ == Core.EntrySuperseded && f.moot.episode == 2 &&

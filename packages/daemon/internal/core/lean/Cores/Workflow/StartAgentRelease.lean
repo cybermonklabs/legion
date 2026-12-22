@@ -17,9 +17,8 @@ starts apart `OccupantsApart`, and distinct task ids) holds after these events o
   - a standing member's own wait (`StartFromMember`, `fromMember_keeps`) enters the member's place. At its task's own
     place that is a live start like a release (`owe_keeps`). At another place the member's occupant stands where its
     task does not, so it is no live start of the task, and the task's own start reads as before (`aside_keeps`).
-- `pullRequest_keeps_of`: a pull request event changes only the pull request, tells the owner, moves the implementing
-  task on, ends its hold or applies its step as work on main, or settles the group its task stands at (`settleGroup`,
-  whose invariant `StartAgentGroup.lean` proves).
+- `pullRequest_keeps_of`: a foreign event changes nothing. An event for the task's own pull request can only update the
+  pull request, tell the owner, release its serial implementation, or release held implementations in its group.
 
 `ownStart_clears`: the start of a held start of a task in no group takes that wait out and leaves the task waiting for
 nothing.
@@ -683,10 +682,7 @@ theorem groupEvent_index {s : State} {p : PullRequestEvent} (h : groupEvent s p 
   simp only [groupEvent, Bool.and_eq_true] at h
   exact (C5Frames.taskIndex_found h.1.1.1).1
 
-/-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, the
-end of a hold as work on main, and a group's settle keep it: it settles the group its task stands at (`settleGroup`),
-or changes only the pull request and the time of the move, tells the owner, moves the task on (`moveOn`), enters it
-again at its place (`endHold`), or moves it on as work on main (`applyOnMain`). -/
+/-- A pull request event keeps the invariant when its serial release and group release do. -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
@@ -698,34 +694,26 @@ theorem pullRequest_keeps_of
       (head : String), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
       IdsPositive (applyOnMain st at' ti carried ended worked head).effects →
       AgentInv (applyOnMain st at' ti carried ended worked head).s)
-    (hgroup : ∀ (st : Stepping) (ti : Nat), ti < st.s.tasks.length → AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
-      IdsPositive (settleGroup st ti).effects → AgentInv (settleGroup st ti).s)
+    (hgroup : ∀ (st : Stepping) (ti : Nat) (tells : Bool) (inputWaiters : List AgentWaiter),
+      ti < st.s.tasks.length → st.group = none →
+      grouped (st.s.tasks.getD ti default) = true → (st.s.tasks.getD ti default).state = TaskRunning →
+      AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
+      IdsPositive (releaseGroupImplementation st ti tells inputWaiters).effects →
+      AgentInv (releaseGroupImplementation st ti tells inputWaiters).s)
     (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
     (hids : IdsPositive (pullRequestEvent s at_ p).2) :
     AgentInv (pullRequestEvent s at_ p).1 := by
   revert hids
   unfold pullRequestEvent
-  simp only [Id.run_bind, id_bind, id_pure, id_run]
-  have hc : ∀ X : State, X.tasks = s.tasks → X.owed = s.owed → X.runningAgents = s.runningAgents →
-      X.runningAgentsKnown = s.runningAgentsKnown → X.ownArchitect = s.ownArchitect →
-      X.agentWaiters = s.agentWaiters → X.generation = s.generation → AgentInv X :=
-    fun X h1 h2 h3 h4 h5 h6 h7 => calm_keeps (calm_of_tasks h1 h4 h5 h3 (fun o ho => by rw [h2] at ho; exact ho)
-      (waits_of_eq h6 h7 h1 h5)) h
-  split
-  · -- the task stands at a group: the group settles on the pull request as the event leaves it
-    rename_i hge
-    simp only [Stepping.out]
-    split
-    · intro hids
-      exact hgroup _ _ (groupEvent_index hge) (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-    · intro _
-      exact hc _ rfl rfl rfl rfl rfl rfl rfl
+  simp only [Id.run_bind, Id.run_pure, id_bind, id_pure, id_run]
+  have hc : ∀ X : State, StartAgentMove.Fixed s X → AgentInv X :=
+    fun _ hf => hf.keeps h
   split
   · intro _
     exact h
   split
   · intro _
-    exact hc _ rfl rfl rfl rfl rfl rfl rfl
+    exact hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   rename_i hfound
   have hf : (taskIndex s.tasks p.task).2 = true := by
     cases hb : (taskIndex s.tasks p.task).2
@@ -735,30 +723,31 @@ theorem pullRequest_keeps_of
   have hti := (C5Frames.taskIndex_found hf).1
   split
   · intro _
-    exact hc _ rfl rfl rfl rfl rfl rfl rfl
+    exact hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  split
+  · rename_i hge
+    simp only [Stepping.out]
+    split
+    · intro hids
+      have htags := hge
+      simp only [groupEvent, Bool.and_eq_true, beq_iff_eq] at htags
+      exact hgroup _ _ p.tells s.agentWaiters hti rfl htags.2 htags.1.2
+        (hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) h0 hids
+    · intro _
+      exact hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   split
   · intro _
-    exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  split
-  · split
-    · split
-      · intro hids
-        exact hmain _ _ _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-      · intro hids
-        exact hend _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-    · intro _
-      exact hc _ rfl rfl rfl rfl rfl rfl rfl
-  · split
-    · split
-      · intro hids
-        exact hmove _ _ _ _ _ hti (hc _ rfl rfl rfl rfl rfl rfl rfl) h0 hids
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
-    · split
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
-      · intro _
-        exact hc _ rfl rfl rfl rfl rfl rfl rfl
+    exact hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  simp only [Stepping.out]
+  unfold releaseImplementation
+  simp only [Id.run_bind, Id.run_pure, id_bind, id_pure, id_run]
+  repeat' split
+  all_goals intro hp
+  all_goals first
+    | exact hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    | exact hmain _ _ _ _ _ _ _ hti (hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) h0 hp
+    | exact hend _ _ _ _ hti (hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) h0 hp
+    | exact hmove _ _ _ _ _ hti (hc _ ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) h0 hp
 
 end StartAgentRelease
 

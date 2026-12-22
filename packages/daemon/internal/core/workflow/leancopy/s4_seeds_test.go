@@ -47,11 +47,9 @@ func readS4Seed(t *testing.T, seed uint64) s4SeedStep {
 	return recorded
 }
 
-// recordedS4Seed reads seed's recorded step (readS4Seed) and holds Go's Step to its answer: Step's state after the
-// event and its effects, as encoding/json encodes them, are the recorded after and effects, compacted, byte for byte.
-// So a change of Go's answer on the seed fails here, whether or not the copy changes with it; where the change is
-// meant, the fixture's after and effects are rewritten as Step's encodings, its before and event kept.
-// TestS4SeedsKeepTheirRecordedAnswer is its one caller: it runs in every build, the tagged ones included.
+// recordedS4Seed holds Step to the recorded state and effects even if the copy agrees with a different answer.
+// Decode the answers before comparing their bytes so fields added since recording have their zero values.
+// Reject unknown fields in the answers so a recorded value cannot silently drop out of the comparison.
 func recordedS4Seed(t *testing.T, seed uint64) {
 	t.Helper()
 	recorded := readS4Seed(t, seed)
@@ -59,17 +57,23 @@ func recordedS4Seed(t *testing.T, seed uint64) {
 	for _, answer := range []struct {
 		name     string
 		got      any
+		want     any
 		recorded json.RawMessage
-	}{{"after", after, recorded.After}, {"effects", effects, recorded.Effects}} {
+	}{{"after", after, new(workflow.State), recorded.After}, {"effects", effects, new([]workflow.Effect), recorded.Effects}} {
 		got, err := json.Marshal(answer.got)
 		if err != nil {
 			t.Fatalf("seed %d: encode Go's %s: %v", seed, answer.name, err)
 		}
-		var compact bytes.Buffer
-		if err := json.Compact(&compact, answer.recorded); err != nil {
-			t.Fatalf("seed %d: the recorded step's %s: %v", seed, answer.name, err)
+		decoder := json.NewDecoder(bytes.NewReader(answer.recorded))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(answer.want); err != nil {
+			t.Fatalf("seed %d: decode the recorded %s: %v", seed, answer.name, err)
 		}
-		if want := compact.Bytes(); !bytes.Equal(got, want) {
+		want, err := json.Marshal(answer.want)
+		if err != nil {
+			t.Fatalf("seed %d: encode the recorded %s: %v", seed, answer.name, err)
+		}
+		if !bytes.Equal(got, want) {
 			at := 0
 			for at < len(got) && at < len(want) && got[at] == want[at] {
 				at++

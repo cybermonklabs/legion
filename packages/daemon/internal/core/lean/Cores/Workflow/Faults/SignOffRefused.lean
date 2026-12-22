@@ -28,20 +28,20 @@ namespace Workflow.Faults.SignOffRefused
 
 open Workflow Workflow.SignOffJoined
 
-/-! ## The copy before the rule -/
+/-! ## The copy with one part changed -/
 
-/-- `passAttested` with no fallback, as `SettleFrame.passAttested_eq` splits it: the record with `namedHead`, then the
-copy's gate. -/
-def passAttestedBefore (st : Stepping) (ti : Nat) : Bool × Stepping :=
-  SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (passRecordedBefore st ti).1
-    (passRecordedBefore st ti).2
+/-- Test the gate with a different pass record. -/
+def passAttestedWith (record : Stepping → Nat → Task × Bool) (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  SettleFrame.passGate st ti (SettleFrame.lastStepOf (st.s.tasks.getD ti default)) (record st ti).1 (record st ti).2
 
-/-- `moveOn` before the rule: the copy's move with `passAttestedBefore`. -/
-def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
-    Id.run do
+/-- Change the pass without changing how the move records a joined member's report. -/
+def moveOnWith (pass : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) : Stepping := Id.run do
+  if let some g := st.group then
+    return { st with group := some { g with reported := true } }
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (held, st) := passAttestedBefore st ti
+  let (held, st) := pass st ti
   if held then
     if !waited then
       return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
@@ -60,6 +60,24 @@ def moveOnBefore (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
     st := enter st t false carried "" ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+/-- Equal records leave the gate and the move unchanged. -/
+theorem with_eq {record : Stepping → Nat → Task × Bool} (x : Stepping) (j : Nat)
+    (h : record x j = SettleFrame.passRecorded x j) :
+    passAttestedWith record x j = passAttested x j ∧
+      ∀ c n w, moveOnWith (passAttestedWith record) x j c n w = moveOn x j c n w := by
+  have hp : passAttestedWith record x j = passAttested x j := by
+    rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, ← h]
+    rfl
+  refine ⟨hp, fun c n w => ?_⟩
+  unfold moveOnWith moveOn
+  rw [hp]
+
+/-! ## The copy before the rule -/
+
+def passAttestedBefore : Stepping → Nat → Bool × Stepping := passAttestedWith passRecordedBefore
+
+def moveOnBefore : Stepping → Nat → Handoff → Notice → StepRecord → Stepping := moveOnWith passAttestedBefore
 
 /-! ## The plants -/
 
@@ -187,12 +205,7 @@ theorem refutes_alone : ¬ SignOffMoves passNoStepBefore moveNoStepBefore := by
 /-- Where the record is the one before the rule, the copy's pass is `passAttestedBefore`, and its move `moveOnBefore`. -/
 theorem before_eq (x : Stepping) (j : Nat) (h : SettleFrame.passRecorded x j = passRecordedBefore x j) :
     passAttestedBefore x j = passAttested x j ∧ ∀ c n w, moveOnBefore x j c n w = moveOn x j c n w := by
-  have hp : passAttestedBefore x j = passAttested x j := by
-    rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, h]
-    rfl
-  refine ⟨hp, fun c n w => ?_⟩
-  unfold moveOnBefore moveOn
-  rw [hp]
+  exact with_eq x j h.symm
 
 /-- `c` implements and needs `a`: its implementer completed at `hc`, and the owner signs it off at place 2. -/
 def taskC : Task :=

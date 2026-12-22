@@ -102,7 +102,7 @@ func TestSerialReportsAndTaskJoinsNeverTakeAMemberReport(t *testing.T) {
 			}
 			assertWaits(t, checkpoint("maintainer approves the reported review"), "c", stepPlace(3), record.StepWaitNone)
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, key)
-			result, err := factAnswered(t, f, "sign-off-c", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "c"})
+			result, err := factAnswered(t, f.pool, f.engine, "sign-off-c", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "c"})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -12,15 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner's sign-off of a task that implements nothing passes, in order, the head the step it
-// accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
-// 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
-// last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
-// implementation, B's start and join, whose end writes B's joined head and its input A
-// (taskJoined), the step before B's acceptance, and the sign_off route's fact. The sign-off's pass
-// writes one head, first as B's passed head (SetPassedHead), then as its joined head beside the
-// inputs B's join wrote (SetJoinedHeads).
+// A task that implements nothing takes its sign-off head from the accepted report first,
+// then from its own pull request, and finally from its join. B needs A, has no implementer,
+// and ends in acceptance. The same head must be saved as both B's passed head and its
+// joined head, alongside the inputs B's join recorded.
 //
 //   - The tester before the acceptance attests A at B's joined head, and names it; it does so also
 //     where the engine merged B's base forward into B's own pull request after the join, and the
@@ -118,7 +113,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 					before.State, before.Place, before.StepWait, stepPlace(2))
 			}
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, f.issue.Key)
-			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
+			result, err := factAnswered(t, f.pool, f.engine, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
 			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			t.Logf("the sign-off: error %v, refusal %+v; B before = passed head %q, joined head %q, inputs %v; after = state %s, place %+v, wait %q, passed head %q, joined head %q, inputs %v",
 				err, result.Refusal, before.PassedHead, before.JoinedHead, before.JoinedInputs,

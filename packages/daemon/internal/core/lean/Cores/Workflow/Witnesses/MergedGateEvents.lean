@@ -121,12 +121,12 @@ def heldInput (joined : Bool) : State :=
 
 def pulling (joined : Bool) : State :=
   (step (heldInput joined) (NewPullRequest 300 {
-    task := "a", pullRequest := implPull "h2" PullRequestOpen, own := true, tells := false })).1
+    task := "a", pullRequest := implPull "h2" PullRequestOpen, tells := false })).1
 
 def merged (joined : Bool) : State × List Effect :=
   let s := pulling joined
   step { s with tasks := s.tasks.set 0 { s.tasks.getD 0 default with pullState := PullRequestMerged } }
-    (NewPullRequest 400 { task := "a", pullRequest := implPull "h2" PullRequestMerged, own := true, tells := false })
+    (NewPullRequest 400 { task := "a", pullRequest := implPull "h2" PullRequestMerged, tells := false })
 
 /-- The actual pull request takes the member's held completion; the ordinary settle takes the later merge. -/
 theorem pull_request_joined :

@@ -36,7 +36,7 @@ func TestAGroupReturnsToTheStepItsReportsOnTheGroupsHeadName(t *testing.T) {
 			const checker, checkerClaim = "checker", "LEG-7/checker"
 			start := State{
 				Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner,
-				PullRequest: PullRequest{State: PullRequestOpen, Head: "h1", Number: 12, Task: "a"},
+				PullRequest: PullRequest{State: PullRequestOpen, Head: "h1", Repo: "acme/widgets", Number: 12, Task: "a"},
 				MovedAt:     100,
 				Tasks: []Task{{ID: "a", Line: []LineStep{
 					{Phase: Planning, Role: Planner, Claim: "LEG-7/planner", Type: TypePlanning},
@@ -63,7 +63,7 @@ func TestAGroupReturnsToTheStepItsReportsOnTheGroupsHeadName(t *testing.T) {
 			}
 			pushed := s.PullRequest
 			pushed.Head = "h2"
-			s, effects = Step(s, NewPullRequest(300, PullRequestEvent{Task: "a", Own: true, PullRequest: pushed}))
+			s, effects = Step(s, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pushed}))
 			if a := s.Tasks[0]; a.At != 3 || a.State != TaskRunning {
 				t.Fatalf("a after the push to h2 = %+v (effects %s), want it at its group", a, encoded(effects))
 			}
@@ -144,6 +144,7 @@ func TestAJoinedAcceptanceRerunRetiresItsRetainedStarts(t *testing.T) {
 				Start: Owe{Task: "a", Place: place, Role: tail, Claim: claim, Phase: tc.phase}}
 			o := Owed{Task: "a", Place: place, Role: tail, Claim: claim, Effect: oweEpisode, Entry: 1}
 			s := State{Issue: issueKey, Owner: owner, Generation: 1, LastEffect: oweEpisode, RunningAgentsKnown: true,
+				PullRequest: PullRequest{State: PullRequestOpen, Head: "old", Repo: "acme/widgets", Number: 42},
 				Tasks: []Task{{ID: "a", At: 1, State: TaskRunning, GroupTaken: []int64{1, place}, Line: []LineStep{
 					{Role: Tester, Phase: Testing, Claim: cTester, Agent: "tester"},
 					{Role: tail, Phase: tc.phase, Claim: claim, Agent: tail, Together: tc.joined},
@@ -157,8 +158,9 @@ func TestAJoinedAcceptanceRerunRetiresItsRetainedStarts(t *testing.T) {
 			if got := invalidAgentWait(s, w); got != core.EntrySuperseded {
 				t.Fatalf("input wait = %q, want invalid because its report was taken", got)
 			}
-			next, effects := Step(s, NewPullRequest(3, PullRequestEvent{Task: "a", Own: true,
-				PullRequest: PullRequest{State: PullRequestOpen, Head: "new"}}))
+			pushed := s.PullRequest
+			pushed.Head = "new"
+			next, effects := Step(s, NewPullRequest(3, PullRequestEvent{Task: "a", PullRequest: pushed}))
 			if !tc.joined {
 				if len(effects) != 0 || !slices.Equal(next.Tasks[0].GroupTaken, []int64{1, place}) ||
 					len(next.AgentWaiters) != 1 || next.AgentWaiters[0].Episode != waitEpisode || !slices.Equal(next.Owed, []Owed{o}) {

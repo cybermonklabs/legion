@@ -45,8 +45,10 @@ open Workflow
 
 def s0 : State := C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")
 
-/-- A pull request event that is not task `a`'s own. -/
-def e0 : Event := NewPullRequest 300 { task := "a", own := false, tells := false, pullRequest := default }
+/-- A pull request event that is not task `a`'s own: number 8, where `s0`'s PullRequest has number 0. Restated for S1:
+the event carries no Own, so "not `a`'s own" is a pull request other than the one `s0` holds. -/
+def e0 : Event := NewPullRequest 300
+  { task := "a", tells := false, pullRequest := { (default : PullRequest) with number := 8 } }
 
 def moot : Effect :=
   { (default : Effect) with
@@ -87,18 +89,25 @@ event rejoins nothing. -/
 theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
+  have noEntry {task : String} {place : Int64} (h : MergeEntered s0 e0 task place) : False :=
+    not_entered task place (C5Frames.entered_of_no_joins (by decide +kernel)
+      (h (by unfold C5Frames.DistinctTasks; decide +kernel)))
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
   · rcases hc with ⟨-, he⟩ | ⟨he, -⟩ | ⟨he, -⟩
-    · rcases he with ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ |
-        ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩
-      · exact hno g hg (Or.inl hk)
-      · exact absurd hk (by decide)
-      · exact absurd hk (by decide)
-      · exact absurd hk (by decide)
-      · exact hno g hg (Or.inr hk)
-      · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
-      · exact not_entered _ _ (C5Frames.entered_of_no_joins (by decide +kernel)
-          (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
+    · rcases he with he | he | he | he | he | he
+      · obtain ⟨g, hg, h⟩ := he
+        rcases h with ⟨hk, -⟩ | ⟨-, -, hj⟩
+        · exact hno g hg (Or.inl hk)
+        · exact absurd hj.2.1 (by decide)
+      · obtain ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ := he
+        exact hno g hg (Or.inr hk)
+      · obtain ⟨⟨t, ht, -, hb, -⟩, -⟩ := he
+        exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
+      · exact noEntry he.1
+      · obtain ⟨g, hg, hk, -⟩ := he
+        exact hno g hg (Or.inl (Or.inr hk))
+      · obtain ⟨_, _, _, _, _, hentered⟩ := he
+        exact noEntry hentered
     · exact absurd he (by decide)
     · exact absurd he (by decide)
   · exact absurd hk (by decide)
@@ -144,8 +153,8 @@ theorem refutes : ¬ PullRequestEventRule broken := fun h => by
       decide
   have h1 : broken s0 e0 = (s0, []) := by
     rw [h s0 e0 rfl hng]
-    unfold PullRequestRules.outcome
-    simp only [show e0.pullRequest.own = false from rfl, ↓reduceIte]
+    have hforeign : ¬ PullRequestRules.Own s0 e0.pullRequest := by decide +kernel
+    simp only [PullRequestRules.outcome, if_pos hforeign]
   rw [planted] at h1
   exact List.cons_ne_nil _ _ (congrArg Prod.snd h1)
 

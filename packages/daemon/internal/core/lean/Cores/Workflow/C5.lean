@@ -173,7 +173,8 @@ def MergeTakeCause (s : State) (effs : List Effect) (o : Owed) : Prop :=
     ∃ t ∈ s.tasks, t.id = o.task ∧ (stepAt t o.place).1.phase = Merging ∧ (stepAt t o.place).1.role = o.role
 
 def EventPull (s : State) (e : Event) : PullRequest :=
-  if e.kind == EventPullRequest && e.pullRequest.own then e.pullRequest.pullRequest else s.pullRequest
+  if e.kind == EventPullRequest && s.ownsPullRequest e.pullRequest.pullRequest then e.pullRequest.pullRequest
+  else s.pullRequest
 
 /-- The move of `o`'s task into its merge at `o`'s place, whose step is of `o`'s role, finds the task's own pull
 request merged into another issue's branch (the input task's `pullState` and `pullMergedIntoIssueBase`, which no step
@@ -1851,6 +1852,11 @@ theorem Ok.tellInputHead {s : State} {e : Event} {A : List Applied} {st : Steppi
 theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
     Ok s e A (queueAttestationRead st s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
+  repeat' ok_step
+
+theorem Ok.readForward {st : Stepping} {t : Task} {head : String} (h : Ok s e A st) :
+    Ok s e A (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
   repeat' ok_step
 
 theorem Ok.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Ok s e A st) :
@@ -3773,7 +3779,9 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
       exact Ok.returnMoved hp he h0 fun _ => ⟨Or.inr (Or.inl he), hat⟩
     · split
       · exact Ok.rejoinAttester hp (Or.inr (Or.inl he)) hat hal
-      · exact hp
+      · split
+        · exact Ok.readForward hp
+        · exact hp
 
 theorem Ok.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ok s e A st)
     (he : e.kind = EventReport ∨ e.kind = EventPullRequest)
@@ -4259,7 +4267,8 @@ theorem ok_init (t : Core.Time) (he : e.kind = EventReport) : Ok s e s.applied {
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, EventReport, EventPullRequest], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
 
-theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest) (ho : e.pullRequest.own = true) :
+theorem ok_initPull (t : Core.Time) (he : e.kind = EventPullRequest)
+    (ho : s.ownsPullRequest e.pullRequest.pullRequest = true) :
     Ok s e s.applied { s := { s with pullRequest := e.pullRequest.pullRequest }, effects := [], «at» := t } :=
   ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s,
     by simp [EventPull, he, ho], waiters_init s [], rfl, ⟨rfl, rfl⟩⟩
@@ -6605,7 +6614,7 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     exact late_good he hm h0 hs
 
 /-- A pull request event moves the task it reaches to the place after its own. -/
-theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem movesOn_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true) (st : Stepping) (ht : st.s.tasks = s.tasks) :
     MovesOn s e st (taskIndex s.tasks e.pullRequest.task).1 := by
   intro _
@@ -6670,7 +6679,7 @@ theorem settled_states {pr : PullRequest} {c : String}
   · exact Or.inl h
 
 /-- A merged or closed pull request's event enters the task it reaches at its own place again. -/
-theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : e.pullRequest.own = true)
+theorem endsHold_pull (he : e.kind = EventPullRequest) (hown : s.ownsPullRequest e.pullRequest.pullRequest = true)
     (hf : (taskIndex s.tasks e.pullRequest.task).2 = true)
     (hm : e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed)
     (st : Stepping) (ht : st.s.tasks = s.tasks) :
@@ -6792,7 +6801,8 @@ theorem releaseGroupMember_restores (X : Stepping) (ti : Nat) (place : Int64) (t
     exact close q _ ht' hg rfl rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
       fun h => ⟨((Bool.and_eq_true _ _).mp h).1, beq_iff_eq.mp ((Bool.and_eq_true _ _).mp h).2⟩⟩
 
-theorem groupEvent_own {p : PullRequestEvent} (h : groupEvent s p = true) : p.own = true := by
+theorem groupEvent_own {p : PullRequestEvent} (h : groupEvent s p = true) :
+    s.ownsPullRequest p.pullRequest = true := by
   simp only [groupEvent, Bool.and_eq_true] at h
   exact h.1.1.2
 
@@ -6935,6 +6945,21 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest)
   unfold pullRequestEvent at href ⊢
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind, id_pure, id_run, Stepping.out] at href ⊢
+  have hn (b : Bool) (h : ¬ b = true) : b = false := Bool.eq_false_iff.mpr h
+  by_cases hown : s.ownsPullRequest e.pullRequest.pullRequest = true
+  rotate_left
+  · simp only [hn _ hown, Bool.not_false, ↓reduceIte]
+    exact good_nil
+  simp only [hown, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at href ⊢
+  by_cases hfound : (taskIndex s.tasks e.pullRequest.task).2 = true
+  rotate_left
+  · simp only [hn _ hfound, Bool.not_false, ↓reduceIte]
+    exact good_nil
+  simp only [hfound, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at href ⊢
+  by_cases hpass : stepsPassed (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = true
+  · simp only [hpass, ↓reduceIte]
+    exact good_nil
+  simp only [hn _ hpass, Bool.false_eq_true, ↓reduceIte] at href ⊢
   by_cases hg : groupEvent s e.pullRequest = true
   · rw [if_pos hg] at href ⊢
     by_cases hl : (!s.lingers) = true
@@ -10155,7 +10180,7 @@ def prState (joined : Bool) : State :=
 /-- Task `a`'s own pull request's event, its head still `h2`. -/
 def prOwnEvent : Event :=
   NewPullRequest 300 { (default : PullRequestEvent) with
-    task := "a", own := true, pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" } }
+    task := "a", pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h2" } }
 
 end C5Witness
 

@@ -187,7 +187,7 @@ private def joinedMainInput (verdict : String) : State :=
          task := "a", place := 3, role := Reviewer, completed := 1, commit := "h", verdict := VerdictPass }] }
 
 private def joinedMainFact : Event :=
-  NewPullRequest 200 { (default : PullRequestEvent) with task := "a", pullRequest := mergedPull, own := true }
+  NewPullRequest 200 { (default : PullRequestEvent) with task := "a", pullRequest := mergedPull }
 
 theorem contract : Rows.Contract (joinedMainInput VerdictFail) := by
   unfold Rows.Contract Rows.ImplementsAtSteps

@@ -36,12 +36,13 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
-// drops the round columns of plan_tasks that this one copies; and the joined sign-off head, a
-// second column of step_sign_offs, which also depends on this one.
+// drops the round columns of plan_tasks that this one copies; 20261221112145_step_sign_off_head,
+// which also adds a column to step_sign_offs; and 20261221115720_experiment_owner_plan_selections,
+// which reads each run's generation and plan version, columns this one adds to step_starts.
 // A test of main's order migrates every other embedded migration first, and the upgrade
 // then applies these, as the daemon that merges them does.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
-	signOffTimeVersion, noRoundCountVersion, migrations.SignOffHead}
+	signOffTimeVersion, noRoundCountVersion, migrations.SignOffHead, ownerPlanSelectionVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

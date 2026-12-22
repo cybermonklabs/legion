@@ -176,12 +176,20 @@ func (g *codecGen) task() workflow.Task {
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
 		ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
-		GroupTaken: codecList(g, (*codecGen).num), GroupReturnTo: g.num()}
+		GroupTaken: codecList(g, (*codecGen).num), GroupReturnTo: g.num(), Forward: g.forward()}
 }
 
 func (g *codecGen) groupReport() workflow.GroupReport {
 	return workflow.GroupReport{Place: g.num(), Head: g.text(), Verdict: g.text(), ReturnTo: g.num(),
 		Report: g.text(), Role: g.text(), Record: g.text(), Version: g.num(), Session: g.text(), Summary: g.text()}
+}
+
+func (g *codecGen) forward() workflow.Forward {
+	return workflow.Forward{From: g.text(), To: g.text(), Carries: g.flag()}
+}
+
+func (g *codecGen) readForward() workflow.ReadForward {
+	return workflow.ReadForward{Task: g.text(), From: g.text(), To: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -242,7 +250,7 @@ func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: kinds[g.r.IntN(len(kinds))], At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
 		AgentGeneration: g.num(), AgentStart: g.owe(),
-		Starting: workflow.StartPlace{Task: g.text(), Place: g.num(), Entry: g.num(), Role: g.text()},
+		Starting:    workflow.StartPlace{Task: g.text(), Place: g.num(), Entry: g.num(), Role: g.text()},
 		SignOffTask: g.text(), Backward: g.backward(), Retry: g.retry(), WorkerLost: g.workerLost()}
 }
 
@@ -263,8 +271,9 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Own: g.flag(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
 }
 
 func (g *codecGen) report() workflow.Report {
@@ -289,7 +298,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
-		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message()}
+		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(), Forward: g.readForward()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -333,7 +342,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(), Moved: g.text()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {
@@ -455,6 +464,10 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
+		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
+			leancopy.GetForward, leancopy.MarkForward)},
+		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,
+			leancopy.GetReadForward, leancopy.MarkReadForward)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

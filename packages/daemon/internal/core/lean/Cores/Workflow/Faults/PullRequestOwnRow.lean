@@ -9,8 +9,8 @@ import Cores.Workflow.PullRequestRules
 A pull request event reads the row of the task's own current step, `stepRow`, as the settle of the attestations does,
 and moves the task only on that row (`MovesOnOwnRow`). Main at e3ffe20c read the implementer's row at
 rolePlace(T, implementer) in each of the event's three moves, the move at the row's commit, the hold's end as work on
-main and the hold's end as a refusal. `todayRow` plants that read: the copy's `step` with `pullRequestEvent` as main had
-it.
+main and the hold's end as a refusal. `todayRow` plants that read: the copy's `step` with its `pullRequestEvent`
+reading that row.
 
 Task `z`'s line is its implementer, an implementing step of its `builder`, and its merge; `z` stands at the builder's
 step, place 2, the builder's run open; the one row is the implementer's of place 1, completed at `h2`. Each state keeps
@@ -42,29 +42,21 @@ open Workflow Workflow.Progress PullRequestRules
 
 /-! ## The plant -/
 
-/-- The copy's `pullRequestEvent` at e3ffe20c: the implementer's row at rolePlace(t, implementer), and the implementer's
-run at that row's place, in each of its moves. -/
-def todayRowEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
-    return (s, [])
-  let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := p.pullRequest }
-  let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
-    return (st.s, [])
+/-- Read the implementer's row and run instead of the current step's. -/
+private def releaseTodayRow (st : Stepping) (ti : Nat) (tells : Bool) : Stepping := Id.run do
+  let s := st.s
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
-    return (st.s, [])
-  let pr := p.pullRequest
+    return st
+  let pr := s.pullRequest
+  let mut st := st
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
-        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+        st := applyOnMain st st.«at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
@@ -73,14 +65,31 @@ def todayRowEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
-      st := { st with s.movedAt := «at» }
+      st := { st with s.movedAt := st.«at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  else if p.tells && pr.state == PullRequestOpen then
+  else if tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
-  return (st.s, st.effects)
+  return st
+
+/-- Only the release outside a group reads the wrong row. -/
+def todayRowEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  if !s.ownsPullRequest p.pullRequest then
+    return (s, [])
+  let st : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» }
+  let (ti, found) := taskIndex s.tasks p.task
+  if !found then
+    return (st.s, [])
+  let t := s.tasks.getD ti default
+  if stepsPassed t then
+    return (st.s, [])
+  if groupEvent s p then
+    return (if !s.lingers then releaseGroupImplementation st ti p.tells s.agentWaiters else st).out
+  if t.state != TaskRunning || standing t != Implementing then
+    return (st.s, [])
+  return (releaseTodayRow st ti p.tells).out
 
 /-- The copy's `step` with `todayRowEvent` at every pull request event. -/
 def todayRow (s : State) (e : Event) : State × List Effect :=
@@ -140,10 +149,11 @@ def builderOpen : OpenRun :=
 def implOpen : OpenRun :=
   { (default : OpenRun) with generation := 3, task := "z", place := 1, role := Implementer, claim := "i", entry := 1 }
 
-/-- `z`'s own pull request's event, in the state `pr`. -/
+/-- `z`'s own pull request's event, in the state `pr`: the pull request the state holds, so the core judges it own
+(`State.ownsPullRequest`, INFRA-6532's slice S1). -/
 def eventOf (pr : PullRequest) : Event :=
   { kind := EventPullRequest, «at» := 250, report := default, effect := 0, point := default,
-    pullRequest := { (default : PullRequestEvent) with own := true, task := "z", pullRequest := pr } }
+    pullRequest := { (default : PullRequestEvent) with task := "z", pullRequest := pr } }
 
 def atCommit : State :=
   stateOf [zAt builderLine 2 false] (pullOf PullRequestOpen "h2") [implRow] [implRun, builderRun] builderOpen
@@ -233,33 +243,38 @@ theorem moves {s : State} {pr : PullRequest}
 
 /-- The plant moves, or ends the hold of, `z` of `s` on a row that is not its own step's: `z`'s own row holds no
 completion. -/
-theorem refutes_on {s : State} {pr : PullRequest} (hn : namedTask s (eventOf pr).pullRequest = some 0)
+theorem refutes_on {s : State} {pr : PullRequest} (hg : NamesNoGroup s (eventOf pr).pullRequest)
+    (hn : namedTask s (eventOf pr).pullRequest = some 0)
     (hJ : ¬ PullRequestRules.Judged (s.tasks.getD 0 default) (stepRow s (s.tasks.getD 0 default)))
     (hmv : (todayRow s (eventOf pr)).1.tasks ≠ s.tasks) : ¬ MovesOnOwnRow todayRow := by
   intro hm
-  obtain ⟨ti, hti, hJ', -⟩ := hm s (eventOf pr) rfl hmv
+  obtain ⟨ti, hti, hJ', -⟩ := hm s (eventOf pr) rfl hg hmv
   rw [hn] at hti
   obtain rfl := Option.some.inj hti
   exact hJ hJ'
 
 /-- The plant moves `z` at the implementer's commit on the implementer's row. -/
 theorem refutes_atCommit : ¬ MovesOnOwnRow todayRow :=
-  refutes_on (s := atCommit) (pr := pullOf PullRequestOpen "h2") (by decide +kernel) (by decide +kernel)
+  refutes_on (s := atCommit) (pr := pullOf PullRequestOpen "h2")
+    (namesNoGroup_of_no_joins (by decide +kernel)) (by decide +kernel) (by decide +kernel)
     (moves routes.1.2.2.2.1 (by decide +kernel))
 
 /-- The plant ends `z`'s hold of a closed pull request as work on main on the implementer's row. -/
 theorem refutes_closed : ¬ MovesOnOwnRow todayRow :=
-  refutes_on (s := closed) (pr := pullOf PullRequestClosed "h2") (by decide +kernel) (by decide +kernel)
+  refutes_on (s := closed) (pr := pullOf PullRequestClosed "h2")
+    (namesNoGroup_of_no_joins (by decide +kernel)) (by decide +kernel) (by decide +kernel)
     (moves routes.2.1.2.2.2.1 (by decide +kernel))
 
 /-- The plant ends `z`'s hold of a pull request merged at another head as work on main on the implementer's row. -/
 theorem refutes_mergedElsewhere : ¬ MovesOnOwnRow todayRow :=
-  refutes_on (s := mergedElsewhere) (pr := pullOf PullRequestMerged "h3") (by decide +kernel) (by decide +kernel)
+  refutes_on (s := mergedElsewhere) (pr := pullOf PullRequestMerged "h3")
+    (namesNoGroup_of_no_joins (by decide +kernel)) (by decide +kernel) (by decide +kernel)
     (moves routes.2.2.2.2.2.1 (by decide +kernel))
 
 /-- The plant ends `z`'s hold of a pull request closed, its work not on main, as a refusal on the implementer's row. -/
 theorem refutes_closedOff : ¬ MovesOnOwnRow todayRow :=
-  refutes_on (s := closedOff) (pr := pullOf PullRequestClosed "h2") (by decide +kernel) (by decide +kernel)
+  refutes_on (s := closedOff) (pr := pullOf PullRequestClosed "h2")
+    (namesNoGroup_of_no_joins (by decide +kernel)) (by decide +kernel) (by decide +kernel)
     refusalRoute.2.2.2.1
 
 /-! ## Where the loader's contract on lines holds, the rule changes no answer -/
@@ -268,30 +283,49 @@ theorem refutes_closedOff : ¬ MovesOnOwnRow todayRow :=
 theorem todayRowEvent_eq {s : State} (hS : ImplementerSteps s) («at» : Core.Time) (p : PullRequestEvent) :
     todayRowEvent s «at» p = pullRequestEvent s «at» p := by
   unfold todayRowEvent pullRequestEvent
-  cases hown : p.own
-  · rfl
-  · simp only [Id.run, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    rcases hti : taskIndex s.tasks p.task with ⟨ti, found⟩
-    by_cases hc : (!found || standing (s.tasks.getD ti default) != Implementing) = true
-    · simp only [hc, ↓reduceIte]
-    · have hf : found = true := by cases found <;> simp_all
+  cases hown : s.ownsPullRequest p.pullRequest
+  · simp [hown]
+  · simp only [hown, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, id_pure, id_run]
+    rw [taskIndex_eq]
+    cases hn : s.tasks.findIdx? (·.id == p.task) with
+    | none => rfl
+    | some ti =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      by_cases hp : stepsPassed (s.tasks.getD ti default) = true
+      · simp only [hp, ↓reduceIte]
+      have hp' : stepsPassed (s.tasks.getD ti default) = false := by simpa using hp
+      simp only [hp', Bool.false_eq_true, ↓reduceIte]
+      by_cases hg : groupEvent s p = true
+      · simp only [hg, ↓reduceIte]
+      have hg' : groupEvent s p = false := by simpa using hg
+      simp only [hg', Bool.false_eq_true, ↓reduceIte]
+      by_cases hc : ((s.tasks.getD ti default).state != TaskRunning ||
+          standing (s.tasks.getD ti default) != Implementing) = true
+      · simp only [if_pos hc]
+      simp only [if_neg hc]
       have hI : standing (s.tasks.getD ti default) = Implementing := by
-        cases h : standing (s.tasks.getD ti default) == Implementing <;> simp_all
+        by_contra hne
+        exact hc (by simp [bne_iff_ne.mpr hne])
       have hlt : ti < s.tasks.length := by
-        have := taskIndex_found_proof (l := s.tasks) (id := p.task) (by rw [hti]; exact hf)
-        rw [hti] at this
-        exact this.1
+        have hf : (taskIndex s.tasks p.task).2 = true := by rw [taskIndex_eq, hn]
+        have h := taskIndex_found_proof (l := s.tasks) (id := p.task) hf
+        rw [taskIndex_eq, hn] at h
+        exact h.1
       have hT : s.tasks.getD ti default ∈ s.tasks := by
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt]; exact List.getElem_mem hlt
       have hs := (ProgressEvents.standing_implementing hI).2
-      have hp : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing :=
-        HeldCompletion.phase_of_standing hI
-      have hr : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = Implementer :=
-        hS _ hT _ (mem_of_stepAt_implementing hp) hp
+      have hp := HeldCompletion.phase_of_standing hI
+      have hr := hS _ hT _ (mem_of_stepAt_implementing hp) hp
       have hrow := (stepRow_implementer hS hT hs hp).symm
-      have hplace : (stepRow s (s.tasks.getD ti default)).place = (s.tasks.getD ti default).«at» :=
-        (rowAt_key _ _ _ _).2.1
-      simp only [hc, Bool.false_eq_true, ↓reduceIte, hrow, hplace, hr]
+      have hplace : (rowAt s.rows (s.tasks.getD ti default).id
+          (rolePlace (s.tasks.getD ti default) Implementer) Implementer).place = (s.tasks.getD ti default).«at» := by
+        rw [← hrow]
+        exact (rowAt_key _ _ _ _).2.1
+      unfold releaseTodayRow releaseImplementation
+      dsimp only [Id.run, pure, bind]
+      have hrow' : stepRow { s with pullRequest := p.pullRequest } (s.tasks.getD ti default) =
+          stepRow s (s.tasks.getD ti default) := rfl
+      rw [hrow', hrow, hplace, hr]
 
 /-- **Where every implementing step is the implementer's, the plant and the copy agree at every event.** -/
 theorem agrees_where_implementer_steps (s : State) (e : Event) (hS : ImplementerSteps s) : todayRow s e = step s e := by

@@ -85,9 +85,9 @@ theorem keepAttestations_keeps (st : Stepping) (ti : Nat) (r : Report) (kept : L
   have hXk := hX'.keeps h
   split
   · exact hXk
-  · refine keeps_alikeAll (X := X.s) (by rfl) (by rfl) (by rfl) (fun _ ho => ho) (alikeAll_set _ _ ?_) hXk
+  · refine keeps_alikeAll (X := X.s) rfl rfl rfl (fun _ ho => ho) rfl rfl (alikeAll_set _ _ ?_) hXk
     refine C5Reach.forIn_keep (fun x : Task => Alike (X.s.tasks.getD ti default) x)
-      ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩ ?_
+      ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩ ?_
     intro _ _ b hb
     split
     · exact hb
@@ -110,14 +110,14 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
     subst hst
     unfold takenWith
     rw [closeOwed_eq]
-    exact calm_keeps (X := s) (calm_of_tasks (by rfl) (by rfl) (by rfl) (by rfl)
-      fun o ho => by exact (List.mem_filter.1 ho).1) h
+    exact calm_keeps (X := s) (calm_of_tasks rfl rfl rfl rfl
+      (fun _ ho => (List.mem_filter.1 ho).1) (waits_of_eq rfl rfl rfl rfl)) h
   | keep ti kept _ ih => exact keepAttestations_keeps _ ti r kept ih
-  | merger entry _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
+  | merger entry _ ih => exact Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ ih
   | plain f _ _ ih => exact keeps_emit f ih
-  | rows rows _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
+  | rows rows _ ih => exact Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ ih
   | lateReview ti entry c row _ ih => exact (fixed_tellLateReview _ ti entry c row).keeps ih
-  | pullRequest T commit pr _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
+  | pullRequest T commit pr _ ih => exact Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ ih
   | ite _ _ iha ihb => split <;> assumption
 
 /-- Every stepping a taken report reaches before the attestations settle keeps the invariant. -/

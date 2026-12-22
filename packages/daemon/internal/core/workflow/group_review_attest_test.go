@@ -58,6 +58,7 @@ func TestAJoinedReviewersLateReportReachesReturnedInputs(t *testing.T) {
 	t.Parallel()
 	const rejection = "fix both inputs"
 	s := attesting()
+	s.PullRequest.Repo = "acme/widgets"
 	c := &s.Tasks[2]
 	c.JoinedHead, c.JoinedInputs = "c1", slices.Clone(bothInputs)
 	c.Line = append(c.Line, LineStep{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Type: TypeReview, Attests: true, Together: true})
@@ -73,7 +74,7 @@ func TestAJoinedReviewersLateReportReachesReturnedInputs(t *testing.T) {
 		{Task: "a", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail},
 		{Task: "b", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictFail},
 	}
-	s, _ = Step(s, NewPullRequest(150, PullRequestEvent{Task: "c", PullRequest: s.PullRequest, Own: true}))
+	s, _ = Step(s, NewPullRequest(150, PullRequestEvent{Task: "c", PullRequest: s.PullRequest}))
 	s, effects := Step(s, NewReport(200, cReport(nil)))
 	if a, b, c := s.Tasks[0], s.Tasks[1], s.Tasks[2]; a.Pass != 1 || b.Pass != 1 || c.At != 1 || c.Wait != WaitAttestation {
 		t.Fatalf("the joined rejection did not return both inputs and hold c: tasks %+v, effects %s", s.Tasks, encoded(effects))

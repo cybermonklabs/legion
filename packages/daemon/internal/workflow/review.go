@@ -1889,7 +1889,7 @@ func (e *Engine) settleGroup(ctx context.Context, tx pgx.Tx, s TaskScope, own *r
 	if applied, ok := appliedFactOf(ctx); ok {
 		by += " " + factDigest(applied.fact)
 	}
-	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey("group:"+by, *own, at), s.taskID.String(), *own, true, false, at))
+	return e.raisePullRequest(ctx, tx, s, "group:"+by, *own, false, at)
 }
 
 // factDigest names fact by its content: the first twelve hex digits of the SHA-256 of its type and

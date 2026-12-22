@@ -44,14 +44,17 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// SignOffJudgement is the judgement of the owner's sign-off of task, "" where the call names none,
-// on s: the refusal, nil where none refuses it, and else the id of the task it accepts. It is the
-// judgement Step applies to a sign_off event (signOffJudged), which the sign_off route asks on a
-// state it loads read-only before it writes in Dispatch.
+// SignOffJudgement returns the refusal, if any, and the selected task's ID on success or
+// SIGNOFF_JOIN_WAITING. The sign_off route reads the same judgement Step applies, before it writes
+// in Dispatch.
 func SignOffJudgement(s State, task string) (*Refusal, string) {
 	code, words, ti := signOffJudged(s, task)
 	if code != "" {
-		return &Refusal{Status: 409, Code: code, Words: words}, ""
+		var id string
+		if code == "SIGNOFF_JOIN_WAITING" {
+			id = s.Tasks[ti].ID
+		}
+		return &Refusal{Status: 409, Code: code, Words: words}, id
 	}
 	return nil, s.Tasks[ti].ID
 }

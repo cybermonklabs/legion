@@ -10,12 +10,9 @@ the place's next run starts, and the loader presents it as the acceptance's row 
 sent back into an acceptance the owner signed off on an earlier visit is moved on by that earlier sign-off, in the same
 step, by the settle's sign-off pass (`settleSignOffs`).
 
-- `Plant.step`: the plant, the copy's step without the visit guard. `Plant.enter` is the copy's `enter` with no
-  `clearSignOff`, and `Plant.rejoinedRow` the copy's `rejoinedRow` keeping the acceptance's completion. Every other
-  function in this namespace but `step` is copied word for word from Step.lean (`clearRejoinedRound` from Review.lean):
-  each is one the plant must change, since it calls one of the changed functions. `Plant.step` answers the seven events
-  whose handlers change (a report, a pull request event, a settle, a sign-off, a move back, a retry and a lost worker)
-  with the plant's handlers and every other event with the copy's `step`. Every other definition is the copy's.
+- `Plant.step`: the serial path without the visit guard. `Plant.enter` omits `clearSignOff`, and
+  `Plant.rejoinedRow` keeps the acceptance's completion. The seven event handlers that can exercise the guard
+  (report, pull request, settle, sign-off, move back, retry and worker loss) use the plant; other events use the copy.
 - The state is the one of Go's `TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere`
   (`core/workflow/step_signoff_visit_test.go`): task `a` of LEG-7, on a plan that does not attest, with the implementer,
   the owner's acceptance (owner `LEG-1/architect`) and the tester on its line, stands at its tester's place 3. The
@@ -247,7 +244,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (word, writer) := handoffOf step.phase
@@ -304,7 +301,7 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
@@ -539,8 +536,10 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
         st := waitVerifying st (taskIndex st.s.tasks t.id).1
       else
         st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
-    else if rejoinsUnread s0 t then
+    else if rejoinsUnread s0 t && !u.line.isEmpty then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
+    else if (forwardWaits s0 t).2 then
+      st := readForward st t (forwardWaits s0 t).1
   return st
 
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=

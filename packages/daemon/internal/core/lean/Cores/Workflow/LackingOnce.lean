@@ -2,13 +2,14 @@ import Cores.Workflow.RejoinMono
 import Cores.Workflow.LackingRules
 import Cores.Workflow.DoneOnlyWalk
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.LackingForward
 
 /-!
 # The settle's last pass leaves no return and no rejoin for the next
 
-`returnLacking`, the settle's last pass, decides every task from the state the pass begins with. One pass is enough:
-a return or a rejoin it makes never creates another return or rejoin case, so one more pass with nothing between changes
-nothing (`returnLacking_again`).
+`returnLacking`, the settle's last pass, decides every task from the state the pass begins with. Its returns and rejoins
+create no new return or rejoin case. A forward read that remains due is asked again only if no return or rejoin branch
+holds the task. One more pass with nothing between changes nothing (`returnLacking_again`).
 
 - `RunsAt`: every run of the input stands in the output at its task and place. Each function the pass calls keeps it
   (one lemma per function, chosen by the head of the term, as `SettleKeeps.Kept`): the only writes of `Runs` are a put
@@ -20,8 +21,8 @@ nothing (`returnLacking_again`).
   and each reads the same to every reader of other tasks, so each reader of a task that holds on `b` holds on `a`
   (`readLacksInput_low`, `unreadable_low`).
 - `returnLacking_no_new_case`: every task the output returns or rejoins is a task of the input that the input returns
-  or rejoins, unchanged or, while a task verifies, held waiting for that verifying. `returnLacking_again`: one more
-  pass changes nothing.
+  or rejoins, unchanged or, while a task verifies, held waiting for that verifying. The first pass also tracks the
+  forward reads it asks, including an empty line's rejoin fallback.
 -/
 
 namespace Workflow.LackingOnce
@@ -57,6 +58,10 @@ variable {a : Stepping}
 theorem RunsAt.refl (a : Stepping) : RunsAt a a := fun r hr => ⟨r, hr, rfl, rfl⟩
 
 theorem runs_emit {st : Stepping} {f : Effect} (h : RunsAt a st) : RunsAt a (emit st f).2 := h
+
+theorem RunsAt.readForward {st : Stepping} {t : Task} {head : String} (h : RunsAt a st) :
+    RunsAt a (Workflow.readForward st t head) :=
+  readForward_of (P := RunsAt a) h (fun _ _ => runs_emit h) t head
 
 theorem runs_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : RunsAt a x) (hy : RunsAt a y) :
     RunsAt a (if c then x else y) := by
@@ -420,6 +425,15 @@ theorem RunsAt.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdra
   obtain ⟨ws, L, m, hr⟩ := mootAgentTask_eq st task by_
   rw [hr]; exact h
 
+theorem RunsAt.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : RunsAt a st) : RunsAt a (mootAgentMember st task place by_) := by
+  obtain ⟨ws, L, m, hr⟩ := mootAgentMember_eq st task place by_
+  rw [hr]; exact h
+
+theorem RunsAt.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep}
+    {start : Owe} {since : Core.Time} (h : RunsAt a st) : RunsAt a (waitMember st t place step start since) :=
+  show RunsAt a (mootAgentMember st t.id place Core.EntrySuperseded) from RunsAt.mootAgentMember h
+
 theorem RunsAt.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : RunsAt a st) : RunsAt a (waitAgent st t step start since) := by
   runs_unfold [Workflow.waitAgent]
@@ -451,6 +465,31 @@ theorem RunsAt.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim re
     RunsAt a (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   runs_unfold [Workflow.enterReady]
   repeat' runs_step
+
+theorem RunsAt.enterMember {st : Stepping} {t : Task} {place : Int64} {mb fromAgent : Bool} {c : Handoff}
+    {reason : String} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : RunsAt a st) :
+    RunsAt a (enterMember st t place mb c reason n fromAgent failed fresh) := by
+  runs_unfold [Workflow.enterMember]
+  repeat' runs_step
+
+theorem RunsAt.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} {fresh : Bool} :
+    ∀ {ps : List Int64} {st : Stepping} {n : Notice}, RunsAt a st →
+      RunsAt a (enterMembers st t mb c reason ps n fresh)
+  | [], _, _, h => h
+  | _ :: ps, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact RunsAt.enterMembers (ps := ps) (RunsAt.enterMember h)
+
+theorem RunsAt.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} {fresh : Bool} (h : RunsAt a st) : RunsAt a (enterGroup st t mb c reason n fresh) := by
+  let B := endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)
+  have hb : RunsAt a B := by
+    unfold B
+    rw [(Rows.endGroupEntryRuns_frame st t _).stepping]
+    exact h
+  let u := { t with groupTaken := [], groupReturnTo := 0 }
+  have hp : RunsAt a { B with s.tasks := putTask B.s.tasks (taskIndex B.s.tasks u.id).1 u } := hb
+  exact RunsAt.enterMembers (RunsAt.mootAgentTask hp)
 
 theorem RunsAt.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
     (h : RunsAt a st) : RunsAt a (enter st t mb c reason n fresh) := by
@@ -485,8 +524,23 @@ theorem RunsAt.rejoinAttester {st : Stepping} {ti : Nat} (h : RunsAt a st) : Run
   repeat' runs_step
 
 theorem RunsAt.returnLacking {st : Stepping} (h : RunsAt a st) : RunsAt a (returnLacking st) := by
-  runs_unfold [Workflow.returnLacking]
-  repeat' runs_step
+  rw [returnLacking_eq]
+  split
+  · exact h
+  · refine forIn_invariant _ _ _ (RunsAt a) h ?_
+    intro t p hp
+    show RunsAt a (lackingStep st.s t p)
+    unfold lackingStep
+    split
+    · split
+      · exact RunsAt.waitVerifying hp
+      · rw [← returnInput_moved]
+        exact RunsAt.returnInput hp
+    · split
+      · exact RunsAt.rejoinAttester hp
+      · split
+        · exact RunsAt.readForward hp
+        · exact hp
 
 /-! ## What the last pass keeps of the settle's fields -/
 
@@ -749,6 +803,20 @@ theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb
   unfold readStands
   rw [readInputs_low ht he t (joinReady_of_readInputs hr)]
 
+/-- A pass that is stale on `sb` is stale on `sa` too. -/
+theorem passMoved_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (t : Task) (hm : passMoved sb t = true) : passMoved sa t = true := by
+  unfold passMoved at hm ⊢
+  simp only [Bool.and_eq_true] at hm ⊢
+  obtain ⟨⟨hp, hr⟩, hmove⟩ := hm
+  have hready : (readInputs sb t).2 = true := by
+    unfold readStands at hr
+    simp only [Bool.and_eq_true] at hr
+    exact hr.1.1.1
+  refine ⟨⟨hp, ?_⟩, hmove⟩
+  rw [← readStands_low ht he t hready]
+  exact hr
+
 theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
     (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
   unfold readLacksInput at h ⊢
@@ -827,18 +895,22 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
-  rcases hE with hE | ⟨hi, hu⟩
-  · exact Or.inl (readLacksInput_low h.tasks h.evidence t hE)
-  · exact Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩
+  rcases hE with (hE | ⟨hi, hu⟩) | ⟨hi, hm⟩
+  · exact Or.inl (Or.inl (readLacksInput_low h.tasks h.evidence t hE))
+  · exact Or.inl (Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩)
+  · exact Or.inr ⟨hi, passMoved_low h.tasks h.evidence t hm⟩
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
     rejoinsUnread sa t = true := by
   unfold rejoinsUnread at hl ⊢
   rw [h.attests, h.lingers] at hl
-  simp only [Bool.and_eq_true] at hl ⊢
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
-  exact ⟨hA, unreadable_low h.tasks h.evidence h.runs t hu⟩
+  refine ⟨hA, ?_⟩
+  rcases hu with hu | hm
+  · exact Or.inl (unreadable_low h.tasks h.evidence h.runs t hu)
+  · exact Or.inr (passMoved_low h.tasks h.evidence t hm)
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 
@@ -890,7 +962,7 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
   by_cases hj : j < st.s.tasks.length
   · cases hv : aTaskVerifies st.s.tasks
     case true =>
-      obtain ⟨L, hL, -, hallV⟩ := returnLacking_verifying_full st hc.1 hv
+      obtain ⟨L, hL, -, -, hallV, -⟩ := returnLacking_verifying_full st hc.1 hv
       obtain ⟨-, -, hcase, hnone⟩ := hallV j hj
       have hYL : L.getD j default = Y := by rw [← hY, hL]
       rw [hX, hYL] at hcase hnone
@@ -981,55 +1053,22 @@ theorem returnLacking_no_new_case (st : Stepping) (hc : Contract st.s) (j : Nat)
     rw [not_implements_of_rejoinsUnread hq] at hi'
     exact absurd hi' (by decide)
 
-/-- A last pass that returns nothing, holds nothing new and rejoins nothing is nothing: each task its return case names,
-with an implementing place, is one a task verifies over that is held already or not holdable (the hold writes nothing
-then), and each task its rejoin case names has its first attesting place off its line (`rejoinAttester` rejoins nothing
-then) or is such a task. -/
-theorem returnLacking_noop (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (h : ∀ t ∈ x.s.tasks,
-      (returnsLacking x.s t = true → lastImplementation t ≠ 0 →
-        aTaskVerifies x.s.tasks = true ∧ (holdable t = false ∨ t.wait = WaitVerifying)) ∧
-      (rejoinsUnread x.s t = true → (stepAt t (firstAttesting t)).2 = false ∨
-        aTaskVerifies x.s.tasks = true ∧ (holdable t = false ∨ t.wait = WaitVerifying))) :
-    returnLacking x = x := by
-  rw [returnLacking_eq]
-  split
-  · rfl
-  · refine forIn_invariant_mem _ x _ (fun p => p = x) rfl ?_
-    intro t ht p hp
-    subst hp
-    show lackingStep p.s t p = p
-    obtain ⟨hr, hq⟩ := h t ht
-    obtain ⟨i, hi, hit⟩ := List.getElem_of_mem ht
-    have hget : p.s.tasks.getD i default = t := by simp [List.getD_eq_getElem?_getD, hi, hit]
-    have hti : taskIndex p.s.tasks t.id = (i, true) := by
-      rw [← hget]; exact SettleFrame.taskIndex_nodup hN hi
-    have hlt : lackingTask p t = t := by
-      show p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default = t
-      rw [hti]; exact hget
-    unfold lackingStep
-    rw [hlt, hti]
-    dsimp only
-    split
-    · rename_i hrl
-      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hrl
-      obtain ⟨hv, hw⟩ := hr hrl.1 hrl.2
-      rw [if_pos hv]
-      exact waitVerifying_of_not_holdable p i (by rw [hget]; exact hw)
-    · split
-      · rename_i hq'
-        rcases hq hq' with hok | ⟨hv, hw⟩
-        · exact rejoin_noop p i (by rw [hget]; exact hok)
-        · rcases rejoin_of_verifying p i hv with h' | h'
-          · exact h'
-          · rw [h']; exact waitVerifying_of_not_holdable p i (by rw [hget]; exact hw)
-      · rfl
+/-- A forward read due in the next pass's fallback was already asked by the first pass. -/
+theorem returnLacking_forward_asked (st : Stepping) (hc : Contract st.s) (t : Task)
+    (ht : t ∈ (returnLacking st).s.tasks)
+    (hr : (returnsLacking (returnLacking st).s t && lastImplementation t != 0) = false)
+    (hq : (rejoinsUnread (returnLacking st).s t && !t.line.isEmpty) = false)
+    (hf : (forwardWaits (returnLacking st).s t).2 = true) :
+    (returnLacking st).effects.any (fun e => e.kind == EffectReadForward &&
+      e.forward == { task := t.id, «from» := (forwardWaits (returnLacking st).s t).1, to := t.pullHead }) = true := by
+  have hlow := lacking_low st hc
+  exact returnLacking_forward_asked_of_flags st hc hlow.attests hlow.lingers t ht hr hq hf
 
 /-- While a task verifies, one still does after the last pass: the pass leaves or holds each task, and a hold keeps its
 state. -/
 theorem lacking_verifies (st : Stepping) (hc : Contract st.s) (hv : aTaskVerifies st.s.tasks = true) :
     aTaskVerifies (returnLacking st).s.tasks = true := by
-  obtain ⟨L, hL, hids, hallV⟩ := returnLacking_verifying_full st hc.1 hv
+  obtain ⟨L, hL, -, hids, hallV, -⟩ := returnLacking_verifying_full st hc.1 hv
   rw [hL]
   show aTaskVerifies L = true
   obtain ⟨m, hm, hmv⟩ := verifying_at hv
@@ -1050,7 +1089,7 @@ theorem lacking_rejoin_held (st : Stepping) (hc : Contract st.s) (hv : aTaskVeri
     (hj : j < st.s.tasks.length) (hq : rejoinsUnread st.s (st.s.tasks.getD j default) = true)
     (hok : (stepAt (st.s.tasks.getD j default) (firstAttesting (st.s.tasks.getD j default))).2 = true) :
     (returnLacking st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default) := by
-  obtain ⟨L, hL, -, hallV⟩ := returnLacking_verifying_full st hc.1 hv
+  obtain ⟨L, hL, -, -, hallV, -⟩ := returnLacking_verifying_full st hc.1 hv
   rw [hL]
   have hni := not_implements_of_rejoinsUnread hq
   refine (hallV j hj).2.1 hq (Or.inl ?_) hni hok
@@ -1073,7 +1112,9 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
     returnLacking (returnLacking st) = returnLacking st := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
   have hN : ((returnLacking st).s.tasks.map (·.id)).Nodup := by rw [hKD.ids]; exact hc.1
-  apply returnLacking_noop _ hN
+  apply returnLacking_noop _ hN (hF := by
+    intro t ht hr hq hf
+    exact returnLacking_forward_asked st hc t ht hr hq hf)
   intro t ht
   obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
   have hget : (returnLacking st).s.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]
@@ -1096,7 +1137,7 @@ theorem returnLacking_again (st : Stepping) (hc : Contract st.s) :
     case true =>
     refine ⟨lacking_verifies st hc hv, ?_⟩
     rcases he with he | ⟨he, -⟩
-    · obtain ⟨L, hL, -, hallV⟩ := returnLacking_verifying_full st hc.1 hv
+    · obtain ⟨L, hL, -, -, hallV, -⟩ := returnLacking_verifying_full st hc.1 hv
       have hh := (hallV j hj').1 hr0 (by rw [← he]; exact hli)
       have htL : t = L.getD j default := by rw [← hget, hL]
       have ht2 := htL.trans hh

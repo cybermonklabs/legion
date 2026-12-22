@@ -163,7 +163,7 @@ func TestAStaleReportOfAWaitingGroupHeadOwesNothing(t *testing.T) {
 }
 
 func testAndReviewAtMerge(together bool) State {
-	pull := PullRequest{State: PullRequestMerged, Head: "h2", Task: "a"}
+	pull := PullRequest{State: PullRequestMerged, Head: "h2", Repo: "acme/widgets", Number: 42, Task: "a"}
 	impl, tester, reviewer := implementedRow(), testedRow(200), reviewedRow(DecisionApproved, pull.Head)
 	impl.Place, tester.Place, reviewer.Place = 1, 2, 3
 	reviewer.Verdict = VerdictPass
@@ -200,7 +200,7 @@ func TestAStaleEarlierMemberDoesNotSendMergedWorkBack(t *testing.T) {
 			start.Rows[1].Commit = "h1"
 			start.Tasks[0].PullMergedIntoIssueBase = intoIssueBase
 			start.PullRequest.MergedIntoIssueBase = intoIssueBase
-			got, effects := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Own: true}))
+			got, effects := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest}))
 			if a := got.Tasks[0]; a.At != wantPlace || a.Pass != 0 || a.State != TaskRunning {
 				t.Errorf("after the merge task a stands at %d (%s), pass %d; want it running at %d with pass 0 (effects %s)",
 					a.At, a.State, a.Pass, wantPlace, encoded(effects))
@@ -224,7 +224,7 @@ func TestAMergeDoesNotReturnAJoinedTestFailure(t *testing.T) {
 			if together {
 				start.Tasks[0].GroupReturnTo = 1
 			}
-			fact := NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest, Own: true})
+			fact := NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: start.PullRequest})
 			got, effects := Step(start, fact)
 			if a := got.Tasks[0]; a.At != 2 || a.Pass != 0 || a.State != TaskRunning {
 				t.Errorf("after the merge task a stands at %d (%s), pass %d; want it left at testing with pass 0", a.At, a.State, a.Pass)
