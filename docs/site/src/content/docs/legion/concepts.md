@@ -274,6 +274,9 @@ A testing or review step of a task with an implementation step attests its own t
 Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need, naming both: an attester reads the work its needs supply.
 A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
 The order of an `attests` list changes nothing, so a later version that reorders it leaves the task as it was.
+When a listed task fails after the attesting task's steps passed, or its head moves after the attesting task joined, the attesting task joins again at its first testing or review step, so each of its steps reads the new head.
+A plan registered before this release keeps what it attested: the upgrade fills the list of each task with no implementation step with the implementation tasks its needs reached.
+A later version whose block leaves out `attests` keeps a filled list; an explicit `attests`, `attests=""` included, replaces it.
 The owner's acceptance attests no task.
 A run that started before task attestations keeps its original completion rules and does not use `attests`; Legion takes a version that adds or changes a list in such a run and tells the architect once that the list selects nothing there.
 
