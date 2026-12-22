@@ -1017,6 +1017,14 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // cannot take among them: the first Pin returns it before it sets anything, so Exec runs no
 // statement of the migration and starts no watch under such a Timeout.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	return l.ExecText(ctx, tx, migration, migration.SQL, signIn)
+}
+
+// ExecText is Exec of migration that runs text in place of migration's own text: the same
+// statements with others among them that read only pg_catalog, such as a measure of a table right
+// before a statement. It reads the first locks from migration's own text (takeFirstLocks), since
+// those statements take none, and a read of each would cost every migration of a run a scan of it.
+func (l Locking) ExecText(ctx context.Context, tx pgx.Tx, migration Migration, text string, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
@@ -1026,7 +1034,9 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.takeFirstLocks(ctx, tx, migration, signIn); err != nil {
 		return err
 	}
-	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil); err != nil {
+	run := migration
+	run.SQL = text
+	if err := l.execWatched(ctx, tx.Conn(), run, signIn, nil); err != nil {
 		return err
 	}
 	if err := l.Pin(ctx, tx); err != nil {
