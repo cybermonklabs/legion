@@ -297,6 +297,10 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	if got := r.attempt(source, "a", 2); got != continuedRun {
 		t.Fatalf("subset scope: the source manager or its other worker lost control: a's run changed from %+v to %+v", continuedRun, got)
 	}
+	// A claim adopts the source's shared working copy only between other claims' turns, so a's
+	// worker ends its turn and keeps its open step.
+	continuing.shim.send(shimwire.AgentEnd{})
+	continuing.shim.send(shimwire.PromptResult{ID: continuing.prompt.ID, AgentInvoked: true, Status: "completed"})
 
 	bWorker := r.workerFor(source, "b", 1)
 	b := r.takeStep(bWorker, "b", 1)
@@ -389,7 +393,7 @@ func (r *composedSubsetRig) checkSourceManager(source, destination string, gen u
 	attempt := r.attempt(source, task, place)
 	if known.Tree != source || known.Generation != gen || shown.Parent == nil || *shown.Parent != destination ||
 		!hasTakeoverArchitect(r.holders(source), r.architects[source].session) ||
-		live.State != string(supervise.StateWorking) || live.Session != worker.session || attempt.Run != "open" ||
+		(live.State != string(supervise.StateWorking) && live.State != string(supervise.StateIdle)) || live.Session != worker.session || attempt.Run != "open" ||
 		attempt.Claim != worker.launch.Claim || r.count(`select count(*) from issue_managers where issue = $1`, source) != 0 {
 		r.t.Fatalf("subset scope: the source manager or its other worker lost control: tree %s, generation %d, worker %+v, run %+v", known.Tree, known.Generation, live, attempt)
 	}
