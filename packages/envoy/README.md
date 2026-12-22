@@ -331,6 +331,7 @@ For older commits with no stored message, those before the oldest stored message
 For a missing message at or after the oldest stored one, it asks GitHub about the commit.
 It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
 The job also fetches a body marked truncated when it needs it.
+When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
 A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
@@ -358,6 +359,50 @@ It logs each wait once, with the count, the reserve and the reset time.
 A value that is not a whole number of 0 or more stops the job before it starts.
 
 An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
+
+## Git facts
+
+Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
+For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
+It stores counts, commit IDs, times and file names, not patches or the text of a line.
+
+A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
+It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
+For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
+Every later run reads nothing from GitHub.
+A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
+It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
+Stored items come from `events.github_pull_items`.
+
+Each run writes these tables:
+
+| Table | Rows |
+| --- | --- |
+| `events.git_base_commits` | Each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`. A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed. |
+| `events.git_merges` | Each merge commit on a pull request head's first-parent chain down to its merge base with the default branch. For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges. A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`). |
+| `events.git_pr_runs` | Each pull request the run read, with its head and the state the run found: `open`, `closed` or `merged`. |
+| `events.git_conflicts` | Each open pull request's head against the default branch's tip. When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head. The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back. |
+| `events.git_pair_conflicts` | For each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository. A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`. A store without that view gets no rows, and the run still succeeds. |
+| `events.git_return_fixes` | For each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`: the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head. The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest). |
+| `events.git_approvals` | Each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`. When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`. A later run rebuilds each reviewer's reviews from the stored items, these rows and the `events.git_return_fixes` rows, so a fix that the backfill ended at a later review keeps that end. |
+| `events.git_runs` | One row for each repository and run: the tip the run read, `ok`, the error of a repository that failed, and `backfill_from` (2026-11-01, or the creation time of the oldest pull request that `EVENT_JOBS_GIT_BACKFILL_PRS` names when that is earlier). |
+
+Each pull request's `events.git_pr_runs` row goes in after every other fact of the run, so a run that stops before it leaves the pull request on the next run's list.
+The merge rows go in first, with `insert_quorum` set to every replica that `system.replicas` names for `events.git_merges`, read at the start of the run.
+So a pull request's newest `events.git_pr_runs` row always belongs to a run whose merge rows every replica holds.
+The `events.git_runs` row goes in last.
+An insert the store does not confirm stops the whole run, as it does for code survival.
+A repository that fails on its own, at its fetch, a git command, or a read from GitHub or the store, gets an `events.git_runs` row with `ok = 0` and its error, and the next repository runs.
+A reviewed commit the clone lacks is fetched; the job skips its fix only where the remote answers that it does not have the commit, and any other failed fetch fails the repository.
+The job checks the columns it uses at startup, and sends every statement to one replica, the first address the store's host resolves to.
+
+It reads the settings that code survival reads, with its own login, and one more. It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
+
+| Setting | Value |
+| --- | --- |
+| `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional. More pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
+
+An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
 ## The edge listener
 
