@@ -205,6 +205,7 @@ type consumerRun struct {
 	remade       *remadeFailures
 	refused      *RecentKeys[string]
 	applied      *appliedEvents
+	noteApplied  func()
 }
 
 // streamMessage is what the keep and the recording read of a delivery (kept.go): its stream

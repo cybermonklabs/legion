@@ -194,7 +194,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
 			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), HeadSHA: head, CheckedHead: head,
-			Failing: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			Failing: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("seed the plan and the pull request of %s: %v", key, err)
 	}

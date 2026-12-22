@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The holds a project's pause puts on its issues' pods (project_pause_pod_holds, decisions 12 and
@@ -276,6 +277,9 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
 			where project = $1 and ended_at is null order by issue`, project)
 		if err != nil {
@@ -448,6 +452,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		// Join avoids a left-deep expression.
 		query := strings.Join([]string{
 			candidates, `select `, pausePodHoldColumns, `,

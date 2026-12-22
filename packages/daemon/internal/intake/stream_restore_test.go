@@ -82,3 +82,42 @@ func TestARestoredStreamStartsANewEpochAtItsFirstMessage(t *testing.T) {
 		t.Fatal("restored stream gap resolved without a repair read")
 	}
 }
+
+func TestAStreamRestoreDoesNotCarryOldPrefixLag(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	d := consumers.durables[wakeDurable]
+	message := publishWakes(t, js, 1)[0]
+	now := spec.Clock.Now()
+	d.progress.unfinished.deliver(message, now.Add(-time.Minute))
+	if lag := consumers.PrefixLag(ctx, now)[d.name]; lag != 60 {
+		t.Fatalf("prefix lag before the restore = %v, want 60", lag)
+	}
+	if err := stream.DeleteConsumer(ctx, d.name); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumers.remakeConsumer(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if lag := consumers.PrefixLag(ctx, now)[d.name]; lag != 60 {
+		t.Fatalf("prefix lag for a replacement on the same stream = %v, want 60", lag)
+	}
+	config := stream.CachedInfo().Config
+	if err := js.DeleteStream(ctx, config.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumers.remakeConsumer(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if lag := consumers.PrefixLag(ctx, now)[d.name]; lag != 0 {
+		t.Fatalf("prefix lag of the empty replacement stream = %v, want 0", lag)
+	}
+}

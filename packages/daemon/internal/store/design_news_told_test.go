@@ -836,7 +836,8 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			write("record the child's already merged pull request", func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: toldChild, Repo: "acme/widgets", Number: 42,
 					Branch: "legion/" + toldChild, Base: "main", HeadSHA: "head-42", MergeSHA: "merge-42",
-					Failing: []string{}, State: record.PullRequestMerged})
+					Failing: []string{}, State: record.PullRequestMerged}, record.PullRequestWritePut)
+
 			})
 		}
 		got := facts()

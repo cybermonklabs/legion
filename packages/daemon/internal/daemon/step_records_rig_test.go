@@ -345,7 +345,7 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 		}); err != nil {
 			return err
 		}
-		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(r.key, r.number))
+		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(r.key, r.number), record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}

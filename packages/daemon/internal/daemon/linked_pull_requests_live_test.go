@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -46,12 +47,11 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration: main holds none of
-// them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, the generation
-// bounds check a column the step runs add, the sign-off moment is a column of a table they make,
-// main's writers still name the round counts, and the owner-plan selections read the runs'
-// generation and plan version, which the step runs add. The daemon's boot applies all nine in
-// version order, whose versions schema_version does not record.
+// signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration. Main holds none of
+// them: the step runs depend on the rekey; the generation bounds, sign-off time, round-count
+// cleanup and owner-plan backfill depend on the step runs. Skip the fence and both extensions:
+// the fence protects tables those migrations create, and tree_locks replaces its triggers.
+// The daemon's boot applies the missing migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -68,7 +68,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration:
+			ownerPlanSelectionMigration, treeFenceMigration, treeScopeHeadsMigration, treeLocksMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -136,6 +136,32 @@ func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int
 	}
 }
 
+// seedArchitectAsMain records, as main's daemon did, what seedArchitect records through this
+// release's writers: the issue's lifecycle under the workflow and its architect's claim a launch
+// began and never recorded. This release's writers take the tree locks of
+// 20261213092936_tree_locks, which a store of main's migrations does not hold until the boot
+// upgrades it (migrateBeforePullRequestRekey withholds it).
+func (r *stepRecordsRig) seedArchitectAsMain() {
+	r.t.Helper()
+	ctx := context.Background()
+	architect := r.token(claim.RoleArchitect)
+	for _, seed := range []struct {
+		sql  string
+		args []any
+	}{
+		{`insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, []any{r.project, r.key}},
+		{`insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures,
+				prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, tree_epoch)
+			values ($1, $2, $3, $3, 'architect', 1, '', '', $4, 0, 0, 0, 0, $5, 1)`,
+			[]any{string(architect), r.project, r.key, string(supervise.StateLaunching), supervise.HashBootToken("interrupted-" + randomSuffix(r.t))}},
+	} {
+		if _, err := r.st.Pool().Exec(ctx, seed.sql, seed.args...); err != nil {
+			r.t.Fatalf("record %s's architect as main's daemon did: %v", r.key, err)
+		}
+	}
+	writePrompt(r.t, r.cfg, architect)
+}
+
 // implementerRow is the claim, the handoff commit and the entry of the issue's implementer's
 // phases row.
 func (r *stepRecordsRig) implementerRow() string {
@@ -187,7 +213,7 @@ func TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet(t *testing.
 			stand := stands[len(before)]
 			linked := r.linkInDispatch(r.linkedNumber(), nil)
 			r.seedAsMain(stand.at, stand.status, created.Rank, linked.LastSeq, spec)
-			r.seedArchitect()
+			r.seedArchitectAsMain()
 			before[r.key] = r.implementerRow()
 			return true
 		})
@@ -233,7 +259,7 @@ func TestAClosedIssueIsNotReopenedByItsLinks(t *testing.T) {
 				}
 				pr := stepRecordsPullRequest(r.key, r.number)
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merge-"+stepRecordsHead
-				return r.records.PutPullRequest(ctx, tx, pr)
+				return r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("record %s done: %v", r.key, err)
 			}

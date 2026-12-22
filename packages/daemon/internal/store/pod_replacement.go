@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodReplacement is the record of a replacement of an issue's pod that may take a disk (R7 of
@@ -104,10 +106,18 @@ func scanReplacements(rows pgx.Rows) ([]PodReplacement, error) {
 }
 
 // PodReplacements is every record of a replacement of project's issue pods that stands, oldest
-// first.
+// first. It opens a read-only transaction when called alone and joins the caller's transaction
+// when one is open. A shared tree scope cannot read this project-wide list.
 func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodReplacement, error) {
 	var standing []PodReplacement
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	options := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if outer, ok := pg.CommitOptions(ctx); ok {
+		options = outer
+	}
+	err := TransactWith(ctx, s.pool, options, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select `+replacementColumns+`
 			from pod_replacements where project = $1 order by written_at, operation`, project)
 		if err != nil {

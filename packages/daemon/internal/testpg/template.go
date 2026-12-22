@@ -2,15 +2,18 @@ package testpg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -20,20 +23,41 @@ var shared testdb.Template
 // Project is the project whose barrier the transactions of a test's pool take (ForProject,
 // CloneStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld), as the
 // daemon's does before its boot names cfg.Project.
-const Project = "TEST"
+const Project = "LEGION"
 
 // Clone returns a separate database carrying the head's schema (Main). Main builds one initial
 // schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
-	return shared.Clone(t, prefix)
+	dsn := shared.Clone(t, prefix)
+	t.Cleanup(func() {
+		ctx := context.Background()
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			t.Errorf("open the clone to read pull request writes: %v", err)
+			return
+		}
+		defer pool.Close()
+		violations, err := sqlcheck.BaseStateViolations(ctx, pool)
+		var pgErr *pgconn.PgError
+		switch {
+		case errors.As(err, &pgErr) && pgErr.Code == "42P01":
+			t.Logf("the clone holds no pull request write log: %v", err)
+		case err != nil:
+			t.Errorf("read the clone's pull request writes: %v", err)
+		}
+		for _, violation := range violations {
+			t.Error(violation)
+		}
+	})
+	return dsn
 }
 
 // CloneStore opens a clone, closing its pool before the clone is dropped. Its pool's
 // transactions take Project's barrier.
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), Clone(t, prefix))
+	st, err := store.OpenGated(context.Background(), Clone(t, prefix), pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -49,6 +73,23 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
+	config.ConnConfig.Tracer = sqlcheck.Process
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool on the cloned database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// OpenPool opens a pool on a test's existing clone and traces its statements.
+func OpenPool(t testing.TB, dsn string) *pgxpool.Pool {
+	t.Helper()
+	config, err := pg.PoolConfig(dsn)
+	if err != nil {
+		t.Fatalf("configure a pool on the cloned database: %v", err)
+	}
+	config.ConnConfig.Tracer = sqlcheck.Process
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a pool on the cloned database: %v", err)
@@ -94,7 +135,7 @@ var projectPools sync.Map
 // OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
 // Project as the project whose barrier its transactions take (ForProject).
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
-	st, err := store.Open(ctx, dsn)
+	st, err := store.OpenGated(ctx, dsn, pg.Gate{}, sqlcheck.Process)
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +186,12 @@ func Main(prefix string, run func() int) int {
 		if _, err := st.Migrate(ctx); err != nil {
 			return err
 		}
-		return st.BuildClaimIndexes(ctx)
-	}, run)
+		if err := st.BuildClaimIndexes(ctx); err != nil {
+			return err
+		}
+		if err := sqlcheck.Load(ctx, st.Pool()); err != nil {
+			return err
+		}
+		return sqlcheck.InstallBaseStateLog(ctx, st.Pool())
+	}, func() int { return sqlcheck.Check(run) })
 }

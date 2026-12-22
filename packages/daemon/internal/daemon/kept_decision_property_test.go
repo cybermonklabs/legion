@@ -1665,7 +1665,7 @@ func (r *keptRun) awaitTheChildsMerge() {
 	r.putIssue(r.child.issue)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: keptChild,
-			Repo: "acme/widgets", Number: keptChildPullRequest, Branch: "legion/" + keptChild, HeadSHA: "head", Failing: []string{}})
+			Repo: "acme/widgets", Number: keptChildPullRequest, Branch: "legion/" + keptChild, HeadSHA: "head", Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		r.fatalf("record the open pull request %s awaits the merge of: %v", keptChild, err)
 	}

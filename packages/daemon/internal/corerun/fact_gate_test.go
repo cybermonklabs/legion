@@ -50,7 +50,7 @@ func (c *gateTally) OpenFact(ctx context.Context) context.Context {
 
 func (*gateTally) SettleFact(context.Context, pgx.Tx) error { return nil }
 
-// An apply outside a fact waits in the pool's fact gate, held exclusive, before it opens its
+// An apply outside a fact waits in the pool's shared fact gate before it opens its
 // transaction, and releases it at commit before later commit hooks run.
 func TestAComposedApplyReleasesItsFactGateAtCommit(t *testing.T) {
 	t.Parallel()
@@ -58,8 +58,8 @@ func TestAComposedApplyReleasesItsFactGateAtCommit(t *testing.T) {
 	adapter := &gateTally{pool: pool}
 	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](pool, adapter).WithClock(clocktest.New(epoch))
 	apply(t, runner, "s", "one", tallyEvent{Kind: "add", N: 1})
-	if got, exclusive := pool.taken.Load(), pool.exclusive.Load(); got != 1 || exclusive != 1 {
-		t.Errorf("fact gates taken = %d, %d of them exclusive; want 1, exclusive", got, exclusive)
+	if got, exclusive := pool.taken.Load(), pool.exclusive.Load(); got != 1 || exclusive != 0 {
+		t.Errorf("fact gates taken = %d, %d of them exclusive; want one shared gate", got, exclusive)
 	}
 	if got := pool.released.Load(); got != 1 {
 		t.Errorf("fact gates released = %d, want 1", got)

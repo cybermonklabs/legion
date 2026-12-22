@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Slot is an active admission slot.
@@ -30,6 +31,9 @@ type Slot struct {
 // on another issue while it keeps the slot, where the pass marked one (Slot.WaitsSince, the row of
 // slot_waits that goes with the slot's).
 func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select slots.issue, slots.index, slots.admitted_at, slot_waits.since from slots
 		left join slot_waits on slot_waits.issue = slots.issue order by slots.index, slots.issue`)
 	if err != nil {
@@ -53,6 +57,15 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 		return nil, fmt.Errorf("list slots: %w", err)
 	}
 	return slots, nil
+}
+
+// HoldsSlot reads one issue's admission slot, without reading the rest of the project.
+func (s *Postgres) HoldsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var holds bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, issue).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether %s holds a slot: %w", issue, err)
+	}
+	return holds, nil
 }
 
 // MarkSlotWait writes or deletes issue's row of slot_waits (Slot.WaitsSince): the insert keeps a

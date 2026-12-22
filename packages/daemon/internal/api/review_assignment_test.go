@@ -115,7 +115,7 @@ func reviewAssignHarness(t *testing.T, during func(pool *store.Pool), stopping c
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 50, Branch: "legion/LEGION-208", HeadSHA: strings.Repeat("5", 40), Failing: []string{}, Generation: 1}); err != nil {
+			Number: 50, Branch: "legion/LEGION-208", HeadSHA: strings.Repeat("5", 40), Failing: []string{}, Generation: 1}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-209", []record.PullRequestLink{{Repo: "acme/widgets", Number: 51}})
@@ -236,7 +236,8 @@ func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 50, Branch: "legion/LEGION-208", HeadSHA: strings.Repeat("5", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1})
+			Number: 50, Branch: "legion/LEGION-208", HeadSHA: strings.Repeat("5", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("merge LEGION-208's pull request: %v", err)
 	}
@@ -318,7 +319,8 @@ func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
 		}},
 		{name: "LEGION-209 opens its own pull request", code: "OWN_PULL_REQUEST_OPEN", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets",
-				Number: 60, Branch: "legion/LEGION-209", HeadSHA: strings.Repeat("6", 40), Failing: []string{}})
+				Number: 60, Branch: "legion/LEGION-209", HeadSHA: strings.Repeat("6", 40), Failing: []string{}}, record.PullRequestWritePut)
+
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

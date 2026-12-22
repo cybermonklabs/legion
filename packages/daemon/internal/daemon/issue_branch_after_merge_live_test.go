@@ -160,7 +160,7 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 	start := record.Merge{Number: nextChange.number, Head: next.head, SHA: next.mergeSHA, Base: next.base, Repo: liveRepo, MergedAt: at}
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, merged := range []walkIssue{ownMerge, intoIssue} {
-			if err := r.records.PutPullRequest(ctx, tx, l.mergedRow(merged, at)); err != nil {
+			if err := r.records.PutPullRequest(ctx, tx, l.mergedRow(merged, at), record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

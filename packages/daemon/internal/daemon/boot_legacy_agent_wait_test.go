@@ -117,7 +117,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}
@@ -237,7 +237,7 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 				return err
 			}
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 54 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+				Number: 54 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

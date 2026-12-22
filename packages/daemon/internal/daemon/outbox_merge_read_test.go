@@ -974,7 +974,7 @@ func (r *mergeReadRig) recordOtherIssuesBranch() {
 		GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "ACME-0", Repo: "acme/widgets", Number: 50, Branch: otherIssuesBranch,
-			Base: "main", HeadSHA: "h50", State: record.PullRequestOpen})
+			Base: "main", HeadSHA: "h50", State: record.PullRequestOpen}, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record ACME-0's pull request on %s: %v", otherIssuesBranch, err)
 	}

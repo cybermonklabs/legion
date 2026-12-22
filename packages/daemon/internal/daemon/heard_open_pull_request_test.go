@@ -58,7 +58,7 @@ func TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject(t *testing.T
 			{Issue: "OTHER-1", Repo: "acme/other", Number: 89, State: record.PullRequestOpen},
 		} {
 			pr.Branch, pr.HeadSHA, pr.Failing = "legion/"+pr.Issue, "head", []string{}
-			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+			if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

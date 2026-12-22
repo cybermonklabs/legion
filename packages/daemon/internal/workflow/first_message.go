@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // FirstMessageWorker is the role and the agent of the step of a live task of issue that token runs
@@ -82,6 +83,9 @@ func (e *Engine) firstMessageWake(ctx context.Context, tx pgx.Tx, token claim.To
 	}
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
+		return err
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, key); err != nil {
 		return err
 	}
 	role, agent, valid, err := e.FirstMessageWorker(ctx, tx, *issue, token)

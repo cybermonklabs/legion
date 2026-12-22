@@ -84,7 +84,8 @@ func (s *Postgres) PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id Stat
 		return false, fmt.Errorf("keep the attempt of %s's status write %s, outbox row %d, at sequence %d: %w",
 			id.Issue, id.WriteID, id.OutboxRow, id.ReadSeq, err)
 	}
-	// Nothing was written: the lease does not hold the row, or the row keeps another UUID.
+	// Nothing was written: the lease does not hold the row, or the row keeps another UUID. Which
+	// one is read from status_write_ids by its outbox row, which keys the read to that row.
 	var other string
 	err = tx.QueryRow(ctx, `select write_id::text from status_write_ids
 		where outbox_row = $1::bigint and write_id <> $2::uuid and `+leaseHolds("$1", "$3"),

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -204,15 +205,16 @@ type commitHooksKey struct{}
 
 // commitScope is one open transaction of TransactRaw: the hooks its body registers, those it
 // registers for a commit whose outcome the store cannot say (unknown, OnCommitOutcomeUnknown), the
-// transaction, its pool and its options, whether its body still runs, and the error of each joined
-// write whose savepoint was neither rolled back nor released (savepointNotEnded), which keeps the
-// transaction from committing. A TransactRaw called on a context whose scope's body still runs
-// joins that transaction (join).
+// keys of the hooks registered once (OnCommitOnce), the transaction, its pool and its options,
+// whether its body still runs, and the error of each joined write whose savepoint was neither
+// rolled back nor released (savepointNotEnded), which keeps the transaction from committing. A
+// TransactRaw called on a context whose scope's body still runs joins that transaction (join).
 type commitScope struct {
 	first             []func()
 	hooks             []func()
 	unknown           []func()
 	beforeRelease     []func()
+	once              []any
 	releasing         bool
 	tx                pgx.Tx
 	pool              BeginPool
@@ -257,11 +259,25 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
-// OnCommitFirst registers fn ahead of every OnCommit hook, in registration order.
+// OnCommitFirst registers fn ahead of the other commit hooks, in registration order.
 // It follows OnCommit's commit, unknown-outcome, savepoint and caller rules.
 func OnCommitFirst(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommitFirst")
 	scope.first = append(scope.first, fn)
+}
+
+// OnCommitOnce is OnCommit for the first fn registered under key in ctx's transaction: a later
+// call with an equal key registers nothing, so asks of one thing made by several writes of one
+// transaction run once at its commit. key must be comparable. A joined write's savepoint rollback
+// forgets its keys with its hooks, so a later write of the transaction can register the key again.
+// It panics where OnCommit does.
+func OnCommitOnce(ctx context.Context, key any, fn func()) {
+	scope := writingScope(ctx, "pg.OnCommitOnce")
+	if slices.Contains(scope.once, key) {
+		return
+	}
+	scope.once = append(scope.once, key)
+	scope.hooks = append(scope.hooks, fn)
 }
 
 // OnCommitOutcomeUnknown runs fn once if the commit of ctx's TransactRaw loses its reply while the
@@ -282,11 +298,10 @@ func OnCommitOutcomeUnknown(ctx context.Context, fn func()) {
 	scope.unknown = append(scope.unknown, fn)
 }
 
-// OnCommitReleasing makes release the first of the transaction's commit hooks: once the
-// transaction commits, release runs right after the hooks registered with OnCommitBeforeRelease,
-// and before every other commit hook. store.TransactScoped calls it first in each attempt's body,
-// with the attempt's fact gate release, which it also calls when the attempt returns, so a
-// transaction that does not commit releases its gate too.
+// OnCommitReleasing registers the fact gate's release. Once the transaction commits, the
+// OnCommitFirst hooks run, then the OnCommitBeforeRelease hooks, then release, then the ordinary
+// commit hooks. store.TransactScoped registers release before the write and also calls it when
+// the attempt returns, so a transaction that does not commit releases its gate too.
 func OnCommitReleasing(ctx context.Context, release func()) {
 	scope := writingScope(ctx, "pg.OnCommitReleasing")
 	scope.releasing = true
@@ -528,9 +543,9 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 
 // Savepoint runs write under a savepoint of tx, a raw transaction of ctx's TransactRaw, so that a
 // part of a body that fails leaves the transaction as that part found it and the body can go on:
-// write's rows are rolled back and the hooks it registered on ctx's scope (OnCommit,
-// OnCommitOutcomeUnknown) are cut where it fails, and both are kept where it succeeds, as a joined
-// write's are (join). A rollback or a release that fails is answered beside write's error, and on
+// write's rows are rolled back and the hooks it registered on ctx's scope, including their
+// OnCommitOnce keys, are cut where it fails. Both are kept where it succeeds, as a joined write's
+// are (join). A rollback or a release that fails is answered beside write's error, and on
 // a scoped ctx it keeps the transaction from committing (ErrSavepointNotEnded).
 func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	scope := scopeOf(ctx)
@@ -543,17 +558,17 @@ func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, t
 // inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
 // savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
 // each on the commit's context (commitContext), as join says. scope, where not nil, is the open
-// transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
-// the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
-// transaction commits nothing. join and Savepoint run every savepoint through it.
+// transaction's: the hooks and OnCommitOnce keys are cut when the write fails, and a rollback or
+// a release that fails is kept on it (savepointNotEnded), so the transaction commits nothing.
+// join and Savepoint run every savepoint through it.
 func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	savepoint, err := parent.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	registered, first, uncertain, before := 0, 0, 0, 0
+	registered, first, uncertain, before, once := 0, 0, 0, 0, 0
 	if scope != nil {
-		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
+		registered, first, uncertain, before, once = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease), len(scope.once)
 	}
 	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
 	// them too.
@@ -569,7 +584,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if written != nil {
 		if scope != nil {
 			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
-			scope.beforeRelease = scope.beforeRelease[:before]
+			scope.beforeRelease, scope.once = scope.beforeRelease[:before], scope.once[:once]
 		}
 		if held != nil {
 			held.Rewind(mark)

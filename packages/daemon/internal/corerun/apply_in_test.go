@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ApplyIn applies in the transaction its caller holds open, under the subject lock Apply takes:
@@ -31,9 +32,10 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	}
 
 	held, release := make(chan struct{}), make(chan struct{})
+	facts := factPool(pool)
 	first := make(chan error, 1)
 	go func() {
-		first <- store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		first <- store.TransactScoped(ctx, facts, "apply two events", treelock.ForIssues("s"), func(ctx context.Context, tx pgx.Tx) error {
 			one, err := runner.ApplyIn(ctx, tx, "s", "one", tallyEvent{Kind: "add", N: 2})
 			if err != nil {
 				return err
@@ -50,7 +52,11 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 			return nil
 		})
 	}()
-	<-held
+	select {
+	case <-held:
+	case err := <-first:
+		t.Fatalf("the first transaction answered before applying both events: %v", err)
+	}
 
 	type answer struct {
 		result corerun.Result[tallyEffect]
@@ -59,7 +65,7 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	second := make(chan answer, 1)
 	go func() {
 		var got answer
-		got.err = store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		got.err = store.TransactScoped(ctx, facts, "apply one event", treelock.ForIssues("s"), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			got.result, err = runner.ApplyIn(ctx, tx, "s", "three", tallyEvent{Kind: "add", N: 4})
 			return err

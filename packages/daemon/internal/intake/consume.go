@@ -902,8 +902,9 @@ type ConsumerLag struct {
 type consumerProgress struct {
 	opened time.Time
 
-	mu      sync.Mutex
-	handled time.Time
+	mu         sync.Mutex
+	handled    time.Time
+	unfinished unfinished
 }
 
 func (p *consumerProgress) handle(at time.Time) {
@@ -1119,10 +1120,16 @@ func (c *Consumers) consumeConsumer(ctx context.Context, d *durable, handlers []
 				metadata = nil
 			}
 			lag.observe(message, metadata)
+			if metadata != nil {
+				d.progress.unfinished.deliver(metadata.Sequence.Stream, c.spec.Clock.Now())
+			}
 			run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: created, names: names,
-				remade: c.remade, refused: refused, applied: applied}
+				remade: c.remade, refused: refused, applied: applied, noteApplied: d.progress.unfinished.apply}
 			if consumeMessage(ctx, message, metadata, run, handlers) {
 				d.progress.handle(c.spec.Clock.Now())
+				if metadata != nil {
+					d.progress.unfinished.finish(metadata.Sequence.Stream)
+				}
 			}
 		}, jetstream.PullMaxMessages(consumerFetchBatch), jetstream.PullHeartbeat(c.spec.ReceiveHeartbeat),
 			jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
@@ -1554,6 +1561,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.failed(ctx, message, metadata, decoded, outcome)
 	case outcomeApplied:
 		run.remember(metadata, decoded)
+		if outcome.marked && run.noteApplied != nil {
+			run.noteApplied()
+		}
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
@@ -1617,13 +1627,17 @@ type messageOutcome struct {
 	what    string
 	nakWhat string
 	err     error
+	marked  bool
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 
-// appliedOutcome asks for the acknowledgement of a fact ApplyFact committed.
-func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
+// appliedOutcome asks for the acknowledgement of a committed fact. A new event mark which
+// survived the fact's transaction counts once toward the minute line.
+func appliedOutcome(marked bool) messageOutcome {
+	return messageOutcome{kind: outcomeApplied, marked: marked}
+}
 
 // duplicateOutcome asks for the acknowledgement of a fact found applied already.
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
@@ -1648,12 +1662,11 @@ func nakOutcome(what, nakWhat string, err error) messageOutcome {
 type messageLog func(level slog.Level, line string, attributes ...any)
 
 // handleMessage does one decoded message's work — for a Dispatch fact its read-back first
-// (readDispatchFact), then the reads its fact needs, then the fact's transaction, which records
-// position (withStreamPosition) — under work, the deadline context of consumeMessage's handling,
-// and says what should become of the message. It acknowledges, naks and terminates nothing, and
-// reads nothing of a jetstream.Msg: log writes its lines, and a replay runs it with no message and
-// no position (nil). Each read keeps its own AckWait bound, nested under work, so one dependency
-// that is slow to answer is cut while the handling as a whole runs to HandlerLimit.
+// (readDispatchFact), then the reads its fact needs, then the transaction that clears the
+// delivery's open failure (withStreamPosition), all under the message's handling deadline.
+// It returns the disposition without acknowledging, nacking, terminating, or reading a
+// jetstream.Msg. Replay uses the same path with no live message or stream position. Each read
+// keeps its own AckWait bound under the handling's HandlerLimit.
 func handleMessage(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler) messageOutcome {
 	// decoded.Fact is never nil here: consumeMessage acknowledges a message that decodes to none
 	// before it starts the keeper this work runs under, and a replay answers such a message no fact.
@@ -1704,7 +1717,7 @@ func applyStored(work context.Context, log messageLog, position *streamPosition,
 		decoded.Fact = fact
 	}
 
-	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
+	result, marked, err := applyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
 		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
 	}
@@ -1714,7 +1727,7 @@ func applyStored(work context.Context, log messageLog, position *streamPosition,
 		return duplicateOutcome()
 	}
 	// An outdated issue fact is acknowledged as an applied fact is, since its transaction committed
-	// its mark and its position.
+	// its mark.
 	if result.OutdatedBy != 0 {
 		issue, _ := decoded.Fact.(DispatchIssue)
 		log(slog.LevelInfo, OutdatedIssueFactLine,
@@ -1728,7 +1741,7 @@ func applyStored(work context.Context, log messageLog, position *streamPosition,
 			"error", result.Refusal.Message,
 		)
 	}
-	return appliedOutcome()
+	return appliedOutcome(marked)
 }
 
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and

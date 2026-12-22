@@ -61,7 +61,7 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		Project: testProject, Title: parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: parent, Repo: "acme/widgets",
-			Number: 42, Branch: "legion/" + parent, HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
+			Number: 42, Branch: "legion/" + parent, HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}

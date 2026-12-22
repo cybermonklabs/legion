@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -76,18 +77,28 @@ type toldCompletion struct {
 	issue, task string
 }
 
-// Apply records fact and answers the refusal the recorder holds. A report or a withdrawal of a
+// Apply records a committed fact and returns the refusal the recorder holds. A report or withdrawal of a
 // defect it takes is answered as the workflow answers one it takes (intake.Result.Defect), since
 // the two routes answer what the workflow did with the defect.
-func (r *factRecorder) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+func (r *factRecorder) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.err != nil {
-		return intake.Result{}, r.err
+	refusal, err := r.refusal, r.err
+	r.mu.Unlock()
+	if err != nil {
+		return intake.Result{}, err
 	}
-	r.facts = append(r.facts, fact)
-	result := intake.Result{Refusal: r.refusal}
-	if r.refusal == nil {
+	note := func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.facts = append(r.facts, fact)
+	}
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, note)
+	} else {
+		note()
+	}
+	result := intake.Result{Refusal: refusal}
+	if refusal == nil {
 		switch fact.(type) {
 		case intake.DefectReport:
 			result.Defect = &intake.DefectAnswer{Defect: 1, State: intake.DefectRecorded, NextChange: 2}

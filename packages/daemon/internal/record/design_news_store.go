@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, opening_mark, told_at`
@@ -42,7 +43,13 @@ func scanTold(row scanner) (DesignTold, error) {
 // only while the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
 // TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
 // a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
+//
+// Under a shared scope the read is allowed where the scope holds tree and the tree of every claim
+// whose standing delivery carries news of it (treelock.ProjectReadOfNews).
 func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
+	if err := treelock.ProjectReadOfNews(ctx, tx, tree); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+toldColumns+` from design_news_told_in($1)`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("read what the holders of tree %s took: %w", tree, err)
@@ -121,7 +128,14 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 // is owed again what the take-back leaves the agent before it owed, and is told nothing twice where
 // the credit becomes final. The entry writes no opening of its own: a record written from the gate
 // owes none, at mark 0.
+//
+// The copy reads the standing deliveries of every claim (design_news_standing), so under a shared
+// scope it is allowed where the scope holds root, issue's tree, and the tree of every claim whose
+// standing delivery carries news of it (treelock.ProjectReadOfNews), as TreeTold's read is.
 func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue string, agent ToldAgent, root string, at time.Time) error {
+	if err := treelock.ProjectReadOfNews(ctx, tx, root); err != nil {
+		return err
+	}
 	var session string
 	err := tx.QueryRow(ctx, `select session from design_news_told where issue = $1 and audience = 'holder' and agent = $2 for update`,
 		issue, string(agent.Name)).Scan(&session)

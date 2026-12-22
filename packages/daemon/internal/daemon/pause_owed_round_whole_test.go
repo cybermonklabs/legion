@@ -59,7 +59,8 @@ func owedRoundKeepsPod(t *testing.T, earlierHold bool) {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 			Issue: issue, Repo: liveRepo, Number: 1, Branch: claim.IssueBranch(issue),
 			HeadSHA: head, State: record.PullRequestOpen,
-		})
+		}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("seed reviewer's pull request: %v", err)
 	}

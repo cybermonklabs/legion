@@ -47,6 +47,7 @@ go_test(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelock",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
