@@ -554,8 +554,9 @@ func TestAJoinMadeOfTheWaitedBranchLeavesTheWaitAsItWas(t *testing.T) {
 //   - todo_then_triage_before_its_read: the read still waits at the triage, which asks the same
 //     read, so one read is answered, not two.
 //   - todo_then_triage_after_parent_repo_correction: the read still waits at the triage, and a
-//     correction of ACME-0's repository leaves the triage no merge to read again by; the waiting
-//     read answers, so it must stand.
+//     correction of ACME-0's repository leaves the triage no merge to read again by. The waiting
+//     read stands and is answered once, and its answer spends the wait with a notice, since the
+//     record no longer holds #45 as ACME-0's.
 func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
@@ -635,6 +636,15 @@ func TestEachReturnToDoneAsksTheStackedCarryReadAgain(t *testing.T) {
 					t.Fatalf("%s after the person's triage stands at %s, %q, want kept closed at done", child, kept.Phase, kept.Status)
 				}
 			}
+			if name == "todo_then_triage_after_parent_repo_correction" {
+				told := len(noticesOf(t, pool, child, record.PRMergedIntoBaseNotice))
+				reads := answerCarryReads(t, pool, apply, child, held, "")
+				if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
+					t.Fatalf("stacked carry reads of %s after the repository correction = %+v, want %+v", child, reads, want)
+				}
+				assertUncarried(t, pool, child, 43, told, productionCheck(t, pool, child))
+				return
+			}
 			reads := answerCarryReads(t, pool, apply, child, held, "")
 			if want := []carryRead{{issue: child, base: task, commit: "merge-43", head: "head-45"}}; !slices.Equal(reads, want) {
 				t.Errorf("stacked carry reads of %s after its return to done = %+v, want %+v", child, reads, want)
@@ -685,11 +695,10 @@ func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 }
 
 // A wait that stands on its parent's branch through the parent's own join is carried by that
-// branch's later merge into main, whenever the child returns to done (carryIfAlreadyMerged, which
-// carries a wait by a merge of its base itself, as openStackedChecks does at that merge). ACME-1
-// merges #43 into legion/ACME-0, its parent's own branch; ACME-0 merges that branch into its own
-// join branch (#42, a minute later) and then into main (#45, two minutes later). Each case ends
-// with ACME-1's check open on #45:
+// branch's later merge into main, whenever the child returns to done, as when the child closed
+// first. ACME-1 merges #43 into legion/ACME-0, its parent's own branch; ACME-0 merges that branch
+// into its own join branch (#42, a minute later) and then into main (#45, two minutes later). Each
+// case ends with ACME-1's check open on #45:
 //   - close_first: ACME-1 closes before both merges; #45's merge carries the wait as it lands.
 //   - close_after_both: ACME-1 closes after both merges; its close finds #45 already merged.
 //   - todo_before_join_then_triage: ACME-1 closes and holds a person's todo before both merges,
@@ -819,6 +828,92 @@ func TestAKeptChildIsCarriedOnlyByAMergeInItsRepository(t *testing.T) {
 				t.Errorf("production check of %s = %+v, want none: #42 merged in %s, not in %s's repository", child, check, repo, child)
 			case name == "same_repository" && (check == nil || !check.Open() || check.Number != 42):
 				t.Errorf("production check of %s = %+v, want open on #42", child, check)
+			}
+		})
+	}
+}
+
+// A wait on a needed task's branch that stands through that branch's merge into its own join is
+// carried by a later merge of that branch into main at a return to done after both merges, as it is
+// when the child closed first. ACME-0's plan: z, the task that merges, on legion/ACME-0, needs b on
+// legion/ACME-0.b, which needs a and c, so b's #44 is based on legion/ACME-0.b.join. ACME-1 merges
+// #43 into legion/ACME-0.b. #44 merges into legion/ACME-0.b.join a minute later, and #46, a pull
+// request of legion/ACME-0.b outside the plan, merges it into main two minutes later. z's #45 never
+// merges. Each case wants ACME-1's check open on #46:
+//   - control_close_first: ACME-1 closes first, so #46's own event carries the wait.
+//   - close_after_both: ACME-1 closes after #44 and #46.
+//   - todo_across_both_then_triage: ACME-1 closes, holds a person's todo across #44 and #46, and a
+//     person's triage keeps it closed.
+//
+// The fault it catches is a walk that stops at #44's own join (stackedMergePath) and waits for a
+// merge of legion/ACME-0.b that already came, so #46, which carried the change into main, is never
+// read.
+func TestAMergeOfANeededBranchAfterItsOwnJoinCarriesALaterReturnToDone(t *testing.T) {
+	t.Parallel()
+	const root, child, repo, task = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0.b"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	for _, name := range []string{"control_close_first", "close_after_both", "todo_across_both_then_triage"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := stackedJoinTree(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-a"}, state: record.TaskDone},
+				planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-c"}, state: record.TaskDone},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-b"}, needs: []string{"a", "c"}, state: record.TaskDone},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-z"}, needs: []string{"b"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+			for id, branch := range map[string]string{"a": "legion/ACME-0.a", "c": "legion/ACME-0.c", "b": task, "z": claim.IssueBranch(root)} {
+				seedTaskBranch(t, pool, root, id, branch)
+			}
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 44, Branch: task, Base: task + claim.JoinBranchSuffix, HeadSHA: "head-44", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 45, Branch: claim.IssueBranch(root), Base: "main", HeadSHA: "head-45", State: record.PullRequestOpen})
+			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: task, HeadSHA: "head", State: record.PullRequestOpen})
+			join := func() {
+				apply("task-head-joined", intake.PullRequestMerged{Repo: repo, Number: 44, HeadSHA: "head-44", MergeSHA: "merge-44",
+					Base: task + claim.JoinBranchSuffix, MergedAt: childAt.Add(time.Minute)})
+			}
+			land := func() {
+				seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 46, Branch: task, Base: "main", HeadSHA: "head-46", State: record.PullRequestOpen})
+				apply("task-merged-into-main", intake.PullRequestMerged{Repo: repo, Number: 46, HeadSHA: "head-46", MergeSHA: "merge-46", Base: "main",
+					MergedAt: childAt.Add(2 * time.Minute)})
+			}
+			closeChild := func() {
+				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
+					Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
+				closed := storedIssue(t, pool, child)
+				// The admission stub does not record the Dispatch observation.
+				closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
+				seedIssue(t, pool, closed)
+			}
+			apply("child-merged", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: task, MergedAt: childAt})
+			switch name {
+			case "control_close_first":
+				closeChild()
+				join()
+				land()
+			case "close_after_both":
+				join()
+				land()
+				closeChild()
+			case "todo_across_both_then_triage":
+				closeChild()
+				todo := storedIssue(t, pool, child)
+				todo.Status, todo.DispatchStatus, todo.LastDispatchSeq = "todo", "todo", 3
+				seedIssue(t, pool, todo)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := record.NewStore().QueueMergeRead(t.Context(), tx, record.MergeRead{Issue: child, Generation: todo.Generation,
+						Requester: record.RequesterPerson, Request: "Do more.", Person: "person-1"}, childAt.Add(30*time.Second))
+					return err
+				})
+				join()
+				land()
+				apply("person-triage-4", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 4, Type: "issue.updated",
+					Status: "triage", Title: "child", Parent: root, Rank: "B", PersonActor: "person-1"})
+				if kept := storedIssue(t, pool, child); kept.Phase != phase.Done || kept.Status != record.DoneStatus {
+					t.Fatalf("%s after the person's triage stands at %s, %q, want kept closed at done", child, kept.Phase, kept.Status)
+				}
+			}
+			if check := productionCheck(t, pool, child); check == nil || !check.Open() || check.Number != 46 {
+				t.Errorf("production check of %s = %+v, want open on #46, the merge of %s into main", child, check, task)
 			}
 		})
 	}

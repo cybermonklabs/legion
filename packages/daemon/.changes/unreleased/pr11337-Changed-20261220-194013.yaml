@@ -21,8 +21,9 @@ body: >-
   A person's triage that keeps a closed child closed after a request for new work carries the
   child's waits again, as its close did: a merge of the waited branch made under the request opens
   the check, and a read that still waits to run is not asked a second time. A wait that stands on
-  the parent's branch through the parent's own join is carried by that branch's later merge into
-  the default branch also where the child closes, or returns to done, after that merge.
+  the parent's branch, or a branch of one of its tasks, through that branch's own join is carried
+  by that branch's later merge into the default branch also where the child closes, or returns to
+  done, after that merge.
 time: 2026-12-20T19:40:13Z
 custom:
     Issue: pr11337

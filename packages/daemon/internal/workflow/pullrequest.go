@@ -1396,10 +1396,12 @@ type stackedCheckPath struct {
 // also stop a cycle. Every hop reads its carrier by time (stackedBaseRow).
 // If the recorded merge is older or its time cannot order it after this merge, the change waits
 // for that branch to merge again. A merge into a join branch (claim.JoinBranchSuffix), another
-// issue's or the issue's own (OtherIssueBase), made of the pull request's own head waits for that
-// head to merge again: the head still holds the change, so a later merge of it carries it. That
-// wait's time is when the change reached the head: the merge of the hop before, which brought it
-// onto that branch, or the join merge itself where it is the path's first pull request. A merge
+// issue's or the issue's own (OtherIssueBase), made of the pull request's own head leaves the
+// change on that head, so the path goes on from the head's next later merge in the same
+// repository, read by time as a hop's carrier is (stackedBaseRow), as a live merge of the head
+// carries it (openStackedChecks). Where no such merge is recorded, the path waits for the head to
+// merge again, from when the change reached the head: the merge of the hop before, which brought
+// it onto that branch, or the join merge itself where it is the path's first pull request. A merge
 // into any other join branch ends the path with neither a carrier nor a wait
 // (stackedCheckPath.stranded): nothing Legion records merges the join into its branch again unless
 // the task's join row runs again (a retry, a repair or a later join; daemon's
@@ -1412,13 +1414,21 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 			return stackedCheckPath{carrier: pr}, nil
 		}
 		if claim.JoinedBranch(pr.Base) != pr.Base {
-			if claim.JoinedBranch(pr.Base) == pr.Branch {
-				if reached.IsZero() {
-					reached = pr.MergedAt
-				}
+			if claim.JoinedBranch(pr.Base) != pr.Branch {
+				return stackedCheckPath{stranded: pr}, nil
+			}
+			if reached.IsZero() {
+				reached = pr.MergedAt
+			}
+			next, err := e.stackedBaseRow(ctx, tx, pr.Repo, pr.Branch, pr.MergedAt)
+			if err != nil {
+				return stackedCheckPath{}, err
+			}
+			if next == nil || next.State != record.PullRequestMerged || !next.MergedAt.After(pr.MergedAt) {
 				return stackedCheckPath{waitFor: pr.Branch, after: reached}, nil
 			}
-			return stackedCheckPath{stranded: pr}, nil
+			pr = next
+			continue
 		}
 		next, err := e.stackedBaseRow(ctx, tx, pr.Repo, pr.Base, pr.MergedAt)
 		if err != nil {
@@ -1558,10 +1568,10 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	return e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake)
 }
 
-// A carrier's merge event can arrive before the wait exists. Its read can also end while the
-// issue is not done. Neither event is replayed when the wait becomes eligible, so this does what
-// openStackedChecks did at that merge: a merge of the base itself carries the wait (carryWait), and a
-// merge of another branch of its issue asks the read.
+// The merge of the task that merges of base's issue can come before the wait stands on base, and
+// its read can end while the issue is not done. Neither is replayed when the wait becomes
+// eligible, so this asks that read again. A merge of base itself needs no read: the walk that
+// wrote or moved the wait (stackedMergePath) already went on through it.
 func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait) error {
 	base := wait.Base
 	key, ok := claim.BranchIssue(base)
@@ -1574,11 +1584,9 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 	}
 	merged, err := e.store.MergeRunPullRequestRow(ctx, tx, key)
 	if err != nil || merged == nil || merged.State != record.PullRequestMerged || merged.MergedIntoIssueBase ||
-		merged.Base != owner.DefaultBranch || !merged.MergedAt.After(wait.After) || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
+		merged.Base != owner.DefaultBranch || merged.Branch == base || !merged.MergedAt.After(wait.After) ||
+		!e.sameRepository(issue.GitHubRepo, merged.Repo) {
 		return err
-	}
-	if merged.Branch == base {
-		return e.carryWait(ctx, tx, issue, wait, merged)
 	}
 	bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
 	if err != nil || !slices.Contains(bases, base) {
@@ -1588,10 +1596,9 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // carryStandingWaits carries each stacked wait issue still holds at a keep that returns it to done
-// (closedHistoryMove), as its close carries a wait it writes (checkPathsAtClose,
-// openChecksIfMerged): from the run's merge that holds the wait, along the merges openStackedChecks
-// passed over while issue was not done, so a carrier merged since opens the check, a hop moves the
-// wait, and a path that still waits asks the read (carryWait, carryIfAlreadyMerged).
+// (closedHistoryMove) as its close carried it (openChecksIfMerged), from the run's merge that holds
+// the wait, since openStackedChecks carried nothing of issue while it was not done. A wait whose row
+// is no merge of the run has no path to walk from, so only its read is asked again.
 func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	waits, err := e.store.StackedCheckWaitsOf(ctx, tx, issue.Key)
 	if err != nil || len(waits) == 0 {
