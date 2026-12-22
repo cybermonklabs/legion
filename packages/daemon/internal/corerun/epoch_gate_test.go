@@ -71,7 +71,6 @@ func TestACorerunApplyBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	st.Pool().UseProject("LEGION")
 	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](st.Pool(), pointTally{}).WithClock(clocktest.New(epoch))
 	before := sent.len()
 	if _, err := r.Apply(ctx, "s", "add-before-take", tallyEvent{Kind: "add", N: 5}); !errors.Is(err, pg.ErrNoEpoch) {

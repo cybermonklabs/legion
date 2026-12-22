@@ -346,6 +346,15 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
+// CommitOptions gives the options of the open transaction whose body still runs on ctx.
+// A nested read uses these options to join without changing the transaction's access or isolation.
+func CommitOptions(ctx context.Context) (pgx.TxOptions, bool) {
+	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
+		return scope.options, true
+	}
+	return pgx.TxOptions{}, false
+}
+
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
 func LoggerOf(ctx context.Context) *slog.Logger {
 	if scope := scopeOf(ctx); scope != nil {
@@ -617,8 +626,8 @@ func layerOf(pool BeginPool) *Pool {
 	return nil
 }
 
-// ProjectNamer is a pool that names the project whose barrier its transactions take
-// (store.Pool.UseProject). A wrapper of such a pool names the project of the pool it wraps.
+// ProjectNamer is a pool that names the project whose barrier its transactions take.
+// A wrapper of such a pool names the project of the pool it wraps.
 type ProjectNamer interface{ Project() string }
 
 // ProjectOf is the project pool names (ProjectNamer), or "" for a pool that names none, on which

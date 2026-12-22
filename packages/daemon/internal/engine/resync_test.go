@@ -45,8 +45,9 @@ func rows(t *testing.T, st *store.Store, table string) map[string]string {
 
 // The same Live and Reconcile functions drive both arms. The control drops one live key and must
 // copy the other two but never that key; the treatment copies all three after a lost event.
+//
+//nolint:paralleltest // The one-second resync bound can be missed under parallel test load.
 func TestALostEventIsDecidedAtTheNextResync(t *testing.T) {
-	// Not parallel: the one-second resync bound can be missed under parallel test load.
 	treatment, control := resyncRig(t), resyncRig(t)
 	makeResync := func(st *store.Store, e *engine.Engine, omit string) engine.Resync {
 		names := map[engine.Key]string{}
