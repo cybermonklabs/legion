@@ -364,6 +364,102 @@ func TestKeyedReversalChecksTheRelationshipsOfItsHeldRows(t *testing.T) {
 	}
 }
 
+func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		revoke bool
+	}{
+		{name: "hidden_source_parent", revoke: true},
+		{name: "visible_source_parent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const project = "VAULT"
+			const key = "reverse-cleared-parent"
+			w := newCommandWitness(t)
+			parent := createTestIssue(t, w.bob, project, "Private parent")
+			seedExec(t, w.db, "make the parent private", `update projects set owner=$1, visibility='private' where key=$2`,
+				commandWitnessBob, project)
+			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", project)
+			child := w.newChild(t, "Public child", parent)
+
+			path, client := w.propose(t, "Clear the public child's parent", agentwire.PlanChange{
+				Tool:      "dispatch_issue_update",
+				Arguments: commandJSON(t, map[string]any{"issue": child, "parent": nil}),
+			})
+			plan := w.readPlan(t, path)
+			if len(plan.Rows) != 1 || !bytes.Contains(plan.Rows[0].Observation.Before, []byte(parent)) {
+				t.Fatalf("the approved row must start with the visible parent: %+v", plan.Rows)
+			}
+			requireCommandStatus(t, "approve the parent clear", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			var original, applied *string
+			if err := w.db.Pool.QueryRow(t.Context(), `select effect->'before'->>'parent', effect->'after'->>'parent'
+				from going_plan_landings where run_id=$1::uuid and plan=$2 and row=0`, plan.Run, plan.Number).
+				Scan(&original, &applied); err != nil || original == nil || *original != parent || applied != nil {
+				t.Fatalf("the landed row did not record clearing parent %s: before=%v, after=%v (%v)", parent, original, applied, err)
+			}
+			before := w.issues(t)
+			if len(before) != 1 || before[0].key != child || before[0].parent != "" {
+				t.Fatalf("the landed edit did not clear the child's parent: %+v", before)
+			}
+			if tc.revoke {
+				tag, err := w.db.Pool.Exec(t.Context(), `delete from project_access
+					where project_key=$1 and principal_kind='person' and principal=$2`, project, commandWitnessAlice)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("revoke only the run owner's private project access: %s (%v)", tag, err)
+				}
+				res := dispatchRequest(t, w.alice, http.MethodGet, path+"/plan", nil, "")
+				requireCommandStatus(t, "the live plan still shows the public issue", res, http.StatusOK)
+				shown := decodeBody[goingplan.Plan](t, res)
+				if len(shown.Rows) != 1 || shown.Rows[0].Observation.Issue != child ||
+					!bytes.Contains(shown.Rows[0].Observation.Before, []byte(`"parent":null`)) ||
+					bytes.Contains(res.Body.Bytes(), []byte(parent)) {
+					t.Fatalf("the live plan did not redact the source-only parent: %s", res.Body)
+				}
+			}
+			requireCommandStatus(t, "the same signed-in owner can still read the run",
+				dispatchRequest(t, w.alice, http.MethodGet, path, nil, ""), http.StatusOK)
+
+			send := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				req.Header.Set(contracts.IdempotencyKeyHeader, key)
+				res := httptest.NewRecorder()
+				w.alice.ServeHTTP(res, req)
+				return res
+			}
+			first := send()
+			afterFirst := w.issues(t)
+			repeat := send()
+			if first.Code != http.StatusOK || repeat.Code != http.StatusOK ||
+				!bytes.Equal(first.Body.Bytes(), repeat.Body.Bytes()) || replayed(first) || !replayed(repeat) ||
+				first.Header().Get(contracts.IdempotencyKeyHeader) != key || repeat.Header().Get(contracts.IdempotencyKeyHeader) != key {
+				t.Fatalf("first and same-key Undo did not agree: first HTTP %d %s; repeat HTTP %d %s",
+					first.Code, first.Body, repeat.Code, repeat.Body)
+			}
+			undo := decodeBody[goingplan.Undo](t, first)
+			if undo.Run != plan.Run {
+				t.Fatalf("Undo returned a receipt for the wrong run: %s", first.Body)
+			}
+			if tc.revoke {
+				if len(undo.Lines) != 0 {
+					t.Fatalf("Undo returned a row whose source-only parent is hidden: %s", first.Body)
+				}
+				w.unchanged(t, before)
+			} else {
+				if len(undo.Lines) != 1 || undo.Lines[0].Plan != plan.Number || undo.Lines[0].Row != 0 ||
+					len(undo.Lines[0].Fields) != 1 || undo.Lines[0].Fields[0].Field != "parent" || !undo.Lines[0].Fields[0].OK {
+					t.Fatalf("Undo did not report restoring the visible parent: %s", first.Body)
+				}
+				if len(afterFirst) != 1 || afterFirst[0].key != child || afterFirst[0].parent != parent {
+					t.Fatalf("Undo did not restore the visible parent: %+v", afterFirst)
+				}
+			}
+			w.unchanged(t, afterFirst)
+		})
+	}
+}
+
 func TestCommandRejectionDoesNotReleaseRows(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
