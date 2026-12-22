@@ -27,13 +27,9 @@ func verifyingOverOf(t *testing.T, rig *waitRig, key string, generation uint64) 
 }
 
 // Each route into verifying names exactly one task as the one the issue's verifying stands over:
-// the merge of the child's own pull request names its merging task, and the end of a next change
-// with no pull request (endedChildChange) names the change's task a, which stands done at its step
-// with no pull request of its own.
-//
-// The fault it catches is a route into verifying that names no task (the record's mark left to the
-// merge alone), under which the ended change's verifying stands over no task once a version moves
-// the plan's sink; and one that names more than one.
+// a merge that finishes the issue's work names its merging task, the end of a next change with
+// no pull request names the change's task, and the last task finishing after an earlier merge
+// also names the merging task, not the task that finished last.
 func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the merge of the issue's pull request", func(t *testing.T) {
@@ -55,6 +51,13 @@ func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 		rig := endedChildChange(t)
 		if got := verifyingOverOf(t, rig, waitChild, changeGeneration); !slices.Equal(got, []string{"a"}) {
 			t.Errorf("after the change ended the record names %v as the task the child's verifying stands over; want a alone", got)
+		}
+	})
+	t.Run("the last task finishes after the issue's pull request merged", func(t *testing.T) {
+		t.Parallel()
+		rig := lastNonMergingTaskFinishedAfterMerge(t)
+		if got := verifyingOverOf(t, rig, waitRoot, waitGeneration); !slices.Equal(got, []string{"a"}) {
+			t.Errorf("after b finished the record names %v as the task the issue's verifying stands over; want a alone", got)
 		}
 	})
 }

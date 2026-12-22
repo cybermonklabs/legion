@@ -345,9 +345,8 @@ type PlanTask struct {
 	// running (MoveTask), ends it: what the task passes from then on is its change's work.
 	EndedUnmerged bool
 	// VerifyingOver says that the issue's verifying stands over this task, one task of its
-	// generation: every entry into verifying writes it (MarkVerifyingOver), the merge's on the task
-	// that merged and the end of a next change with no pull request on the change's merging task, so
-	// the task still reads as the one the close waits over once a version makes another task the
+	// generation. Every entry into verifying with a plan writes it (MarkVerifyingOver), so the
+	// task still reads as the one the close waits over once a version makes another task the
 	// plan's sink. Where rows name none (a release before the name, or an older daemon after its
 	// migration), the engine names the task the loader reads as verifying before it writes a version
 	// (workflow's planGiven). A carry to a new generation copies no mark (CarryPlan).
@@ -665,7 +664,7 @@ func MergingTaskOf(tasks []PlanTask) (string, bool) {
 
 // VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
 // reads it while the issue's close waits (corerun/workflowcore's line.verifiesOver): the done task
-// the record names so (PlanTask.VerifyingOver, which every entry into verifying writes), else the
+// the record names so (PlanTask.VerifyingOver, written on entry into verifying with a plan), else the
 // done task at its merge place, where the merge's move into verifying leaves its task, else, only on
 // rows that name no task (a release before the name, or an older daemon after its migration), the
 // plan's one task no task needs (MergingTask) where it is done. It answers none (false) where no

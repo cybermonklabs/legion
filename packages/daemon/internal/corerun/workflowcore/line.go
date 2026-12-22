@@ -242,8 +242,8 @@ func (l line) state(issue record.Issue, merged bool) workflow.TaskState {
 }
 
 // verifiesOver says whether the issue's verifying, read on l's done task, stands over it: the task
-// the record names so (record.PlanTask.VerifyingOver, which every entry into verifying writes), the
-// task whose own pull request merged as the issue's work (merged), and the task done at its merge
+// the record names so (record.PlanTask.VerifyingOver, written on entry into verifying with a plan),
+// the task whose own pull request merged as the issue's work (merged), and the task done at its merge
 // place. The task whose line holds the merge, the plan's one task no task needs, counts only where
 // the record names no task (rows a release before the name wrote): a version that adds a task
 // needing the task that merged makes the added task the plan's sink, and the verifying still stands

@@ -56,9 +56,8 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		e.logOnCommit(ctx, "workflow: a plan of an earlier owner is set aside for a plan its owner gave", "issue", fact.Issue,
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
-	// Rows that name no task the verifying stands over (a release before the name, or an older
-	// daemon after its migration) read it over the plan's sink, which the write below can move: the
-	// task is named first, while the sink still reads it.
+	// Where the record names no task, the loader can read verifying over the plan's sink.
+	// Name the task before the write below can move that sink.
 	if given.issue != nil && given.issue.OwnState == record.IssueVerifying {
 		if err := e.coreEvents.NameVerifyingTask(ctx, tx, fact.Issue); err != nil {
 			return intake.Result{}, err

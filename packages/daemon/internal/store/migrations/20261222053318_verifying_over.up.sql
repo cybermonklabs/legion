@@ -1,14 +1,13 @@
 -- 20261222053318_verifying_over.up.sql — the task an issue's verifying stands over.
 --
 -- plan_tasks.verifying_over names, among the tasks of a generation, the one task the issue's
--- verifying stands over: every entry into verifying writes it (workflow's markVerifyingOver), the
--- merge's on the task that merged and the end of a next change with no pull request on the change's
--- merging task. While the issue's own state is verifying, the workflow core's loader reads that task
--- as verifying (corerun/workflowcore's verifiesOver), whatever task a later version makes the plan's
--- sink, so a task verifies wherever the issue does. A carry of the plan into a new generation copies
--- no mark (record's CarryPlan). Every row before this migration reads false, and so does a row a
--- daemon of the release before writes after it, since that release names its columns of plan_tasks
--- in each read and write and its writes take the default. Where no task of a generation is named,
+-- verifying stands over. An issue with a plan writes it on entry into verifying
+-- (record.Store.MarkVerifyingOver). The workflow core reads that task as verifying while the
+-- issue's own state is verifying, even if a later version moves the plan's sink. A carry of the
+-- plan into a new generation copies no mark (record's CarryPlan). Every row before this migration
+-- reads false, and so does a row a daemon of the release before writes after it, since that release
+-- names its columns of plan_tasks in each read and write and its writes take the default.
+-- Where no task of a generation is named,
 -- the loader reads the verifying over the task done at its merge place, the task whose own pull
 -- request merged as the issue's work, or the plan's sink; and the engine names a task before it
 -- writes a version of the plan (workflow's planGiven, corerun/workflowcore's NameVerifyingTask):

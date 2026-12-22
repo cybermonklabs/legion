@@ -1101,6 +1101,13 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 				return record.Issue{}, err
 			}
 			if merged {
+				if stored != nil {
+					over := verifyingOver(stored, s.walk.Task, s.walk.Place)
+					if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+						return record.Issue{}, err
+					}
+					s.walk.VerifyingOver = over == s.walk.Task
+				}
 				issue.OwnState = record.IssueVerifying
 				at, enterWait = phase.Verifying, true
 			}

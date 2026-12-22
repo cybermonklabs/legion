@@ -1240,8 +1240,8 @@ type Store interface {
 	// version starts makes on the plan it carried. A task the plan does not hold is refused, naming it.
 	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
 	// MarkVerifyingOver names task of the plan of issue at generation as the one task the issue's
-	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
-	// the plan does not hold is refused, naming it.
+	// verifying stands over (PlanTask.VerifyingOver), the write on entry into verifying with a
+	// plan. A task the plan does not hold is refused, naming it.
 	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
