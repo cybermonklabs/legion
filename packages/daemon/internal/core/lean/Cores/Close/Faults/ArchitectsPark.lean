@@ -24,7 +24,7 @@ def decide : Door → Action
 /-- A merged child whose close waits: it has no read of its checks yet. -/
 def waits : Rules.Facts :=
   ⟨"o/r", ⟨1, "h1", "m1", "main", "o/r", Time.zero⟩, [], [], Time.zero, 0, [], [], [], none, 1, [], false, [], false,
-    0, "", [], []⟩
+    0, "", [], [], default⟩
 
 def door : Door := .status .owningArchitect "backlog"
 

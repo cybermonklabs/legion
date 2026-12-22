@@ -686,8 +686,8 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let readyMoots := emitted (mootOf B.s.issue Core.EntrySuperseded) readyFrom (B.s.owed.filter matchesOwed)
   let readyLast := lastAfter readyFrom (B.s.owed.filter matchesOwed)
   let take := step.phase == Merging && takesMergeAtMove working waiting
-  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
-  let closeHolds := step.phase == Merging && onMainByOwnPullRequest waiting
+  let mergedBase := step.phase == Merging && rootStackedMerge working waiting
+  let closeHolds := step.phase == Merging && ownMergeTakes working waiting
   let left := leftAgents B.s T'.id
   let toldLast := afterTold ended B.s.lastEffect
   let cleared := if (step.phase == Accepting) = true then
@@ -1028,8 +1028,8 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
   let owed := B.s.owed.filter (fun o => !matchesOwed o)
   let last := lastAfter (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
   let take := step.phase == Merging && takesMergeAtMove B.s waiting
-  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
-  let closeHolds := step.phase == Merging && onMainByOwnPullRequest waiting
+  let mergedBase := step.phase == Merging && rootStackedMerge B.s waiting
+  let closeHolds := step.phase == Merging && ownMergeTakes B.s waiting
   (hold.2 = true →
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { T₀ with
@@ -2193,7 +2193,7 @@ theorem enteredRow_mootAgentTask (st : Stepping) (t : Task) (step : LineStep) (b
 
 theorem takesMergeAtMove_mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) (t : Task) :
     takesMergeAtMove (mootAgentTask st task by_).s t = takesMergeAtMove st.s t := by
-  simp only [mootAgentTask_spec, takesMergeAtMove]
+  simp only [mootAgentTask_spec, takesMergeAtMove, ownMergeTakes]
 
 theorem mootAgentTask_pr (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.pullRequest = st.s.pullRequest := by
@@ -2231,8 +2231,7 @@ theorem enterReady_take (st : Stepping) (t : Task) (step : LineStep) (claim : St
 told. -/
 theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = true) :
+    (hmb : (step.phase == Merging && rootStackedMerge st.s t) = true) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
@@ -2262,8 +2261,7 @@ theorem enterReady_mergedBase (st : Stepping) (t : Task) (step : LineStep) (clai
 the issue's pull request merged outside its base, the close's hold told. -/
 theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = false) :
+    (hmb : (step.phase == Merging && rootStackedMerge st.s t) = false) :
     let ms := startWithdrawals st.s.issue st.s.generation t.id Core.EntrySuperseded st.s.lastEffect st.s.agentWaiters
     let L0 := st.s.lastEffect + Int64.ofNat ms.length
     let er := enteredRow st.s t step
@@ -2287,7 +2285,7 @@ theorem enterReady_owe (st : Stepping) (t : Task) (step : LineStep) (claim : Str
             owedEffects st.s EffectOweTask (L + 1) o,
           «at» := st.«at» } t step claim) n
     enterReady st t step claim mb c reason n false default fresh =
-      if (step.phase == Merging && onMainByOwnPullRequest t) = true then
+      if (step.phase == Merging && ownMergeTakes st.s t) = true then
         (emit f { (default : Effect) with
           kind := EffectTellCloseHolds
           merge := { repo := t.pullRepo, number := t.pullNumber } }).2
@@ -2334,8 +2332,7 @@ cleared, the old entry withdrawn, the phase told. -/
 theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = true) :
+    (hmb : (step.phase == Merging && rootStackedMerge st.s t) = true) :
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     enterReady st t step claim mb c reason n true failed fresh =
       tellEnded
@@ -2364,8 +2361,7 @@ hold told. -/
 theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (failed : FailedInput) {fresh : Bool}
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = false) :
+    (hmb : (step.phase == Merging && rootStackedMerge st.s t) = false) :
     let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
     let L := lastAfter st.s.lastEffect (st.s.owed.filter m)
@@ -2385,7 +2381,7 @@ theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim
             owedEffects st.s EffectOweTask (L + 1) o,
           «at» := st.«at» } t step claim) n
     enterReady st t step claim mb c reason n true failed fresh =
-      if (step.phase == Merging && onMainByOwnPullRequest t) = true then
+      if (step.phase == Merging && ownMergeTakes st.s t) = true then
         (emit f { (default : Effect) with
           kind := EffectTellCloseHolds
           merge := { repo := t.pullRepo, number := t.pullNumber } }).2
@@ -2503,8 +2499,7 @@ theorem holdsStart_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : 
 theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) : (enterReady st t step claim mb c reason n false default).«at» = st.«at» := by
   cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
+  · cases hmb : (step.phase == Merging && rootStackedMerge st.s t)
     · rw [enterReady_owe st t step claim mb c reason n ht hmb]
       dsimp only
       split <;> simp only [emit_eq, tellEnded_spec, rememberRunningAgent_at]
@@ -3700,13 +3695,14 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           rw [enterReady_owe ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _ mb c
             reason ended ht hm] at hE
           simp only [hWst, hWcl, hWrow] at hE
-          cases hch : ((stepAt T' W.«at»).1.phase == Merging && onMainByOwnPullRequest W)
-          · simp only [X, hch, Bool.false_eq_true, ↓reduceIte] at hE ⊢
+          cases hch : ((stepAt T' W.«at»).1.phase == Merging && ownMergeTakes B.s W) <;>
+            simp only [ownMergeTakes] at hch
+          · simp only [X, ownMergeTakes, hch, Bool.false_eq_true, ↓reduceIte] at hE ⊢
             rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
             refine entryOutput_of_eq ?_ ?_
             · rw [hE] <;> entry_state hYtiW
             · rw [hE] <;> entry_close hYtiW
-          · simp only [X, hch, ↓reduceIte] at hE ⊢
+          · simp only [X, ownMergeTakes, hch, ↓reduceIte] at hE ⊢
             rw [rememberRunningAgent_started, tellEnded_spec, startedAgents_id _ _ hwid hWat] at hE
             refine entryOutput_of_eq ?_ ?_
             · rw [hE] <;> entry_state hYtiW
@@ -8053,7 +8049,7 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
   let step := (stepAt T' T'.«at»).1
   let busy := AgentBusy working T' step (claimOf working T' T'.«at»)
   let take := step.phase == Merging && takesMergeAtMove working waiting
-  let merged := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
+  let merged := step.phase == Merging && rootStackedMerge working waiting
   rcases hr : (retroHoldOf B.s T').2 with _ | _
   · rcases hc : childrenHold B T' (ended s t r).phase with _ | _
     · by_cases ha : step.phase = Accepting
@@ -10491,7 +10487,7 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
   let T₀ := { T with wait := "" }
   let waiting := if HoldPoint T₀ then { T₀ with retroHeldTold := [] } else T₀
   let take := step.phase == Merging && takesMergeAtMove B.s waiting
-  let mergedBase := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
+  let mergedBase := step.phase == Merging && rootStackedMerge B.s waiting
   rcases hr : (retroHoldOf B.s T₀).2 with _ | _
   · by_cases ht : take = true
     · obtain ⟨hs, -⟩ := h2 hr ht
@@ -10600,14 +10596,13 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals
         cases hch : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && ((B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1
-            default).pullState == PullRequestMerged && !(B.s.tasks.getD (taskIndex B.s.tasks
-            (B.s.agentWaiters.getD j default).task).1 default).pullMergedIntoIssueBase))
+          Merging && ownMergeTakes B.s (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default))
       all_goals
         have hch' : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
-          Merging && (T.pullState == PullRequestMerged && !T.pullMergedIntoIssueBase)) = _ := hch
-      all_goals simp only [onMainByOwnPullRequest, hch, hch', Bool.false_eq_true, ↓reduceIte] at hS ⊢
+          Merging && ownMergeTakes B.s T) = _ := hch
+      all_goals simp only [ownMergeTakes] at hch hch'
+      all_goals simp only [ownMergeTakes, hch, hch', Bool.false_eq_true, ↓reduceIte] at hS ⊢
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_out hYti
   · -- The retro's hold.

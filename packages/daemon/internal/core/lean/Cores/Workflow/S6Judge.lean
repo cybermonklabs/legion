@@ -87,7 +87,12 @@ theorem guard_applied {s : State} {b : Backward} {ti ti' : Nat} {target target' 
   simp only [BackwardJudged.applied.injEq] at h
   have hc : (backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default))).contains b.role = true := by
     simpa using h4
-  refine ⟨h.1.symm, h.2.symm, hc, by simpa using h5, by simpa using h6, ?_⟩
+  have hm : onMain (s.tasks.getD ti default) = false := by
+    have hguard : (onMain (s.tasks.getD ti default) || ownMergeTakes s (s.tasks.getD ti default)) = false := by
+      simpa using h5
+    simp only [Bool.or_eq_false_iff] at hguard
+    exact hguard.1
+  refine ⟨h.1.symm, h.2.symm, hc, hm, by simpa using h6, ?_⟩
   intro h0
   have hmem : b.role ∈ backwardRoles (s.tasks.getD ti default) (actStanding (s.tasks.getD ti default)) := by
     simpa using hc

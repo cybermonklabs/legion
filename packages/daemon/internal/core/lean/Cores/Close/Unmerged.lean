@@ -203,7 +203,7 @@ at `hm`, the read of its checks counts and lists none (entered at second 1 of ge
 `t`'s passed head `h1` is on no merged head (`hm` joined `t` at `h0`). -/
 def mainGateFacts : Facts :=
   ⟨"o/r", ⟨12, "hm", "m12", "main", "o/r", Time.zero⟩, [], [], ⟨1, 0⟩, 2, [], [], [],
-    some ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩, 2, [], false, [], false, 0, "", [], [⟨"t", "h1"⟩]⟩
+    some ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩, 2, [], false, [], false, 0, "", [], [⟨"t", "h1"⟩], default⟩
 
 set_option maxRecDepth 4096 in
 /-- **`mainGate`'s close**: the judge's wait holds `t@h1` alone and is not done; the engine starts the next change with

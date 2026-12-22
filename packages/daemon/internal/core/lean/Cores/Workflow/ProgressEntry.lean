@@ -1837,7 +1837,7 @@ theorem untaken {s : State} {t : Task} {step : LineStep}
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := by
   intro hm hpm
   rw [hm] at hT
-  unfold takesMergeAtMove onMainByOwnPullRequest at hT
+  unfold takesMergeAtMove ownMergeTakes at hT
   cases hb : t.pullMergedIntoIssueBase <;> cases hc : s.closeHeld <;> simp_all
 
 /-- An entry's owe after its withdrawals (`enterReady_owe`'s and `enterReady_agent_owe`'s stepping before the
@@ -1899,8 +1899,7 @@ theorem grows_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
   cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
+  · cases hB : (step.phase == Merging && rootStackedMerge st.s t)
     · rw [enterReady_owe st t step claim mb c reason n hT hB]
       dsimp only
       split
@@ -1932,8 +1931,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
   cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
+  · cases hB : (step.phase == Merging && rootStackedMerge st.s t)
     · rw [enterReady_owe st t step claim mb c reason n hT hB]
       dsimp only
       have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
@@ -1949,10 +1947,12 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     · rw [enterReady_mergedBase st t step claim mb c reason n hT hB]
       dsimp only
       refine tellEnded_keeps (hE.discharge htm (fun _ => ?_) hPQ) n
-      simp only [Bool.and_eq_true, beq_iff_eq] at hB
-      have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
-      exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
-        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
+      simp only [Bool.and_eq_true] at hB
+      obtain ⟨hM, hB⟩ := hB
+      obtain ⟨hpr, hbase, -⟩ := rootStackedMerge_spec.mp hB
+      have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; simpa using hM
+      exact carried_idle hrun hw hstep (fun _ _ => Or.inl hbase)
+        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hpr, hbase⟩))))
   · rw [enterReady_take st t step claim mb c reason n hT, takeMerge_eq]
     dsimp only
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1
@@ -1968,8 +1968,7 @@ theorem grows_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
   have hE := grows_entered st t step st.s.agentWaiters (agentRows st.s.rows t step) st.effects st.s.lastEffect
     (grows_of_eq rfl rfl)
   cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
+  · cases hB : (step.phase == Merging && rootStackedMerge st.s t)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
       dsimp only
       split
@@ -2001,8 +2000,7 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
   have hE := keeps_entered h (fun _ => htm) hw hP step st.s.agentWaiters (Or.inl rfl) (agentRows st.s.rows t step)
     st.effects st.s.lastEffect (grows_of_eq rfl rfl)
   cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hB : (step.phase == Merging && t.pullState == PullRequestMerged &&
-        t.pullMergedIntoIssueBase)
+  · cases hB : (step.phase == Merging && rootStackedMerge st.s t)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed hT hB]
       dsimp only
       have hO := keeps_oweStep (Q := Q) hE hi ht hrun hw hstep hstp (untaken hT) hPQ claim mb
@@ -2019,10 +2017,12 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
     · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed hT hB]
       dsimp only
       refine tellEnded_keeps (hE.discharge htm (fun _ => ?_) hPQ) n
-      simp only [Bool.and_eq_true, beq_iff_eq] at hB
-      have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; exact hB.1.1
-      exact carried_idle hrun hw hstep (fun _ _ => Or.inl hB.2)
-        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hB.1.2, hB.2⟩))))
+      simp only [Bool.and_eq_true] at hB
+      obtain ⟨hM, hB⟩ := hB
+      obtain ⟨hpr, hbase, -⟩ := rootStackedMerge_spec.mp hB
+      have hph : phaseAt t = Merging := by rw [phaseAt, ← hstp]; simpa using hM
+      exact carried_idle hrun hw hstep (fun _ _ => Or.inl hbase)
+        (Or.inr (Or.inr (Or.inr (Or.inl ⟨hph, hpr, hbase⟩))))
   · rw [enterReady_agent_take st t step claim mb c reason n failed hT, takeMerge_eq]
     dsimp only
     have hm : step.phase = Merging := by simp only [Bool.and_eq_true, beq_iff_eq] at hT; exact hT.1

@@ -115,8 +115,7 @@ theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = true) :
+    (hmb : (step.phase == Merging && rootStackedMerge st.s t) = true) :
     (enterReady st t step claim mb c reason default true failed fresh).s.tasks = st.s.tasks ∧
       (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ∧
@@ -132,8 +131,7 @@ theorem enterReady_base_fields (st : Stepping) (t : Task) (step : LineStep) (cla
 theorem enterReady_owe_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
     (c : Handoff) (reason : String) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
-    (hmb : (step.phase == Merging && t.pullState == PullRequestMerged &&
-      t.pullMergedIntoIssueBase) = false) :
+    (hmb : (step.phase == Merging && rootStackedMerge st.s t) = false) :
     (enterReady st t step claim mb c reason default true failed fresh).s.tasks = st.s.tasks ∧
       (∃ n : Owed, (enterReady st t step claim mb c reason default true failed fresh).s.owed =
         st.s.owed.filter (fun o => !(o.task == t.id && o.place == t.«at» && o.role == step.role)) ++ [n] ∧
@@ -374,8 +372,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     exact inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap
       (fun h => verifying_ne_running h.1.1))
   have htk' : ((stepAt t t.«at»).1.phase == Merging && takesMergeAtMove H.s t2) = false := by simpa using htk
-  by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
-      t2.pullMergedIntoIssueBase) = true
+  by_cases hmb : ((stepAt t t.«at»).1.phase == Merging && rootStackedMerge H.s t2) = true
   · -- the merge is in the issue's base already: the task stays at its merge, which reserves no agent
     obtain ⟨hSt, hSo, hSr, hSk, hSa⟩ := enterReady_base_fields H t2 _ claim mb c reason failed htk' hmb
       (fresh := fresh)
@@ -387,9 +384,8 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     refine inv_of_frame F (put_quiet F (Or.inl (hSr.trans hHk.agents)) hsnap hap ?_)
     rintro ⟨-, -, -, -, -, hmg, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hmg (by rw [hstep]; exact hmb.1.1)
-  have hmb' : ((stepAt t t.«at»).1.phase == Merging && t2.pullState == PullRequestMerged &&
-      t2.pullMergedIntoIssueBase) = false := by simpa using hmb
+    exact hmg (by rw [hstep]; exact hmb.1)
+  have hmb' : ((stepAt t t.«at»).1.phase == Merging && rootStackedMerge H.s t2) = false := by simpa using hmb
   -- the start is owed
   obtain ⟨hSt, ⟨n, hSo, hn⟩, hSr, hSk, hSa⟩ := enterReady_owe_fields H t2 _ claim mb c reason failed htk' hmb'
     (fresh := fresh)

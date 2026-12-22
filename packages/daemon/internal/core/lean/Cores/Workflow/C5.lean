@@ -1388,8 +1388,8 @@ elab "ok_step2" : tactic => withMainContext do
     let taskName := mkIdent `t
     evalTactic (← `(tactic| refine (ok_moot_mergeBase (t := $taskName) ?_ ?_
       (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
-      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
-      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
+      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq, rootStackedMerge_spec])
+      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq, rootStackedMerge_spec])
       (fun o hmo => by
         simp only [Bool.and_eq_true, beq_iff_eq] at hmo
         exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))

@@ -441,13 +441,10 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
         false := by
       show (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default)) = false
       rw [htk, Bool.and_false]
-    cases hb : ((s.tasks.getD ti default).pullState == PullRequestMerged &&
-        (s.tasks.getD ti default).pullMergedIntoIssueBase)
+    cases hb : rootStackedMerge s (s.tasks.getD ti default)
     · -- the start owed
-      have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) =
-          false := by
-        show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
-          (s.tasks.getD ti default).pullMergedIntoIssueBase) = false
+      have hmb : (step.phase == Merging && rootStackedMerge s t) = false := by
+        show (step.phase == Merging && rootStackedMerge s (s.tasks.getD ti default)) = false
         rw [hm', Bool.true_and, hb]
       rw [enterReady_agent_owe { s, effects := [], «at» := at_ } t step start.claim start.movedBack start.report
         start.reason default start.failed ht hmb, hr, tellEnded_spec]
@@ -455,10 +452,8 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
       · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
       · exact ⟨rfl, rfl, rfl, Or.inl rfl, fun o ho hne => hkept s.owed _ o ho hne⟩
     · -- the merge already in the issue's base
-      have hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase) =
-          true := by
-        show (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
-          (s.tasks.getD ti default).pullMergedIntoIssueBase) = true
+      have hmb : (step.phase == Merging && rootStackedMerge s t) = true := by
+        show (step.phase == Merging && rootStackedMerge s (s.tasks.getD ti default)) = true
         rw [hm', Bool.true_and, hb]
       rw [enterReady_agent_mergedBase { s, effects := [], «at» := at_ } t step start.claim start.movedBack
         start.report start.reason default start.failed ht hmb, tellEnded_spec]

@@ -640,7 +640,7 @@ theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
     fun q hq => by rw [hq]; exact rowOf_agentRows _ _ _ hx p r
   have hemit : ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows := fun _ _ => rfl
   cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
-  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+  · cases hmb : (step.phase == Merging && rootStackedMerge st.s t)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
       dsimp only
       apply key

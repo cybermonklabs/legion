@@ -54,7 +54,7 @@ def DoneMeans (f : Facts) : Prop :=
       (∃ c ∈ a.results, c.blockID = d.check ∧ Passes f a c) ∨ ApprovedWithout a d.check)) ∧
   (f.productionOn = true →
     (∃ c ∈ f.production, f.replaced c = false ∧ c.generation ≠ 0 ∧ c.generation = f.generation ∧
-      (Facts.copyCheck c).countsFor f.generation f.merge = true) ∧
+      (Facts.copyCheck c).countsFor f.generation f.productionMerge = true) ∧
     ∀ c ∈ f.production, c.generation ≠ 0 → c.generation = f.generation → f.replaced c = false →
       c.closedAt.isSome = true ∧ c.outcome = CheckRecorded) ∧
   (∀ d ∈ f.defects, d.isOpen = true → d.kind = DefectKindCheck ∨ (d.kind = DefectKindProduction ∧ f.productionOn = true)) ∧
@@ -127,7 +127,7 @@ private theorem approvedWithout_evidence {a : CheckReadAnswer} {id : String}
 
 theorem ruled_production {f : Facts} (h : f.productionTerm = "") (hon : f.productionOn = true) :
     (∃ c ∈ f.production, f.replaced c = false ∧ c.generation ≠ 0 ∧ c.generation = f.generation ∧
-      (Facts.copyCheck c).countsFor f.generation f.merge = true) ∧
+      (Facts.copyCheck c).countsFor f.generation f.productionMerge = true) ∧
     ∀ c ∈ f.production, c.generation ≠ 0 → c.generation = f.generation → f.replaced c = false →
       c.closedAt.isSome = true ∧ c.outcome = CheckRecorded := by
   obtain ⟨⟨c', hc', hz, hg, hcount⟩, hall⟩ := production_holds (f := f.productionFacts) h hon

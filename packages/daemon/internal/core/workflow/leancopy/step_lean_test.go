@@ -3799,9 +3799,21 @@ func stepCases() []stepCase {
 	heldMerge := merged
 	heldMerge.CloseHeld = true
 	otherBase := merged
+	otherBase.Tree = otherBase.Issue
 	otherBase.PullRequest.MergedIntoIssueBase = true
 	otherBase.Tasks = slices.Clone(merged.Tasks)
 	otherBase.Tasks[0].PullMergedIntoIssueBase = true
+	childAtRetro := caseAt(5, false)
+	childAtRetro.Runs[4].Entry = 2
+	childAtRetro.PullRequest = otherBase.PullRequest
+	childAtRetro.Tasks[0].PullState = workflow.PullRequestMerged
+	childAtRetro.Tasks[0].PullRepo, childAtRetro.Tasks[0].PullNumber = "o/r", 7
+	childAtRetro.Tasks[0].PullMergedIntoIssueBase = true
+	rootAtRetro := childAtRetro
+	rootAtRetro.Tree = rootAtRetro.Issue
+	retro := caseReport("retro", workflow.Implementer, 2, "", "retro", "")
+	retro.Rating, retro.Reason, retro.MustRate = 4, "fit", true
+	retroDone := []workflow.Event{workflow.NewReport(300, retro)}
 	treeMerge := merged
 	treeMerge.Beneath = []string{"LEG-8"}
 
@@ -3876,6 +3888,28 @@ func stepCases() []stepCase {
 			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				rerunTakeCheck(t, states[0], effects[0], false, 4)
+			},
+		},
+		{
+			name: "root_stacked_merge_at_retro", start: rootAtRetro, events: retroDone,
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "root stacked merge", effects[0], workflow.EffectNotice, workflow.EffectEndStep, workflow.EffectRateRetro)
+				if task := states[0].Tasks[0]; task.State != workflow.TaskRunning || task.At != 6 {
+					t.Fatalf("the root should stand at its merge: %+v", task)
+				}
+			},
+		},
+		{
+			name: "child_stacked_merge_at_retro", start: childAtRetro, events: retroDone,
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "child stacked merge", effects[0], workflow.EffectNotice, workflow.EffectTakeMerge,
+					workflow.EffectEndStep, workflow.EffectRateRetro)
+				if task := states[0].Tasks[0]; task.State != workflow.TaskVerifying || task.At != 6 {
+					t.Fatalf("the child should verify at its merge: %+v", task)
+				}
+				if got := effects[0][1].Merge; got != (workflow.PullRequestKey{Repo: "o/r", Number: 7}) {
+					t.Fatalf("the child should take its own merge: %+v", got)
+				}
 			},
 		},
 		{
@@ -5477,6 +5511,8 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		stackedChildBackward(true),
+		stackedChildBackward(false),
 		retryEntersUnentered(false),
 		retryEntersUnentered(true),
 		{
@@ -5729,6 +5765,42 @@ func s6Witness(place int64) workflow.State {
 	return workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", MergeState: "clean"},
 		Tasks:       []workflow.Task{{ID: "a", Line: line, At: place, State: workflow.TaskRunning}}, Runs: runs}
+}
+
+func stackedChildBackward(merged bool) stepCase {
+	s := s6Witness(3)
+	s.Tasks[0].PullState = workflow.PullRequestOpen
+	events := []workflow.Event{childHeldBack()}
+	if merged {
+		s.PullRequest.State, s.PullRequest.MergedIntoIssueBase = workflow.PullRequestMerged, true
+		s.Tasks[0].PullState, s.Tasks[0].PullMergedIntoIssueBase = workflow.PullRequestMerged, true
+		return stepCase{
+			name: "backward_refuses_child_own_stacked_merge", start: s, events: events,
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the child's move back after its own merge", effects[0], workflow.EffectRefuse)
+				if got := effects[0][0].Refuse; got.Status != 409 || got.Code != "BACKWARD_REFUSED" ||
+					got.Unspent || !strings.Contains(got.Words, "its pull request has merged") {
+					t.Errorf("move back refusal = %+v, want the spent merged refusal", got)
+				}
+				if got := states[0].Tasks[0].At; got != 3 {
+					t.Errorf("child stands at %d, want 3", got)
+				}
+			},
+		}
+	}
+	return stepCase{
+		name: "backward_moves_child_with_open_pull", start: s, events: events,
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			if got := states[0].Tasks[0].At; got != 2 {
+				t.Errorf("untaken child stands at %d, want 2", got)
+			}
+			if !slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectOweTask && f.Owe.Task == "a" && f.Owe.Place == 2 && f.Owe.MovedBack
+			}) {
+				t.Errorf("untaken child's return owed no implementing start: %+v", effects[0])
+			}
+		},
+	}
 }
 
 // lostTesterPoint is the nth point the core keeps of the tester's lost sessions at entry 1 of task a's
@@ -7150,6 +7222,15 @@ func mergeKeyDropped(s workflow.State, e workflow.Event) (workflow.State, []work
 	return next, effects
 }
 
+// The old take rule treats a child like a root on the same merge into another issue's branch.
+func stackedChildMergeNotTaken(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+	tree := s.Tree
+	s.Tree = s.Issue
+	next, effects := workflow.Step(s, e)
+	next.Tree = tree
+	return next, effects
+}
+
 // revokeIgnoresOnMain is the Go step with a revoke that reads no onMain: at a failing report it answers
 // as if the work of the reporter and of each task the failure names were off main, and its answer keeps
 // those tasks' on-main facts as they were.
@@ -7254,6 +7335,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	cases := stepCases()
 	resentCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "stale_entry_resent_without_open" })]
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
+	childMergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "child_stacked_merge_at_retro" })]
 	busyCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "busy_agent_holds_start" })]
 	stopCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_at_its_limit" })]
 	hoursCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_hours_later" })]
@@ -7289,6 +7371,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_held_reason_as_cause", leancopy.Copy, heldReasonAsCause, heldCase.start, heldCase.events, 0, "effects[0].Owe.Reason"},
 		{"go_held_move_posts", leancopy.Copy, heldMovePosts, heldCase.start, heldCase.events, 0, "State.LastEffect"},
 		{"lean_unspent_dropped", leancopy.FaultUnspentDropped, goWorkflow, fencedCase.start, fencedCase.events, 0, "effects[0].Refuse.Unspent"},
+		{"go_stacked_child_merge_not_taken", leancopy.Copy, stackedChildMergeNotTaken, childMergeCase.start, childMergeCase.events, 0, "State.Tasks[0].State"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

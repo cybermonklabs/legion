@@ -126,8 +126,8 @@ theorem one_refuted : ¬ MergingDoneOnMain takesOneMerge := by
   intro h
   obtain ⟨hc, hm, -, hmem, -, hg, hd, hU, hoff⟩ := one_fires
   have hon := h oneIn xDone hc hm _ (by rw [one_at]; exact hmem) hg hd hU
-  rw [hoff] at hon
-  exact absurd hon (by decide)
+  simp only [hoff, Bool.false_eq_true, false_or] at hon
+  exact absurd hon.2.1 (by decide +kernel)
 
 /-- The case the rule decides the other way: `m`'s own #32 merged, the state holding `x`'s open #31. The copy takes
 `m`'s merge, named by #32. -/
@@ -207,8 +207,8 @@ theorem two_refuted : ¬ MergingDoneOnMain takesTwoMerges := by
   intro h
   obtain ⟨hc, hm, -, hmem, -, hg, hd, hU, hoff⟩ := two_fires
   have hon := h twoIn mergerDone hc hm _ (by rw [two_at]; exact hmem) hg hd hU
-  rw [hoff] at hon
-  exact absurd hon (by decide)
+  simp only [hoff, Bool.false_eq_true, false_or] at hon
+  exact absurd hon.2.1 (by decide +kernel)
 
 /-- info: 'Workflow.Faults.MergeTakenOffMain.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control

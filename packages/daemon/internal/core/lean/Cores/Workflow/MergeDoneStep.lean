@@ -4,11 +4,11 @@ import Cores.Workflow.DoneKeptStep
 import Cores.Workflow.SignOffRest
 
 /-!
-# 7a(2) over every step and every run: a task that merges is made verifying or done only once its work is on main
+# 7a(2): when a task that merges becomes verifying or done
 
 `merging_done_on_main`: every event of the copy's `step`, from every state whose tasks meet the rows' contract and the
-loader's contract on tasks that merge (`DoneKept.MergeContract`), makes a task that merges verifying or done only where
-its own work is on main (`DoneKept.MergingDoneOnMain`). Each event's output is a stepping the walk (`MergeDoneWalk.lean`)
+loader's contract on tasks that merge (`DoneKept.MergeContract`), makes a task that merges verifying or done only when
+its work is on main or the issue may take its own merge (`DoneKept.MergingDoneOnMain`). Each event's output is a stepping the walk (`MergeDoneWalk.lean`)
 reaches from the input (`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and
 that the report's task stands at a step of its line that is no merge. The settle of the attestations moves only a task
 that waits for its attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at each step of
@@ -36,8 +36,12 @@ theorem joinedOf_wait (u : Task) (r : Report) :
 
 theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
     (h : KeepsMain a x) : KeepsMain a (keepAttestations x ti r kept) := by
+  have sameChild : ((MergedNeverBack.keepEvidence x kept).s.issue != (MergedNeverBack.keepEvidence x kept).s.tree) =
+      (x.s.issue != x.s.tree) := by
+    unfold MergedNeverBack.keepEvidence
+    exact forIn_inv (fun y : Stepping => (y.s.issue != y.s.tree) = (x.s.issue != x.s.tree)) rfl fun _ _ _ hy => hy
   have hK : KeepsMain a (MergedNeverBack.keepEvidence x kept) :=
-    KeepsMain.mk h (MergedNeverBack.keepEvidence_tasks x kept)
+    KeepsMain.mk h (MergedNeverBack.keepEvidence_tasks x kept) sameChild
   rw [MergedNeverBack.keepAttestations_eq]
   split
   · exact hK
@@ -54,7 +58,7 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
       simp only [MergedNeverBack.shape, Prod.mk.injEq] at h1'
       exact h1'.2.2.2.2
     exact KeepsMain.put hK rfl (TaskMain.congr (hK.task ti) hsh
-      (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
+      (onMainFacts_of_fields h2 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
 
 /-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
 attestation at a step of its line, the sign-off's move marking the effects from the pass's own on (`acceptedMove`,
@@ -189,7 +193,14 @@ theorem mergingDoneOnMainAt_of {s : State} {out : State × List Effect} (h : Mai
   · have hU' := hU (s.tasks.getD i default) (Rows.getD_mem hlen) (DoneOnly.shape_eq hT'.1).1.symm
     rw [hU'] at h1
     exact absurd h1 (by decide)
-  · exact onMain_of_own h1
+  · have hp : x.s.tasks[i].pullState = PullRequestMerged := by
+      simp only [ownMergeTakes, Bool.and_eq_true, beq_iff_eq] at h1
+      exact h1.1
+    by_cases hbase : x.s.tasks[i].pullMergedIntoIssueBase = true
+    · have hc : s.issue ≠ s.tree := by simpa [ownMergeTakes, hp, hbase] using h1
+      exact Or.inr ⟨hc, hp, hbase⟩
+    · have hb : x.s.tasks[i].pullMergedIntoIssueBase = false := Bool.eq_false_iff.2 hbase
+      exact Or.inl (onMain_of_own (by simp [onMainByOwnPullRequest, hp, hb]))
 
 /-- The output's state meets the loader's contract on tasks that merge. -/
 theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s out) : MergeContract out.1 := by
@@ -692,7 +703,7 @@ end DoneKept
 
 open DoneKept
 
-/-- 7a(2): the copy's `step` makes a task that merges verifying or done only once its own work is on main. -/
+/-- 7a(2): a task that merges becomes verifying or done only with work on main or a merge the issue may take. -/
 theorem merging_done_on_main : MergingDoneOnMain step :=
   fun s e hc hm => mergingDoneOnMainAt_of (step_mainOut s e hc hm)
 

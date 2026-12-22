@@ -43,7 +43,7 @@ theorem merged_event_enters_merge :
 
 def mergedIntoBase : State :=
   { (default : State) with
-    issue := "L-7", generation := 3
+    issue := "L-7", tree := "L-7", generation := 3
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, mergedIntoIssueBase := true }
     tasks := [{ (default : Task) with
       id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestMerged, pullMergedIntoIssueBase := true

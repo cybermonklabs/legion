@@ -272,6 +272,20 @@ func closeCases() []closeCase {
 			f.Production = []record.ProductionCheck{{Repo: "o/r", Number: 8, MergeSHA: "m8", ClosedAt: &closed, Outcome: record.CheckRecorded, Generation: 3},
 				{Repo: "o/r", Number: 7, MergeSHA: "m7", Generation: 3, RelookSeq: 1}}
 		}), done},
+		{"production uses the carrier and replaces the previous assessment", caseFacts(caseAnswer(afterPass), func(f *record.CloseFacts) {
+			f.Carried = record.Merge{Number: 8, Head: "h8", SHA: "m8", Base: "main", Repo: "o/r", MergedAt: time.Unix(60, 0)}
+			f.NextChangeFollows, f.NextChangeFollowsRepo = 7, "o/r"
+			f.ProductionOn = true
+			f.Production = []record.ProductionCheck{
+				{Repo: "o/r", Number: 8, MergeSHA: "m8", ClosedAt: &closed, Outcome: record.CheckRecorded, Generation: 3},
+				{Repo: "o/r", Number: 7, MergeSHA: "m7", Generation: 3, RelookSeq: 1},
+			}
+		}), done},
+		{"uncarried pull request holds the close", caseFacts(caseAnswer(afterPass), func(f *record.CloseFacts) {
+			f.PullRequests = []record.HeldPullRequest{{Repo: "o/r", Number: 7, Hold: record.PullRequestHoldUncarried}}
+		}), func(w record.CloseWait) bool {
+			return !w.Done() && slices.Equal(w.PullRequests, []record.HeldPullRequest{{Repo: "o/r", Number: 7, Hold: record.PullRequestHoldUncarried}})
+		}},
 		{"beneath, children, pull requests and an open change", caseFacts(caseAnswer(afterPass), func(f *record.CloseFacts) {
 			f.Beneath, f.OpenChildren, f.OpenChange = []string{"LEG-2"}, []string{"LEG-3"}, true
 			f.PullRequests = []record.HeldPullRequest{{Repo: "o/r", Number: 9, Hold: record.PullRequestHoldUnread}}
@@ -519,6 +533,26 @@ func TestCloseWaitAgreesWithLean_PlantedFault(t *testing.T) {
 		}
 		if want := "after_merge unknown"; first != want {
 			t.Fatalf("the comparison against a judge that drops unknown checks first failed at %q, want %q", first, want)
+		}
+	})
+	t.Run("drops_carried_merge", func(t *testing.T) {
+		t.Parallel()
+		dropsCarried := func(f record.CloseFacts) record.CloseWait {
+			f.Carried = record.Merge{}
+			return record.CloseWaitOf(f)
+		}
+		var first string
+		for _, c := range closeCases() {
+			if wait, err := compareWithLean(dropsCarried, c.facts); err != nil {
+				if wait.Production != record.ProductionOpen || !strings.HasPrefix(err.Error(), "the Lean wait is ") {
+					t.Fatalf("%s: want a production wait disagreement, got %v", c.name, err)
+				}
+				first = c.name
+				break
+			}
+		}
+		if want := "production uses the carrier and replaces the previous assessment"; first != want {
+			t.Fatalf("the comparison against a judge that drops the carrier first failed at %q, want %q", first, want)
 		}
 	})
 }

@@ -266,10 +266,8 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
         (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
           else { T with wait := "" })) with _ | _
     · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
+          rootStackedMerge B.s (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+            else { T with wait := "" })) with _ | _
       · obtain ⟨hs, -⟩ := h4 hr ht hm
         subst hs
         refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
