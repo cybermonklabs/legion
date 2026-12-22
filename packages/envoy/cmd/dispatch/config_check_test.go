@@ -110,6 +110,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
 	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
+	"DISPATCH_CLICKHOUSE_READ_USER":              {"invalid-secret", nil},
 	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
 	"DISPATCH_AGENT_TOKEN":                       {"duplicate duplicate", nil},
@@ -226,6 +227,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": {"invalid-secret", nil},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT":            {"invalid-secret", nil},
 	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":        {"invalid-secret", nil},
@@ -296,6 +298,7 @@ DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_N
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
+DISPATCH_CLICKHOUSE_READ_PASSWORD
 DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
 `)
 
@@ -386,6 +389,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": ""},
 		"unset, it is needed only by an anthropic model the list names beside no stand-in model"},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
+		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
+	"DISPATCH_CLICKHOUSE_READ_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},

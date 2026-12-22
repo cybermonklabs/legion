@@ -31,7 +31,6 @@ tool_harness_test(
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "large",
-    test = "//bazel/sh:checkout.sh",
     args = ["scripts/e2e/nats-callout-sessions.sh"],
     data = [
         "e2e/nats-callout-sessions.sh",
@@ -45,7 +44,14 @@ with_tools_test(
     deadline = 840,
     env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
     services = ["postgres"],
-    tools = ["bun", "bun_checkout", "jq", "postgresql", "source_tree"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "jq",
+        "postgresql",
+        "source_tree",
+    ],
 )
 
 # Job test-arm64: the daemon contract order script's test. Its cases read scratch git repositories

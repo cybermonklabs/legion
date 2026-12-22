@@ -684,7 +684,8 @@ var storeOnlyAttribute = regexp.MustCompile(`\('attribute', '([a-z_ ]+)/([a-z_]+
 // position the migration gives it, and each attribute a migration declares is a node of the store.
 // The declarations are read from every migration of the store (storeMigrationsDir), since a type
 // migration written after the backfill is listed nowhere: typeMigrations holds only the ones
-// before it. A node no migration declares fails, naming the node.
+// before it. A baseline declares nothing of its own: its rows are pg_dump's of the rows the files
+// it covers wrote, so it is not read. A node no migration declares fails, naming the node.
 // A row the scan matches whose supertag is a block type of file is passed over: that attribute is
 // the file's to declare (requireAttributeNodesMatchTheFile), so the scan does not depend on how a
 // migration writes the rows of a block type's attributes.
@@ -697,6 +698,9 @@ func requireStoreOnlyAttributesMatchTheirMigrations(t *testing.T, ctx context.Co
 	declared := map[string]declaration{}
 	migrations := loadStoreMigrations(t)
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		for _, match := range storeOnlyAttribute.FindAllStringSubmatch(migration.SQL, -1) {
 			if servedType(file, match[1]) {
 				continue

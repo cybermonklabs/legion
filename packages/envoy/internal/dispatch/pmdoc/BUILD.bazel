@@ -399,10 +399,10 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    of = "pmdoc_test",
     # large, as pmdoc_test: it builds the counted binary, then runs each counted leaf and the timed
     # row, each in a process of its own.
     size = "large",
+    of = "pmdoc_test",
     args = [
         "-test.run",
         anchored(COUNTED),
