@@ -10,6 +10,13 @@ import {
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
+  ASSIGNEE_ACCEPTANCE_GENERATION,
+  ASSIGNEE_ACCEPTANCE_KIND,
+  ASSIGNEE_ACCEPTANCE_PLACE,
+  ASSIGNEE_ACCEPTANCE_ROLE,
+  ASSIGNEE_ACCEPTANCE_TASK,
+} from "../src/assignee-acceptance";
+import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
@@ -175,7 +182,7 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
+import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
@@ -483,6 +490,9 @@ const IssueClaimUnresponsiveGrace = ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS} * time.
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = ${JSON.stringify(MINTED_DEDUPE_KEY_PATTERN)}
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
@@ -918,6 +928,14 @@ const (
 	StepInputCode      = ${JSON.stringify(STEP_INPUT_CODE)}
 	StepWriterCode     = ${JSON.stringify(STEP_WRITER_CODE)}
 	StepOtherIssueCode = ${JSON.stringify(STEP_OTHER_ISSUE_CODE)}
+)
+
+const (
+	AssigneeAcceptanceTask       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_TASK)}
+	AssigneeAcceptancePlace      = ${ASSIGNEE_ACCEPTANCE_PLACE}
+	AssigneeAcceptanceKind       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_KIND)}
+	AssigneeAcceptanceRole       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_ROLE)}
+	AssigneeAcceptanceGeneration = ${ASSIGNEE_ACCEPTANCE_GENERATION}
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that

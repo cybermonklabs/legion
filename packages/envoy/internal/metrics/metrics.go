@@ -8,7 +8,6 @@ package metrics
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"slices"
@@ -527,12 +526,12 @@ func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-func writeType(w io.Writer, name, help, typ string) {
+func writeType(w *bytes.Buffer, name, help, typ string) {
 	fmt.Fprintf(w, "# HELP %s %s\n", name, help)
 	fmt.Fprintf(w, "# TYPE %s %s\n", name, typ)
 }
 
-func writeBucket(w io.Writer, name, inner string, le float64, cum int64) {
+func writeBucket(w *bytes.Buffer, name, inner string, le float64, cum int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_bucket{%s,le=\"%g\"} %d\n", name, inner, le, cum)
 	} else {
@@ -540,7 +539,7 @@ func writeBucket(w io.Writer, name, inner string, le float64, cum int64) {
 	}
 }
 
-func writeInfBucket(w io.Writer, name, inner string, total int64) {
+func writeInfBucket(w *bytes.Buffer, name, inner string, total int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_bucket{%s,le=\"+Inf\"} %d\n", name, inner, total)
 	} else {
@@ -548,7 +547,7 @@ func writeInfBucket(w io.Writer, name, inner string, total int64) {
 	}
 }
 
-func writeSumCount(w io.Writer, name, inner string, sum float64, count int64) {
+func writeSumCount(w *bytes.Buffer, name, inner string, sum float64, count int64) {
 	if inner != "" {
 		fmt.Fprintf(w, "%s_sum{%s} %g\n", name, inner, sum)
 		fmt.Fprintf(w, "%s_count{%s} %d\n", name, inner, count)
