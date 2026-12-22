@@ -44,10 +44,11 @@ const UnboundedSoftLimit = 1 << 50
 //     identity under the metadata key envoy_stream_id.
 //   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
 //     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
-//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
-//     partition owners' retirement requests), with its identity under the same key, and no
-//     max_msg_size, so its source limit is the server's max_payload; and its durable
-//     catchup-retirements, as topology declares it and storage provisions it.
+//     (context, authority and dead-letter records, the copy fences, the agent-input cut, the
+//     partition owners' retirement requests, and catch-up's confirmation record and witness), with
+//     its identity under the same key, and no max_msg_size, so its source limit is the server's
+//     max_payload; and its durable catchup-retirements, as topology declares it and storage
+//     provisions it.
 //   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
 //     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, and
 //     its identity under the same key; its head keys and h.sync reach ENVOY_NOTIFICATIONS through
@@ -65,6 +66,8 @@ func Stores() []topology.Store {
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
+		native.CatchupVisibilitySubject,
+		native.CatchupWitnessSubject,
 		topology.CatchupRetirementsSubjects,
 	)
 	return []topology.Store{

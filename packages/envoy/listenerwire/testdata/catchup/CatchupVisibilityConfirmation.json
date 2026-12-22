@@ -1,0 +1,142 @@
+{
+  "description": "Catch-up's confirmation record on notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS: its form, 2, first; the identity of ENVOY_NOTIFICATIONS under which its writer read the pass record it confirms; that pass record's sequence as confirmed and its stored time as confirmed_at; the L and the margin M its writer used, in milliseconds; and the times, by its writer's clock, at which the writer's wait began and ended. Its encoding is at most CatchupClosingRecordMaxBytes. A decoder reads the form before any other check, its byte bound included, and refuses any other form as an unknown form (ErrCatchupUnknownForm, CatchupUnknownFormError), apart from every other refusal; it refuses a field it does not know. A row's case names its part in TestTheClosingRecordsEncodeWithinTheirStatedBytes: the longest legal value, that value written with white space to one byte past the bound, and a record of a form other than 2 alone or beside a field of the wrong type, or of form 2 beside one.",
+  "type": "CatchupVisibilityConfirmation",
+  "valid": [
+    {
+      "name": "a record that confirms the pass record of a closing revision",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a test writer's record, with the test's L and a margin of 0",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":3000,\"margin_ms\":0,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:00:04Z\"}"
+    },
+    {
+      "name": "a record whose form comes last, which both encoders write first",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\",\"form\":2}",
+      "encoded": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "the longest, each field at its longest",
+      "value": "{\"form\":2,\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"confirmed\":9007199254740991,\"confirmed_at\":\"2999-12-31T23:59:59.999999999Z\",\"sending_life_ms\":9007199254740991,\"margin_ms\":9007199254740991,\"wait_began\":\"2999-12-31T23:59:59.999999999Z\",\"wait_ended\":\"2999-12-31T23:59:59.999999999Z\"}",
+      "case": "longest"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "an empty body",
+      "value": ""
+    },
+    {
+      "name": "a list",
+      "value": "[]"
+    },
+    {
+      "name": "no form",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 1",
+      "value": "{\"form\":1,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 3",
+      "value": "{\"form\":3,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form"
+    },
+    {
+      "name": "a form of null",
+      "value": "{\"form\":null,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 2 as a string",
+      "value": "{\"form\":\"2\",\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 3 with a field form 2 does not know",
+      "value": "{\"form\":3,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\",\"writer\":\"replica-a\"}",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 3 one byte past the bound, written with white space",
+      "value": "{\"form\":3,\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"confirmed\":9007199254740991,\"confirmed_at\":\"2999-12-31T23:59:59.999999999Z\",\"sending_life_ms\":9007199254740991,\"margin_ms\":9007199254740991,\"wait_began\":\"2999-12-31T23:59:59.999999999Z\",\"wait_ended\":\"2999-12-31T23:59:59.999999999Z\"                                                                                                                                                                                               }",
+      "case": "unknown_form"
+    },
+    {
+      "name": "form 3 with confirmed as a string",
+      "value": "{\"form\":3,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":\"1234\",\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form_wrong_type"
+    },
+    {
+      "name": "form 3 with wait_began as a number",
+      "value": "{\"form\":3,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":1766379601,\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "unknown_form_wrong_type"
+    },
+    {
+      "name": "form 2 with confirmed as a string",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":\"1234\",\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "wrong_type"
+    },
+    {
+      "name": "form 2 with wait_began as a number",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":1766379601,\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}",
+      "case": "wrong_type"
+    },
+    {
+      "name": "confirmed 0, which names no pass record",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":0,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "no wait_ended",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\"}"
+    },
+    {
+      "name": "no stream_id",
+      "value": "{\"form\":2,\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\",\"writer\":\"replica-a\"}"
+    },
+    {
+      "name": "a protocol beside its form",
+      "value": "{\"protocol\":1,\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a stream_id that is no stream identity",
+      "value": "{\"form\":2,\"stream_id\":\"a stream\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a stream_id one byte past STREAM_ID_MAX_BYTES",
+      "value": "{\"form\":2,\"stream_id\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a confirmed_at with an offset",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T06:00:00+01:00\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a wait_began at Go's zero time",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":480000,\"wait_began\":\"0001-01-01T00:00:00Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a sending_life_ms of 0",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":0,\"margin_ms\":480000,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "a margin_ms past the largest JSON sequence",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"confirmed\":1234,\"confirmed_at\":\"2026-12-22T05:00:00.123456789Z\",\"sending_life_ms\":600000,\"margin_ms\":9007199254740992,\"wait_began\":\"2026-12-22T05:00:01Z\",\"wait_ended\":\"2026-12-22T05:18:01.5Z\"}"
+    },
+    {
+      "name": "the longest one byte past the bound, written with white space",
+      "value": "{\"form\":2,\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"confirmed\":9007199254740991,\"confirmed_at\":\"2999-12-31T23:59:59.999999999Z\",\"sending_life_ms\":9007199254740991,\"margin_ms\":9007199254740991,\"wait_began\":\"2999-12-31T23:59:59.999999999Z\",\"wait_ended\":\"2999-12-31T23:59:59.999999999Z\"                                                                                                                                                                                               }",
+      "case": "past_bound"
+    }
+  ]
+}

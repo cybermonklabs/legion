@@ -116,6 +116,13 @@ const ClockSkewBound = 300000 * time.Millisecond
 // from PUBLISH_ACK_WINDOW_MS in packages/contracts, whose doc comment states the rule.
 const PublishAckWindow = 10000 * time.Millisecond
 
+// CatchupSendingLife is L, the longest life of a catch-up sending connection: Cipher's callout makes
+// a catchup-answer user expire at the earlier of its token's expiry and its server's iat plus L, and
+// catch-up's confirmation record waits L and its margin after the read it names. Generated from
+// CATCHUP_SENDING_LIFE_MS in packages/contracts, whose doc comment states the rule, so Cipher and
+// catch-up read one L.
+const CatchupSendingLife = 600000 * time.Millisecond
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim

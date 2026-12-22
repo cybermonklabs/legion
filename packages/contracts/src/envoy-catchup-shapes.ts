@@ -4,6 +4,7 @@ import {
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_CLOSING_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
@@ -37,7 +38,7 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Seven kinds of shape keep the compatibility rules of the native decoders and recovery reader:
+ * Eight kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
@@ -54,6 +55,11 @@ import {
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
  *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ * - `confirmation_record`, catch-up's confirmation record: the record rule, with its form
+ *   (CATCHUP_CONFIRMATION_RECORD_FORM) first in place of `protocol`. A decoder reads the form
+ *   before any other check, its byte bound included, and refuses any other form as an unknown form
+ *   (`CatchupUnknownFormError`) apart from every other refusal, so that a replica tells a record of
+ *   a later form, which may be longer, from one of its own form that does not decode;
  * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
  *   its own, and the refusal of a field it does not know, which it keeps where a body carries it
  *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
@@ -174,6 +180,7 @@ export interface CatchupShape {
     | "record"
     | "context_value"
     | "budget_record"
+    | "confirmation_record"
     | "record_part"
     | "recovery_record"
     | "native";
@@ -1579,6 +1586,86 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
+  CatchupVisibilityConfirmation: {
+    kind: "confirmation_record",
+    maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
+    doc: "Catch-up's confirmation record, on notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS (CatchupVisibilitySubject), which a replica stores on its pinned connection only after it read the pass record it confirms under the identity it names and then waited the L and the margin M it names on its own monotonic clock: no frame or stored-read answer that catch-up decided under an older pass record of that identity is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    fields: [
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS under which the writer read the pass record it confirms.",
+      },
+      {
+        name: "confirmed",
+        go: "Confirmed",
+        type: seq(1),
+        doc: "The sequence of the pass record it confirms.",
+      },
+      {
+        name: "confirmed_at",
+        go: "ConfirmedAt",
+        type: { of: "time" },
+        doc: "That pass record's stored time, by the stream leader's clock, for people to read: nothing decides on it.",
+      },
+      {
+        name: "sending_life_ms",
+        go: "SendingLifeMs",
+        type: { of: "count", min: 1, max: JSON_SEQUENCE_MAX },
+        doc: "The L its writer used, in milliseconds.",
+      },
+      {
+        name: "margin_ms",
+        go: "MarginMs",
+        type: { of: "count", min: 0, max: JSON_SEQUENCE_MAX },
+        doc: "The margin M its writer used, in milliseconds.",
+      },
+      {
+        name: "wait_began",
+        go: "WaitBegan",
+        type: { of: "time" },
+        doc: "When the writer's wait of L and M began, by the writer's clock.",
+      },
+      {
+        name: "wait_ended",
+        go: "WaitEnded",
+        type: { of: "time" },
+        doc: "When that wait ended, by the writer's clock.",
+      },
+    ],
+  },
+  CatchupWitness: {
+    kind: "record_part",
+    maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
+    doc: "Catch-up's witness of a new sending connection, on notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS (CatchupWitnessSubject), which a replica stores on its pinned connection, expecting the pass subject's last sequence it read, before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    fields: [
+      {
+        name: "stream_id",
+        go: "StreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_NOTIFICATIONS the replica read before the witness.",
+      },
+      {
+        name: "pass_seq",
+        go: "PassSeq",
+        type: seq(),
+        doc: "The pass subject's last sequence the witness expects, 0 where that subject holds no record.",
+      },
+      {
+        name: "connection",
+        go: "Connection",
+        type: { of: "random_id" },
+        doc: "The new sending connection's id, 128 random bits.",
+      },
+      {
+        name: "attempt",
+        go: "Attempt",
+        type: seq(1),
+        doc: "The attempt's number for that connection, from 1.",
+      },
+    ],
+  },
   CatchupAuthorityRepository: {
     kind: "record_part",
     doc: "One repository of an authority record's key, its owner and name as Dispatch answers them, with the projects whose last successful answer names it.",
@@ -2261,5 +2348,7 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupServedMarker",
   "CatchupDispatchFollowsRequest",
   "CatchupDispatchFollowsAnswer",
+  "CatchupVisibilityConfirmation",
+  "CatchupWitness",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

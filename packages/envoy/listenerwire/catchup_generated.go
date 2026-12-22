@@ -212,14 +212,17 @@ const (
 
 // CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
 // CatchupContextValueVersion the v every value of a context's records carries,
-// CatchupBudgetRecordVersion the v a sender's budget record carries, and
+// CatchupBudgetRecordVersion the v a sender's budget record carries,
+// CatchupConfirmationRecordForm the form catch-up's confirmation record carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
 // Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION,
-// CATCHUP_BUDGET_RECORD_VERSION and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+// CATCHUP_BUDGET_RECORD_VERSION, CATCHUP_CONFIRMATION_RECORD_FORM and
+// CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = 1
 	CatchupContextValueVersion     = 2
 	CatchupBudgetRecordVersion     = 1
+	CatchupConfirmationRecordForm  = 2
 	CatchupUnavailableRetryAfterMs = 1000
 )
 
@@ -324,6 +327,12 @@ const (
 	CatchupFollowerIndexMaxBytes = 1970
 	CatchupPatternIndexMaxBytes  = 6003
 )
+
+// CatchupClosingRecordMaxBytes is the most bytes catch-up's confirmation record
+// (CatchupVisibilityConfirmation) and its witness (CatchupWitness) each encode in, past which each
+// decoder refuses. Generated from CATCHUP_CLOSING_RECORD_MAX_BYTES, whose comment gives its reason;
+// catchup_live_test.go builds the longest of each.
+const CatchupClosingRecordMaxBytes = 512
 
 // The encoded maxima of the values of a context's records, each at or above the encoding of its
 // largest legal value, past which a decoder refuses, and the bytes of one authority part.
@@ -1398,6 +1407,52 @@ type CatchupServedMarker struct {
 	ServedAt time.Time `json:"served_at"`
 }
 
+// CatchupVisibilityConfirmation is catch-up's confirmation record, on
+// notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS (CatchupVisibilitySubject), which a
+// replica stores on its pinned connection only after it read the pass record it confirms under the
+// identity it names and then waited the L and the margin M it names on its own monotonic clock: no
+// frame or stored-read answer that catch-up decided under an older pass record of that identity is
+// handed to NATS after the record exists. Dispatch's switch reads only confirmed. Its encoding is
+// at most CatchupClosingRecordMaxBytes. Compatibility: it carries form,
+// CatchupConfirmationRecordForm, first; a decoder reads the form before any other check, its byte
+// bound included, refuses another form with ErrCatchupUnknownForm, and refuses a field it does not
+// know; a record that gains a field takes a new form.
+type CatchupVisibilityConfirmation struct {
+	// The identity of ENVOY_NOTIFICATIONS under which the writer read the pass record it confirms.
+	StreamID string `json:"stream_id"`
+	// The sequence of the pass record it confirms.
+	Confirmed uint64 `json:"confirmed"`
+	// That pass record's stored time, by the stream leader's clock, for people to read: nothing
+	// decides on it.
+	ConfirmedAt time.Time `json:"confirmed_at"`
+	// The L its writer used, in milliseconds.
+	SendingLifeMs uint64 `json:"sending_life_ms"`
+	// The margin M its writer used, in milliseconds.
+	MarginMs uint64 `json:"margin_ms"`
+	// When the writer's wait of L and M began, by the writer's clock.
+	WaitBegan time.Time `json:"wait_began"`
+	// When that wait ended, by the writer's clock.
+	WaitEnded time.Time `json:"wait_ended"`
+}
+
+// CatchupWitness is catch-up's witness of a new sending connection, on
+// notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS (CatchupWitnessSubject), which a
+// replica stores on its pinned connection, expecting the pass subject's last sequence it read,
+// before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder
+// refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes. Compatibility:
+// that of the record, context value or budget record that holds it, which refuses a field it does
+// not know.
+type CatchupWitness struct {
+	// The identity of ENVOY_NOTIFICATIONS the replica read before the witness.
+	StreamID string `json:"stream_id"`
+	// The pass subject's last sequence the witness expects, 0 where that subject holds no record.
+	PassSeq uint64 `json:"pass_seq"`
+	// The new sending connection's id, 128 random bits.
+	Connection string `json:"connection"`
+	// The attempt's number for that connection, from 1.
+	Attempt uint64 `json:"attempt"`
+}
+
 // CatchupAuthorityRepository is one repository of an authority record's key, its owner and name as
 // Dispatch answers them, with the projects whose last successful answer names it. Compatibility:
 // that of the record, context value or budget record that holds it, which refuses a field it does
@@ -1730,7 +1785,7 @@ type CatchupResolutionVector struct {
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult", "CatchupServedMarker", "CatchupDispatchFollowsRequest", "CatchupDispatchFollowsAnswer"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult", "CatchupServedMarker", "CatchupDispatchFollowsRequest", "CatchupDispatchFollowsAnswer", "CatchupVisibilityConfirmation", "CatchupWitness"}
 
 // AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
 // v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
@@ -1738,7 +1793,7 @@ var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContext
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult | CatchupServedMarker | CatchupDispatchFollowsRequest | CatchupDispatchFollowsAnswer
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult | CatchupServedMarker | CatchupDispatchFollowsRequest | CatchupDispatchFollowsAnswer | CatchupVisibilityConfirmation | CatchupWitness
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -2113,6 +2168,21 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupServedMarker": {kind: catchupRecordPart, maxBytes: 46, fields: []catchupField{
 		{json: "served_at", goName: "ServedAt", kind: catchupTime},
+	}},
+	"CatchupVisibilityConfirmation": {kind: catchupConfirmationRecord, maxBytes: 512, fields: []catchupField{
+		{json: "stream_id", goName: "StreamID", kind: catchupStreamID},
+		{json: "confirmed", goName: "Confirmed", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "confirmed_at", goName: "ConfirmedAt", kind: catchupTime},
+		{json: "sending_life_ms", goName: "SendingLifeMs", kind: catchupCount, min: 1, max: 9007199254740991},
+		{json: "margin_ms", goName: "MarginMs", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "wait_began", goName: "WaitBegan", kind: catchupTime},
+		{json: "wait_ended", goName: "WaitEnded", kind: catchupTime},
+	}},
+	"CatchupWitness": {kind: catchupRecordPart, maxBytes: 512, fields: []catchupField{
+		{json: "stream_id", goName: "StreamID", kind: catchupStreamID},
+		{json: "pass_seq", goName: "PassSeq", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "connection", goName: "Connection", kind: catchupRandomID},
+		{json: "attempt", goName: "Attempt", kind: catchupCount, min: 1, max: 9007199254740991},
 	}},
 	"CatchupAuthorityRepository": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "owner", goName: "Owner", kind: catchupRepositoryOwner},

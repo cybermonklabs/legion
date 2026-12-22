@@ -12,6 +12,8 @@ import {
   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_VERSION,
+  CATCHUP_CLOSING_RECORD_MAX_BYTES,
+  CATCHUP_CONFIRMATION_RECORD_FORM,
   CATCHUP_CONTEXT_CHANGE_KINDS,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
@@ -242,6 +244,7 @@ const SHAPE_KINDS: Record<CatchupShape["kind"], string> = {
   record: "catchupRecord",
   context_value: "catchupContextValue",
   budget_record: "catchupBudgetRecord",
+  confirmation_record: "catchupConfirmationRecord",
   record_part: "catchupRecordPart",
   recovery_record: "catchupRecoveryRecord",
   native: "catchupNative",
@@ -281,6 +284,8 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first context value is stored in production stays in v 2, whose readers merge before or with its writers, and after that first value a value that gains a field, which is optional, takes a new v.",
   budget_record:
     "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
+  confirmation_record:
+    "Compatibility: it carries form, CatchupConfirmationRecordForm, first; a decoder reads the form before any other check, its byte bound included, refuses another form with ErrCatchupUnknownForm, and refuses a field it does not know; a record that gains a field takes a new form.",
   record_part:
     "Compatibility: that of the record, context value or budget record that holds it, which refuses a field it does not know.",
   recovery_record:
@@ -330,7 +335,9 @@ function checkZeroWhenAbsent(name: string, shape: CatchupShape): void {
   for (const field of shape.fields) {
     if (field.zeroWhenAbsent === undefined) continue;
     if (!field.optional || field.nullable || field.type.of !== "count" || field.type.min < 1) {
-      throw new Error(`${name}.${field.name} reads its absence as 0 but is no optional count above 0`);
+      throw new Error(
+        `${name}.${field.name} reads its absence as 0 but is no optional count above 0`
+      );
     }
   }
 }
@@ -569,14 +576,17 @@ const (
 
 // CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
 // CatchupContextValueVersion the v every value of a context's records carries,
-// CatchupBudgetRecordVersion the v a sender's budget record carries, and
+// CatchupBudgetRecordVersion the v a sender's budget record carries,
+// CatchupConfirmationRecordForm the form catch-up's confirmation record carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
 // Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION,
-// CATCHUP_BUDGET_RECORD_VERSION and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+// CATCHUP_BUDGET_RECORD_VERSION, CATCHUP_CONFIRMATION_RECORD_FORM and
+// CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = ${CATCHUP_RECORD_PROTOCOL}
 	CatchupContextValueVersion     = ${CATCHUP_CONTEXT_VALUE_VERSION}
 	CatchupBudgetRecordVersion     = ${CATCHUP_BUDGET_RECORD_VERSION}
+	CatchupConfirmationRecordForm  = ${CATCHUP_CONFIRMATION_RECORD_FORM}
 	CatchupUnavailableRetryAfterMs = ${CATCHUP_UNAVAILABLE_RETRY_AFTER_MS}
 )
 
@@ -679,6 +689,12 @@ const (
 	CatchupFollowerIndexMaxBytes = ${CATCHUP_FOLLOWER_INDEX_MAX_BYTES}
 	CatchupPatternIndexMaxBytes  = ${CATCHUP_PATTERN_INDEX_MAX_BYTES}
 )
+
+// CatchupClosingRecordMaxBytes is the most bytes catch-up's confirmation record
+// (CatchupVisibilityConfirmation) and its witness (CatchupWitness) each encode in, past which each
+// decoder refuses. Generated from CATCHUP_CLOSING_RECORD_MAX_BYTES, whose comment gives its reason;
+// catchup_live_test.go builds the longest of each.
+const CatchupClosingRecordMaxBytes = ${CATCHUP_CLOSING_RECORD_MAX_BYTES}
 
 // The encoded maxima of the values of a context's records, each at or above the encoding of its
 // largest legal value, past which a decoder refuses, and the bytes of one authority part.

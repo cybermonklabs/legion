@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -203,6 +205,8 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupServedMarker":              codecOf[listenerwire.CatchupServedMarker],
 	"CatchupDispatchFollowsRequest":    codecOf[listenerwire.CatchupDispatchFollowsRequest],
 	"CatchupDispatchFollowsAnswer":     codecOf[listenerwire.CatchupDispatchFollowsAnswer],
+	"CatchupVisibilityConfirmation":    codecOf[listenerwire.CatchupVisibilityConfirmation],
+	"CatchupWitness":                   codecOf[listenerwire.CatchupWitness],
 }
 
 // Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
@@ -220,6 +224,122 @@ func TestTheLongestServedMarkerEncodesInItsStatedBytes(t *testing.T) {
 	past := want[:len(want)-1] + " }"
 	if marker, err := listenerwire.DecodeCatchupServedMarker([]byte(past)); err == nil {
 		t.Errorf("a marker one byte past CatchupServedMarkerMaxBytes decodes to %+v", marker)
+	}
+}
+
+// closingRow is a row of a closing record's committed vectors, whose Case names its part in
+// TestTheClosingRecordsEncodeWithinTheirStatedBytes: the longest legal value, that value written
+// with white space to one byte past CatchupClosingRecordMaxBytes, and a confirmation record of a
+// form other than 2 alone (unknown_form) or beside a field of the wrong type
+// (unknown_form_wrong_type), or of form 2 beside one (wrong_type).
+type closingRow struct {
+	catchupVectorRow
+	Case string `json:"case"`
+}
+
+func readClosingVectors(t *testing.T, name string) (valid, refused []closingRow) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "catchup", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Valid   []closingRow `json:"valid"`
+		Refused []closingRow `json:"refused"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("decode testdata/catchup/%s.json: %v", name, err)
+	}
+	return file.Valid, file.Refused
+}
+
+// R9's closing records over their committed vectors, which src/envoy-catchup.test.ts runs too: the
+// longest legal confirmation record and witness, each field at its longest, are the files' longest
+// rows and encode at 322 and 183 bytes, within CatchupClosingRecordMaxBytes, 512; that longest
+// written with white space to one byte past the bound is refused; and DecodeCatchupConfirmation
+// reads the form first, so a form other than 2 is ErrCatchupUnknownForm whatever else the record
+// breaks, and every other refusal, a form-2 record with a field of the wrong type among them, is
+// not. L, contracts.CatchupSendingLife, is ten minutes.
+func TestTheClosingRecordsEncodeWithinTheirStatedBytes(t *testing.T) {
+	t.Parallel()
+	if listenerwire.CatchupClosingRecordMaxBytes != 512 || contracts.CatchupSendingLife != 10*time.Minute {
+		t.Errorf("CatchupClosingRecordMaxBytes, CatchupSendingLife = %d, %v; want 512, 10m0s", listenerwire.CatchupClosingRecordMaxBytes, contracts.CatchupSendingLife)
+	}
+	at := time.Date(2999, 12, 31, 23, 59, 59, 999999999, time.UTC)
+	stream := strings.Repeat("s", native.StreamIDMaxBytes)
+	confirmation, err := listenerwire.EncodeCatchup(listenerwire.CatchupVisibilityConfirmation{
+		StreamID: stream, Confirmed: native.JSONSequenceMax, ConfirmedAt: at,
+		SendingLifeMs: native.JSONSequenceMax, MarginMs: native.JSONSequenceMax, WaitBegan: at, WaitEnded: at,
+	})
+	if err != nil {
+		t.Fatalf("the longest confirmation record: %v", err)
+	}
+	witness, err := listenerwire.EncodeCatchup(listenerwire.CatchupWitness{
+		StreamID: stream, PassSeq: native.JSONSequenceMax, Connection: strings.Repeat("f", 32), Attempt: native.JSONSequenceMax,
+	})
+	if err != nil {
+		t.Fatalf("the longest witness: %v", err)
+	}
+	for _, c := range []struct {
+		name     string
+		longest  []byte
+		measured int
+		decode   func([]byte) error
+	}{
+		{"CatchupVisibilityConfirmation", confirmation, 322, func(raw []byte) error {
+			_, err := listenerwire.DecodeCatchupConfirmation(raw)
+			return err
+		}},
+		{"CatchupWitness", witness, 183, func(raw []byte) error {
+			_, err := listenerwire.DecodeCatchup[listenerwire.CatchupWitness](raw)
+			return err
+		}},
+	} {
+		valid, refused := readClosingVectors(t, c.name)
+		var longest []string
+		for _, row := range valid {
+			if row.Case == "longest" {
+				longest = append(longest, row.canonical())
+			}
+		}
+		if !slices.Equal(longest, []string{string(c.longest)}) {
+			t.Errorf("%s's longest rows are %q, want the longest legal value %s", c.name, longest, c.longest)
+		}
+		if len(c.longest) != c.measured || len(c.longest) > listenerwire.CatchupClosingRecordMaxBytes {
+			t.Errorf("the longest %s encodes in %d bytes, want %d, within %d", c.name, len(c.longest), c.measured, listenerwire.CatchupClosingRecordMaxBytes)
+		}
+		past := 0
+		for _, row := range refused {
+			if row.Case != "past_bound" {
+				continue
+			}
+			past++
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, []byte(row.Value)); err != nil || len(row.Value) != listenerwire.CatchupClosingRecordMaxBytes+1 || compact.String() != string(c.longest) {
+				t.Errorf("%s's refused %q is %d bytes that compact to %s (%v); want the longest legal value written in %d", c.name, row.Name, len(row.Value), compact.Bytes(), err, listenerwire.CatchupClosingRecordMaxBytes+1)
+			}
+			if err := c.decode([]byte(row.Value)); err == nil {
+				t.Errorf("%s's refused %q, one byte past CatchupClosingRecordMaxBytes, decodes", c.name, row.Name)
+			}
+		}
+		if past == 0 {
+			t.Errorf("%s holds no refused row one byte past CatchupClosingRecordMaxBytes", c.name)
+		}
+	}
+
+	_, refused := readClosingVectors(t, "CatchupVisibilityConfirmation")
+	held := map[string]bool{}
+	for _, row := range refused {
+		held[row.Case] = true
+		_, err := listenerwire.DecodeCatchupConfirmation([]byte(row.Value))
+		if want := strings.HasPrefix(row.Case, "unknown_form"); err == nil || errors.Is(err, listenerwire.ErrCatchupUnknownForm) != want {
+			t.Errorf("refused %q decodes with error %v; want a refusal that is ErrCatchupUnknownForm: %t", row.Name, err, want)
+		}
+	}
+	for _, c := range []string{"unknown_form", "unknown_form_wrong_type", "wrong_type"} {
+		if !held[c] {
+			t.Errorf("CatchupVisibilityConfirmation.json holds no refused row of case %s", c)
+		}
 	}
 }
 

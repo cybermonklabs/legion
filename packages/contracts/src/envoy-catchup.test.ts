@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { CATCHUP_SENDING_LIFE_MS } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
 import {
   CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
@@ -12,6 +13,7 @@ import {
   CATCHUP_BUDGET_ENTRY_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_CLOSING_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
@@ -63,6 +65,7 @@ import {
   type CatchupPassRecord,
   type CatchupRefusal,
   type CatchupRepositoryAuthorityRecord,
+  CatchupUnknownFormError,
   decodeCatchup,
   decodeCatchupAuthorityParts,
   decodeCatchupChained,
@@ -812,6 +815,95 @@ test("the longest served marker encodes in CATCHUP_SERVED_MARKER_MAX_BYTES, and 
   expect(() => decodeCatchup("CatchupServedMarker", `${longest.slice(0, -1)} }`)).toThrow();
 });
 
+/** A row of a closing record's committed vectors, whose case names its part in the test below:
+ *  the longest legal value, that value written with white space to one byte past
+ *  CATCHUP_CLOSING_RECORD_MAX_BYTES, and a confirmation record of a form other than 2 alone
+ *  (unknown_form) or beside a field of the wrong type (unknown_form_wrong_type), or of form 2
+ *  beside one (wrong_type). */
+interface ClosingRow extends VectorRow {
+  case?: string;
+}
+
+// R9's closing records over their committed vectors, which listenerwire/catchup_live_test.go runs
+// too: the longest legal confirmation record and witness, each field at its longest, are the files'
+// longest rows and encode at 322 and 183 bytes, within CATCHUP_CLOSING_RECORD_MAX_BYTES, 512; that
+// longest written with white space to one byte past the bound is refused; and a confirmation
+// record's decoder reads its form first, so a form other than 2 is CatchupUnknownFormError whatever
+// else the record breaks, and every other refusal, a form-2 record with a field of the wrong type
+// among them, is not. L, CATCHUP_SENDING_LIFE_MS, is ten minutes.
+test("the closing records encode within their stated bytes, and a confirmation's form is read first", () => {
+  expect(CATCHUP_CLOSING_RECORD_MAX_BYTES).toBe(512);
+  expect(CATCHUP_SENDING_LIFE_MS).toBe(10 * 60 * 1000);
+  const at = "2999-12-31T23:59:59.999999999Z";
+  const stream = "s".repeat(STREAM_ID_MAX_BYTES);
+  const longest = {
+    CatchupVisibilityConfirmation: encodeCatchup("CatchupVisibilityConfirmation", {
+      stream_id: stream,
+      confirmed: JSON_SEQUENCE_MAX,
+      confirmed_at: at,
+      sending_life_ms: JSON_SEQUENCE_MAX,
+      margin_ms: JSON_SEQUENCE_MAX,
+      wait_began: at,
+      wait_ended: at,
+    }),
+    CatchupWitness: encodeCatchup("CatchupWitness", {
+      stream_id: stream,
+      pass_seq: JSON_SEQUENCE_MAX,
+      connection: "f".repeat(32),
+      attempt: JSON_SEQUENCE_MAX,
+    }),
+  };
+  const measured = { CatchupVisibilityConfirmation: 322, CatchupWitness: 183 };
+  for (const type of ["CatchupVisibilityConfirmation", "CatchupWitness"] as const) {
+    const file = vectors<ClosingRow>(type);
+    const rows = file.valid.filter((row) => row.case === "longest");
+    expect({ type, longest: rows.map((row) => row.encoded ?? row.value) }).toEqual({
+      type,
+      longest: [longest[type]],
+    });
+    expect({ type, bytes: utf8Bytes(longest[type]) }).toEqual({ type, bytes: measured[type] });
+    expect(measured[type]).toBeLessThanOrEqual(CATCHUP_CLOSING_RECORD_MAX_BYTES);
+    const past = file.refused.filter((row) => row.case === "past_bound");
+    expect(past.length).toBeGreaterThan(0);
+    for (const row of past) {
+      expect({
+        name: row.name,
+        bytes: utf8Bytes(row.value),
+        compact: JSON.stringify(JSON.parse(row.value)),
+      }).toEqual({
+        name: row.name,
+        bytes: CATCHUP_CLOSING_RECORD_MAX_BYTES + 1,
+        compact: longest[type],
+      });
+      expect(() => decodeCatchup(type, row.value), `${type} ${row.name}`).toThrow();
+    }
+  }
+  const confirmations = vectors<ClosingRow>("CatchupVisibilityConfirmation").refused;
+  for (const held of ["unknown_form", "unknown_form_wrong_type", "wrong_type"]) {
+    expect({ held, rows: confirmations.some((row) => row.case === held) }).toEqual({
+      held,
+      rows: true,
+    });
+  }
+  for (const row of confirmations) {
+    let refusal: unknown;
+    try {
+      decodeCatchup("CatchupVisibilityConfirmation", row.value);
+    } catch (error) {
+      refusal = error;
+    }
+    expect({
+      name: row.name,
+      refused: refusal !== undefined,
+      unknownForm: refusal instanceof CatchupUnknownFormError,
+    }).toEqual({
+      name: row.name,
+      refused: true,
+      unknownForm: row.case?.startsWith("unknown_form") === true,
+    });
+  }
+});
+
 /** The largest native binding, each field at its longest with numbers at JSON_SEQUENCE_MAX. */
 function largestBinding(): EnvoyContextBinding {
   return {
@@ -1120,11 +1212,7 @@ test("Dispatch's removal request and answer decode case (27), and the largest of
 test("isCatchupDispatchSessionId takes a sid within Dispatch's bounds and refuses each bound", () => {
   const rows: [string, string, boolean][] = [
     ["a native session id", "ses_a", true],
-    [
-      "a native session id of 1,905 bytes",
-      "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
-      true,
-    ],
+    ["a native session id of 1,905 bytes", "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES), true],
     ["1,905 double quotes", '"'.repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES), true],
     ["one that holds *", "ses*a", true],
     ["one that holds >", "ses>a", true],
@@ -1153,9 +1241,9 @@ test("isCatchupDispatchSessionId takes a sid within Dispatch's bounds and refuse
 // maximum and refuses one byte more, and a follower of CATCHUP_DISPATCH_FOLLOWS_TOPICS_MAX such
 // topics fits a page alone.
 test("the largest page of Dispatch's followers read encodes within its stated bytes", () => {
-  expect([CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES, ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES]).toEqual([
-    524288, 524288,
-  ]);
+  expect([CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES, ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES]).toEqual(
+    [524288, 524288]
+  );
   const forms = wideTopics(2, CATCHUP_LIMITS.topic_bytes);
   const sidOf = (i: number) =>
     `${i.toString().padStart(5, "0")}${"s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES - 5)}`;

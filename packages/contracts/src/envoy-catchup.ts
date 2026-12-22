@@ -278,6 +278,11 @@ export const CATCHUP_INDEX_VALUE_SEPARATOR = "\n" as const;
 export const CATCHUP_FOLLOWER_INDEX_MAX_BYTES = 1970;
 export const CATCHUP_PATTERN_INDEX_MAX_BYTES = 6003;
 
+/** The most bytes catch-up's confirmation record (CatchupVisibilityConfirmation) and its witness
+ *  (CatchupWitness) each encode in, past which each decoder refuses: ENVOY_NOTIFICATIONS' bytes
+ *  are stated for each at this size, and the longest legal value of each is shorter. */
+export const CATCHUP_CLOSING_RECORD_MAX_BYTES = 512;
+
 /** The stream metadata key of one restore: this prefix and the new stream identity.
  * A snapshot keeps earlier keys, so the restored stream holds its chain beside its current id. */
 export const CATCHUP_RECOVERY_METADATA_PREFIX = "envoy_recovery.";
@@ -310,6 +315,10 @@ export const CATCHUP_RECORD_PROTOCOL = 1;
 /** The version `v` every value of a context's records carries first: a head, a creation record, a
  *  sync record and an owner's retirement request. A decoder refuses any other. */
 export const CATCHUP_CONTEXT_VALUE_VERSION = 2;
+
+/** The form catch-up's confirmation record carries first. A decoder reads it before any other
+ *  check and refuses any other as an unknown form (`CatchupUnknownFormError`). */
+export const CATCHUP_CONFIRMATION_RECORD_FORM = 2;
 
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
  *  identity and two sequences at the native JSON integer maximum. */

@@ -26,9 +26,10 @@ import (
 // the vectors under testdata/catchup/. A decoder reads JSON as native's decoders do (UTF-8, no
 // escaped lone surrogate, digits alone for a number, each name matched exactly), refuses a missing
 // or malformed field and a value past its bound, and keeps its shape's compatibility rule: a body
-// ignores a field it does not know, a record refuses one and any other protocol, and a context
-// value and a budget record one and any other v. The encoder writes each field in table order as
-// ECMAScript's JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
+// ignores a field it does not know, a record refuses one and any other protocol, a context value
+// and a budget record one and any other v, and a confirmation record one and any other form, which
+// it reads before any other check. The encoder writes each field in table order as ECMAScript's
+// JSON.stringify writes it, and refuses what the decoder refuses. Where a field is one
 // of native's shapes (the catch-up gap, the stored-read page, the context commit answer, the
 // binding, the challenge answer and the retirement pair), native's type and codec read and write
 // it, from the field's own raw text, and a native shape (catchupNative) is a piece of native's
@@ -76,8 +77,9 @@ const (
 
 // catchupShapeKind is a shape's compatibility rule: a body ignores a field it does not know; a
 // record carries protocol and refuses an unknown field; a context value and a budget record carry
-// v and refuse one; a record part refuses one, as the value that holds it; a native shape keeps
-// its native piece's own.
+// v and refuse one; a confirmation record carries form, read before any other check, and refuses
+// one; a record part refuses one, as the value that holds it; a native shape keeps its native
+// piece's own.
 type catchupShapeKind int
 
 const (
@@ -85,6 +87,7 @@ const (
 	catchupRecord
 	catchupContextValue
 	catchupBudgetRecord
+	catchupConfirmationRecord
 	catchupRecordPart
 	catchupRecoveryRecord
 	catchupNative
@@ -190,15 +193,34 @@ func catchupFail(what, format string, args ...any) error {
 // too.
 var ErrCatchupListPastBound = errors.New("listenerwire: a catch-up list holds more items than its bound")
 
+// ErrCatchupUnknownForm is wrapped by DecodeCatchup's error, beside the codec's refusal, when a
+// confirmation record's form is not CatchupConfirmationRecordForm: the decoder reads the form before
+// any other check, its byte bound included, so a reader tells a record of a form it does not know,
+// which may be longer, from one of its own form that does not decode.
+var ErrCatchupUnknownForm = errors.New("listenerwire: a catch-up confirmation record of a form this build does not know")
+
 // DecodeCatchup is the catch-up value of type T that raw holds. It refuses text the TypeScript
 // twin refuses: not one JSON object, a missing or malformed field, a value past its bound, an
 // answer with neither or both of result and refusal, a form T does not allow, and for a record a
 // field it does not know, another protocol or an encoding past its shape's bound, or past its
-// shape's refusal bound for an answer that carries a refusal.
+// shape's refusal bound for an answer that carries a refusal. A confirmation record's form is read
+// first, its byte bound after it, and any other form is ErrCatchupUnknownForm.
 func DecodeCatchup[T CatchupWireType](raw []byte) (T, error) {
 	var v T
 	name := reflect.TypeOf(v).Name()
 	shape := catchupShapes[name]
+	if shape.kind == catchupConfirmationRecord {
+		if err := native.CheckJSONText(raw); err != nil {
+			return v, catchupFail(name, "%v", err)
+		}
+		fields, err := readCatchupObject(name, raw)
+		if err != nil {
+			return v, err
+		}
+		if err := refuseOtherVersion(name, shape, fields); err != nil {
+			return v, err
+		}
+	}
 	if shape.maxBytes > 0 && len(raw) > shape.maxBytes {
 		return v, catchupFail(name, "an encoding of %d bytes, past %d", len(raw), shape.maxBytes)
 	}
@@ -423,6 +445,14 @@ func EncodeCatchupServedMarker(marker CatchupServedMarker) ([]byte, error) {
 	return EncodeCatchup(marker)
 }
 
+// DecodeCatchupConfirmation is the confirmation record that raw, a message of
+// native.CatchupVisibilitySubject, holds. It reads the form before any other check, its byte bound
+// included, and answers an error wrapping ErrCatchupUnknownForm for any form other than
+// CatchupConfirmationRecordForm, and one that does not wrap it for every other refusal.
+func DecodeCatchupConfirmation(raw []byte) (CatchupVisibilityConfirmation, error) {
+	return DecodeCatchup[CatchupVisibilityConfirmation](raw)
+}
+
 // CatchupDeadLetterDedupeKey is the dedupe key of a dead letter's notice to its sender,
 // envoy.dead-letter.<sid>.<ctx>.<the publication digest>: one notice for each refused publication
 // of each context, however many times its intake runs.
@@ -552,7 +582,8 @@ func readCatchupObject(what string, raw json.RawMessage) (map[string]json.RawMes
 
 // catchupVersion is the field a stored value of shape carries first and the one value a decoder
 // takes of it, and false for a shape that carries none: a record's protocol, its own where its
-// table names one and else CatchupRecordProtocol, and a context value's or a budget record's v.
+// table names one and else CatchupRecordProtocol, a context value's or a budget record's v, and a
+// confirmation record's form.
 func catchupVersion(shape catchupShape) (string, uint64, bool) {
 	switch shape.kind {
 	case catchupRecord:
@@ -561,8 +592,27 @@ func catchupVersion(shape catchupShape) (string, uint64, bool) {
 		return "v", CatchupContextValueVersion, true
 	case catchupBudgetRecord:
 		return "v", CatchupBudgetRecordVersion, true
+	case catchupConfirmationRecord:
+		return "form", CatchupConfirmationRecordForm, true
 	}
 	return "", 0, false
+}
+
+// refuseOtherVersion refuses fields, a stored value of shape, unless its version field holds the
+// one value catchupVersion names: a confirmation record with ErrCatchupUnknownForm.
+func refuseOtherVersion(what string, shape catchupShape, fields map[string]json.RawMessage) error {
+	name, version, versioned := catchupVersion(shape)
+	if !versioned {
+		return nil
+	}
+	if got, ok := catchupNumber(fields[name], 0, native.JSONSequenceMax); ok && got == version {
+		return nil
+	}
+	err := catchupFail(what, "unknown %s version %s", name, fields[name])
+	if shape.kind == catchupConfirmationRecord {
+		return fmt.Errorf("%w: %w", ErrCatchupUnknownForm, err)
+	}
+	return err
 }
 
 // decodeCatchupShape reads raw, an object of shape name, into v, a struct of that type, then
@@ -579,12 +629,10 @@ func decodeCatchupShape(what, name string, raw json.RawMessage, v reflect.Value)
 	if err != nil {
 		return err
 	}
-	versionName, version, versioned := catchupVersion(shape)
-	if versioned {
-		if got, ok := catchupNumber(fields[versionName], 0, native.JSONSequenceMax); !ok || got != version {
-			return catchupFail(what, "unknown %s version %s", versionName, fields[versionName])
-		}
+	if err := refuseOtherVersion(what, shape, fields); err != nil {
+		return err
 	}
+	versionName, _, versioned := catchupVersion(shape)
 	if name == "CatchupRecoveryRecord" {
 		for _, key := range []string{"epoch", "sync_completed"} {
 			if _, held := fields[key]; held {
