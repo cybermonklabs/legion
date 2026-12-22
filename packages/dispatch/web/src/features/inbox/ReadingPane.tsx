@@ -1,5 +1,6 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -608,7 +609,12 @@ function DecisionBody({
  * own. The head holds no write: the Inbox holds each snooze and each Assign to me, by ask, and
  * the head shows its own ask's (`useAskSnoozeWrites`, `AskAssignWritesProvider`).
  */
-export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
+export const ReadingPane = memo(function ReadingPane({
+  onAnswered,
+  openTiming,
+  row,
+  viewer,
+}: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   if (row.kind === "thread") {
     return (
@@ -630,4 +636,4 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
   }
   return <CardBody {...flow} />;
-}
+});
