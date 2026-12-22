@@ -4,6 +4,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -1211,7 +1213,8 @@ func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
 // (record.Move.Repeats), and look the same until their synchronize moves the head. The daemon
 // lands no merge meanwhile: the merger merges, and it merges the head its review approved.
 //
-// A push to no commit (record.NoCommit) is GitHub's deletion of the branch. It names no code, so
+// A push to no commit (GitHub's zero commit, commitid.Zero, of either length) is GitHub's deletion
+// of the branch. It names no code, so
 // it is never on its way, and the path does not run through it. A release before the deletion
 // guard (intake's decodePush) stored such a push as it stored any push, so a record can hold one.
 //
@@ -1225,15 +1228,15 @@ func CodeOnItsWay(pr record.PullRequest) bool {
 }
 
 // withoutDeletions is pushes less GitHub's deletions of the branch, the pushes to no commit
-// (record.NoCommit). It returns pushes itself, with no copy, when it holds none.
+// (commitid.Zero). It returns pushes itself, with no copy, when it holds none.
 func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 	for i, p := range pushes {
-		if p.SHA != record.NoCommit {
+		if !commitid.Zero(p.SHA) {
 			continue
 		}
 		kept := append(make([]record.ClassifiedPush, 0, len(pushes)-1), pushes[:i]...)
 		for _, q := range pushes[i+1:] {
-			if q.SHA != record.NoCommit {
+			if !commitid.Zero(q.SHA) {
 				kept = append(kept, q)
 			}
 		}
