@@ -56,7 +56,9 @@ Either way the step fails the command when it built fewer projects than the seed
 
 The seed also delivers the words of a person to agent sessions, so the agents' answers read (`GET /api/v1/agents/{session_id}/answers`, `sessionanswers.List`) has items to list.
 A delivery is an event of one of the five types that this read lists: `ask.answered`, `comment.created`, `message.created`, `message.answered`, and `ask.resolved` for a decline.
-The seed's person writes each delivery, on the comment, message or ask that it carries, at the time of that item.
+The seed's person writes each delivery on the comment, message or ask that it carries.
+A comment or a message is delivered at its own time.
+An answer or a decline is given at a time the seed draws within its delivery's span (the last 72 hours, or the old session's 60 days, both below), and every ask a delivery takes was written before both spans.
 Each payload has the shape that Dispatch's own writer gives an event of that type.
 When a delivery answers or declines an ask, the row of the ask holds the same answer or decline.
 Its `published_destinations` holds the topic of its owner and then the topics of one to three sessions, in the order that the outbox records them.
@@ -69,10 +71,10 @@ The answers window has one rule, `answerswindow.StartQuery` in `internal/dispatc
 The seed dates its rows relative to the fixed `baseTime` and `seedSpan` in [`ids.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch-seed/ids.go), not the time of the run.
 A measurement therefore reads that start from the database and binds it as `since`, and never binds `now()` less 72 hours.
 
-The command prints every table's row count;
-every figure the sizes are stated as a distribution rather than a count (the issues per project, the parent chain depths, the issues with three or more blockers, the documents with 28 versions, the markdown size bands, the anchored comments and asks, the open asks, the root messages, the events with a session actor, the rows with an embedding by kind, the owners of each window kind that hold an embedded window, and the edges of `graph_edges` by kind);
-a rare, a medium and a common word with the number of documents each is in, measured rather than assumed;
-and the subjects a measurement binds — the largest project, the heavily linked issue, the deepest parent chain, the document carrying anchored comments and a table-row anchor, the head of the longest mention chain, one of the large documents, the session ids for the agent activity read, the `model` value on every vector and the row whose embedding is the query vector to bind.
+The command prints the row count of each table that `reportTables` in [`report.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch-seed/report.go) lists.
+It prints each figure that `distributionReadings` in the same file lists: the shapes of the data that a row count cannot show, so a run says whether its data has the shape the measurements were designed on.
+It prints a rare, a medium and a common word with the number of documents whose latest version matches each, measured rather than assumed (`reportWords`).
+It prints the subjects a measurement binds (`reportSubjects`), such as the largest project and the row whose embedding is the query vector: this run's plan and draw decide them, so a measurement reads them from the report, not from the code.
 It also prints the number of person events of each type that the seed delivered to sessions.
 For the answers read, it prints the start of the window and three sessions, each with its deliveries in the window and before it.
 The first session is the old one, which has the most deliveries before the window.
@@ -81,14 +83,15 @@ When two sessions have the same count, the session with the lower id is chosen.
 
 Measurements are taken with durability on and memory pinned, and every number is recorded beside those settings:
 `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` the run names.
-A cluster with the write settings off leaves no page all-visible, and a small `shared_buffers` decides a share-of-plan reading on its own.
+On a cluster with `synchronous_commit` off, the seed's closing `vacuum (analyze)` can leave pages unmarked that it would otherwise mark all-visible: a vacuum marks a page only once every row on it carries its committed hint, and a row committed asynchronously gets that hint only after its commit is flushed.
+A small `shared_buffers` decides a share-of-plan reading on its own.
 A full run at `--scale 1` takes about an hour and twenty minutes and leaves a database of about 14 GB.
 
 **What the seeded documents do not carry.**
 The seed writes `artifact_versions`, the block index and the reference rows, and it does not build the ygo document state that a version written through the API carries.
 Two things follow, and a measurement has to work around both:
-an upload over a seeded document (`POST /api/v1/issues/{key}/artifacts` under its name) answers `404`, where an upload over a document the API itself made answers `201`;
-and `GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown for one, however large its latest version is.
+`GET /api/v1/issues/{key}/artifacts/{slug}/text` answers an empty markdown and no token for a seeded document, however large its latest version is;
+and the first upload over one (`POST /api/v1/issues/{key}/artifacts` under its name, with no precondition) gives its blocks new ids and so rewrites each of its mention rows, which no version of a production document does.
 Every statement this tool exists to measure reads the rows and is unaffected.
 A write-route measurement therefore creates its own document through the API on the seeded database and writes over that;
 the triggers a version insert fires, which is what such a measurement is about, do not depend on who wrote the document's earlier versions.
@@ -163,11 +166,11 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
-Each of the nine route subtests checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
+Each route subtest checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
 The fixture has multiple comments, ask replies, and ask followers so that a query per row changes the count.
 These counts set no timing bound.
 
-Check the same nine response bodies against the bytes the server answered at the head the baseline names for each:
+Check the response bodies of the same requests against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \

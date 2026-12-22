@@ -7,7 +7,8 @@ Two `envoy-dispatch` processes serve one Postgres and one NATS, so a release rol
 A rolling update is supported, under two preconditions; the server checks the first itself.
 
 **Every process is given the same `DISPATCH_SIGNING_KEY`.**
-A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches, and every stored refresh token is [sealed under a key derived from the current key](/legion/dispatch/server/identity/).
+A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches.
+Each refresh token Dispatch stores is [sealed under a key derived from the signing key that was current when it was sealed](/legion/dispatch/server/identity/), and any process whose `DISPATCH_SIGNING_KEY` still holds that key opens it.
 Unset, each process mints a key of its own in its own data directory (`cmd/dispatch/startup_auth.go`, `auth.LoadOrCreateSigningKey`), which no other process holds.
 The server refuses that through the registry of live server processes (`internal/dispatch/processes`, migration `0135`):
 once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `msg="dispatch: register this server process"` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
@@ -128,7 +129,8 @@ What the two processes share, and what each keeps to itself:
 - The two delivery durables keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with an [intake lease](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) on the database's clock, renewed at the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
   The other processes stand by and try for the hold at the [durable bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and also when a hold their read found live is due to lapse (`heldDurable.run`).
-  A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
+  A process that stops hands back every message it was delivered and did not handle, then releases the hold once those hand-backs have reached NATS.
+  A release wakes no standby: another process starts to take the durable over at its next try, within one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of the release, and is redelivered those messages;
   a process that dies is replaced within the [hold's lifetime](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
   A Postgres stall can delay the take-over past that bound, since the take-over runs statements on Postgres (`delivery/held_durable.go`, `heldDurable.attempt`; `delivery/held_durable_takeover.go`, `heldDurable.takeOver`).
   A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
@@ -183,7 +185,10 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
-  GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
+  GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone.
+  A GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls.
+  A query made with a person's user access token is held only by that user's scopes: its primary limit goes under `graphql:user:<id>` and its secondary limit under `user:<id>`.
+  A limit met with a token that names no installation and no user is held under `graphql`, which holds every query but a user token's (`githubapp.Client.GraphQL`).
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
@@ -202,7 +207,7 @@ What the two processes share, and what each keeps to itself:
   a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
   The [suggestion outcome sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/suggestion_outcomes.go) takes no lease at all:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself.
-  The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
+  The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process each minute arms the settlements documents still owe, at most `settlementResumeBatch` of them a pass (`RunSettlementResumption` in `internal/dispatch/docs/resume.go`).
 
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
@@ -377,8 +382,9 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 
   3. After the commit, every member that holds the room stores its updates again, and `lost_ops` is judged on the document at the stored head.
 
-  A rebuild asks whether any member holds the room.
-  It answers `409 DOCUMENT_LIVE` when this process holds one, or when a member that answered holds one.
+  A rebuild asks every member whether it holds a room of the document (`holdRoomForRebuild` in `docs/rebuild.go`).
+  A person's rebuild (`POST /api/v1/artifacts/{id}/rebuild`) answers `409 DOCUMENT_LIVE` when this process or a member that answered holds such a room, and goes on past a member that did not answer.
+  An automatic rebuild, which an upload or an edit past the decode cap makes, is refused `413 CAP_EXCEEDED` (`REQUEST_TOO_LARGE` under `/api/v2`) in those cases, and also when a live process did not answer, when one is no member and so could not be asked, or when one runs another build; the refusal names the cause.
 
 - **Reads.**
   A read compares the room with the stored head.
@@ -476,9 +482,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
-  Some refuse such a member instead, among them a [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`), for a member outside that operation's text and placement fields, `403 DELEGATION_ONLY_TOKEN` (`delegationBodyRefusal` in `api/delegation_policy.go`);
-  `POST /api/v1/projects/{key}/results`, which takes `commit`, `check`, `verdict` and `observed` alone, `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`);
-  and a test hook (below).
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
@@ -491,6 +494,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
+  Some routes refuse an undeclared member instead of ignoring it.
+  A [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`) is refused `403 DELEGATION_ONLY_TOKEN` for a member outside that operation's text and placement fields (`delegationBodyRefusal` in `api/delegation_policy.go`).
+  `POST /api/v1/projects/{key}/results` takes `commit`, `check`, `verdict` and `observed` alone, and refuses a body that names another member with `400 RESULT_INPUT` (`validSpecCheckResultInput` in `api/spec_results.go`).
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
 
 - **Routes.**
@@ -563,7 +569,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - The elements this release activates.
     This build, at version 19, creates the five elements the release before it staged, so a write may add each of them to a document that holds none, and this manifest stages nothing for the next version.
-    They are the typed block `plan_role`, read from version 13; `check`'s `ci_repo`, read from 14, and `branches`, read from 18; and `plan_task`'s `size`, read from 16, and `issue`, read from 17, one issue written as `dispatch://<KEY>`.
+    They are the typed block `plan_role`, `check`'s `ci_repo` and `branches`, and `plan_task`'s `size` and `issue`, one issue written as `dispatch://<KEY>`.
+    The manifest (`internal/dispatch/pmdoc/schema/blocks.json`) gives each element's `since`, the version from which a build reads it, and its `creatable_since`, the version from which a build creates it.
     A markdown write gives a task's `size` only as the count (`size="90"`), and the document holds the count (Task attributes, above).
     A build at version 18 reads all five.
     It refuses a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue` into a document that does not already hold it, while it takes a write into a document that already holds it, and it sets a size as the release before does, its count followed by `m` (Task attributes, above).
@@ -572,12 +579,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
     This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
     A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
     It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them ([migration `20261126040100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261126040100_refs_forms_decisions_relay_trigger.up.sql)).
-    Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16.
-    Version 16 creates `skills` and `docs` and moved `plan_role` and `ci_repo` from being creatable at 16 to 17, because that release writes neither.
-    Version 17 adds `issue`, read from 17, and moved `plan_role` and `ci_repo` from 17 to 18, and version 18 adds `branches`, read from 18, and moved `issue`, `plan_role` and `ci_repo` from 18 to 19, because neither release writes any of them, so neither makes anything creatable.
+    Version 16 creates `skills` and `docs`.
+    No release from version 16 to 18 creates `plan_role`, `ci_repo`, `branches` or `issue`, because none of them writes those elements, and none creates `size` (below).
 
   - The migrations, the rollback and the roll.
-    Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before this raise writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Task attributes, above).
+    Migration `20261212000635` makes `size` creatable from 19 rather than 16, because no build before this raise writes it in the integer form: a build at version 16, 17 or 18 writes a size as the release before does, its count followed by `m` (Task attributes, above).
     [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, so this release creates all five.
     A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
@@ -635,7 +641,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The NATS client's error handler also logs one ERROR line naming the denied subject for each refused try.
   Each client chooses its transport from the deployed stream's subjects as it last read them, checking again before a non-role topic would take core NATS (`bus.Client.UsesCoreTransport`, `PublishTakesJetStream`).
   A topic that an older build does not store itself but a newer listener added to the stream is published through JetStream with its message id once the older transport has read subjects that capture it.
-  Without a successful reread, the transport may keep core NATS on its held subjects: inside the reread gap, during a young in-flight read, with no connection or stream-read permission, or when the read fails or the caller's context ends first (`rereadForTransport` in [`internal/bus/publish_transport.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/publish_transport.go)).
+  Until a reread of the subjects captures the topic, the transport keeps it on core NATS; the comment of `PublishTakesJetStream` in [`internal/bus/publish_transport.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/bus/publish_transport.go) lists the cases in which the transport makes no reread or its reread fails (`rereadForTransport`).
   The stream stores a core publish of a topic it captures too, but without a message id or acknowledgement.
   A topic the client stores itself is never sent over core NATS.
   If a successful fresh read of the deployed stream's subjects confirms that it does not capture the topic, the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so a queued message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
@@ -732,10 +738,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
   No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
-  The file-backfill Job remains separate from migration execution.
-  The deployment stack's `declareFileJob` (`theorem-labs/agent-infra`, `dispatch/main.go`) starts `backfill-files` once the server has rolled out, and only when a file move or restore is set.
-  The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
-  The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
+  The deployment stack, outside this repository, runs `backfill-files` (`backfillFiles` in `cmd/dispatch/subcommands.go`) as a Job of its own.
+  The stack starts that Job once the server has rolled out, and only when a file move or restore is set.
+  It refuses the Job when `replaceUnderHold` is set, since that input lets the apply finish without waiting for the rollout (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+  The Job carries `pulumi.com/skipAwait=true`, so the apply does not wait for the Job to finish.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
@@ -768,8 +774,8 @@ That tag is lightweight and can move, so the commit is the pin: the test fails a
 The browser target `//packages/dispatch:e2e_cross_build_previous` runs the browser suite's `cross-build.multiprocess` beside the previous release, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
-Ordinary current-side servers carry the checkout's actual commit; the migration-order lane, the forward-repair registry control and the same-source control keep their deliberate empty stamps and are identified as controls.
-When the earlier build is this checkout's commit, as in `dispatch_twobuild_same_test`, this checkout's server runs unstamped as the same-source control, and its records name that control, `same-source-pair` (`newTwoBuildsOf` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
+An ordinary current-side server is stamped with this tree's commit (`twoBuildCurrentSource`); a control server runs unstamped on purpose, and its records name the control it is (each caller of `unstampedTwoBuildExecutable` names one).
+When the earlier build carries this tree's commit, as in `dispatch_twobuild_same_test`, this tree's server runs unstamped as the same-source control, and its records name that control (`twoBuildCurrentBeside` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
 Its binary keeps its current-build receipt, as the stamped server's does.
 Each CLI invocation records the self-contained `dispatch.js` bundle it runs: the historical bundle or this checkout's bundle, built once through `packages/envoy-client/scripts/build-dispatch-cli.sh` without installing dependencies.
 This checkout's bundle is no control beside either server: its records name the checkout and its commit, and no control.
@@ -778,7 +784,7 @@ A skipped row retains no consumption records.
 The records bind consumed bytes to a process stamp or CLI invocation; matching hashes alone do not prove a commit.
 An earlier build's link is its native build spawn and receipt, paired through that original build-directory input.
 This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spawn (`cmdtest.BuildStamped`, or `cmdtest.Build` for the same-source control, and `build-dispatch-cli.sh`), so that spawn writes a `twobuild-current-build-<uuid>.json` receipt for each built file (`twoBuildCurrentBuild` in `twobuild_consumption_test.go`), by the same convention as the records.
-A receipt holds the run id, the component, its absolute path, SHA-256 and size, the builder and the directory it ran in, the commit the checkout stood on (which a stamped binary also carries as its `-X` stamp, and the same-source control's binary does not), and the SHA-256 and size of `git status --porcelain=v1 -z` in that checkout.
+A receipt (the fields of `twoBuildCurrentBuild`) identifies the built file by its hash, and the checkout it was built in by its commit and by the hash of its `git status --porcelain=v1 -z`.
 It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
 A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` in the test spawn's environment, which Bazel's execution log records.
 The newest-release target inherits `GITHUB_SHA`, the commit CI checked out, into that environment only so that the log records it (`env_inherit` in `packages/envoy/cmd/dispatch/BUILD.bazel`): no test reads it.
@@ -787,7 +793,7 @@ Neither link shows which sources the compiler read.
 
 The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, and of `envoy-dispatch-rank-cutover`, the delivery-rank cutover row's stamped build; `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//packages/envoy-client:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
 That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.
-The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
+A declared component's receipt names the runfile and the commit the target declares, and holds no tree status (`declared` is true): it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
 The release route's newest-release target (`dispatch_twobuild_newest_release_test`) declares nothing of this tree's side, so its receipts keep the native form above: the checkout's commit, which the reader compares with the run's `GITHUB_SHA`, and its tree status.
@@ -809,7 +815,8 @@ The build before them compares stream and consumer settings with no generation, 
 So each protection binds from the release after the one that introduces it, and that release would ideally change no request member, stream or consumer setting, or loop interval.
 The release that introduced generations changed no stream setting from the release before it: the stream's subjects in that earlier release already carried a team's own topic `notifications.team.>` and its exception lane `notifications.envoy.exceptions.notifications.team.>` (both since `legion-envoy-v30.8.0`) and the listener's own lanes `notifications.envoy.kept.>` and `notifications.envoy.resume.>`, at the same `MaxAge`, `Duplicates` and `Discard`, so the two builds of that roll compiled one set of settings between them.
 What that release added is the stamp: generations 1 to 4 came with it, and generation 4 is the pinned row of the settings it shipped, generation 3's subjects with the team topic and its exception lane added.
-Generation 5, the generation of this build (`streamConfigGeneration` in `internal/bus/stream.go`), adds the listener's takeover lane `notifications.envoy.takeover.>` to generation 4's subjects at the same `MaxAge` and `Duplicates` (`streamGenerations` in `internal/bus/stream_config_test.go`).
+Each later generation has a pinned row of its own, whose comment says what that generation changes (`streamGenerations` in `internal/bus/stream_config_test.go`).
+The generation of the stream settings this build compiles is `streamConfigGeneration` in `internal/bus/stream.go`.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

@@ -3,7 +3,8 @@ title: Giving a project to another owner
 ---
 ### Giving a project to another owner
 
-Every project has one owner, a full member recorded in `projects.owner`.
+Every project has one owner, recorded in `projects.owner`.
+A transfer gives a project only to a full member who has signed in (`access.OwnerAllowed`), but a new project's owner is its default assignee, who can be any person who has signed in, a restricted member included.
 Changing its owner does not change its public or private visibility.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
@@ -51,7 +52,8 @@ Each line is one JSON object whose `record` member names what it holds (`issuere
 
 - `handoff`: one hand-off of an issue, with every column of its row (`issuerecords.Handoff`): its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `check_states_serial` and `step_session` only where the row holds them, as every hand-off read of the API carries them (`step_session` is the session of the step that a hand-off the Legion daemon wrote as itself reports), and its `body` as stored, where the reader finds what the stage waits for.
 
-- `step`: one run of a Legion step of an issue, as `GET /api/v1/issues/{key}/steps` answers each run (`workflowstore.StepRead.Record`).
+- `step`: one run of a Legion step of an issue, with the members that `GET /api/v1/issues/{key}/steps` answers each run with (`workflowstore.StepRead.Record`).
+  Its `plan_document` is always `null`: the steps route adds the plan in force at the run's start (`planInForce`, `internal/dispatch/api/steps.go`), and `issue-records` reads no plan.
 
 The projects come first, by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, then each issue's runs in the order they ran.
 Each `--project` names one project whose issues it reads; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.

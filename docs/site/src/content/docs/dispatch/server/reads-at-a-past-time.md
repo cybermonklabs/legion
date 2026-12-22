@@ -57,7 +57,7 @@ The database holds each of them to reading too: the shared pool runs every state
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
-A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
+A source that the shadows do not hold is read at a cut only through a branch of the route that reads it: the live document room, the route roster (the table `route_roster`, which keeps no history), the Envoy listener, GitHub and the embedder.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
 A document's approval at a cut first picks the requests whose state events at the cut name a document the read asks for (`asof.ApprovalAsksNamingDocuments`, through the index `events_approval_documents`), then reads each of them at the cut through the asks shadow (`openApprovalAsksAtCutStatement`, `internal/dispatch/api/reviews.go`).
@@ -117,9 +117,9 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 
 ## Search at a cut
 
-`GET /api/v1/search` and `GET /api/v1/search/results` run a past-time statement of their own at a cut (`search.go`).
+`GET /api/v1/search` and `GET /api/v1/search/results` run past-time statements of their own at a cut: [`search_as_of.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go) builds them, and `search.go` picks the one a search runs.
 The keyword legs of issues, comments, messages and asks read the [keyword table of past text](/legion/dispatch/server/search/) through `store.TextVersionsAt` and rank and cut snippets from the text at the cut.
-For the documents selected by [the past-time document keyword leg](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go), that leg reads each document's newest `artifact_versions` row at the cut and tests the `search` vector of that row.
+For a document whose newest version at the cut is older than its newest version now, [the past-time document keyword leg](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_as_of.go) reads that version's `artifact_versions` row and tests the row's `search` vector.
 It reads a document whose newest version at the cut is its newest version now through `document_search`.
 Only issues, asks and messages have meaning legs at a cut.
 Those legs use an item's window only when the item did not change after the cut.
