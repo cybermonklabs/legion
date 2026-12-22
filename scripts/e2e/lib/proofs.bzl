@@ -168,6 +168,12 @@ CLI_PROOFS = {
     ]),
     # It starts the Envoy listener beside its Dispatch (startSessionsListener).
     "left-session-claims.sh": struct(envoy = ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"]),
+    "look-names-its-check.sh": struct(legion = True, data = [
+        "e2e/owner-steps-client.ts",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/pi-legion:package.json",
+        "//packages/pi-shared:srcs",
+    ]),
     "owner-steps.sh": struct(),
     "plan-ratings.sh": struct(data = [
         "e2e/plan-ratings-read.sh",
