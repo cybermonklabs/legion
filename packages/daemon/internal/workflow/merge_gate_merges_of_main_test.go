@@ -372,9 +372,29 @@ func TestCarryReadsKeepDecidedPairsForTheSameHeadAndBase(t *testing.T) {
 	t.Parallel()
 	f := approvedAcceptanceFixture(t)
 	pr := f.pulls["d"]
+	setBase := func(base string) {
+		t.Helper()
+		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+			row, err := f.engine.store.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
+			if err != nil || row == nil {
+				return fmt.Errorf("reading pull request #%d to set base %s: %v", pr.Number, base, err)
+			}
+			row.Base = base
+			return f.engine.store.PutPullRequest(ctx, tx, *row)
+		})
+	}
+	// The shared fixture seeds an open pull request at the right head, but no base branch.
+	setBase("main")
 	queue := func(from string) record.ForwardMergeRead {
 		t.Helper()
 		onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			bound, err := f.engine.store.PullRequestRowOfTask(ctx, tx, s.taskID)
+			if err != nil {
+				return err
+			}
+			if bound == nil || bound.Number != pr.Number || bound.Base == "" || bound.HeadSHA != f.head || bound.State != record.PullRequestOpen {
+				return fmt.Errorf("task d's bound pull request = %+v; want open #%d at %s with a base branch", bound, pr.Number, f.head)
+			}
 			return f.engine.ReadForward(ctx, tx, s.issue, s.taskID, from, f.head)
 		})
 		read := pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number].ForwardRead
@@ -399,23 +419,18 @@ func TestCarryReadsKeepDecidedPairsForTheSameHeadAndBase(t *testing.T) {
 	}
 	f.answerForwardRead(queue("h1"), true)
 	f.answerForwardRead(queue("h2"), false)
-	queue("h3")
+	pending := queue("h3")
 	got := history()
 	if rejected, ok := got["h2"]; len(got) != 2 || !got["h1"] || !ok || rejected {
 		t.Errorf("after queuing h3, stored earlier answers = %v; want h1 accepted and h2 rejected", got)
 	}
 
-	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := f.engine.store.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
-		if err != nil || row == nil {
-			return fmt.Errorf("reading the pull request before its base changes: %v", err)
-		}
-		row.Base = "release"
-		return f.engine.store.PutPullRequest(ctx, tx, *row)
-	})
-	queue("h1")
+	setBase("release")
 	if got := history(); len(got) != 0 {
 		t.Errorf("after changing the base, stored earlier answers = %v; want none", got)
+	}
+	if next := queue("h3"); next.ID == pending.ID || next.BaseBranch != "release" {
+		t.Errorf("read after changing the base = %+v; want a new read on release, not %+v", next, pending)
 	}
 }
 
