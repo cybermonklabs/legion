@@ -606,18 +606,22 @@ exports_files(
 )
 
 # What the live proofs' Bazel targets (scripts/e2e/lib/proofs.bzl) run of this package under bun:
-# register-gate-basis.sh's driver of the plugin's legion tool, and forward-count-control.sh's
-# count, with the workspace packages they import.
+# register-gate-basis.sh's driver of the plugin's legion tool, which reads the plugin's daemon
+# contract from the contracts' released list, and forward-count-control.sh's count with the
+# readings and planted returns beside it, with the workspace packages they import.
 filegroup(
     name = "reads_live_proofs",
     srcs = [
         "bunfig.toml",
         "package.json",
+        "scripts/forward-count/control-readings.jsonl",
         "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
         "scripts/skill-scenarios/production-dispatch.ts",
         "src/tools.ts",
         "test/register-gate-basis-driver.ts",
         "tsconfig.json",
+        "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
