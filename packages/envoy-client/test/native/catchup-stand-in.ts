@@ -39,6 +39,8 @@ import {
   encodeEnvoyContextCommitAnswer,
   encodeEnvoyContextPartAnswer,
   encodeEnvoyContextRefusal,
+  envoyContextStagedKey,
+  envoyContextTopicKey,
   envoyNativePositionKey,
   envoyTopicDigest,
   formatNatsTimeStamp,
@@ -146,17 +148,22 @@ import { REGISTRATION_STREAM, REGISTRATION_STREAM_ID } from "./frame-builders";
  * - a change whose body is past ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES gets a Services error
  *   `bad_request`, as the service answers one; a part request (its first byte the change version,
  *   on any change subject but the retire subject) stores each topic text under its digest and
- *   each staged authority part under its change and index, and gets the part answer of how many
- *   it stored; a manifest, whose kind must match its subject (else it is not answered), commits
- *   its change from what is stored: a registration reads its staged parts 0 to `parts` - 1
- *   (`authority_missing` for one it does not hold) through the contracts'
- *   `decodeCatchupAuthorityParts` (`authority_mismatch` for parts that refuse), then the text of
- *   each topic it follows (`text_missing` for one it does not hold), and registers as a single
- *   registration request would; a follow commits the texts of its topics, and an unfollow the
- *   followed topics its digests name. A retry of a committed change answers its first answer.
+ *   each staged authority part under its change and index, each only where its key holds no
+ *   value, so a retry stores only what an earlier attempt left, keeps each key it stored
+ *   (`keysStored`), and gets the part answer that names every item stored; a manifest, whose kind
+ *   must match its subject (else it is not answered), commits its change from what is stored: a
+ *   registration reads its staged parts 0 to `parts` - 1 (`authority_missing` for one it does not
+ *   hold) through the contracts' `decodeCatchupAuthorityParts` (`authority_mismatch` for parts
+ *   that refuse), then the text of each topic it follows (`text_missing` for one it does not
+ *   hold), and registers as a single registration request would; a follow commits the texts of
+ *   its topics, and an unfollow the followed topics its digests name. A retry of a committed
+ *   change answers its first answer.
  *   A test makes the stand-in forget one stored text or part right before it serves the
  *   context's next manifest (`forgetBeforeManifest`), as a collection would, and loses the answer
- *   of a manifest alone (`dropManifestAnswer`);
+ *   of a manifest alone (`dropManifestAnswer`). A test refuses a part request after it stored the
+ *   request's first items (`refuse`'s `admitted`), as a byte budget that runs out partway does,
+ *   and refuses a change after it served it and kept what it did (`refuse`'s `committed`), as a
+ *   landing wait that timed out with the commit stored does;
  * - it holds each session's chain of predecessors a test gave it (`predecessors`), and for each
  *   of a context's predecessors the progress its requests reported and the last sequence it sent
  *   the context, each under the mailbox identity it counts in: a tail check or an inherited read
@@ -240,9 +247,18 @@ const CHANGE_KINDS: Record<ChangeVerb, EnvoyContextChangeKind> = {
  * How a test refuses a context change: with the context refusal of a word, its `retry_after_ms`
  * 0 unless given, as the service gives every word but a retry word; or with a Services error
  * answer whose description is `serviceError`, as the service answers a change it will not read.
+ * A refusal with `admitted` comes after the stand-in stored the first `admitted` items of the part
+ * request it refuses, as a context's byte budget that runs out partway admits them; one with
+ * `committed` comes after the stand-in served the change and kept what it did, as a landing wait
+ * that timed out answers with the commit stored, so a retry under the same change id finds it.
  */
 export type ChangeRefusal =
-  | { readonly refused: EnvoyContextRefusalWord; readonly retry_after_ms?: number }
+  | {
+      readonly refused: EnvoyContextRefusalWord;
+      readonly retry_after_ms?: number;
+      readonly admitted?: number;
+      readonly committed?: true;
+    }
   | { readonly serviceError: string };
 
 /** How a test refuses a request of `verb`: a context change as {@link ChangeRefusal} says, and any
@@ -484,6 +500,9 @@ export interface CatchupStandIn {
   /** Forgets `item` of the context right before it serves the context's next manifest, which
    *  then finds it missing. */
   forgetBeforeManifest(sid: string, ctx: string, item: StagedItem): void;
+  /** Each key a part request of the context stored, as `envoy_context_records` names it
+   *  (`envoyContextTopicKey`, `envoyContextStagedKey`), in the order it stored them. */
+  keysStored(sid: string, ctx: string): readonly string[];
   /** Sends none of the answers of the next `times` manifests of `verb`, as a commit answer lost
    *  on its way. */
   dropManifestAnswer(verb: ChangeVerb, times?: number): void;
@@ -681,6 +700,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const staged = new Map<string, Map<number, Uint8Array>>();
   /** The item each context's next manifest finds forgotten. */
   const forgets = new Map<string, StagedItem>();
+  /** Each key each context's part requests stored, in order. */
+  const storedKeys = new Map<string, string[]>();
   const manifestDrops = new Countdown<true>();
   /** The bare context refusals sent each context. */
   const sentRefusals = new Map<string, EnvoyContextRefusal[]>();
@@ -1058,10 +1079,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return { text: encodeEnvoyContextCommitAnswer(result) };
   }
 
-  /** Stores the items of part request `part` of context `sid`.`ctx`: each topic text under its
-   *  digest, each staged authority part under its change and index. */
+  /** Stores the items of part request `part` of context `sid`.`ctx` whose keys hold no value: each
+   *  topic text under its digest, each staged authority part under its change and index. */
   function storePart(sid: string, ctx: string, part: EnvoyContextPartRequest): Reply {
     const context = `${sid}.${ctx}`;
+    const keys = storedKeys.get(context) ?? [];
+    storedKeys.set(context, keys);
     for (const item of part.items) {
       // An item's bytes are a view of the message's body.
       const bytes = item.bytes.slice();
@@ -1073,16 +1096,21 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           return serviceError("bad_request");
         }
         const held = texts.get(context) ?? new Map<string, Uint8Array>();
-        held.set(envoyTopicDigest(topic), bytes);
         texts.set(context, held);
+        const digest = envoyTopicDigest(topic);
+        if (held.has(digest)) continue;
+        held.set(digest, bytes);
+        keys.push(envoyContextTopicKey(sid, ctx, digest));
       } else {
         if (bytes.length === 0 || bytes.length > CATCHUP_AUTHORITY_PART_MAX_BYTES) {
           return refusedChange(context, part.change, "authority_mismatch", 0);
         }
         const key = `${context}.${part.change}`;
         const held = staged.get(key) ?? new Map<number, Uint8Array>();
-        held.set(item.index, bytes);
         staged.set(key, held);
+        if (held.has(item.index)) continue;
+        held.set(item.index, bytes);
+        keys.push(envoyContextStagedKey(sid, ctx, part.change, item.index));
       }
     }
     return {
@@ -1167,7 +1195,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   }
 
   /** The bare answer of one decoded change of `verb`: its result, or `refusal` where a test set
-   *  one. */
+   *  one, after the items it admits are stored or the change it lets commit is served. */
   async function answerChange(
     verb: ChangeVerb,
     sid: string,
@@ -1178,9 +1206,15 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     const context = `${sid}.${ctx}`;
     const change = changeIn(body);
     if (refusal !== undefined) {
-      return "refused" in refusal
-        ? refusedChange(context, change, refusal.refused, refusal.retry_after_ms ?? 0)
-        : serviceError(refusal.serviceError);
+      if (!("refused" in refusal)) return serviceError(refusal.serviceError);
+      if (refusal.admitted !== undefined) {
+        if (!("part" in body)) {
+          throw new TypeError(`only a part request admits items, not a ${verb}`);
+        }
+        storePart(sid, ctx, { change, items: body.part.items.slice(0, refusal.admitted) });
+      }
+      if (refusal.committed === true) await answerChange(verb, sid, ctx, body, undefined);
+      return refusedChange(context, change, refusal.refused, refusal.retry_after_ms ?? 0);
     }
     if ("part" in body) return storePart(sid, ctx, body.part);
     if ("manifest" in body) return commitManifest(verb, sid, ctx, body.manifest);
@@ -1720,6 +1754,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     forgetBeforeManifest(sid, ctx, item) {
       forgets.set(`${sid}.${ctx}`, item);
     },
+    keysStored: (sid, ctx) => [...(storedKeys.get(`${sid}.${ctx}`) ?? [])],
     dropManifestAnswer: (verb, times = 1) => manifestDrops.add(verb, true, times),
     predecessors(sid, chain) {
       chains.set(sid, [...chain]);

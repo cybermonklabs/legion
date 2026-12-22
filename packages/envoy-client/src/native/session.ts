@@ -1181,7 +1181,8 @@ class Session implements NativeSession {
         case "buffer":
           break;
         case "start_tail_read":
-          void this.sendTail();
+          // A refusal's interval holds every tail check, this read's included, until it ends.
+          if (!this.tailScheduled) void this.sendTail();
           break;
         case "drop":
           if (
@@ -1382,31 +1383,36 @@ class Session implements NativeSession {
       this.tailAnswered(result, sentAt);
       return;
     }
-    this.act(acceptance.tailLost(requestId));
+    const lost = acceptance.tailLost(requestId);
     if (outcome.type === "answer" && "refusal" in outcome.value) {
       const { refusal } = outcome.value;
+      if (isRetryRefusal(refusal)) {
+        // Armed before the loss is acted on, so a tail read the loss starts waits out the interval.
+        this.retryTail(refusal.retry_after_ms, true);
+        this.act(lost);
+        return;
+      }
+      this.act(lost);
       if (isContextGone(refusal)) {
         this.contextGone(refusal);
         return;
       }
-      if (!isRetryRefusal(refusal)) {
-        void this.stop({ reason: "failed", error: new RefusedRequest("tail", refusal.code) });
-        return;
-      }
-      this.retryTail(refusal.retry_after_ms);
+      void this.stop({ reason: "failed", error: new RefusedRequest("tail", refusal.code) });
       return;
     }
+    this.act(lost);
     this.retryTail(this.periods.unavailableRetryMs);
   }
 
-  /** A tail check got no answer: another after `ms` while the context holds no identity; else the
-   *  next heartbeat's check serves. */
-  private retryTail(ms: number): void {
-    if (this.acceptance?.heldIdentity() !== undefined || this.tailScheduled) return;
+  /** A tail check got no answer, or a refusal named its interval (`refused`): another after `ms`.
+   *  An answer that was lost while the context holds its identity needs none: the next heartbeat's
+   *  check serves. */
+  private retryTail(ms: number, refused = false): void {
+    if (this.tailScheduled || (!refused && this.acceptance?.heldIdentity() !== undefined)) return;
     this.tailScheduled = true;
     this.after(ms, () => {
       this.tailScheduled = false;
-      if (this.acceptance?.heldIdentity() === undefined) void this.sendTail();
+      if (refused || this.acceptance?.heldIdentity() === undefined) void this.sendTail();
     });
   }
 

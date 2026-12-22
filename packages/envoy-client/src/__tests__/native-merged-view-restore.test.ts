@@ -555,6 +555,12 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       await fence(harness, N6.user.sid, before.started.controls);
       expect(catchup.requestsOf("tail", N6.user).length - tails).toBe(1);
       catchup.release("tail");
+      const clock = before.started.clock;
+      await until("the wait the refusal names", () =>
+        clock.pending().some((timer) => timer.ms === CATCHUP_UNAVAILABLE_RETRY_AFTER_MS)
+      );
+      expect(catchup.requestsOf("tail", N6.user).length - tails).toBe(1);
+      clock.advance(CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
       await until(
         "the tail check asked again",
         () => catchup.requestsOf("tail", N6.user).length - tails === 2
