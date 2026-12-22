@@ -312,13 +312,27 @@ func (e *Engine) markNewNeeds(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 
 // joinHeldNeeds queues, once a task passed its steps (startReady), the join of the needs of each
 // running task of stored whose next step waits for a need a later version gave it (joinNewNeeds,
-// waitForJoin) and whose needs are all done now. The join's end starts that step (taskJoined).
+// waitForJoin), whose needs are all done now, and whose join is not queued yet. The join takes a
+// new attempt (record.Store.WaitForJoin), so the end of any join of an earlier attempt, one that
+// ran before the need was done, starts nothing. The join's end starts that step (taskJoined).
 func (e *Engine) joinHeldNeeds(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
 	for _, row := range stored.Tasks {
-		if row.JoinsNeeds && row.State == record.TaskRunning && row.StepWait == record.StepWaitJoin && needsDone(stored, row) {
-			if err := e.queueJoin(ctx, tx, issue, row.Task, row.JoinAttempt); err != nil {
-				return err
-			}
+		if !row.JoinsNeeds || row.State != record.TaskRunning || row.StepWait != record.StepWaitJoin || !needsDone(stored, row) {
+			continue
+		}
+		queued, err := e.store.TaskJoinQueued(ctx, tx, issue.Key, issue.Generation, row.Task, row.JoinAttempt)
+		if err != nil {
+			return err
+		}
+		if queued {
+			continue
+		}
+		attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, row.Task, e.now())
+		if err != nil {
+			return err
+		}
+		if err := e.queueJoin(ctx, tx, issue, row.Task, attempt); err != nil {
+			return err
 		}
 	}
 	return nil

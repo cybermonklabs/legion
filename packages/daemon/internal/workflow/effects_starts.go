@@ -214,8 +214,13 @@ func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 		return err
 	}
 	// The next step of a running task a later version gave a need waits for that need before its
-	// join runs (joinNewNeeds); joinHeldNeeds queues the join once the need is done.
-	if row, ok := s.plan.TaskOf(w.Task); ok && row.JoinsNeeds && !needsDone(s.plan, row) {
+	// join runs (joinNewNeeds); joinHeldNeeds queues the join once the need is done. The plan is
+	// read as the store holds it now, since a scope can carry a plan read before the mark.
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	if row, ok := stored.TaskOf(w.Task); ok && row.JoinsNeeds && !needsDone(stored, row) {
 		e.logOnCommit(ctx, "workflow: a step waits for a need a later version gave its task", "issue", issue.Key, "task", w.Task,
 			"place", placeWords(w.Place), "role", role, "needs", w.Needs)
 		return nil
