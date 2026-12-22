@@ -85,7 +85,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 	if control != "" && control != "omit-step-runs" && control != "restart-pane-at-support" {
 		t.Fatal("unknown COMPLETION_ROLLBACK_CONTROL")
 	}
-	r := newLateCompletionLive(t, backend, input, subcase)
+	r := newLateCompletionLive(t, backend, input, subcase, "")
 	if r.twoTree == nil || r.twoTreeInputs == nil {
 		t.Fatal("rollback requires the separate-process two-tree harness")
 	}
@@ -222,7 +222,8 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			r.testRecord = r.rollbackReleaseCompletion(r.testerCall, claim.RoleTester, held.Session, "test", phase.Reviewing, claim.RoleReviewer)
 			reviewerToken := r.token(claim.RoleReviewer)
 			// Native pacing precedes registration; a queued launch can outlast its registration bound.
-			if !testwait.Holds(testwait.Remaining(t), time.Second, func() bool {
+			// Pacing, then the default registration deadline of 120 s × 3 (config/keytable.go).
+			if !testwait.Holds(testwait.Remaining(t, testwait.Span(15*time.Minute)), time.Second, func() bool {
 				select {
 				case <-r.twoTree.exited:
 					t.Fatalf("r-served-next-start: R exited before launching %s\n%s", reviewerToken, r.twoTree.logs.String())

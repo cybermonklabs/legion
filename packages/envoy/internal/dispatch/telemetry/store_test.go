@@ -1,6 +1,8 @@
 package telemetry_test
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -8,18 +10,84 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
+
+var sharedStore telemetrytest.SharedStore
+
+func TestMain(m *testing.M) {
+	status := testwait.Run(m)
+	if err := sharedStore.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
+		status = 1
+	}
+	os.Exit(status)
+}
 
 // migratedStore is a store with every migration applied, its reader running and a user of each
 // reader role, on the servers the environment names (telemetrytest.EnvOptions).
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
 	return store
+}
+
+// The dirty lease is the control: the probe must see both tables, a retained
+// notification and the CI stream before the next lease removes that state.
+func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	probe := func(t *testing.T, store *telemetrytest.Store) (string, uint64, bool) {
+		t.Helper()
+		tables := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE (database, name) IN (('events', 'fixture_probe'), ('control', 'fixture_probe'))")
+		notifications, err := store.JS.StreamInfo(testnatsstream.NotificationsStream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = store.JS.StreamInfo(testnatsstream.CIStream)
+		if err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+			t.Fatal(err)
+		}
+		return tables, notifications.State.Msgs, err == nil
+	}
+	var clickHouseURL, natsURL string
+	if !t.Run("dirty", func(t *testing.T) {
+		store := sharedStore.Start(t, options)
+		clickHouseURL, natsURL = store.URL, store.NATSURL
+		store.CreateControlDatabase(t)
+		for _, sql := range []string{
+			"CREATE TABLE events.fixture_probe (n UInt8) ENGINE = Memory",
+			"CREATE TABLE control.fixture_probe (n UInt8) ENGINE = Memory",
+		} {
+			if err := store.Client(telemetrytest.Admin).Exec(t.Context(), sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.JS.Publish("notifications.legion.fixture-probe.state", []byte("fixture probe")); err != nil {
+			t.Fatal(err)
+		}
+		if tables, messages, ci := probe(t, store); tables != "2" || messages != 1 || !ci {
+			t.Fatalf("control did not see the planted state: %s tables, %d messages, CI stream present: %t", tables, messages, ci)
+		}
+		t.Log("control saw both planted tables, one retained notification and the CI stream")
+	}) {
+		t.Fatal("the dirty lease did not establish the control")
+	}
+	t.Run("clean", func(t *testing.T) {
+		options.WithoutCI = true
+		store := sharedStore.Start(t, options)
+		if store.URL != clickHouseURL || store.NATSURL != natsURL {
+			t.Fatal("the new lease started different servers instead of resetting the existing ones")
+		}
+		if tables, messages, ci := probe(t, store); tables != "0" || messages != 0 || ci {
+			t.Errorf("new lease retained %s tables, %d messages, CI stream present: %t", tables, messages, ci)
+		}
+	})
 }
 
 // reaches reports whether a publish on lane is stored: the CI stream's lane always, and a

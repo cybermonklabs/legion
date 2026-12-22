@@ -153,6 +153,10 @@ type statusRecorder struct {
 	lostAnswer       error
 	lostStatusAnswer error
 	writeBackErr     error
+	// keeps, when set, is the status Dispatch keeps the issue at for every write fenced on a
+	// sequence: it answers the issue as it stands at the write's own sequence, with a
+	// *dispatch.StatusKept built from the write it was sent, as its client reads Dispatch's kept answer.
+	keeps string
 	// keys is each key the fake's keyed layer holds with its first run's answer, and keyedRuns
 	// how many keyed requests ran (SetAcceptanceStatus). statusKeys is the key of every keyed
 	// status write sent (SetStatusAtKeyed), in order, a repeat under a key included.
@@ -320,6 +324,9 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
 	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
+	}
 	if err := r.changedSince(reading); err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -346,6 +353,9 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 	r.actBefore(reading.Key)
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
+	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
 	}
 	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
 		if r.keys == nil {
@@ -375,6 +385,17 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 		return dispatch.Issue{}, r.lostStatusAnswer
 	}
 	return written, err
+}
+
+// kept is Dispatch's kept answer to a write of status fenced on reading, where r.keeps is set: the
+// issue as it stands, at r.keeps and at the write's own sequence, and the *dispatch.StatusKept the
+// client reads from it. It answers no error where r.keeps is not set.
+func (r *statusRecorder) kept(reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	if r.keeps == "" {
+		return dispatch.Issue{}, nil
+	}
+	issue := dispatch.Issue{Key: reading.Key, Status: r.keeps, LastSeq: reading.LastSeq}
+	return issue, &dispatch.StatusKept{Asked: status, Issue: issue}
 }
 
 // SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.
@@ -494,7 +515,7 @@ func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.A
 	}
 	written := r.write(issue.Key, write.Status)
 	r.acceptances = append(r.acceptances, issue.Key+"="+write.Status)
-	store(written, nil)
+	_, _ = store(written, nil)
 	if r.lostAnswer != nil {
 		return dispatch.Issue{}, r.lostAnswer
 	}
@@ -705,6 +726,10 @@ func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ disp
 }
 func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
 	r.taken = append(r.taken, "PutPlan "+key)
+	return nil
+}
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {

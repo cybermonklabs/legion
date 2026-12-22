@@ -87,9 +87,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	if caller != "" {
-		found = seenBy(ctx, caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
-	}
+	found = seenBy(ctx, caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
 		found = slices.DeleteFunc(found, func(match matchedCheck) bool { return !slices.Contains(viewer.Sees, match.project) })
 	}
