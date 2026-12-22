@@ -98,6 +98,7 @@ import {
   type Room,
   type RoomOptions,
   relayPastBob,
+  type SpyReporter,
   spyReporter,
   typesAs,
   withRoom,
@@ -1191,6 +1192,42 @@ function aliceTabs(room: Room, unitId: string, merged = false): void {
 function expectBobParksNothing(room: Room): void {
   expect(parkedReading.parkedOf(room.bob.doc)).toEqual({ deletes: null, structs: null });
   expect(carryWork.withheld).toEqual([]);
+}
+
+type SweepSpies = Readonly<Record<"alice" | "bob" | "carol", SpyReporter>>;
+
+/** Each page's reporter in a printing sweep, whose calls its print counts; none elsewhere. */
+function sweepSpies(): SweepSpies | undefined {
+  if (process.env.STRUCTURAL_CARRY_PRINT_SHARED !== "1") return undefined;
+  return { alice: spyReporter(), bob: spyReporter(), carol: spyReporter() };
+}
+
+/** The room options that give each page its reporter of `spies`. */
+function reportingTo(spies: SweepSpies | undefined): Pick<RoomOptions, "reporters"> {
+  if (spies === undefined) return {};
+  const { alice, bob, carol } = spies;
+  return { reporters: { alice: alice.reporter, bob: bob.reporter, carol: carol.reporter } };
+}
+
+/** The page of each transaction whose plan the relay-race guard withheld a placement in. */
+function withheldBy(spies: SweepSpies): string[] {
+  return Object.entries(spies).flatMap(([page, spy]) =>
+    spy.report.mock.calls.filter(([kind]) => kind === "relay-race-withheld").map(() => page)
+  );
+}
+
+/**
+ * Prints, in a sweep, run `key` where the relay-race guard withheld anything in it: the
+ * transactions whose plan it withheld a placement in, by page (`pages`, one per transaction), and
+ * the placements it withheld, by kind (`kinds`, one per placement, from `carryWork.withheld`).
+ */
+function printWithheld(key: string, pages: readonly string[], kinds: readonly string[]): void {
+  if (pages.length + kinds.length === 0) return;
+  const tally = (values: readonly string[], names: readonly string[]) =>
+    names.map((name) => `${name} ${values.filter((value) => value === name).length}`).join(", ");
+  console.log(
+    `WITHHELD ${key}: transactions ${pages.length} (${tally(pages, ["alice", "bob", "carol"])}), placements ${kinds.length} (${tally(kinds, ["letter", "node"])})`
+  );
 }
 
 /**
@@ -7609,8 +7646,9 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   const judgeBreaks = async (
     run: number | BreakTrace,
     without?: BreakCase,
-    { before, carry = true, marker = true, noZ = false }: BreakControls = {}
+    controls: BreakControls = {}
   ) => {
+    const { before, carry = true, marker = true, noZ = false } = controls;
     const { clients, edits, order, relay, shown, split, via, word, zAt } =
       typeof run === "number" ? breakTraceOf(run, noZ) : run;
     if (shown !== undefined && order !== "the typing first") {
@@ -7636,6 +7674,8 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     const beforeTheAnswer =
       before ?? (typeof run === "number" ? beforeTheAnswerOf(run) : "nothing");
     const dropsFirst = before === undefined && typeof run === "number" && dropsFirstOf(run);
+    const spies = sweepSpies();
+    if (spies !== undefined) resetCarryWork();
     const options = {
       beforeTheAnswer,
       carol: shown !== undefined,
@@ -7643,6 +7683,7 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       dropsFirst,
       relay,
       ...(marker ? {} : { marker }),
+      ...reportingTo(spies),
     };
     await withRoom(markdown, options, async (room) => {
       let written = undefined as BobsEdits | undefined;
@@ -8183,6 +8224,17 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
       judged.scenario = `${JSON.stringify(unitText)}, the ${relay} relay, ${via}, ${order}, clients ${JSON.stringify(clients)}; Bob ${edits.map(describeEdit).join(", ")}; ${typing}`;
       judged.server = textOf(elementById(room.server, unitId));
     });
+    if (spies !== undefined && carry) {
+      const delivery = [
+        Object.keys(controls).length === 0 ? "its own delivery" : JSON.stringify(controls),
+        ...(without === undefined ? [] : [`without ${without}`]),
+      ].join(", ");
+      printWithheld(
+        `breaks seed ${typeof run === "number" ? run : "of a written trace"}, ${delivery}`,
+        withheldBy(spies),
+        (carryWork.withheld ?? []).map(({ kind }) => kind)
+      );
+    }
     return judged;
   };
   for (const run of seedRuns("STRUCTURAL_CARRY_BREAK", 150, PINNED)) {
@@ -8842,8 +8894,9 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
   async function sawPlay(
     run: number,
     structural: boolean,
-    { answer, before, carry = true, marker = true, via: given }: SawControls = {}
+    controls: SawControls = {}
   ): Promise<SawPlayed> {
+    const { answer, before, carry = true, marker = true, via: given } = controls;
     let played: SawPlayed | undefined;
     const drawn = drawSaw(run);
     const { breakAts, clients, deletes, later, order, relay, replaces, undoneAt, word, yAt } =
@@ -8851,6 +8904,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
     const via = given ?? drawn.via;
     const markdown = listSeed(word);
     resetCarryWork();
+    const spies = sweepSpies();
     const options: RoomOptions = {
       beforeTheAnswer: before ?? beforeTheAnswerOf(run),
       dropsFirst: before === undefined && dropsFirstOf(run),
@@ -8858,6 +8912,7 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       relay,
       undo: "local" as const,
       ...(marker ? {} : { marker }),
+      ...reportingTo(spies),
     };
     await withRoom(markdown, options, async (room) => {
       const { alice, bob } = room;
@@ -9077,6 +9132,13 @@ describe("generated: Alice sees Bob's hard breaks, keeps or deletes them, then r
       };
     });
     if (played === undefined) throw new Error(`seed ${run} played nothing`);
+    if (spies !== undefined && structural && carry) {
+      printWithheld(
+        `saw seed ${run}, ${Object.keys(controls).length === 0 ? "its own delivery" : JSON.stringify(controls)}`,
+        withheldBy(spies),
+        (carryWork.withheld ?? []).map(({ kind }) => kind)
+      );
+    }
     return played;
   }
   /**
@@ -9892,6 +9954,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     readonly bothNamed: readonly string[];
     /** Each page's reports in a printing sweep, as `page kind`; none elsewhere. */
     readonly reports: readonly string[];
+    /** The kind of each placement the relay-race guard withheld in the run, on every page. */
+    readonly withheld: readonly string[];
     /** The name the checker gives the item of each hard break Bob put in, in his order. */
     readonly breakNames: readonly string[];
     readonly comebacks: readonly string[];
@@ -10339,10 +10403,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       return EditorState.create({ doc }).tr.insert(end, schema.nodes.hardbreak.create()).doc;
     })();
     // A printing sweep records each page's reports, to tell which results came with which.
-    const spies =
-      process.env.STRUCTURAL_CARRY_PRINT_SHARED === "1"
-        ? { alice: spyReporter(), bob: spyReporter(), carol: spyReporter() }
-        : undefined;
+    const spies = sweepSpies();
     const options = {
       author,
       beforeTheAnswer:
@@ -10353,15 +10414,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       relay,
       ...(undoes ? { undo: "local" as const } : {}),
       ...(marker ? {} : { marker }),
-      ...(spies === undefined
-        ? {}
-        : {
-            reporters: {
-              alice: spies.alice.reporter,
-              bob: spies.bob.reporter,
-              carol: spies.carol.reporter,
-            },
-          }),
+      ...reportingTo(spies),
     };
     // A reconnect brings Alice's writes collected, in its answer, where its server writes the
     // marker: the page holds what the room broadcasts before the answer, which the answer brings
@@ -12775,6 +12828,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         reports: Object.entries(spies ?? {}).flatMap(([page, spy]) =>
           spy.report.mock.calls.map(([kind]) => `${page} ${kind}`)
         ),
+        withheld: (carryWork.withheld ?? []).map(({ kind }) => kind),
         breakNames: [...bobs.inserted.values()].map((id) => itemName(id) ?? "?"),
         rewrites,
         size: length + steps.length,
@@ -16140,6 +16194,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         );
       }
       console.log(`REPORTS ${name}, ${delivery}: ${head.reports.join(", ") || "none"}`);
+      printWithheld(
+        `${name}, ${delivery}`,
+        head.reports.flatMap((each) => {
+          const [page, kind] = each.split(" ");
+          return kind === "relay-race-withheld" ? [page] : [];
+        }),
+        head.withheld
+      );
       const edits = [...head.edited].map(([item, kinds]) => `${item}:${kinds.join("+")}`);
       console.log(`EDITED ${name}, ${delivery}: ${edits.join(" ") || "none"}`);
       const bobs = [...head.deletedNames].filter((each) => head.typistDeleted.has(each));
