@@ -10,6 +10,8 @@ import {
   busSpecPattern,
   clockProjectNames,
   clockSpecPattern,
+  creationScreensProject,
+  creationScreensVariable,
   multiprocessSpecs,
   nestingLayoutProjectName,
   nestingLayoutSpecs,
@@ -143,6 +145,13 @@ if (projectsOnCommandLine(process.argv).includes(askCardPicturesProject)) {
   process.env[askCardPicturesVariable] = "1";
 }
 
+// The creation hold's screens travel the same way, and a two-process run declares their project
+// only where the answer is yes (`creationScreensProject`, e2e/configurations.ts).
+if (projectsOnCommandLine(process.argv).includes(creationScreensProject)) {
+  process.env[creationScreensVariable] = "1";
+}
+const namesCreationScreens = process.env[creationScreensVariable] === "1";
+
 // Measured 60 s per-test budget sized above the 29.9 s passing tail on four-worker CI runners so
 // healthy rows finish and hangs still fail fast (e2e/README.md, "The Playwright configuration").
 const testTimeout = 60_000;
@@ -187,6 +196,10 @@ const visualSpecs = /visual\.e2e\.ts$/;
 // `visualSpecs` gives above.
 const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
 
+// The one spec of the creation hold's screens (`creation-screens.capture.e2e.ts`), which runs in
+// the `creation-screens` project and in no other, for the reason `visualSpecs` gives above.
+const creationScreensSpecs = /\/creation-screens\.capture\.e2e\.ts$/;
+
 // The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
 // ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
 const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
@@ -208,6 +221,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
+      creationScreensSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -225,6 +239,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
+      creationScreensSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -244,6 +259,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
+      creationScreensSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -293,6 +309,7 @@ const parallelProjects = [
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
+      creationScreensSpecs,
       stubSpecs,
       nestingLayoutSpecs,
     ],
@@ -459,6 +476,23 @@ const picturesProjects = [
   },
 ] satisfies Project[];
 
+/**
+ * The creation hold's screens: one row, which takes each screen of a list made in the typed
+ * blocks and of the hold's line and kept-edit words, at 1440x900. A two-process run declares the
+ * project only where the command names it (`namesCreationScreens` above), and a one-process run
+ * declares it so that the listings which account for every spec file read its row, which skips
+ * itself there. `workers: 1` and `retries: 0` for the reasons `picturesProjects` gives.
+ */
+const creationScreensProjects = [
+  {
+    name: creationScreensProject,
+    testMatch: creationScreensSpecs,
+    use: { ...devices["Desktop Chrome"], viewport: { height: 900, width: 1440 } },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
 /** Unconditional recorded-API projects, each naming its own `testIgnore` without `stubSpecs`, and
  * `retries: 0`, so duplicate checks see them and recording bugs fail red (e2e/README.md, "The
  * Playwright configuration"). */
@@ -614,7 +648,7 @@ export default defineConfig({
   // fails a page's request (`heldFromHostNetwork`, e2e/chromium-network.ts).
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
-      ? multiprocessProjects
+      ? [...multiprocessProjects, ...(namesCreationScreens ? creationScreensProjects : [])]
       : [
           ...parallelProjects,
           nestingLayoutProject,
@@ -625,6 +659,7 @@ export default defineConfig({
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,
           ...picturesProjects,
+          ...creationScreensProjects,
           ...(stub.declared ? stubProjects : []),
         ]
   ),

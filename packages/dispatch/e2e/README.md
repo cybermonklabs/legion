@@ -392,6 +392,28 @@ Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
 Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.
 
+The creation hold's screens are one row of `e2e/creation-screens.capture.e2e.ts`, which runs only
+where a two-process run names its project: a two-process run that does not name it declares no
+such project, and a one-process run lists the row and skips it, or, where it names the project,
+fails at the row's first step, which only a two-process stack's control server can take.
+
+```bash
+cd packages/dispatch
+bun run e2e:multiprocess -- --project=creation-screens --output <dir>
+```
+
+The row starts both processes again on case 8's 60 s declaration period (`Case8`,
+`e2e/creation-hold-daemons.ts`) and writes each screen, the 1440x900 viewport, as a PNG in the
+row's `creation-screens/` directory under `<dir>`. The `send-*` screens are the owner's: a list made
+in a requirement, a check, a plan task, a reading under a decision and a reading under an answered
+ask; and the status corner's line, the kept-edit notice and the kept-edit panel under a named
+daemon that has not told Dispatch it reads lists and under one that declared N and then made no
+request for more than two periods. The `evidence-*` screens are the pull request's: the line and
+the notice while the roll holds creation, while a named daemon declares below N and while a daemon
+of a project the reader cannot see holds it, and the line while the hold cannot be read. The roll
+is a registry row at the schema version below this build's, which the row removes once its screens
+are taken.
+
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack
 per worker before the first row. A stack is a whole harness of its own — a
@@ -1208,7 +1230,7 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.
-In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+In a one-process run, `chromium` runs every spec except the two plain-HTTP specs, the multiprocess specs, the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the view-switch timing spec (`viewAckTimingProjects`, the same file), the one `chromium-bus` takes (below), the nesting-layout specs `chromium-layout` takes (below), `visual.e2e.ts`, `ask-card-pictures.e2e.ts`, `creation-screens.capture.e2e.ts` and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
 The three stub projects run that layer.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
@@ -1434,6 +1456,9 @@ server for every row of its stack, so the project sets `default: false`, `worker
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
+`creation-screens` runs `e2e/creation-screens.capture.e2e.ts`, the creation hold's screens, and
+only where a two-process run names it, which is the one two-process run that declares it (above,
+beside the ask card's pictures).
 `bun run e2e:install` installs all three browsers.
 
 ## The tools that measure the suite

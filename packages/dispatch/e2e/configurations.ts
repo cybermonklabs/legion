@@ -228,6 +228,17 @@ export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-
 export const askCardPicturesProject = "ask-card-pictures";
 export const askCardPicturesVariable = "DISPATCH_E2E_ASK_CARD_PICTURES";
 
+/** The project that takes the creation hold's screens (`creation-screens.capture.e2e.ts`), and
+ *  the variable the config writes for every worker where the command line names it. Its row
+ *  starts both processes again on a short declaration period (`Case8`,
+ *  e2e/creation-hold-daemons.ts), so the project is a two-process run's, and only where the
+ *  command names it: the multiprocess shards, which name no project, never see it. A one-process
+ *  run declares it for the listings that account for every spec file, and its row skips itself
+ *  there unless the variable is set, as the ask card's pictures do.
+ *  `bun run e2e:multiprocess -- --project=creation-screens` runs it. */
+export const creationScreensProject = "creation-screens";
+export const creationScreensVariable = "DISPATCH_E2E_CREATION_SCREENS";
+
 // Specs of the stubbed layer, each named `*.stub.e2e.ts`: a real browser against a recording of
 // the API, with no Go server, no Postgres, no fakes, no sign-in and no reset (e2e/stub/). Only
 // the stub projects in e2e/playwright.config.ts run them: the config's top-level `testIgnore`

@@ -915,6 +915,7 @@ _EVERY_BROWSER_SPEC = glob(["e2e/**/*.e2e.ts"])
 # and one that no target runs and that is not here, each fail loading (e2e/population.bzl).
 _ON_DEMAND_SPECS = {
     "e2e/ask-card-pictures.e2e.ts": "the ask card's 25 pictures, taken only where a run names the ask-card-pictures project (e2e/configurations.ts)",
+    "e2e/creation-screens.capture.e2e.ts": "the creation hold's screens, taken only where a two-process run names the creation-screens project (e2e/configurations.ts)",
     "e2e/issue-page-view-ack.e2e.ts": "the view-switch timings, run only where a run names the chromium-view-ack-timing project (e2e/configurations.ts)",
 }
 
