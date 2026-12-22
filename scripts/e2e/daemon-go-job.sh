@@ -172,8 +172,8 @@ daemon_go_shared() {
       gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
       info=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || continue
     fi
-    [[ $info =~ ^([0-9]+)[[:space:]]+([0-9a-f]{64})$ ]] || { echo "$object records no generation and sha256: $info" >&2; return 1; }
-    gen=${BASH_REMATCH[1]}
+    [[ $info =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $info" >&2; return 1; }
+    gen=${info%%[[:space:]]*}
     if [ "$policy" != refresh ] || gcloud storage objects update "$object" "${time_flags[@]}" --if-generation-match="$gen" >&2; then
       printf '%s\n' "$info"
       return 0
