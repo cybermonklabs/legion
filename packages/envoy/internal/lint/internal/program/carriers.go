@@ -1,6 +1,7 @@
 package program
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -293,4 +294,217 @@ func recordUses(uses []parameterUse) []ParameterUse {
 		recorded = append(recorded, entry)
 	}
 	return recorded
+}
+
+// valueUse is ValueUse before the summary numbers the calls it names.
+type valueUse struct {
+	calls    []*call
+	hands    []handOn
+	returns  []int
+	ranged   bool
+	followed bool
+}
+
+// valueUses reads how holder's own body uses result of made, a function literal it holds or a
+// call of its own (ValueUse): made itself where it is one value, and each local of the body an
+// assignment or a declaration gives it, each use of such a local being one of made's. A call's
+// result its body discards is used nowhere.
+func (b *builder) valueUses(holder *node, made ast.Expr, result int) valueUse {
+	info := b.pass.TypesInfo
+	parents := b.parentsOf(holder)
+	use := valueUse{followed: true}
+	tracked := map[*types.Var]bool{}
+	var occurs func(e ast.Expr)
+	track := func(target ast.Expr) {
+		ident, ok := ast.Unparen(target).(*ast.Ident)
+		if ok && ident.Name == "_" {
+			return
+		}
+		var variable *types.Var
+		if ok {
+			variable, _ = info.ObjectOf(ident).(*types.Var)
+		}
+		if variable == nil || variable.Pos() < holder.body.Pos() || variable.Pos() >= holder.body.End() {
+			use.followed = false
+			return
+		}
+		if tracked[variable] {
+			return
+		}
+		tracked[variable] = true
+		ast.Inspect(holder.body, func(visited ast.Node) bool {
+			ident, ok := visited.(*ast.Ident)
+			if !ok || info.Uses[ident] != variable {
+				return true
+			}
+			switch parent := parents[ident].(type) {
+			case *ast.AssignStmt:
+				if slices.Contains(parent.Lhs, ast.Expr(ident)) {
+					return true
+				}
+			case *ast.UnaryExpr:
+				if parent.Op == token.AND {
+					use.followed = false
+					return true
+				}
+			}
+			occurs(ident)
+			return true
+		})
+	}
+	occurs = func(e ast.Expr) {
+		for at := parents[e]; at != nil; at = parents[at] {
+			if _, ok := at.(*ast.FuncLit); ok {
+				use.followed = false
+				return
+			}
+		}
+		switch parent := parents[e].(type) {
+		case *ast.ParenExpr:
+			occurs(parent)
+		case *ast.ExprStmt, *ast.GoStmt, *ast.DeferStmt:
+		case *ast.CallExpr:
+			if value, ok := info.Types[parent.Fun]; ok && value.IsType() {
+				occurs(parent)
+				return
+			}
+			at := slices.Index(parent.Args, e)
+			c := holder.callOf(parent)
+			switch {
+			case c == nil:
+				use.followed = false
+			case parent.Fun == e:
+				use.calls = append(use.calls, c)
+			case at >= 0 && !(parent.Ellipsis.IsValid() && at == len(parent.Args)-1):
+				use.hands = append(use.hands, handOn{call: c, arg: at})
+			default:
+				use.followed = false
+			}
+		case *ast.RangeStmt:
+			use.ranged = use.ranged || parent.X == e
+			use.followed = use.followed && parent.X == e
+		case *ast.ReturnStmt:
+			if holder.sig == nil || len(parent.Results) != holder.sig.Results().Len() {
+				use.followed = false
+				return
+			}
+			use.returns = append(use.returns, slices.Index(parent.Results, e))
+		case *ast.AssignStmt:
+			index := slices.Index(parent.Rhs, e)
+			if index < 0 || len(parent.Lhs) != len(parent.Rhs) || parent.Tok != token.ASSIGN && parent.Tok != token.DEFINE {
+				use.followed = false
+				return
+			}
+			track(parent.Lhs[index])
+		case *ast.ValueSpec:
+			index := slices.Index(parent.Values, e)
+			if index < 0 || len(parent.Names) != len(parent.Values) {
+				use.followed = false
+				return
+			}
+			track(parent.Names[index])
+		default:
+			use.followed = false
+		}
+	}
+	tuple, many := info.TypeOf(made).(*types.Tuple)
+	if !many {
+		occurs(made)
+		return use
+	}
+	switch parent := parents[made].(type) {
+	case *ast.ExprStmt, *ast.GoStmt, *ast.DeferStmt:
+	case *ast.AssignStmt:
+		if len(parent.Rhs) != 1 || len(parent.Lhs) != tuple.Len() || parent.Tok != token.ASSIGN && parent.Tok != token.DEFINE {
+			use.followed = false
+			break
+		}
+		track(parent.Lhs[result])
+	case *ast.ValueSpec:
+		if len(parent.Values) != 1 || len(parent.Names) != tuple.Len() {
+			use.followed = false
+			break
+		}
+		track(parent.Names[result])
+	case *ast.ReturnStmt:
+		if len(parent.Results) != 1 || holder.sig == nil || holder.sig.Results().Len() != tuple.Len() {
+			use.followed = false
+			break
+		}
+		use.returns = append(use.returns, result)
+	default:
+		use.followed = false
+	}
+	return use
+}
+
+// recordValue writes use with the calls it names by their places in the recorded Calls
+// (recordUses).
+func recordValue(use valueUse) ValueUse {
+	held := recordUses([]parameterUse{{calls: use.calls, hands: use.hands, followed: use.followed}})[0]
+	returns := slices.Compact(slices.Sorted(slices.Values(use.returns)))
+	return ValueUse{Calls: held.Calls, Hands: held.Hands, Returns: returns, Ranged: use.ranged, Followed: held.Followed}
+}
+
+// recordResults is Function.Results: how n's body uses each func result of each call it keeps,
+// but a call of a function outside the module (valueUses). The package's initialization keeps
+// none, since its body holds the calls of package-level declarations alone, whose results the
+// declarations store (Store).
+func (b *builder) recordResults(n *node) []ResultUse {
+	if n == b.initial {
+		return nil
+	}
+	var results []ResultUse
+	for _, c := range n.calls {
+		if c.index < 0 || c.names.fn != nil && c.names.fn.Pkg() != nil && !report.InModule(c.names.fn.Pkg().Path()) {
+			continue
+		}
+		signature, ok := callSignature(b.pass.TypesInfo, c.expr)
+		if !ok {
+			continue
+		}
+		for index := range signature.Results().Len() {
+			if _, isFunc := signature.Results().At(index).Type().Underlying().(*types.Signature); isFunc {
+				results = append(results, ResultUse{Call: c.index, Result: index, Use: recordValue(b.valueUses(n, c.expr, index))})
+			}
+		}
+	}
+	slices.SortFunc(results, func(x, y ResultUse) int { return cmp.Or(x.Call-y.Call, x.Result-y.Result) })
+	return results
+}
+
+// callOf is n's call of expression, nil where expression is no call of n's own body.
+func (n *node) callOf(expression *ast.CallExpr) *call {
+	for _, c := range n.calls {
+		if c.expr == expression {
+			return c
+		}
+	}
+	return nil
+}
+
+// parentsOf is the parent of each syntax node of n's body, its literals' included, read once.
+func (b *builder) parentsOf(n *node) map[ast.Node]ast.Node {
+	if n.parents == nil {
+		n.parents = parentsIn(n.body)
+	}
+	return n.parents
+}
+
+// parentsIn is the parent of each syntax node under root, function literals' included.
+func parentsIn(root ast.Node) map[ast.Node]ast.Node {
+	parents := map[ast.Node]ast.Node{}
+	var stack []ast.Node
+	ast.Inspect(root, func(visited ast.Node) bool {
+		if visited == nil {
+			stack = stack[:len(stack)-1]
+			return false
+		}
+		if len(stack) > 0 {
+			parents[visited] = stack[len(stack)-1]
+		}
+		stack = append(stack, visited)
+		return true
+	})
+	return parents
 }

@@ -472,3 +472,151 @@ func RunGated() error {
 	}
 	return resultStep()
 }
+
+// Settings runs, in Apply, the option Init stores: what allSteps answers, a literal that runs each
+// step its variadic parameter holds. The literal Dial holds passes allSteps its own parameter,
+// which is read at each run of the literal Dial's summary follows: its own call, and connectFirst's
+// call through the parameter Dial hands it to.
+type Settings struct{ option func() }
+
+func (s *Settings) Init() { s.option = allSteps(Step) }
+
+func (s *Settings) Apply() { s.option() }
+
+func allSteps(steps ...func()) func() {
+	return func() {
+		for _, step := range steps {
+			step()
+		}
+	}
+}
+
+func Dial() {
+	dial := func(first func()) { allSteps(Step, first)() }
+	connectFirst(dial)
+	dial(nil)
+}
+
+func connectFirst(dial func(first func())) { dial(Step) }
+
+// Hold is Settings with a literal Held hands to keep, which stores the parameter: no reading
+// follows each run of the literal, so holdSteps' call through its parameter reports.
+type Hold struct{ option func() }
+
+func (h *Hold) Init() { h.option = holdSteps(Step) }
+
+func (h *Hold) Run() { h.option() }
+
+func holdSteps(steps ...func()) func() {
+	return func() {
+		for _, step := range steps {
+			step()
+		}
+	}
+}
+
+var kept func(first func())
+
+func Held() {
+	dial := func(first func()) { holdSteps(Step, first)() }
+	keep(dial)
+}
+
+func keep(dial func(first func())) { kept = dial }
+
+// Mark visits the names it holds. Anchored ranges over what Strings answers, so the literal
+// nameStrings answers runs the loop body as its yield parameter, which valueStrings calls.
+type Mark struct{ names []string }
+
+// seq is an iterator over strings, as iter.Seq[string] is.
+type seq func(yield func(string) bool)
+
+func (m Mark) Strings() seq { return nameStrings(m.names) }
+
+func nameStrings(names []string) seq {
+	return func(yield func(string) bool) {
+		for _, name := range names {
+			if !valueStrings(name, yield) {
+				return
+			}
+		}
+	}
+}
+
+func valueStrings(value string, yield func(string) bool) bool { return yield(value) }
+
+func Anchored(m Mark) int {
+	length := 0
+	for value := range m.Strings() {
+		length += len(value)
+	}
+	return length
+}
+
+// Hub runs, in Notify, each handler Handle appends to the slice a map field holds for a channel.
+type Hub struct{ handlers map[string][]func(string) }
+
+func (h *Hub) Handle(channel string, onNotify func(string)) {
+	if h.handlers == nil {
+		h.handlers = map[string][]func(string){}
+	}
+	h.handlers[channel] = append(h.handlers[channel], onNotify)
+}
+
+func (h *Hub) Notify(channel, payload string) {
+	for _, handler := range h.handlers[channel] {
+		handler(payload)
+	}
+}
+
+// Viewers runs, in Publish, each viewer Subscribe writes into the map a map field holds for a
+// session, through a local it reads that map into or stores it from.
+type Viewers struct {
+	viewers map[string]map[int]func(string)
+}
+
+func NewViewers() *Viewers { return &Viewers{viewers: make(map[string]map[int]func(string))} }
+
+func (v *Viewers) Subscribe(session string, id int, deliver func(string)) {
+	viewers, found := v.viewers[session]
+	if !found {
+		viewers = make(map[int]func(string))
+		v.viewers[session] = viewers
+	}
+	viewers[id] = deliver
+}
+
+func (v *Viewers) Publish(session, frame string) {
+	delivers := make([]func(string), 0, len(v.viewers[session]))
+	for _, deliver := range v.viewers[session] {
+		delivers = append(delivers, deliver)
+	}
+	for _, deliver := range delivers {
+		deliver(frame)
+	}
+}
+
+// Board is Viewers with Adopt, which hands a session's map to fill, whose write of an element is
+// not the field's: Show's call reports.
+type Board struct {
+	pins map[string]map[int]func(string)
+}
+
+func (b *Board) Pin(board string, id int, pin func(string)) {
+	pins, found := b.pins[board]
+	if !found {
+		pins = make(map[int]func(string))
+		b.pins[board] = pins
+	}
+	pins[id] = pin
+}
+
+func (b *Board) Adopt(board string, pin func(string)) { fill(b.pins[board], pin) }
+
+func fill(pins map[int]func(string), pin func(string)) { pins[0] = pin }
+
+func (b *Board) Show(board, frame string) {
+	for _, pin := range b.pins[board] {
+		pin(frame)
+	}
+}

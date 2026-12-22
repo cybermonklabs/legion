@@ -145,6 +145,18 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	plantinert.RunIndexed()
 	runEach(plantinert.Step)
 	new(server).retryEach(plantinert.Step, "retry", "attempt", 1)
+	new(plantinert.Settings).Apply()
+	new(plantinert.Hold).Run()
+	_ = plantinert.Anchored(plantinert.Mark{})
+	hub := new(plantinert.Hub)
+	hub.Handle("state", noteState)
+	hub.Notify("state", state)
+	viewers := plantinert.NewViewers()
+	viewers.Subscribe(state, 1, noteState)
+	viewers.Publish(state, state)
+	board := new(plantinert.Board)
+	board.Pin(state, 1, noteState)
+	board.Show(state, state)
 	if plantinert.OnceBounded() != nil || plantinert.Shaped(ctx, state) != nil || plantinert.Pinged(ctx, state) != nil {
 		return nil
 	}
@@ -186,6 +198,8 @@ func stampedOnce(state string) error {
 func allowState(state string) error { return nil }
 
 func allowStateToo(state string) error { return nil }
+
+func noteState(state string) {}
 
 // anyProbe holds what NewProbe is passed, read back by a type assertion, which no walk can read.
 var anyProbe any = allowState

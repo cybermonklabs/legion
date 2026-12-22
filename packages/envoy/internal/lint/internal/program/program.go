@@ -336,6 +336,13 @@ type Function struct {
 	// a variadic one: the parameter by its index, the calls of it and the calls it is handed on
 	// to, and whether those are its every use.
 	Uses []ParameterUse
+	// Value is, for a literal, how the function whose own body holds it (Within) uses it as a value
+	// (ValueUse); a literal of a package-level declaration follows none. Results is how the body
+	// uses each func result of its calls of a function or an interface method of the module
+	// (ResultUse). The capability census reads a literal's parameter at each call of it that these
+	// lead to, through each function it is returned from and handed to (ParameterUse).
+	Value   ValueUse
+	Results []ResultUse
 	// Carries is each parameter, by its index, whose value may be the SQL of a statement the
 	// function sends: a pool's or an interface's statement whose SQL is the parameter, or a call
 	// that hands it on as an argument whose value its callee carries, or to an interface method of
@@ -660,6 +667,25 @@ type ParameterUse struct {
 // it the parameter.
 type Hand struct {
 	Call, Arg int
+}
+
+// ValueUse is how a body uses a func value it makes, itself or through a local it gives the value
+// to: the calls of it and the calls handed it as an argument, by their indices in the body's Calls,
+// each result of the body's function it is returned as, and whether a range statement ranges over
+// it, which runs it with the loop body as its yield. Followed is whether those are its every use:
+// one stored in a variable or a field, or read in a function literal, is none of them.
+type ValueUse struct {
+	Calls    []int
+	Hands    []Hand
+	Returns  []int
+	Ranged   bool
+	Followed bool
+}
+
+// ResultUse is how a body uses result Result of its call Calls[Call], a func value (ValueUse).
+type ResultUse struct {
+	Call, Result int
+	Use          ValueUse
 }
 
 // Flags are the marks of a call.

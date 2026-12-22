@@ -617,6 +617,7 @@ var testSeams = map[string]string{
 	"docs.Service.afterSocketPreload":              "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterStateLookup":                "only test files of internal/dispatch/docs set it",
 	"docs.Service.awaitingRetirement":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeAwarenessAnswerRecord":     "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeAwarenessResolve":          "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeCloseBehindHeadLock":       "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeFailedEviction":            "only test files of internal/dispatch/docs set it",
@@ -643,6 +644,7 @@ var testSeams = map[string]string{
 	"docs.commitHooks.beforeResidentBuildPublish":  "only OnResidentBuildForTest sets it, and only tests call that",
 	"docs.commitHooks.beforeStoredTextCounts":      "only test files of internal/dispatch/docs set it",
 	"docs.roomCatchUps.afterRead":                  "only test files of internal/dispatch/docs set it",
+	"docs.roomCatchUps.decided":                    "only test files of internal/dispatch/docs set it",
 	"docs.roomServer.awaitingCloseGate":            "only test files of internal/dispatch/docs set it",
 	"docs.roomSync.listening":                      "only test files of internal/dispatch/docs set it",
 	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
@@ -1688,8 +1690,6 @@ var unreadOrigins = map[string]string{
 		"context's end answers 500)",
 	"call net/http.Request.MultipartReader": "net/http's refusal of a body that is no multipart body (ErrNotMultipart, ErrMissingBoundary), " +
 		"which readUpload formats with %v into its INVALID_BODY refusal and writeHandlerError maps none of",
-	"call refused": "refused, the parameter of applySuggestion's write literal, which applySuggestion calls with nil and with the literal at " +
-		"marks.go:535, whose one error is the *docs.ErrInvalidOp it builds there, a literal applySuggestion holds: " + countedWhereMade,
 	"field docs.askedRead.err": "the error of the read askedFrom's callers, askedText and askedTexts, run themselves before they call it: " +
 		"storedText's (ask_text.go:207), coldRead's (:128) or coldReadAt's (:166): " + countedWhereMade,
 	"field docs.batchTree.err": "pmdoc.ValidateDocument's refusal of the batch's tree, ErrSchema refusals and unknownElementError: " + pmdocMapped,

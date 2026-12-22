@@ -904,7 +904,14 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // parameter is unread (Valve.Open, which openValve takes). A captured variable the body gives a
 // call's result after the literal that captures it holds that result too (Stopped's stop, the
 // cancel of context.WithCancel), and a call of another package's function that holds no call or
-// effect but returns a literal is kept, so its result is followed (Spent's plantlimit.Take).
+// effect but returns a literal is kept, so its result is followed (Spent's plantlimit.Take). A
+// literal taken as a value has its parameter read at each run of it its holder's summary
+// follows: its own call, and a call through the parameter of a function it is handed to
+// (Settings, Dial's literal), and a literal ranged over runs the loop body as its yield
+// (Anchored); one handed to a function that stores the parameter is unread (Hold). A field's map
+// or slice element at any depth holds each write of an element through the field or a local
+// sharing the map (Hub, Viewers), and a map one hands to a function that writes it is unread
+// (Board).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -926,7 +933,7 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 			"plantinert.ghost, which package api's program does not hold"),
 		inertReports[3], inertReports[4],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
-		inertReports[5], inertReports[6], inertReports[7],
+		inertReports[5], inertReports[6], inertReports[7], inertReports[8], inertReports[9],
 	)
 }
 
@@ -965,6 +972,9 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 432, checkUnread, "plantinert.initGated", "it calls its parameter 0, which a call of "+
 		"plantinert.initGated passes a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 444, checkUnread, "plantinert.stepOf", "it calls initSteps[state], a func value that names no function"),
+	reported("internal/dispatch/plantinert/inert.go", 513, checkUnread, "plantinert.holdSteps", "it calls its parameter 0, which a call of "+
+		"plantinert.holdSteps passes a value the census cannot follow"),
+	reported("internal/dispatch/plantinert/inert.go", 620, checkUnread, "plantinert.Board.Show", "it calls pin, a func value the census cannot follow"),
 	reported("internal/dispatch/plantinert/spent.go", 39, checkUnread, "plantinert.Valve.Open", "it calls its parameter 0, which a call of "+
 		"plantinert.Valve.Open passes a value the census cannot follow"),
 }

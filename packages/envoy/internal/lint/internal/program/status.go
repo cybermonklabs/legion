@@ -107,8 +107,8 @@ const (
 	// (Sink.Captured), which is Functions[Value-1] in a Read; Var in an Origin.
 	ReadCapture
 	// ReadStored is a func value held in a package-level variable or a field, or an element of a
-	// slice, an array or a map of them held there: Var in an Origin, and in a Read Strings[Name],
-	// the variable's or the field's key (Store).
+	// slice, an array or a map of them held there, at any depth (m.viewers[id][key]): Var in an
+	// Origin, and in a Read Strings[Name], the variable's or the field's key (Store).
 	ReadStored
 	// ReadInert is a func value that runs nothing a rule reads: a function or a literal of the
 	// module the summary keeps none of, since it keeps each one that can, or a function outside
@@ -2243,8 +2243,9 @@ func (s *Sink) pointees(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 
 // elements is where each element of expression, a slice, an array or a map of func values of the
 // body, comes from: each element of a literal, an append or a slicing; none of a make's, whose
-// elements are nil until an append; through a variable (elementsOf); a field (ReadStored); and
-// what slices.Clone or slices.Clip copies (copiedSlice). Any other is unread.
+// elements are nil until an append; through a variable (elementsOf); a field or a package-level
+// variable, or an element of one of a nested slice or map type (ReadStored); and what slices.Clone
+// or slices.Clip copies (copiedSlice). Any other is unread.
 func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin {
 	unread := []Origin{s.unreadOf(expression)}
 	switch x := ast.Unparen(expression).(type) {
@@ -2272,6 +2273,10 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 		}
 		if variable, ok := s.info.Uses[x.Sel].(*types.Var); ok && packageLevel(variable) {
 			return []Origin{{Kind: ReadStored, Var: variable}}
+		}
+	case *ast.IndexExpr:
+		if root := storedRoot(s.info, x); root != nil && (root.IsField() || packageLevel(root)) && nested(root.Type()) {
+			return []Origin{{Kind: ReadStored, Var: root}}
 		}
 	case *ast.SliceExpr:
 		return s.elements(x.X, seen)
