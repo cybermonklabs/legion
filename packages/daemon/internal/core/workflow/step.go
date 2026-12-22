@@ -315,7 +315,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
-	waited := st.s.Tasks[ti].Wait == WaitAttestation
+	before := st.s.Tasks[ti]
+	if !before.ValidAttestationReplay() {
+		return
+	}
+	waited := before.Wait == WaitAttestation
 	if st.passAttested(ti) {
 		if !waited {
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
@@ -324,9 +328,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	}
 	t := st.s.Tasks[ti]
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
-	next, restoring := fallbackReplayNext(st.s, &t)
+	next, restoring := fallbackReplayNext(st.s, t)
 	if restoring {
-		t.At = next
+		t.At, t.AttestationReplayPlace = next, 0
 		if Merges(t) {
 			t.Wait = WaitAttestation
 		} else {
@@ -385,7 +389,7 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	// settle pass would see WaitAttestation still set and move the returned task on a second time,
 	// owing it at the place it just left.
 	t.Wait = ""
-	clearAttestationReplay(&t)
+	t.AttestationReplayPlace = 0
 	worked.Result, worked.ReturnedTo = ResultFailed, target
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)

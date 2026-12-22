@@ -122,6 +122,37 @@ func TestThePlanTaskAttestsWayBackWaitsForFrozenAttempts(t *testing.T) {
 	}
 }
 
+func TestThePlanTaskAttestsWayBackWaitsForReplay(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, planTaskAttestsVersion)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'LEGION', 'Test the replay', 'testing', 1, 'in_progress', 'A', 1)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 1, 1, 'owner', 'replay-plan', 'owner', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, state, running_kind, position, attestation_replay_place)
+			values ('LEGION-208', 1, 'c', 1, 'Test before implementing.', '{}', null, 'running', 'step', 1, 2)`,
+		`insert into plan_steps (issue, generation, task, position, role, type) values
+			('LEGION-208', 1, 'c', 1, 'tester', 'testing'),
+			('LEGION-208', 1, 'c', 2, 'implementer', 'implementation')`)
+	back := wayBackOf(t, planTaskAttestsVersion, "explicit attests")
+	var pgErr *pgconn.PgError
+	if err := runWayBack(t, st, back); !errors.As(err, &pgErr) || pgErr.Code != "P0001" ||
+		pgErr.Message != "finish or cancel active attestation replays before rollback" {
+		t.Fatalf("the way back returned %v during the replay, want a replay refusal", err)
+	}
+	execAll(t, st, `update plan_tasks set state = 'passed', position = 2, attestation_replay_place = 0 where task = 'c'`)
+	if err := runWayBack(t, st, back); err != nil {
+		t.Fatalf("the way back refused after the replay returned to the completed step: %v", err)
+	}
+	const column = `select count(*)::text from information_schema.columns
+		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'attestation_replay_place'`
+	if got := rowsAsText(t, st, column); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("replay columns after the way back = %q, want none", got)
+	}
+}
+
 func TestThePlanTaskAttestsWayBackComparesEffectiveTargets(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

@@ -473,6 +473,20 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
+// SetAttestationReplayPlace keeps the completed step through a rejoin, or clears it with zero.
+func (s *Postgres) SetAttestationReplayPlace(ctx context.Context, tx pgx.Tx, task TaskID, place int) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set attestation_replay_place = $4
+		where issue = $1 and generation = $2 and task = $3`, task.issue, int64(task.generation), task.id, place)
+	if err != nil {
+		return fmt.Errorf("record the attestation replay of task %s of %s: %w", task.id, task.issue, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("record the attestation replay of task %s of %s: the plan holds no such task", task.id, task.issue)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only
 // with an attempt and entry not below the row's, and queues its write onto Dispatch
 // (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds.

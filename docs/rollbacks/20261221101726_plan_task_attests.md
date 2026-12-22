@@ -80,6 +80,7 @@ order by selected.issue, selected.generation;
 1. Let each blocking plan at the issue's current generation finish, or move the issue to `backlog` to cancel its run.
    Stopping a task is not enough because a stopped task can restart.
    Also finish or cancel any active attempt whose fixed targets differ from the current plan, even if the plan itself matches the earlier release.
+   Finish or cancel any current run with a nonzero `plan_tasks.attestation_replay_place` before dropping that column.
 
 2. For a blocking generation-zero plan, have its owner register a later version that attests the same tasks on both releases.
    If Dispatch shows an unrecorded issue as done or canceled, move it to `backlog` before registering the new version.

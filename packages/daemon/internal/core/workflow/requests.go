@@ -197,6 +197,7 @@ func backwardReturnRefusal(issue string, t Task, stands Phase, n int64) string {
 // moved back with the move's reason, and the run it left ended failed, returned to target.
 func (st *stepping) moveBack(ti int, target int64, reason string, ended Notice, worked StepRecord) {
 	t := taskAtIndex(st.s.Tasks, ti)
+	t.AttestationReplayPlace = 0
 	t.Wait, t.At, t.Pass = "", target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.enter(t, true, Handoff{}, reason, ended)

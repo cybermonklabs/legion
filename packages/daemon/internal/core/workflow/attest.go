@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -654,41 +653,27 @@ func staleListedJoin(s State, t Task) bool {
 	return false
 }
 
-// AttestationReplayKey stores the completed place to restore after a fallback rejoin.
-// It is join metadata, not a source head.
-func AttestationReplayKey(task string) string { return "read:" + task + ".attestation-replay" }
-
-func clearAttestationReplay(t *Task) {
-	key := AttestationReplayKey(t.ID)
-	if i, ok := slices.BinarySearchFunc(t.JoinedInputs, key, func(in Input, key string) int { return cmp.Compare(in.Key, key) }); ok {
-		t.JoinedInputs = slices.Delete(slices.Clone(t.JoinedInputs), i, i+1)
-		if len(t.JoinedInputs) == 0 {
-			t.JoinedInputs = nil
-		}
-	}
+// ValidAttestationReplay reports whether the saved position can resume rather than run work.
+func (t Task) ValidAttestationReplay() bool {
+	p := t.AttestationReplayPlace
+	return p == 0 || p > t.At && isStepPlace(t, t.At) && isStepPlace(t, p)
 }
 
 // fallbackReplayNext either selects a stale attester on the corrected join or restores the
 // completed place. It does not treat an early tester's pass as a new implementation pass.
-func fallbackReplayNext(s State, t *Task) (place int64, restoring bool) {
-	raw := headOf(t.JoinedInputs, AttestationReplayKey(t.ID))
-	if raw == "" {
+func fallbackReplayNext(s State, t Task) (place int64, restoring bool) {
+	resume := t.AttestationReplayPlace
+	if resume == 0 {
 		return t.At + 1, false
 	}
-	resume, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || resume <= t.At || !isStepPlace(*t, resume) {
-		clearAttestationReplay(t)
-		return t.At + 1, false
-	}
-	for p := firstAttesting(*t); p < resume; p++ {
-		for _, id := range attestedInputs(s, *t, p) {
+	for p := firstAttesting(t); p < resume; p++ {
+		for _, id := range attestedInputs(s, t, p) {
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
 			if !ok || a.Attempt != t.JoinAttempt || a.Verdict != VerdictPass || a.SourceHead != headOf(t.JoinedInputs, id) {
 				return p, false
 			}
 		}
 	}
-	clearAttestationReplay(t)
 	return resume, true
 }
 
@@ -1006,16 +991,11 @@ func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 		return
 	}
 	t := st.s.Tasks[ti]
-	replayKey := AttestationReplayKey(t.ID)
-	replay := headOf(t.JoinedInputs, replayKey)
 	t.JoinedHead, t.JoinedInputs = r.Commit, nil
 	for _, in := range r.Read.Inputs {
 		if in.Key != t.ID {
 			t.JoinedInputs = append(t.JoinedInputs, in)
 		}
-	}
-	if replay != "" {
-		t.JoinedInputs = putInput(t.JoinedInputs, Input{Key: replayKey, Head: replay})
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
@@ -1285,7 +1265,7 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
 	}
-	clearAttestationReplay(&input)
+	input.AttestationReplayPlace = 0
 	input.At, input.State, input.Wait, input.Pass, input.EndedUnmerged = place, TaskRunning, "", input.Pass+1, false
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
@@ -1648,7 +1628,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	}
 	from := standing(t)
 	if restore {
-		t.JoinedInputs = putInput(t.JoinedInputs, Input{Key: AttestationReplayKey(t.ID), Head: strconv.FormatInt(t.At, 10)})
+		t.AttestationReplayPlace = t.At
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt, t.EndedUnmerged = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1, false

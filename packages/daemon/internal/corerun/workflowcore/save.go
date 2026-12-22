@@ -381,6 +381,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", false, err
 			}
 		}
+		if task.AttestationReplayPlace != before.AttestationReplayPlace {
+			if err := c.store.SetAttestationReplayPlace(ctx, tx, l.task.ID, int(task.AttestationReplayPlace)); err != nil {
+				return "", false, err
+			}
+		}
 		if task.Wait != before.Wait && (task.Wait != "" || !waitEnded) {
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
 				return "", false, err

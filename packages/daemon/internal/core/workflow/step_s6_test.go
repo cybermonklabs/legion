@@ -69,6 +69,55 @@ func refusalCodes(effects []Effect) []string {
 	return out
 }
 
+func TestBackwardDuringAttestationReplayDoesNotSkipImplementation(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	c := &s.Tasks[2]
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}
+	c.Line = []LineStep{impl, c.Line[0], impl}
+	c.At, c.State, c.PassedHead, c.JoinedHead = 3, TaskPassed, "c1", "c1"
+	c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+	c.JoinedInputs = []Input{{Key: "a", Head: "a1"}}
+	s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = "a2", "a2"
+	s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 2, Entry: 1, Attempt: 1,
+		SourceHead: "a1", ReadHead: "a1", Verdict: VerdictPass}}
+	s.Runs[2].Place = 2
+	s.Runs = append(s.Runs, Run{Task: "c", Place: 3, Role: Implementer, Claim: cImplementer, Entry: 3, Given: true})
+	s, _ = Step(s, NewSettle(200))
+	if c := s.Tasks[2]; c.At != 2 || c.Wait != WaitJoin || c.JoinAttempt != 2 {
+		t.Fatalf("the stored tester did not rejoin: %+v", c)
+	}
+	s.Tasks[2].Wait, s.Tasks[2].JoinedHead, s.Tasks[2].PullHead = "", "c2", "c2"
+	s.Tasks[2].JoinedInputs = putInput(s.Tasks[2].JoinedInputs, Input{Key: "a", Head: "a2"})
+	s.PullRequest.Head = "c2"
+	s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Tester, Claim: cTester, Entry: 2, Given: true, MovedBack: true})
+	s, effects := Step(s, NewBackward(250, Backward{Task: "c", Role: Tester, To: Implementing, ReturnTo: 1,
+		By: cTester, Entry: 2, Reason: "change the implementation"}))
+	implementer, ran := entryRun(s.Runs, "c", 1, Implementer)
+	if !ran || s.Tasks[2].At != 1 || !slices.Equal(owedTasks(effects), []string{"c"}) {
+		t.Fatalf("the tester's move back did not start the first implementation: at %d, effects %v", s.Tasks[2].At, kinds(effects))
+	}
+	s, effects = Step(s, NewReport(300, Report{Key: "correct-implementation", Claim: cImplementer,
+		Role: Implementer, Task: "c", Generation: 3, Serving: 3, Entry: implementer.Entry,
+		Commit: "c2", Body: implBody, Record: "rec-c-impl"}))
+	tester, ran := entryRun(s.Runs, "c", 2, Tester)
+	if !ran || tester.Entry <= 2 || s.Tasks[2].At != 2 || !slices.Equal(owedTasks(effects), []string{"c"}) {
+		t.Fatalf("the first implementation did not start the tester: at %d, effects %v", s.Tasks[2].At, kinds(effects))
+	}
+	r := cReport(func(r *Report) {
+		r.Entry, r.Commit = tester.Entry, "c2"
+		r.Read = AttestationRead{Task: "c", Position: 2, Entry: tester.Entry, Attempt: 2,
+			Head: "c2", Inputs: []Input{{Key: "a", Head: "a2"}}}
+	})
+	got, effects := Step(s, NewReport(350, r))
+	if c := got.Tasks[2]; c.State != TaskRunning || c.At != 3 || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectOweTask && e.Owe.Task == "c" && e.Owe.Place == 3 && e.Owe.Role == Implementer
+	}) {
+		t.Fatalf("the tester did not start the last implementation after a real move back: C %s at %d, effects %v",
+			c.State, c.At, kinds(effects))
+	}
+}
+
 // No move back changes a task whose work is on main (engine_test.go's
 // TestABackwardMoveOfAMergedIssueIsRefused).
 func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
