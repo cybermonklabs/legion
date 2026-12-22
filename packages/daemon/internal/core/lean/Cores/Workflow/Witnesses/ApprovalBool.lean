@@ -126,7 +126,9 @@ theorem hold_words_old_false :
 #guard_msgs in #print axioms return_to_approved_head_keeps
 /-- info: 'Workflow.Witnesses.ApprovalBool.new_work_resets_old_false' does not depend on any axioms -/
 #guard_msgs in #print axioms new_work_resets_old_false
-/-- info: 'Workflow.Witnesses.ApprovalBool.hold_words_old_false' does not depend on any axioms -/
+/--
+info: 'Workflow.Witnesses.ApprovalBool.hold_words_old_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms hold_words_old_false
 
 end Workflow.Witnesses.ApprovalBool

@@ -4,11 +4,11 @@ import Cores.Workflow.PullRequestRules
 # RecordedResetsApprovedHead: the gate's rule resets an approval on a return to the head it approved
 
 The planted fault of `PullRequestRules.recorded` before S3's Go c2101c3a: new work (`newWork` at a head other than
-PullRequest's) cleared an approval that read yes even where the new head is the exact head that approval approved, and
-the cleared approval kept its head (`{ yes := false }`), in the old words. Since c2101c3a a return to the approved
-head is no reset event (`core/workflow/approval.go:244-247`), a reset clears the whole approval (`Approval{}`,
-`core/workflow/held.go:14-16`), and its words are "the head changed without a forward merge of main"; the rule is
-`recorded`, which is the copy's `gatePull` (`recorded_eq`).
+PullRequest's) cleared an approval that read yes even where the new head is the exact head that approval approved, in
+the old words. Since c2101c3a a return to the approved head is no reset event (`core/workflow/approval.go:244-247`),
+and the reset's words are "the head changed without a forward merge of main"; the rule is `recorded`, which is the
+copy's `gatePull` (`recorded_eq`). (The old reset wrote `{ yes := false }`, whose head is already the default `""`,
+the same value as `Approval{}`.)
 
 Task `a` of `PullRequestRules` at its merge (6), its own pull request moved on to `h3`, its approval reading yes at
 `h2` (`atMergeAway`); the pull request returns to `h2` with new work.
@@ -39,7 +39,7 @@ def back : PullRequestEvent := (mergeEvent "h2" true).pullRequest
 
 /-- The fault fires: the old rule clears the approval on the return, where `gatePull` keeps it. -/
 theorem fires :
-    (recordedOld atMergeAway back).pullRequest.approval = { yes := false, head := "h2" } ∧
+    (recordedOld atMergeAway back).pullRequest.approval = { yes := false, head := "" } ∧
       (gatePull atMergeAway.pullRequest back).approval = { yes := true, head := "h2" } := by
   decide +kernel
 
@@ -67,12 +67,10 @@ theorem old_newWork_false :
   decide +kernel
 
 /-- The old text of `PullRequestRules.covers_new_work_resets` is false on its case: new work at the merge no longer
-writes the old words as why the approval reset, and the cleared approval names no head (c2101c3a,
-`core/workflow/approval.go:244-248`, `held.go:14-16`). -/
+writes the old words as why the approval reset (c2101c3a, `core/workflow/approval.go:244-248`). -/
 theorem old_covers_new_work_resets_false :
     (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.resetWhy ≠
-        "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push" ∧
-      (step atMergeYes (mergeEvent "h9" true)).1.pullRequest.approval ≠ { yes := false, head := "h2" } := by
+      "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push" := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.RecordedResetsApprovedHead.fires' does not depend on any axioms -/
@@ -86,7 +84,9 @@ theorem old_covers_new_work_resets_false :
 /-- info: 'Workflow.Faults.RecordedResetsApprovedHead.old_newWork_false' does not depend on any axioms -/
 #guard_msgs in #print axioms old_newWork_false
 /--
-info: 'Workflow.Faults.RecordedResetsApprovedHead.old_covers_new_work_resets_false' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Faults.RecordedResetsApprovedHead.old_covers_new_work_resets_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms old_covers_new_work_resets_false
 

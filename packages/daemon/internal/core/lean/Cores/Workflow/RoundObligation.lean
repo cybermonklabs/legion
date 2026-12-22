@@ -1675,11 +1675,13 @@ theorem NR.endRound {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (endRound 
   ro_unfold [Workflow.endRound]
   repeat' ro_step
 
-/-- `clearRound` writes the task's `round` alone, and since c2101c3a hands back the episode it answered beside the
-stepping. -/
-theorem NR.clearRound {x : Stepping} {ti : Nat} (h : NR K I x) : OnP (NR K I) (clearRound x ti) := by
-  ro_unfold [Workflow.clearRound]
-  repeat' ro_step
+/-- `clearRound` writes the task's `round` alone (`clearRound_snd`); since c2101c3a it hands back the episode it
+answered beside the stepping, which this reads. -/
+theorem NR.clearRound {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (clearRound x ti).2 := by
+  rw [clearRound_snd]
+  split
+  · exact h
+  · exact NR.mk h rfl rfl
 
 end NRWalk
 
