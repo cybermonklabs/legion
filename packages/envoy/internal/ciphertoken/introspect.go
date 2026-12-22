@@ -263,8 +263,10 @@ var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitte
 // another request's introspection — is ErrBrokerUnreachable: the token may well be live, and its
 // caller comes back. Such an answer is never asked for again within the request, with one
 // exception: for an answer that ran out while Verify checked its proof, because the replay store
-// waited, Verify asks the broker once more and decides on that answer (Verifier.Verify), so that
-// request is answered this error only where the fresh answer ran out too.
+// waited, or during a holder's own step after it (Verifier.Recheck), the broker is asked once
+// more, at most once a request, and the request is decided on that answer (Verifier.Verify,
+// Verifier.Recheck), so it is answered this error only where the fresh answer ran out too, or
+// where the answer Verify asked for again runs out during that step.
 func Exhausted(answer Introspection) error {
 	if answer.ValidFor == nil || *answer.ValidFor != 0 {
 		return errRanOut

@@ -1548,16 +1548,16 @@ and the domain whose people it serves,
 and `BROKER_SERVICE_ACCOUNT_SECRETS` binds the secret to that same account. The account holds the
 objects of every person's prefix, `users/<email>/`; the deployment grants it nothing more.
 
-At each release, the broker mints the account's access token, as for a `google-service-account`
-secret, and trades it at Google's Security Token Service for a token with a Credential Access
-Boundary. The boundary makes `roles/storage.objectUser` available on the bucket only where the
+The broker mints the account's access token, as for a `google-service-account` secret, and trades
+it at Google's Security Token Service for a token with a Credential Access Boundary. The boundary
+makes `roles/storage.objectUser` available on the bucket only where the
 object's name starts with `users/<email>/`, or where a list names that prefix. `<email>` is the
 address of the person the releasing session acts for, in lower case, and never a value the session
 sends. So the token reads, writes, lists and deletes that person's objects and no other person's,
-and a list with no prefix is refused. Each release mints a new token. Its lifetime is counted from
-before the exchange, not from the answer, and its recorded expiry is no later than the account
-token's end or one hour, even when an expiry field is absent. The exchange follows no redirect:
-its request carries the account's token, which must reach no other endpoint.
+and a list with no prefix is refused. The token's lifetime is counted from before the exchange, not
+from the answer, and its recorded expiry is no later than the account token's end or one hour, even
+when an expiry field is absent. The exchange follows no redirect: its request carries the account's
+token, which must reach no other endpoint.
 
 The broker refuses the release, before any call to Google, of a session that acts for no person,
 such as a service's pod or a machine's own session, and of a person whose address is not of the

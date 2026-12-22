@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -2485,6 +2486,121 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	t.Logf("whoami under a broker token that names a person: %d statements on the session's first request, %d on its next", firstSent, laterSent)
 	if laterTied != 0 {
 		t.Errorf("the session's next request sent %d tie statements, want none: the process remembers the tie", laterTied)
+	}
+}
+
+// TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie: a session's first request ties
+// it to its person (recordSessionToken), and that tie waits on the person's session-owner lock
+// (access.TieSession), which the test holds. A tie held to the deadline of the answer the request
+// was decided on has the broker asked once more before anything is admitted: a token revoked
+// during the hold is refused, a whoami and a live socket's upgrade alike, and a token still live is
+// admitted on the fresh answer, whose end the socket counts its first check from. The broker dates
+// each answer on the verifier's clock (ciphertoken.Options.Now), a fake the row moves to the
+// deadline while the lock is held; a proof's acceptance stays on the real clock.
+//
+// Control: take the re-check out of brokerTokenActor (ciphertoken.Verifier.Recheck), and every row
+// costs one introspection, the revoked rows are admitted, and the live socket counts its first
+// check from no answer at all.
+func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		socket  bool
+		revoked bool
+	}{
+		{name: "whoami, the token revoked during the tie", revoked: true},
+		{name: "whoami, the token still live"},
+		{name: "a live socket's upgrade, the token revoked during the tie", socket: true, revoked: true},
+		{name: "a live socket's upgrade, the token still live", socket: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = fake.Now })
+			caller := newBrokerCaller(t)
+			const token = "a-token-whose-first-tie-waits"
+			answer := liveNamedTokenAt(caller.jkt, fake.Now())
+			sent := fake.Now()
+			rig.broker.Says(token, answer)
+
+			hold, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the transaction that holds the lock: %v", err)
+			}
+			t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
+			var holder uint32
+			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
+				t.Fatalf("read the holding backend: %v", err)
+			}
+			// The person's lock as TieSession takes it shared: the verifier reads the person in its
+			// canonical form, which brokerTestPerson is.
+			if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
+				accessrule.SessionOwnerLock, brokerTestPerson); err != nil {
+				t.Fatalf("take the person's session-owner lock: %v", err)
+			}
+
+			path, handler := "/api/v1/whoami", rig.handler
+			opened := make(chan time.Time, 1)
+			if row.socket {
+				path = liveSocketPattern
+				handler = rig.served.liveSocketHandler(func(_ http.ResponseWriter, r *http.Request) {
+					kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+					opened <- kept.get()
+				})
+			}
+			request := caller.presenting(t, http.MethodGet, path, token, nil)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				answered <- response
+			}()
+			testwait.UntilBeforeAnswer(t, "the request's tie waits on the person's session-owner lock", "the request", answered, func() (bool, bool) {
+				var waits bool
+				err := hold.QueryRow(t.Context(), `
+					select exists (
+						select 1 from pg_locks
+						where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))
+					)`, holder).Scan(&waits)
+				return waits, err == nil && waits
+			})
+
+			fake.Set(sent.Add(time.Duration(*answer.ValidFor) * time.Second))
+			released := fake.Now()
+			if row.revoked {
+				rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+			} else {
+				rig.broker.Says(token, liveNamedTokenAt(caller.jkt, released))
+			}
+			if err := hold.Rollback(t.Context()); err != nil {
+				t.Fatalf("release the person's session-owner lock: %v", err)
+			}
+			response := <-answered
+
+			if asked := rig.broker.Count(); asked != 2 {
+				t.Errorf("the request cost %d introspections, want 2: the answer that ran out during the tie is asked for once more", asked)
+			}
+			switch {
+			case row.revoked:
+				if refusal := decodeBody[refusalAnswer](t, response); response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+					t.Errorf("a token revoked while its tie waited: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, refusal)
+				}
+				if len(opened) != 0 {
+					t.Errorf("a token revoked while its tie waited opened a live socket")
+				}
+			case row.socket:
+				if len(opened) != 1 {
+					t.Fatalf("a token still live after its tie opened no live socket: status=%d body=%s", response.Code, response.Body.String())
+				}
+				if kept, want := <-opened, released.Add(time.Duration(*answer.ValidFor)*time.Second); !kept.Equal(want) {
+					t.Errorf("the live socket counts its first check from %s, want %s: the end of the fresh answer that admitted it", kept, want)
+				}
+			default:
+				if response.Code != http.StatusOK {
+					t.Errorf("whoami of a token still live after its tie: status=%d body=%s, want 200", response.Code, response.Body.String())
+				}
+			}
+		})
 	}
 }
 
