@@ -243,8 +243,8 @@ private theorem enterReady_attempts (st : Stepping) (t : Task) (step : LineStep)
     (h : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).joinAttempt = t.joinAttempt) :
     attempts (enterReady st t step claim mb c reason n fromAgent failed).s.tasks = attempts st.s.tasks := by
   unfold enterReady
-  simp only [Rows.takeMerge_tasks]
   tasks_kept
+  all_goals simp only [Rows.takeMerge_tasks]
   all_goals first | rfl | exact attempts_put _ _ _ h
 
 private theorem enter_attempts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
@@ -394,7 +394,7 @@ private theorem PassLine.kept {a x y : Stepping} (h : PassLine a x)
     (hk : ∀ j, counters (y.s.tasks.getD j default) = counters (x.s.tasks.getD j default) ∧
       (y.s.tasks.getD j default).line = (x.s.tasks.getD j default).line) : PassLine a y := by
   obtain ⟨-, -, hi, l, he⟩ := hf
-  refine ⟨by rw [he, List.length_append]; omega, hi.trans h.2.1, ?_⟩
+  refine ⟨by rw [he, List.length_append]; exact Nat.le_trans h.1 (Nat.le_add_right _ _), hi.trans h.2.1, ?_⟩
   intro j himp
   obtain ⟨hc, hline⟩ := hk j
   have hp := congrArg Prod.fst hc
@@ -458,7 +458,8 @@ theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) (c : Bool
       rw [hwv]
       exact ⟨rfl, rfl⟩
     · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl⟩
-  refine ⟨by rw [he, List.length_append]; omega, hfr.1.1.2.2.1.trans h.2.1, ?_⟩
+  refine ⟨by rw [he, List.length_append]; exact Nat.le_trans h.1 (Nat.le_add_right _ _),
+    hfr.1.1.2.2.1.trans h.2.1, ?_⟩
   intro j hi
   obtain ⟨hDiff, hLine, hJoin⟩ := h.2.2 j hi
   by_cases hj : j = ti
