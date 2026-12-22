@@ -373,8 +373,7 @@ private theorem tellMergerApproval_tasks (st : Stepping) (ti : Nat) :
     (tellMergerApproval st ti).s.tasks = st.s.tasks := by
   unfold tellMergerApproval
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals simp only [Id.run_pure, id_run, id_pure, id_bind, emit_tasks, ite_s_tasks, ite_self]
+  simp only [apply_ite Stepping.s, apply_ite State.tasks, emit_tasks, ite_self]
 
 theorem tellMerger_frame (st : Stepping) (ti : Nat) :
     Frame ti st.s.tasks (tellMerger st ti).s.tasks := by
@@ -387,12 +386,17 @@ private theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
   unfold afterEntry
   split
   · exact Frame.refl _ _
-  · simp only [ite_s_tasks, tellMergerApproval_tasks, ite_self]
-    generalize h : (if !t.reruns.isEmpty then oweRerun st (taskIndex st.s.tasks t.id).1
-      (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).rerunWhy else st) = s
+  · dsimp only
+    let ti := (taskIndex st.s.tasks t.id).1
+    generalize h : (if !t.reruns.isEmpty then oweRerun st ti (st.s.tasks.getD ti default).rerunWhy else st) = s
     have ht : s.s.tasks = st.s.tasks := by rw [← h, ite_s_tasks, oweRerun_tasks, ite_self]
-    rw [← ht]
-    simpa only [ht] using checkMergerApproval_frame s (taskIndex st.s.tasks t.id).1
+    have hf : Frame ti st.s.tasks (checkMergerApproval s ti).2.s.tasks := by
+      rw [← ht]
+      exact checkMergerApproval_frame _ _
+    generalize hc : checkMergerApproval s ti = checked at hf ⊢
+    rcases checked with ⟨changed, out⟩
+    simp only [ite_s_tasks, tellMergerApproval_tasks, ite_self]
+    exact hf
 
 /-! ## The functions that write the task they enter -/
 
