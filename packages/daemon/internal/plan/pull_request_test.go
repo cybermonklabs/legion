@@ -27,7 +27,7 @@ func TestAPlanTakesPullRequestWorkWithOwnerAcceptanceAlone(t *testing.T) {
 	if got := PullRequestRefusals(p, "acme/widgets", ""); len(got) != 0 {
 		t.Errorf("PullRequestRefusals = %v, want the plan to be taken", got)
 	}
-	if got := Unattested(p, builtin); len(got) != 0 {
-		t.Errorf("Unattested = %v, want the plan to be taken as written", got)
+	if got, want := p.Tasks[0].Steps, []Step{{Role: "acceptance", Key: "owner"}}; !slices.Equal(got, want) {
+		t.Errorf("steps = %v, want %v with no implicit attester", got, want)
 	}
 }
