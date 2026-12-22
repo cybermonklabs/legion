@@ -361,6 +361,28 @@ test("preserves a coarse priority on an issue update event payload", () => {
   expect(IssueEventPayloadSchema.parse({ priority: null })).toEqual({ priority: null });
 });
 
+test("only a true status authority mark survives the issue event decoder", () => {
+  const status = { status: "todo" };
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: true })).toEqual({
+    ...status,
+    status_rights: true,
+  });
+  expect(IssueEventPayloadSchema.parse(status)).toEqual(status);
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: "true" }).status_rights).toBe(
+    undefined
+  );
+});
+
+test("only controller survives the status role event decoder", () => {
+  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
+    status: "todo",
+    status_role: "controller",
+  });
+  expect(
+    IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
+  ).toBe(undefined);
+});
+
 test("reads the proven mark of an actor and of its act's session, only as true", () => {
   const session = {
     kind: "session",
