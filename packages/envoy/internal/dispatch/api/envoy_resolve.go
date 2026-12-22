@@ -133,7 +133,7 @@ func resolveThenLock[R, T any](
 // Only ErrNotFound - no entry and no record under that id - and a record the registry calls
 // gone are "no live session <id>" (contracts.NoLiveSession, then the id), the text
 // comment_delivery.go tests the prefix of, Dispatch's own queueing reads
-// (mayQueueForUnknownSession) and the dashboard prints verbatim, unless the 404 says a Legion
+// (mayQueueForUnknownSessionOf) and the dashboard prints verbatim, unless the 404 says a Legion
 // daemon takes the send (below). Every other failure takes the error path, so an unreachable
 // listener never reads as an ended session.
 //
@@ -160,8 +160,8 @@ func resolveThenLock[R, T any](
 // A 404 that says neither - a project whose daemon runs without `answers` or that never stated
 // anything, an edge listener, which hands nothing off, a listener that predates the two fields -
 // keeps the listener's own answer, and nothing is sent or published: a role's no-holder failure,
-// a session's "no live session", which a targeted message then takes to Dispatch's own queueing
-// (mayQueueForUnknownSession).
+// a session's "no live session", which a post to the session then takes to Dispatch's own
+// queueing (mayQueueForUnknownSessionOf).
 //
 // The listener answers the read before the send and decides again at the send, so it may still
 // hand the send to no daemon: it refuses it, or, for a project that said it stopped answering in
@@ -393,9 +393,9 @@ func retryableDeliveryFailure(failure string) bool {
 // pinned rather than the one asked for. For a comment mention that is the whole of it: its key
 // names the mention's own mode, not the attempt's (model.CommentMentionIdempotencyKey), so a
 // resumed attempt's frame goes under the key its earlier frame went under whichever mode either
-// was sent in (claimCommentDeliveryAttempt). A targeted message's key is mode-scoped, so a retry
-// there in another mode may not ride that row at all: it settles the stranded attempt and opens
-// an attempt of its own (recordPendingMessageDelivery).
+// was sent in (claimCommentDeliveryAttempt). A targeted message's key is mode-scoped
+// (model.MessageIdempotencyKey), so a retry there in another mode may not ride that row at all: it
+// settles the stranded attempt and opens an attempt of its own.
 type attemptClaim struct {
 	attempt   int
 	claimedAt time.Time

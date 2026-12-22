@@ -15,7 +15,7 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).createDelivery,
 	Successor:   successorIs(http.MethodPost, "/messages/{id}/deliveries"),
 	WriteClass:  scopeProject,
-	ID:          &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	ID:          &idRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.MessageDelivery{}, Request: createDeliveryInput{},
 	},

@@ -1,29 +1,38 @@
 package store_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// movedFirstMirrorTriggerMigration is the first migration of this release that installs a mirror
-// trigger, messages_mirror: from its commit on, a base write of a message inserts the comment of
-// the same id.
-const movedFirstMirrorTriggerMigration = 20261221163103
+// movedFirstCarryMigration is mirror_carry_arm, the first migration from which a mirror carries a
+// base write: from its commit on, a base write of a message inserts the comment of the same id.
+const movedFirstCarryMigration = 20261221163136
 
 // movedPostID is the uuid of the n-th post a moved posts' test writes.
 func movedPostID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
@@ -193,6 +202,56 @@ func (p *mirrorPosts) windows(kind refs.ItemKind, id string) {
 	})
 }
 
+// messageRoutes is the Dispatch API on p's database, built as cmd/dispatch builds it (api.NewDeps
+// and api.Register) with no listener and no NATS, so its writes commit and send nothing. A request
+// names its person in identity.UserHeader. The server ends with the test, before the pool closes.
+func (p *mirrorPosts) messageRoutes() http.Handler {
+	p.t.Helper()
+	tokens, err := auth.ParseSharedAgentTokens("agent-token")
+	if err != nil {
+		p.t.Fatalf("parse the shared agent token: %v", err)
+	}
+	caller := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(p.database.Pool, auth.SingleSigningKey("signing-key"), nil)}
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: p.database, Events: broker, Identity: caller, Origins: mirrorOrigins, Settle: 20 * time.Millisecond})
+	p.t.Cleanup(func() {
+		if err := documents.Shutdown(p.ctx); err != nil {
+			p.t.Errorf("shut the document service down: %v", err)
+		}
+	})
+	deps, err := api.NewDeps(api.DepsInput{
+		Store: p.database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
+	})
+	if err != nil {
+		p.t.Fatalf("build the Dispatch API's dependencies: %v", err)
+	}
+	routes := http.NewServeMux()
+	p.t.Cleanup(api.Register(routes, p.t.Context(), deps).Wait)
+	return routes
+}
+
+// postThrough sends body to POST path on routes as person alice and answers the id of the post
+// the route answers 201 with.
+func (p *mirrorPosts) postThrough(routes http.Handler, path string, body map[string]any) string {
+	p.t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		p.t.Fatalf("encode the body of POST %s: %v", path, err)
+	}
+	request := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(identity.UserHeader, "alice")
+	answer := httptest.NewRecorder()
+	routes.ServeHTTP(answer, request)
+	var post struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), &post); answer.Code != http.StatusCreated || err != nil || post.ID == "" {
+		p.t.Fatalf("POST %s answered %d %s, want 201 with the post", path, answer.Code, answer.Body.String())
+	}
+	return post.ID
+}
+
 // copyMovedVectors runs the vector copy (docs.CopyMovedEmbeddings) until it answers done.
 func (p *mirrorPosts) copyMovedVectors() {
 	p.t.Helper()
@@ -272,25 +331,27 @@ func (p *mirrorPosts) expectEveryWindowMarkedAsItsComment(what string) {
 // each comment_block window right after the write that makes it (comments.moved, embeddings.moved).
 //   - Before the migrations, the base writes a post it indexes and windows, its window pending, and
 //     a post whose window holds a vector.
-//   - After each migration from the first mirror trigger migration to the last one before the copy,
-//     the base writes by SQL a message, a reply to it, the message's window, a comment_block window
-//     of the comment the mirror inserted for the message, as its tick writes one, and a comment
-//     reply to that comment, as its comment route writes one: each comment and window is marked.
+//   - After each migration from the arm (movedFirstCarryMigration) to the last one
+//     before the copy, the base writes by SQL a message, a reply to it, the message's window, a
+//     comment_block window of the comment the mirror inserted for the message, as its tick writes
+//     one, and a comment reply to that comment, as its comment route writes one: each comment and
+//     window is marked.
 //   - After the copy, every comment that has a message of the same id is marked, and so are the park
 //     twin of the pending window and the vector copy's twin of the embedded one; a base message and
 //     its window, and a base edit of it that adds a window, written by SQL; a release-1 reply in a
 //     moved thread, which the mirror carries to the message side, and its windows; and a release-1
 //     edit that adds a window id. The coverage pass's drop of another embedder's vectors and the
 //     queue's claim and settle that embed them again leave every window of a moved post marked.
-//   - A release-1 post that starts a conversation through a comment route, a reply in that thread,
-//     and a direct post that starts a conversation through a comment-backed message route, written
-//     as the route's insert writes it, are unmarked, and so are their windows.
+//   - A release-1 post that starts a conversation through a comment route and a reply in that
+//     thread, written as the route's insert writes them, and a post that starts a conversation
+//     through each comment-backed message route, sent to the Dispatch API cmd/dispatch builds, are
+//     unmarked, and so are their windows.
 //
-// Production change that fails it: the mark's triggers committed after the first mirror trigger
-// migration (the base's comment reply and comment window written in between are unmarked), the
-// embeddings trigger dropped (the new window of an edited moved post is unmarked), the comments
-// trigger dropped (the release-1 reply in a moved thread is unmarked and not carried), or a
-// release-1 insert that marks a post that starts a conversation.
+// Production change that fails it: the mark's triggers committed after the arm (the base's
+// comment reply and comment window written in between are unmarked), the embeddings trigger dropped
+// (the new window of an edited moved post is unmarked), the comments trigger dropped (the release-1
+// reply in a moved thread is unmarked and not carried), or a comment-backed message route's insert
+// that marks a post that starts a conversation.
 func TestEveryWindowOfAMovedPostCarriesTheMark(t *testing.T) {
 	t.Parallel()
 	p, migrations := openMovedWindowPosts(t)
@@ -308,8 +369,8 @@ func TestEveryWindowOfAMovedPostCarriesTheMark(t *testing.T) {
 	p.baseWindow("message", embedded, "b1", "The embedded post.")
 	p.embedWindow("message_block", windowOf("message", embedded, "b1"), "base-model", 0.5)
 
-	p.migrateOneAtATime(migrationsIn(migrations, 0, movedFirstMirrorTriggerMigration), nil)
-	p.migrateOneAtATime(migrationsIn(migrations, movedFirstMirrorTriggerMigration, movedCommentsCopyMigration), func(version int) {
+	p.migrateOneAtATime(migrationsIn(migrations, 0, movedFirstCarryMigration), nil)
+	p.migrateOneAtATime(migrationsIn(migrations, movedFirstCarryMigration, movedCommentsCopyMigration), func(version int) {
 		at := func(what string) string { return fmt.Sprintf("after migration %d, %s", version, what) }
 		message, reply, commentReply := post(), post(), post()
 		p.baseMessage(message, "MIRROR-1", "A message the base writes in the migration window.")
@@ -373,17 +434,29 @@ func TestEveryWindowOfAMovedPostCarriesTheMark(t *testing.T) {
 	}
 	p.expectEveryWindowMarkedAsItsComment("after the queue claimed and settled every pending window")
 
-	started, threadReply, direct := post(), post(), post()
+	started, threadReply := post(), post()
 	p.releaseOnePost(started, "MIRROR-1", "", "", "A conversation release 1 starts on the issue.")
 	p.releaseOnePost(threadReply, "MIRROR-1", "", started, "A reply in the thread release 1 started.")
-	p.releaseOnePost(direct, "", "s-direct", "", "A direct conversation release 1's message route starts.")
-	for _, unmarked := range []struct{ what, id string }{
-		{"release 1's post that starts a conversation through a comment route", started},
-		{"a reply in a thread release 1 started", threadReply},
-		{"release 1's direct post that starts a conversation through a comment-backed message route", direct},
+	routes := p.messageRoutes()
+	issueMessage := p.postThrough(routes, "/api/v1/issues/MIRROR-1/messages", map[string]any{
+		"body": "A conversation release 1's issue message route starts.",
+	})
+	directMessage := p.postThrough(routes, "/api/v1/agents/s-direct/messages", map[string]any{
+		"body": "A direct conversation release 1's agent message route starts.", "delivery": "steer",
+	})
+	for _, unmarked := range []struct {
+		what, id     string
+		routeIndexed bool
+	}{
+		{"release 1's post that starts a conversation through a comment route", started, false},
+		{"a reply in a thread release 1 started", threadReply, false},
+		{"release 1's post that starts a conversation through POST /api/v1/issues/{key}/messages", issueMessage, true},
+		{"release 1's direct post that starts a conversation through POST /api/v1/agents/{session_id}/messages", directMessage, true},
 	} {
 		p.expectCommentMark(unmarked.what, unmarked.id, false)
-		p.index(refs.ItemComment, unmarked.id)
+		if !unmarked.routeIndexed {
+			p.index(refs.ItemComment, unmarked.id)
+		}
 		p.windows(refs.ItemComment, unmarked.id)
 		p.expectWindowMarks("the windows of "+unmarked.what, unmarked.id, false, "b1")
 		if carried := p.value(t, `select exists (select from messages where id = $1)::text`, unmarked.id); carried != "false" {

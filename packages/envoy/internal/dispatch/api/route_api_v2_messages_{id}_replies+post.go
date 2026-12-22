@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"of the attempt is 500, never a refusal. A body is posted as the " +
 			"session's reply in the message's " +
 			"conversation, its in_reply_to_block naming one block of the message it answers, and marks the attempt sent; " +
-			"answers 201 the reply and appends message.answered. Once the attempt is answered, follow_up=true posts other " +
+			"answers 201 the reply and appends comment.answered. Once the attempt is answered, follow_up=true posts other " +
 			"text as the session's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
 			"with text the session already posted there, nothing is posted and the stored message answers 200 marked " +
 			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +

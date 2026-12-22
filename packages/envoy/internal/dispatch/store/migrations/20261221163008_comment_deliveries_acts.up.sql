@@ -13,12 +13,21 @@
 --   withdrawn_at               when a stop withdrew the attempt (20261203072649).
 --   command_outcome,           the terminal outcome a reply reported for a command, and when; only
 --   command_outcome_at         an accepted attempt holds one (20261203222217).
+--   queues_unknown_session     true on an attempt of a post that was or is written as a message:
+--                              one a message route wrote, one carried from message_deliveries,
+--                              and each later attempt of the same mention. Dispatch queues such an
+--                              attempt for a session the listener holds no record of, and its
+--                              relay pins the session the attempt's session:<id> target names, as
+--                              it did for every message; any other mention of an issue's or a
+--                              document's comment keeps its failure and its unpinned session.
 --
 -- The one acceptance per comment is 20261221163009's unique index, built concurrently.
 --
--- Every column is nullable with no default and every check is added `not valid`, so no statement
--- reads or rewrites a stored row: every stored row holds null in each new column, which each check
--- admits. The release before this one names none of the columns, so it serves on this schema. The
+-- Every column but the flag is nullable with no default and every check is added `not valid`, so
+-- no statement reads or rewrites a stored row: every stored row holds null in each new column,
+-- which each check admits. The flag is not null with the constant default false, which Postgres
+-- keeps in the catalog and writes into no stored row. The release before this one names none of
+-- the columns, so it serves on this schema, and each attempt it writes holds false. The
 -- statements take ACCESS EXCLUSIVE on comment_deliveries until commit, and every read and write of
 -- comment_deliveries waits behind them. Half a second, shorter than deadlock_timeout, makes this
 -- migration give up first with 55P03, having applied nothing, and the runner tries it again within
@@ -32,7 +41,8 @@ alter table comment_deliveries
   add column connected_only text,
   add column withdrawn_at timestamptz,
   add column command_outcome text,
-  add column command_outcome_at timestamptz;
+  add column command_outcome_at timestamptz,
+  add column queues_unknown_session boolean not null default false;
 
 alter table comment_deliveries add constraint comment_deliveries_accepted_as_check
   check (accepted_as in ('user_turn')) not valid;

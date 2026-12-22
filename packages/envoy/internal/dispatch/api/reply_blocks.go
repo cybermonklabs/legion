@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // replyBlockOwner is the kind of item the block a reply names belongs to, read from the node id
@@ -98,11 +97,11 @@ func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issu
 }
 
 // deferredRefusal splits what a delivery reply's planning returned into the refusal its route
-// holds back and the failure it answers at once. The two delivery replies plan the reply above
-// their row locks and raise what that planning refuses where the refusal was raised before,
-// after the mention and the attempt have been checked, so that no answer of either route moves
-// (planCommentReply, planMessageReply). Only an *apiError is such a refusal: it is this
-// request's own answer, and the transaction is sound.
+// holds back and the failure it answers at once. The delivery reply plans the reply above its row
+// locks and raises what that planning refuses where the refusal was raised before, after the
+// mention and the attempt have been checked, so that no answer of the route moves
+// (planCommentReply). Only an *apiError is such a refusal: it is this request's own answer, and
+// the transaction is sound.
 //
 // Anything else is a database failure, which must not be held back. A failed query aborts the
 // transaction, so every statement after it answers 25P02 "current transaction is aborted", and
@@ -117,10 +116,9 @@ func deferredRefusal(err error) (refusal, failure error) {
 
 // replyRowPlan is the reply row a delivery callback's route plans above its first row lock and
 // may then write, so that the transaction holds its transaction id for its writes alone
-// (INFRA-636). Both routes write as they go rather than through a ledger, so each planned
-// statement is run where that route makes its write. The half that differs between them - the
-// thread a comment reply joins, the body and the named block a message reply carries - each
-// embeds this in a plan of its own (commentReplyPlan, messageReplyPlan).
+// (INFRA-636). The route writes as it goes rather than through a ledger, so each planned
+// statement is run where the route makes its write. The thread a comment reply joins is held in
+// the plan that embeds this one (commentReplyPlan).
 type replyRowPlan struct {
 	// parentIndex is the index the item the reply answers was found to owe, written before the
 	// reply's own writes (refs.ItemRepair.Write).
@@ -185,7 +183,12 @@ func (s *server) planReplyBlock(
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
-		return refs.ItemRepair{}, nil, errorf(code, "%s %s is not a block of %s %s", field, blockID, kind, itemID)
+		// A message route names the field and the post in its own words, as it always has.
+		noun := string(kind)
+		if kind == refs.ItemComment && onMessageRoute(ctx) {
+			field, noun = "in_reply_to_block", "message"
+		}
+		return refs.ItemRepair{}, nil, errorf(code, "%s %s is not a block of %s %s", field, blockID, noun, itemID)
 	}
 	block := &namedBlock{kind: kind, node: node, item: itemID, id: blockID, excerpt: excerpt}
 	if quote == nil {
@@ -275,25 +278,6 @@ func (block *namedBlock) nodeID() *string {
 		return nil
 	}
 	return &block.node
-}
-
-// queueReplyParentMessageLock queues the lock of message id, the parent a reply names a block of,
-// `for no key update` as the first write of the reply's write phase, after its issue's owner
-// lock, the order recordPendingMessageDelivery takes them in, so the index of that parent the
-// transaction may queue (planReplyBlock) and the reply's own writes run under it. It is not FOR
-// UPDATE: the reply's insert then takes the row FOR KEY SHARE through its foreign key, which this
-// lock does not block.
-func queueReplyParentMessageLock(b *store.WriteBatch, id string) {
-	b.Queue("", `select 1 from messages where id = $1 for no key update`, id)
-}
-
-// lockReplyParentMessage takes queueReplyParentMessageLock's lock at once, in a transaction that
-// writes as it goes (replyMessage, a session's reply to a message delivery).
-func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		queueReplyParentMessageLock(b, id)
-		return nil
-	})
 }
 
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers

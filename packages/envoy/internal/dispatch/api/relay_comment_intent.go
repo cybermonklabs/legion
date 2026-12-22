@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -36,6 +38,14 @@ type commentRelay struct {
 	// or the mirror made from a message - so its frame's header is read from its row
 	// (carriedCreatedEvent).
 	carried bool
+	// queuesUnknownSession is the attempt's queue mark (comment_deliveries.queues_unknown_session),
+	// read by the claim: true on an attempt of a post a message route wrote, an attempt carried from
+	// a message, and each later attempt of their mentions. Dispatch queues a marked attempt for a
+	// session no store of the listener's holds, as it queues a post of a direct conversation and as
+	// it queued every message before release 1, and prepare pins it to the session its target
+	// names; any other mention of an issue's or a document's comment keeps its failure and pins no
+	// session it did not resolve.
+	queuesUnknownSession bool
 	// target is the resolution prepare took, recorded the attempt as that resolution left it,
 	// and renewed the claim it renewed; send is the send prepare built.
 	target   ResolvedMention
@@ -159,11 +169,13 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		       ),
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
-		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
+		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
+		       d.queues_unknown_session
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
 		&deliveredLater, &laterStands, &newerOtherMode, &mentionGone, &documentGone, &commentDeleted,
+		&c.queuesUnknownSession,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -195,15 +207,17 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = undeliverableMentionGone
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
-	case deliveredLater, c.carried && laterStands:
+	case deliveredLater && !c.queuesUnknownSession, c.carried && laterStands:
 		// Of a carried post's attempts to one target only the latest is sent: an earlier one
-		// still pending, which a later attempt stands in the place of, is superseded unsent.
+		// still pending, which a later attempt stands in the place of, is superseded unsent. A
+		// marked attempt of a post a message route wrote is sent as every message's older attempt
+		// was, under the key the later attempt of its mode carries, so the listener answers it as
+		// the duplicate it is.
 		state.refuseReason = mentionSupersededError
 		c.superseded = true
 	case newerOtherMode:
 		// A Retry in another mode opened while this relay held the attempt, under that mode's own
-		// key, takes its place, as a message's does (newerMessageAttemptInAnotherModeStands): sent
-		// too, this attempt would hand the recipient a second copy.
+		// key, takes its place: sent too, this attempt would hand the recipient a second copy.
 		state.refuseReason = supersededByModeChangeText
 		c.superseded = true
 	}
@@ -228,8 +242,37 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	target, resolveError := c.s.commentMentionResolution(ctx,
-		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	var target ResolvedMention
+	var resolveError *string
+	if c.queuesUnknownSession {
+		target, resolveError = c.s.mentionResolutionFor(ctx,
+			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom)
+	} else {
+		target, resolveError = c.s.commentMentionResolution(ctx,
+			ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	}
+	// A Retry in another mode opened while the resolution above waited stands in this attempt's
+	// place, under that mode's own key: the inspect's check ran before the wait, so it is read again
+	// here, as a message's relay read it after its resolve, and this attempt is settled unsent.
+	if stands, err := c.newerAttemptInAnotherModeStands(ctx); err != nil {
+		return resolvedDelivery{}, nil, err
+	} else if stands {
+		c.superseded = true
+		failure := supersededByModeChangeText
+		return resolvedDelivery{}, &relaySettle{
+			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			failure: &failure, updateAttempt: true,
+		}, nil
+	}
+	// A marked attempt is pinned to the session its session:<id> target names even where the
+	// listener holds no record of it, as every message's attempt was before its send, and keeps
+	// that pin when the send fails, so that session answers it; a stopped turn's undo clears it.
+	// Where no listener is configured, the resolution names no session and nothing is pinned.
+	if c.queuesUnknownSession && target.SessionID == nil && target.attemptSessionID != "" &&
+		strings.HasPrefix(target.Target, "session:") {
+		pinned := target.attemptSessionID
+		target.SessionID = &pinned
+	}
 	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -270,14 +313,39 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if err != nil {
 		return resolvedDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
 	}
+	// A post of a direct conversation, and a marked attempt - a post a message route wrote, or a
+	// message's carried attempt - wants a reply as every message's send did; any other comment's
+	// mention wants what the comment asks (commentExpectsReply).
+	wanted := commentExpectsReply(comment)
+	if (comment.IssueKey == nil && comment.ArtifactID == nil) || c.queuesUnknownSession {
+		wanted = contracts.ExpectsReplyOptional
+	}
 	c.send = resolvedDelivery{
 		target: target, route: target.Target,
-		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
+		post: c.post(),
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, urgency: c.read.Urgency,
-		wanted: commentExpectsReply(comment), frame: frame,
+		wanted: wanted, frame: frame,
 		connectedOnly: c.read.ConnectedOnly || isSessionSwitchComment(comment, target.Delivery),
 	}
 	return c.send, nil, nil
+}
+
+// newerAttemptInAnotherModeStands reports whether a later attempt of this attempt's mention, in a
+// mode other than this one's, stands in its place: the one a mode change from the agent card opens.
+// A later failed attempt leaves this one standing, and a later attempt of this very mode carries
+// this attempt's key, so the older send goes after it and is answered as the duplicate it is. It is
+// one read on the pool, with no lock and no listener call in flight.
+func (c *commentRelay) newerAttemptInAnotherModeStands(ctx context.Context) (bool, error) {
+	var stands bool
+	if err := c.s.deps.Store.Pool.QueryRow(ctx, `
+		select exists (
+			select 1 from comment_deliveries
+			where comment_id = $1 and target = $2 and attempt > $3 and state <> 'failed' and delivery <> $4
+		)
+	`, c.intent.PostID, c.intent.Target, c.intent.Attempt, c.read.Delivery).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether a newer attempt of comment %s stands in another mode: %w", c.intent.PostID, err)
+	}
+	return stands, nil
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context) error {
@@ -301,11 +369,9 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		answered.sessionID = &outcome.reached
 	}
 	answer := relayAnswer{handOn: true}
-	// A post of a direct conversation to a session no store of the listener's holds is queued
-	// by Dispatch itself, as a direct message is (messageRelay.answer); a mention in an issue's or
-	// a document's comment keeps its failure.
 	session := c.target.attemptSessionID
-	if c.comment.IssueKey == nil && c.comment.ArtifactID == nil &&
+	direct := c.comment.IssueKey == nil && c.comment.ArtifactID == nil
+	if (direct || c.queuesUnknownSession) &&
 		c.s.mayQueueForUnknownSessionOf(c.intent.Target, session, c.send.connectedOnly, outcome.failure) {
 		renewed, held, err := c.s.renewCommentIntentClaim(ctx, c.intent, c.renewed)
 		if err != nil {
@@ -324,8 +390,14 @@ func (c *commentRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 	return answer, nil
 }
 
+// post is the attempt's post as the listener names it: a comment, or, for an intent a process of
+// the release before committed for a message, that message, under which the listener keeps what
+// it kept of the base's own sends of it.
 func (c *commentRelay) post() listenerwire.DispatchPost {
-	return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: c.intent.PostID}
+	if c.intent.PostKind == model.IntentPostComment {
+		return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: c.intent.PostID}
+	}
+	return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: c.intent.PostID}
 }
 
 func (c *commentRelay) ownerEvents() []model.Event {
@@ -510,9 +582,9 @@ func (s *server) recordCommentIntentResolution(
 
 // renewCommentIntentClaim renews the relay's claim on a mention's attempt in a transaction of its
 // own, under the attempt row's lock (lockCommentAttemptTx), for the relay's re-check before it
-// queues a direct post for a session the listener has no record of (queueForUnknownSession), as
-// renewMessageIntentClaim does for a message. It answers claim unchanged, and held = false, where
-// another sender holds the attempt live or it was settled meanwhile.
+// queues a direct post for a session the listener has no record of (queueForUnknownSession). It
+// answers claim unchanged, and held = false, where another sender holds the attempt live or it
+// was settled meanwhile.
 func (s *server) renewCommentIntentClaim(
 	ctx context.Context, intent model.DeliveryIntent, claim attemptClaim,
 ) (attemptClaim, bool, error) {
@@ -568,8 +640,7 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 // waited for its turn (intentClaimHeldHere) - read under the row's lock (lockCommentAttemptTx);
 // an attempt another sender took or settled meanwhile is left as it is. A record that wrote back
 // what the claim read - a resumed attempt's, resolved from what its row holds - leaves nothing to
-// put back, and the undo writes nothing, as unpinStoppedMessageIntent writes nothing for an
-// attempt pinned before its relay. A failure is logged and returned as the relay's error, the
+// put back, and the undo writes nothing. A failure is logged and returned as the relay's error, the
 // turn having stopped the intents behind it already.
 func (s *server) undoStoppedMentionResolution(
 	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,

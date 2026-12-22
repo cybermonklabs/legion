@@ -13,7 +13,7 @@ var _ = declareRoute(routeDecl{
 	Description: "Read one message with its deliveries and replies.",
 	Handler:     (*server).getMessage,
 	Successor:   deletedFor(http.MethodGet, "/messages/{id}"),
-	ID:          &idRoute{Kind: "message", WithinIssue: true, NotFound: apicode.NotFound},
+	ID:          &idRoute{Kind: "comment", WithinIssue: true, NotFound: apicode.NotFound},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the message and its replies as they stood at the cut, each with the text that it had then. " + asOfDeletedMessageAtACut},
 	Shape:       routeShape{Status: http.StatusOK, Response: messageRead{}, Params: asOfQuery{}},
 })

@@ -1,16 +1,16 @@
-// post_history.go is what a write of a comment's or an issue message's body does to the body it
-// replaces: the one write that keeps it (postBodyHistoryStep), the clear both deletes make of it
-// and of the sends still carrying it (clearDeletedPostBody, queueDeletedPostSettlement), and the
-// reads that serve the kept bodies, GET /api/v1/comments/{id}/history and GET
-// /api/v1/messages/{id}/history, and their /api/v2 successors GET /api/v2/comments/{id}/corrections
-// and GET /api/v2/messages/{id}/corrections (postHistory, one statement). One table
-// holds the kept bodies of both kinds, keyed by the one of comment_id and message_id its row
+// post_history.go is what a write of a comment's body does to the body it replaces: the one write
+// that keeps it (postBodyHistoryStep), the clear the delete makes of it and of the sends still
+// carrying it (clearDeletedPostBody, queueDeletedPostSettlement), and the reads that serve the
+// kept bodies, GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history, and their
+// /api/v2 successors GET /api/v2/comments/{id}/corrections and GET
+// /api/v2/messages/{id}/corrections (postHistory, one statement). An issue message is a comment,
+// so its history is its comment's. One table holds the kept bodies of comments and of the
+// messages the release before wrote, keyed by the one of comment_id and message_id its row
 // carries (post_body_history, migration 20261110224508).
 //
 // Every write here is planned in the route's read phase and returned as a step of its write
-// phase (docs.WriteStep), which the route queues where it makes the write: on its ledger for a
-// comment, whose route joins a document ledger (Docs.Join), and on the one batch of a message's,
-// which runs its write phase itself as the message create does (createStoredMessage).
+// phase (docs.WriteStep), which the route queues on its ledger, since a comment's route joins a
+// document ledger (Docs.Join).
 package api
 
 import (
@@ -125,44 +125,40 @@ var errDeleteContended error = &apiError{
 	message: "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again",
 }
 
-// clearDeletedPostBody plans the clear a delete of either kind makes, under the owner lock the
-// caller already holds, and returns it as one step of the caller's write phase with the
-// reference changes the delete's event carries. The step writes, in order: the history row
-// keeping the body about to go (postBodyHistoryStep); the one update that empties the body and
-// stamps the delete on the row at deletedAt, the transaction's now() the caller read in its read
-// phase; the index of the empty body that update leaves, planned here (planEditedItem), which
-// takes every block out of the post's current revision and every reference out of its edges; and
-// the copies of the body that do not follow the cleared column - each block's stored excerpt,
-// the text each revision recorded of a block and the post's embedding windows - taken out of
-// them (refs.TombstoneItem).
+// clearDeletedPostBody plans the clear a comment's delete makes, under the owner lock the caller
+// already holds, and returns it as one step of the caller's write phase with the reference changes
+// the delete's event carries. The step writes, in order: the history row keeping the body about to
+// go (postBodyHistoryStep); the one update that empties the body and stamps the delete on the row
+// at deletedAt, the transaction's now() the caller read in its read phase; the index of the empty
+// body that update leaves, planned here (planEditedItem), which takes every block out of the
+// post's current revision and every reference out of its edges; and the copies of the body that do
+// not follow the cleared column - each block's stored excerpt, the text each revision recorded of a
+// block and the post's embedding windows - taken out of them (refs.TombstoneItem).
 //
-// A comment clears its suggestion with its body, since the suggestion's replacement text is the
-// comment's text too, and a message carries no suggestion: the kind decides which. quoteIsBody
-// says that a comment's anchor quote is its own text as well, the text an insert suggestion put
-// in the document, and the update then empties that quote too, leaving every other key of the
-// anchor as it is; a message carries no anchor. The clear rides the one update, so the kind's
-// search trigger rewrites the row's vector once from the cleared body. A search of the present
-// ranks the post's search_items row, which the search items worker rewrites from the cleared body
-// only a tick after the delete commits, so it leaves out a post whose row stamps the delete
+// The comment clears its suggestion with its body, since the suggestion's replacement text is the
+// comment's text too. quoteIsBody says that the comment's anchor quote is its own text as well, the
+// text an insert suggestion put in the document, and the update then empties that quote too,
+// leaving every other key of the anchor as it is. The clear rides the one update, so the search
+// trigger rewrites the row's vector once from the cleared body. A search of the present ranks the
+// post's search_items row, which the search items worker rewrites from the cleared body only a tick
+// after the delete commits, so it leaves out a post whose row stamps the delete
 // (searchBM25OwnerFilter), and the deleted post stops matching a keyword search as the delete
 // commits. Each form of that update is one literal statement, so every column it sets is read
 // where it is written (the code-rule analyzer projectionwrites): none is a column a tuple of the
 // store projects, since the anchor's quote key keeps the artifact its anchored_to tuple names, so
-// the clear writes no node and no tuple. (A delete that rejects a
-// pending insert suggestion also settles the document's version in its transaction, which writes
-// the document's block nodes and tuples: comment_delete.go.) The post's embedding
-// windows go in this transaction too (refs.TombstoneItem): the cleared body splits into no block,
-// so the write enqueues no window and deletes each window the post held, and no meaning search
-// finds the post once the delete commits. No path of this build leaves a window of a deleted post
-// behind; the mark is the backstop for a hit that reaches one all the same, which search stamps
-// with the post's delete mark (stampSearchPostMarks, search.go).
+// the clear writes no node and no tuple. (A delete that rejects a pending insert suggestion also
+// settles the document's version in its transaction, which writes the document's block nodes and
+// tuples: comment_delete.go.) The post's embedding windows go in this transaction too
+// (refs.TombstoneItem): the cleared body splits into no block, so the write enqueues no window and
+// deletes each window the post held, and no meaning search finds the post once the delete commits.
+// No path of this build leaves a window of a deleted post behind; the mark is the backstop for a
+// hit that reaches one all the same, which search stamps with the post's delete mark
+// (stampSearchPostMarks, search.go).
 //
-// ctx is what the plan's reads run under: the context a comment's route derives from the ledger
-// it queues on (docs.Ledger.ReadContext), as queueEditedItemReferences derives it, and the
-// request's for a message, whose route queues on no ledger. Only an issue message is deleted, so
-// both kinds cite what they mention and the index reconciles the post's own references. author
-// is the author the post's row records, whom the index resolves the post's short ids for
-// (planEditedItem), and actor the caller the delete is recorded under.
+// ctx is what the plan's reads run under: the context the route derives from the ledger it queues
+// on (docs.Ledger.ReadContext), as queueEditedItemReferences derives it. author is the author the
+// post's row records, whom the index resolves the post's short ids for (planEditedItem), and actor
+// the caller the delete is recorded under.
 func (s *server) clearDeletedPostBody(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -172,16 +168,14 @@ func (s *server) clearDeletedPostBody(
 	author, actor model.Actor,
 	deletedAt time.Time,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	statement := `update messages set body = '', deleted_at = $3, deleted_by = $2 where id = $1`
-	if kind == refs.ItemComment {
-		statement = `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
-		if quoteIsBody {
-			statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
-				deleted_at = $3, deleted_by = $2 where id = $1`
-		}
+	if kind != refs.ItemComment {
+		return model.ReferenceChanges{}, nil, fmt.Errorf("clear the body of a deleted %q: only a comment is deleted", string(kind))
 	}
-	// The history step refuses a kind that is neither a comment nor a message, so no other
-	// kind's table is ever cleared.
+	statement := `update comments set body = '', suggestion = null, deleted_at = $3, deleted_by = $2 where id = $1`
+	if quoteIsBody {
+		statement = `update comments set body = '', suggestion = null, anchor = jsonb_set(anchor, '{quote}', to_jsonb(''::text)),
+			deleted_at = $3, deleted_by = $2 where id = $1`
+	}
 	history, err := postBodyHistoryStep(kind, itemID, previousBody, actor)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
@@ -212,9 +206,8 @@ func (s *server) clearDeletedPostBody(
 // for the settle to hold each row it settles to (queueDeletedPostSettlement). Each attempt is
 // named by its key and carries every column the delete's receipts and answer state that a writer
 // holding no owner lock moves on a pending row. That writer is the attempt's own sender, under
-// the claim it holds: a comment's records, before its send, the resolution it sends with
-// (recordCommentIntentResolution: delivery, session_id, resolve_error), and a message's renews
-// its pin before another try (renewMessageIntentClaimTx: session_id).
+// the claim it holds, which records, before its send, the resolution it sends with
+// (recordCommentIntentResolution: delivery, session_id, resolve_error).
 //
 // table is the post's attempts table and owner the column naming the post in it. matches is the
 // SQL that is true of an attempt row d the read found as it stands now, over the arrays args
@@ -252,27 +245,6 @@ func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
 	}
 }
 
-// messageAttemptsRead is pendingAttemptsRead of the pending attempts of a message, as its
-// delete's read found them.
-func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]string, len(pending))
-	for i, attempt := range pending {
-		attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
-	}
-	return pendingAttemptsRead{
-		table: "message_deliveries", owner: "message_id",
-		matches: `exists (
-			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
-			where (seen.attempt, seen.delivery, seen.session_id)
-				is not distinct from (d.attempt, d.delivery, d.session_id)
-		)`,
-		args:    []any{attempts, modes, sessions},
-		pending: len(pending),
-	}
-}
-
 // queueDeletedPostSettlement queues the settle of every send of the deleted post still pending:
 // failed with deletedPostDeliveryError. A delivery Dispatch already sent keeps what it carried;
 // one still waiting would send the text after the delete, so it is settled here rather than left
@@ -282,8 +254,8 @@ func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
 // statement of settleDeliveryAttempt). A statement that matches it by model.DeliveryClaimSinceSQL
 // counts this settle's claimed_at = now() as that sender's own claim whenever it lands less than a
 // lease after the claim held, and a relay's statement on its intent's attempt matches the
-// intent's claim, not claimed_at (intentClaimHeldHere: recordCommentIntentResolution,
-// renewMessageIntentClaimTx), so each such statement leaves the settled row alone only because it
+// intent's claim, not claimed_at (intentClaimHeldHere: recordCommentIntentResolution), so each
+// such statement leaves the settled row alone only because it
 // also requires the attempt pending: state = 'pending' in supersedeCommentDelivery and in the
 // relay's.
 //
@@ -338,15 +310,10 @@ func (s *server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	s.writePostHistory(w, r, refs.ItemComment)
 }
 
-// getMessageHistory answers GET /api/v1/messages/{id}/history under the read rule of GET
-// /api/v1/messages/{id} (readableMessageThread), as the message's blocks read is. Only an issue
-// message is edited or deleted, and that rule asks for a session on a thread with no issue
-// alone, so it costs this read nothing.
+// getMessageHistory answers GET /api/v1/messages/{id}/history: the history of the post's comment,
+// read as GET /api/v1/comments/{id}/history reads it (getCommentHistory), under its session rule.
 func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.readableMessageThread(w, r); !ok {
-		return
-	}
-	s.writePostHistory(w, r, refs.ItemMessage)
+	s.getCommentHistory(w, asMessageRoute(r, true))
 }
 
 // writePostHistory answers the /api/v1 history read of the post the path's {id} names: one page of

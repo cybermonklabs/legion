@@ -179,24 +179,11 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
-	"internal/dispatch/api/message_corrections.go": {
-		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
-			"direct message is refused before anything is written",
-	},
-	"internal/dispatch/api/message_delivery.go": {
-		"insertSessionReply": "the issue's owner lock where the conversation names an issue " +
-			"(replyMessage's lockIssue); a direct message has no owner and needs none",
-	},
-	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
-			"(lockIssue); a direct message has no owner and needs none",
-	},
 	"internal/dispatch/api/post_history.go": {
-		"clearDeletedPostBody": "the post's owner lock, which both deletes hold before they plan " +
-			"it (deleteComment's lockedCommentForCorrection, deleteMessage's " +
-			"lockedMessageForCorrection)",
-		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
-			"are comment_deliveries and message_deliveries, no item row",
+		"clearDeletedPostBody": "the comment's owner lock, which the delete holds before it plans " +
+			"it (deleteComment's lockedCommentForCorrection)",
+		"queueDeletedPostSettlement": "the comment's owner lock, which the delete holds; its table " +
+			"is comment_deliveries, no item row",
 	},
 	"internal/dispatch/api/relay_intent.go": {
 		"intentClaimMirrorSQL": relayClaimException,
@@ -387,16 +374,16 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"in the broker's database, which no item's owner lock reaches"
 
 // relayClaimException is why the relay's claim statements are on the census with no owner lock.
-// Each builds its statement from a table name its caller passes - comment_deliveries or
-// message_deliveries beside delivery_intents - which the rule cannot read, and none of those is an
-// item row: the relay writes no comment, message or ask and no block-state row of one. What
+// Each builds its statement from a table name its caller passes - comment_deliveries beside
+// delivery_intents - which the rule cannot read, and neither is an item row: the relay writes no
+// comment, message or ask and no block-state row of one. What
 // serialises them is the pair the delivery intents rest on (dispatch://INFRA-7343, Decision 1):
 // the outbox's publisher hold, which one process holds, and the attempt row's own lock, taken in
 // the short transaction each runs in (commentRelay.inspectAndClaim). An owner lock would serialise
 // the relay against the routes, which is the one thing the claim must not do: the relay sends
 // behind a request that has already answered.
 const relayClaimException = "none, and none to take: these build a claim statement from the " +
-	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"attempt table their caller names (comment_deliveries) beside " +
 	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
 	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
 

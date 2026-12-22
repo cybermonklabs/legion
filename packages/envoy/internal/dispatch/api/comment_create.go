@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -58,6 +59,9 @@ type commentInput struct {
 	// binds the visibility predicate, and nothing of the comment is stored.
 	Visibility string       `json:"visibility" enum:"project,author"`
 	Actor      *model.Actor `json:"actor"`
+	// urgency is what each mention's attempt 1 carries, which an issue message's route takes
+	// (createMessageInput.Urgency) and the comment routes do not.
+	urgency *string
 }
 
 // storedSuggestion is a suggestion as the create writes it into the row's suggestion column: the
@@ -331,15 +335,18 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 }
 
 // commentRecovery is the recovery point a keyed comment commits with itself
-// (bindRequestKeyRecovery): the comment, whose mentions deliver it.
+// (bindRequestKeyRecovery): the comment, whose mentions deliver it, and for a direct post whether
+// the live view sent it.
 type commentRecovery struct {
 	CommentID string `json:"comment_id"`
+	LiveView  bool   `json:"live_view,omitempty"`
 }
 
 // replayComment answers a repeat of a keyed comment that committed: the comment with its mentions
 // and deliveries as they stand, in the first answer's shape - its advice and ask_waiting_on kept -
 // under the comment's own 201. It enqueues nothing: the intents the first run committed in its
-// transaction are the outbox relay's.
+// transaction are the outbox relay's. A direct post's repeat records the post and its source on
+// the request's access log line, as its first request did, and no send.
 func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point commentRecovery, stored []byte) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -355,6 +362,9 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point com
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if comment.DirectSessionID != nil {
+		accesslog.NoteDirectMessage(ctx, comment.ID, point.LiveView && hasLiveViewMessageSource(r))
 	}
 	s.writeRefreshed(w, r, http.StatusCreated, stored, hydrated[0])
 }
@@ -874,6 +884,20 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
+	// A person's own reply in the direct conversation they began marks the session's unread
+	// replies there read, and takes no thread out of the Inbox (own_dismiss.go): the person's
+	// marks lock now, the conversation's root before the reply's row, and the mark after it.
+	marksAgentRead := ownAgentReplyLogin(direct, actor, replyRoot)
+	if marksAgentRead != "" {
+		if err := lockPersonMarks(r.Context(), tx, marksAgentRead, marksBesideTheInbox); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := queueExec(ledger, ownAgentReplyLockRoot, replyRoot.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	rowID := commentRowID()
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
@@ -954,12 +978,30 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// (replayComment), however this request ends; a repeat that took the key over meanwhile
 	// refuses it, and the comment rolls back. A person's own Send of a direct post keeps its
 	// request key beside the post (comment_send_request_keys), so their read finds the key as
-	// soon as it finds the post.
+	// soon as it finds the post. A message route keeps a message's recovery point, which names
+	// the post as this comment (messageRecovery). The read marks of the person's own reply in
+	// their direct conversation follow.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if direct != nil && direct.sendRequestKey != nil {
 			b.Queue("", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1, $2)`, rowID, *direct.sendRequestKey)
 		}
-		return queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID})
+		var err error
+		if _, message := messageRouteOf(r); message {
+			point := messageRecovery{CommentID: rowID, LiveView: direct != nil && direct.liveView}
+			if len(mentionTargets) > 0 {
+				point.Delivery = delivery
+			}
+			err = queueRequestKeyRecovery(r.Context(), b, point)
+		} else {
+			err = queueRequestKeyRecovery(r.Context(), b, commentRecovery{CommentID: rowID, LiveView: direct != nil && direct.liveView})
+		}
+		if err != nil {
+			return err
+		}
+		if marksAgentRead != "" {
+			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, marksAgentRead, actor.ID, nil, replyRoot.ID)
+		}
+		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1028,6 +1070,17 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
 	attemptOf := direct.attempt()
+	if direct == nil {
+		attemptOf.urgency = input.urgency
+	}
+	// A post a message route writes is queued for a session the listener holds no record of, as
+	// every message was; the mark is stored on its attempt, which the relay reads beside no request.
+	// Its attempt 1 records who asked for it and opens at the post's creation time, as a message's.
+	_, attemptOf.queuesUnknownSession = messageRouteOf(r)
+	if attemptOf.queuesUnknownSession {
+		attemptOf.requestedBy = &actor
+		attemptOf.createdAt = &comment.CreatedAt
+	}
 	for index, mention := range resolvedMentions {
 		if err := queueExec(ledger, `
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
@@ -1116,15 +1169,19 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	// The answer carries each attempt as it committed, pending: the outbox's relay settles it
 	// after this response, and its comment.delivery receipt says how it ended. A direct post's
-	// create waits for that settle a second at most, as a direct message's does.
+	// create, and an issue message's at its message route, waits for that settle a second at most,
+	// as a message's create did.
 	comment.Deliveries = attempts
 	if direct != nil {
-		s.awaitDirectPostAttempts(r.Context(), &comment, intentIDs)
+		s.awaitOneAttemptSettled(r.Context(), &comment, intentIDs)
 		direct.noted(r.Context(), comment)
-		WriteJSON(w, http.StatusCreated, newShapedComment(comment, wantsDisplayTrees(r)))
+		answerPost(w, r, http.StatusCreated, newShapedComment(comment, wantsDisplayTrees(r)))
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
+	if _, message := messageRouteOf(r); message {
+		s.awaitOneAttemptSettled(r.Context(), &comment, intentIDs)
+	}
+	answerPost(w, r, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
 // issueComment is a comment that a write in this process leaves on an issue, in the write's own

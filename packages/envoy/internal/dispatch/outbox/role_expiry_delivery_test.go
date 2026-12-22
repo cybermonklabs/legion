@@ -94,8 +94,9 @@ func seedRolePost(t *testing.T, database *store.Store, kind, role string) listen
 	return listenerwire.DispatchPost{Kind: kind, ID: id}
 }
 
-// deliveryTable is the table post's attempts are rows of, and the column that names the post in
-// it, which is also the key its receipts' payloads name the post under.
+// deliveryTable is the table post's attempts are seeded and read on, and the column that names
+// the post in it: a message's as the release before wrote them, which the mirror keeps equal to
+// its comment's.
 func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	if post.Kind == listenerwire.DispatchPostMessage {
 		return "message_deliveries", "message_id"
@@ -103,13 +104,10 @@ func deliveryTable(post listenerwire.DispatchPost) (table, column string) {
 	return "comment_deliveries", "comment_id"
 }
 
-// receiptTypeOf is the type of the receipt each attempt of post gets.
-func receiptTypeOf(post listenerwire.DispatchPost) string {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return "message.delivery"
-	}
-	return "comment.delivery"
-}
+// receiptType is the type of the receipt each attempt of a post gets: a message of the release
+// before is the comment with its id, whose attempts the relay records, so its receipts are
+// comment.delivery too, naming the post as comment_id.
+const receiptType = "comment.delivery"
 
 // seedRoleAttempts records attempts of post's delivery to role:<role> as the API leaves each once
 // its send settled, a comment's beside the mention row its attempts are opened under.
@@ -204,21 +202,19 @@ func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) 
 	return stored
 }
 
-// deliveryReceipts is every receipt of post's attempts the event log holds, oldest first, each
-// with its payload decoded as its type's own.
+// deliveryReceipts is every receipt of post's attempts the event log holds, oldest first.
 func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.DispatchPost) []model.Event {
 	t.Helper()
-	_, column := deliveryTable(post)
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, issue_key, actor, payload, notify from events where type = $1 and payload ->> $2::text = $3 order by id
-	`, receiptTypeOf(post), column, post.ID)
+		select id, issue_key, actor, payload, notify from events where type = $1 and payload ->> 'comment_id' = $2 order by id
+	`, receiptType, post.ID)
 	if err != nil {
 		t.Fatalf("read %s %s's receipts: %v", post.Kind, post.ID, err)
 	}
 	defer rows.Close()
 	var found []model.Event
 	for rows.Next() {
-		event := model.Event{Type: receiptTypeOf(post)}
+		event := model.Event{Type: receiptType}
 		var actor, payload []byte
 		if err := rows.Scan(&event.ID, &event.IssueKey, &actor, &payload, &event.Notify); err != nil {
 			t.Fatalf("scan a receipt of %s %s: %v", post.Kind, post.ID, err)
@@ -226,19 +222,11 @@ func deliveryReceipts(t *testing.T, database *store.Store, post listenerwire.Dis
 		if err := json.Unmarshal(actor, &event.Actor); err != nil {
 			t.Fatalf("decode the actor of receipt %d: %v", event.ID, err)
 		}
-		var decodeErr error
-		if post.Kind == listenerwire.DispatchPostMessage {
-			var receipt model.MessageDeliveryEventPayload
-			decodeErr = json.Unmarshal(payload, &receipt)
-			event.Payload = receipt
-		} else {
-			var receipt model.CommentDeliveryEventPayload
-			decodeErr = json.Unmarshal(payload, &receipt)
-			event.Payload = receipt
+		var receipt model.CommentDeliveryEventPayload
+		if err := json.Unmarshal(payload, &receipt); err != nil {
+			t.Fatalf("decode the payload of receipt %d: %v", event.ID, err)
 		}
-		if decodeErr != nil {
-			t.Fatalf("decode the payload of receipt %d: %v", event.ID, decodeErr)
-		}
+		event.Payload = receipt
 		found = append(found, event)
 	}
 	if err := rows.Err(); err != nil {
@@ -261,12 +249,6 @@ func deliveryReceiptCount(t *testing.T, database *store.Store) int {
 // expiredReceipt is the payload of the receipt settleKeptDelivery appends for attempt of post: the
 // one the API writes for a failed attempt to role:<role> that names no session, with failure.
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
-	if post.Kind == listenerwire.DispatchPostMessage {
-		return model.MessageDeliveryEventPayload{
-			MessageID: post.ID, Attempt: attempt.attempt, Delivery: attempt.delivery, Target: "role:" + role,
-			State: model.DeliveryStateFailed, Error: failure,
-		}
-	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
 		State: model.DeliveryStateFailed, Error: failure,
@@ -275,13 +257,8 @@ func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAtt
 
 // receiptAttempt is the attempt a delivery receipt reports.
 func receiptAttempt(receipt model.Event) int {
-	switch payload := receipt.Payload.(type) {
-	case model.CommentDeliveryEventPayload:
-		return payload.Attempt
-	case model.MessageDeliveryEventPayload:
-		return payload.Attempt
-	}
-	return 0
+	payload, _ := receipt.Payload.(model.CommentDeliveryEventPayload)
+	return payload.Attempt
 }
 
 // checkExpiredReceipts fails t unless receipts are one for each attempt of settled, which runs in
@@ -352,8 +329,8 @@ func checkKeptDeliverySettledWith(t *testing.T, rig *roleRig, subscription <-cha
 	}
 	receipts := deliveryReceipts(t, rig.database, post)
 	checkExpiredReceipts(t, receipts, post, role, settled, failure)
-	if published, appended := publishedReceipts(subscription, receiptTypeOf(post)), receiptIDs(receipts); !slices.Equal(published, appended) {
-		t.Fatalf("the expiry pass published %s receipts %v, want the ones it appended, %v", receiptTypeOf(post), published, appended)
+	if published, appended := publishedReceipts(subscription, receiptType), receiptIDs(receipts); !slices.Equal(published, appended) {
+		t.Fatalf("the expiry pass published %s receipts %v, want the ones it appended, %v", receiptType, published, appended)
 	}
 }
 

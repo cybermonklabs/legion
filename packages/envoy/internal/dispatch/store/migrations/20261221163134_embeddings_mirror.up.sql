@@ -1,12 +1,17 @@
--- 20261221163201_embeddings_mirror.up.sql
+-- 20261221163134_embeddings_mirror.up.sql
 --
 -- The windows of moved posts on both sides: the mirror of embeddings, the trigger that parks a
 -- pending message-side row, and the trigger that takes a moved owner's key before its window is
--- written. They come in one migration, right after the copy of messages (20261221163200), so every
--- twin's project_key can be labelled from its comment (embeddings_owner_project_key) and no write
--- falls between the mirror and the parking. A moved post's windows are its message_block rows,
--- message/<id>#<suffix>, and the comment_block rows of its comment, comment/<id>#<suffix>, which
--- embeddings.moved marks (20261221163022).
+-- written. They come in one migration, so no write falls between the mirror and the parking, and
+-- before the arm (20261221163136), so a window write on a twin's comment side finds its mirror
+-- standing from the first twin on. The mirror of a message_block window reads the gate
+-- (mirror_armed, 20261221163100) before it looks for the owner's comment, as every function that
+-- writes the comment side from the message side does, so it writes no twin until the arm, and a
+-- writer that finds it unarmed holds the arm's key shared until it ends. A pending message window
+-- written from here on is parked with no twin until 20261221163201, right after the copy of
+-- messages, parks the pending rows that stood before and gives each its comment twin. A moved
+-- post's windows are its message_block rows, message/<id>#<suffix>, and the comment_block rows of
+-- its comment, comment/<id>#<suffix>, which embeddings.moved marks (20261221163022).
 --
 --   embeddings_mirror          each insert, update and delete of such a window reaches its twin in
 --                              the writer's transaction, pending rows included, by the pair's
@@ -50,25 +55,13 @@
 --                              writer holds the key already, and the copy and the vector copy would
 --                              otherwise take one key per moved owner in one transaction.
 --
--- The migration then parks the pending message-side rows that stand and, in the same statement,
--- gives each pending message_block row of a moved post a comment_block twin with no vector
--- (embedding, model, embedded_hash and embedded_at null, its dead state copied): a statement that
--- copied a pending row's stale vector would fire meaning_vectors_insert for each, a key and a graph
--- insert per window. The twin is due at the later of now and the message row's next_attempt_at, so
--- a row a base scan claimed with its embed call in flight is not claimed again before that claim
--- lapses. A twin that a build wrote already stands as it is. The statement runs under the mirroring
--- guard, so it takes no key per owner. The embedded rows are copied by the vector copy of this
--- release (docs.CopyMovedEmbeddings) after the migrations, not here, since each copied vector takes
--- a key and a graph insert of meaning_vectors.
---
 -- `create function` takes no lock on any table, and each `create trigger` takes SHARE ROW
--- EXCLUSIVE on embeddings, which holds its writes, not its reads, until commit. The park takes the
--- pending message-side rows' row locks, which the base's scan skips (`for update skip locked`).
--- Half a second, shorter than deadlock_timeout, makes a lock cycle with a base transaction end as a
--- lock timeout (55P03), not a deadlock; the runner rolls this migration back and tries it again
--- within its retry budget (internal/pgmigrate/doc.go). The release before this one embeds a moved
--- post through its comment twin once this migration stands; rolling back past it is its .down.sql,
--- after which the parked rows wait until a write of their text makes them due again.
+-- EXCLUSIVE on embeddings, which holds its writes, not its reads, until commit, and reads no row.
+-- Half a second, shorter than deadlock_timeout, makes this migration give up first with 55P03,
+-- having applied nothing, and the runner tries it again within its retry budget
+-- (internal/pgmigrate/doc.go). The release before this one embeds a moved post through its
+-- comment twin once 20261221163201 stands; rolling back past this migration is its .down.sql, after
+-- which the parked rows wait until a write of their text makes them due again.
 set local lock_timeout = '500ms';
 
 create function mirror_window_owner(p_key text) returns uuid language sql immutable as $$
@@ -113,6 +106,9 @@ begin
          is not distinct from
          (new.text_snapshot, new.content_hash, new.covers, new.embedding, new.model, new.embedded_hash, new.embedded_at,
           new.dead, new.dead_model, new.created_at) then
+    return null;
+  end if;
+  if r.kind = 'message_block' and not mirror_armed() then
     return null;
   end if;
   v_owner := mirror_window_owner(r.id);
@@ -218,25 +214,3 @@ create trigger embeddings_owner_key before insert or update on embeddings
 create trigger embeddings_owner_key_delete before delete on embeddings
   for each row when (old.kind in ('message_block', 'comment_block'))
   execute function embeddings_owner_key();
-
-select set_config('dispatch.mirroring', 'on', true);
-
-with pending as (
-  select e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.dead, e.dead_model, e.created_at, e.next_attempt_at
-  from embeddings e
-  where e.kind in ('message_block', 'message') and e.embedded_hash is distinct from e.content_hash
-  for update of e
-),
-parked as (
-  update embeddings e set next_attempt_at = '9999-12-31 00:00:00+00'
-  from pending p
-  where e.kind = p.kind and e.id = p.id
-)
-insert into embeddings (kind, id, text_snapshot, content_hash, covers, dead, dead_model, created_at, next_attempt_at)
-select 'comment_block', mirror_window_twin(p.id, 'comment'), p.text_snapshot, p.content_hash,
-       (select array_agg(mirror_window_twin(c.e, 'comment') order by c.o) from unnest(p.covers) with ordinality as c(e, o)),
-       p.dead, p.dead_model, p.created_at, greatest(now(), p.next_attempt_at)
-from pending p
-join comments k on k.id = mirror_window_owner(p.id) and k.moved
-where p.kind = 'message_block'
-on conflict (kind, id) do nothing;

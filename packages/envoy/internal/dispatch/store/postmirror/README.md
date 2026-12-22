@@ -2,7 +2,7 @@
 
 [`post_mirror.qnt`](post_mirror.qnt) models the mirror of a moved post's two sides while the base and release 1 serve one database.
 A moved post is a message of the base and the comment of the same id.
-The mirror triggers (migrations `20261221163103` to `20261221163133`, their functions in `20261221163100`) carry each write of one side to the other in the writer's transaction, under that transaction's mirroring guard (`dispatch.mirroring`).
+The mirror triggers (migrations `20261221163103` to `20261221163135`, their functions in `20261221163100`) carry each write of one side to the other in the writer's transaction, under that transaction's mirroring guard (`dispatch.mirroring`), once the arm (`20261221163136`) has set `mirror_carry_armed`; before it they make no twin.
 The copy migrations (`20261221163200` to `20261221163227`) and release 1's vector copy (`docs.CopyMovedEmbeddings`) carry what the base wrote before.
 [`storetest.MovedPairs`](../storetest/moved_posts.go) names every pair the mirror keeps equal; the model holds four of them.
 
@@ -16,7 +16,9 @@ Three posts:
 
 For each post and side, the state holds the row (its body version and whether it is deleted), the attempts to the post's own target, the mark, and one window (`embeddings`), with whether it holds its vector and whether the parking holds it from every scan.
 Each build has at most one open transaction, on one post: its view of that post's two sides, the triggers still to fire in it, and the mirror's entries under its own guard.
-The copies run in the order the migrations apply them: `rows` (`comments_copy`), `windows` (`embeddings_mirror`, the windows' mirror, parking and twins), `attempts` (`comment_deliveries_copy`), `marks` (`refs_grammar_owed_copy` with the rest of the release's migrations), and `vectors` (the vector copy).
+The copies run in the order the migrations apply them: `rows` (`comments_copy`), `windows` (`embeddings_park_and_twin`, which parks each pending message window that stands and twins it), `attempts` (`comment_deliveries_copy`), `marks` (`refs_grammar_owed_copy` with the rest of the release's migrations), and `vectors` (the vector copy).
+The windows' mirror and parking stand from before the arm, so the model's windows mirror is in place from its initial state; it carries a vector once the moved post's comment row stands, after `copyEnd` or a base write that carries the post whole, and before that an embed changes its own window alone.
+A window embedded after `copyEnd` and before `copyWindows` reaches its twin through the mirror, and `copyWindows` then parks and twins only the pending windows that stand.
 Release 1 serves once its boot has applied every migration, so its actions wait for `marks`; the base serves throughout.
 
 ## Actions
@@ -27,7 +29,7 @@ Release 1 serves once its boot has applied every migration, so its actions wait 
 | `fire` | One trigger fires in the writer's transaction: `messages_mirror` or `comments_mirror` for the row, `message_deliveries_mirror` or `comment_deliveries_mirror` for an attempt, `refs_grammar_owed_mirror` for the mark. Outside the guard it writes the twin where it differs, carrying a message the copy has not reached whole first (`mirror_carry_message`); under the guard it returns at once. |
 | `commit` | A build commits once every trigger fired. |
 | `drain` | A build's drain claims a post's mark on one side, indexes the post and settles the mark, whose delete settles the twin (`mirror_owed`). The base drains either side, release 1 the comment side. |
-| `embed` | A build's embed scan claims an eligible window (pending, due, not parked) and writes its vector, which `embeddings_mirror` carries to the twin once the windows' migration stands. The base scans either side, release 1 the comment side. |
+| `embed` | A build's embed scan claims an eligible window (pending, due, not parked) and writes its vector, which `embeddings_mirror` carries to the twin once the post's comment stands. The base scans either side, release 1 the comment side. |
 | `copyStart`, `copyEnd` | The copy of messages: its statement takes its snapshot, writes may commit while it runs, and it writes each moved post's comment row from the message row it locks `for share`. |
 | `copyWindows`, `copyAttempts`, `copyOwed`, `copyVectors` | The other copies, each one step with no transaction open. |
 
@@ -43,6 +45,7 @@ Release 1 serves once its boot has applied every migration, so its actions wait 
 | `indexedOnce` | hold | No drain indexes a moved post whose mark another drain settled since the write. |
 | `embeddedOnce` | hold | At most one row of each window is eligible, so each text is embedded once. |
 | `writeDuringCopy` | witness | A write commits while the copy of messages runs, and the copy then commits. |
+| `embedBeforePark` | witness | `p1`'s comment row and its window's vector stand after `copyEnd` while `copyWindows` still waits: an embed before the park reached the twin through the windows' mirror. |
 
 ## Faults
 
@@ -66,7 +69,7 @@ After every step the test compares each side of each post, as committed, with th
 Two instruments make the rest visible.
 `model_copy_pause` holds the copy of messages at its first row, a message older than every post of the model, after its statement took its snapshot, until the model ends the copy.
 `model_echo_probe` takes a row for each call of `mirror_enter` (renamed and wrapped) made while the guard is already on, an entry no trigger that respects the guard makes; the test compares its count with the model's echoes.
-The test fails where no trace took an action, one of the nine writes, or a write during the copy.
+The test fails where no trace took an action, one of the nine writes, a write during the copy, or an embed of `p1`'s window between `copyEnd` and `copyWindows` (`embedBeforePark`).
 
 Install the pinned Quint tools as described in [Tools](../../../../../../tests/models/README.md#tools), then run from the repository root:
 

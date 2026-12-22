@@ -18,6 +18,6 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).editMessage,
 	Successor:  successorIs(http.MethodPatch, "/messages/{id}"),
 	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "message", NotFound: apicode.NotFound},
+	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Shape:      routeShape{Status: http.StatusOK, Response: model.Message{}, Request: editMessageInput{}},
 })

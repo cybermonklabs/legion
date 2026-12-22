@@ -83,10 +83,12 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// The Send commits its attempt and its delivery intent and sends nothing itself: after its
-	// commit it reads its attempt once the outbox's relay has settled it (the rig's
-	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
-	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
+	// The Send is a direct post, written as the comment create writes a comment (its row, node,
+	// blocks and references) beside its one mention, attempt 1 and delivery intent, and it sends
+	// nothing itself: after its commit it reads its attempt once the outbox's relay has settled it
+	// (the rig's afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome,
+	// relayReceipts), and the listener's send and its settle are the relay's, on no request
+	// (dispatch://INFRA-7343).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -98,7 +100,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         35,
 		"cookie-post-comment":        34,
-		expertPressSendName:          25,
+		expertPressSendName:          36,
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 55,
 		expertPressAskReply:          36,
@@ -418,19 +420,20 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		settle:   xidFixtureSettlesNothing,
 		relay:    true,
 	})
-	// A Send commits its delivery intent and sends nothing itself; its request then reads its
-	// attempt until the outbox's relay beside the server has settled it (awaitRelayOutcome): once
-	// where the relay settled first, twice where it settled while the request waited. The rig holds
-	// each such request between its commit and its wait until the relay has settled the attempt,
-	// read on a context no trace counts, so the request reads it once, settled, on every run.
+	// A Send is a direct post: it commits its delivery intent and sends nothing itself; its request
+	// then reads its attempt until the outbox's relay beside the server has settled it
+	// (awaitRelayOutcome): once where the relay settled first, twice where it settled while the
+	// request waited. The rig holds each such request between its commit and its wait until the
+	// relay has settled the attempt, read on a context no trace counts, so the request reads it
+	// once, settled, on every run.
 	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
-		if write.PostKind != model.IntentPostMessage {
+		if write.PostKind != model.IntentPostComment {
 			return
 		}
 		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
 			var state string
 			if err := database.Pool.QueryRow(t.Context(), `
-				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+				select state from comment_deliveries where comment_id = $1 order by attempt desc limit 1
 			`, write.PostID).Scan(&state); err != nil {
 				t.Fatalf("read the send's attempt: %v", err)
 			}
@@ -547,7 +550,7 @@ func (rig *expertPressRig) send(t *testing.T, sessionID string) *httptest.Respon
 	err := rig.database.Pool.QueryRow(t.Context(), `
 		select count(*), count(*) filter (
 			where attempt = 1 and state = 'sent' and session_id = $2 and envelope_id = $3)
-		from message_deliveries where message_id = $1
+		from comment_deliveries where comment_id = $1
 	`, message.ID, sessionID, "envelope-"+sessionID).Scan(&attempts, &sent)
 	if err != nil {
 		t.Fatalf("read stored Send attempts: %v", err)
@@ -764,7 +767,7 @@ func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, r
 	}
 }
 
-// Bound the first attempt on the baseline path from the pending route lookup to
+// Bound the first attempt on the baseline path from the relay's claim of the attempt to
 // completion of the settlement COMMIT on the UPDATE's connection. This includes
 // both listener calls, Dispatch work and database waits, not receipt by an agent.
 // A path with different SQL markers should not manufacture the same measurement.
@@ -784,15 +787,15 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 			continue
 		}
 		switch sql := strings.TrimSpace(event.sql); {
-		case from.IsZero() && strings.HasPrefix(sql, "select session_id from message_deliveries"):
+		case from.IsZero() && strings.HasPrefix(sql, "select comment_id::text") && strings.HasSuffix(sql, "for update"):
 			from = event.start
-		case sawSend && strings.HasPrefix(sql, "update message_deliveries set envelope_id"):
+		case sawSend && strings.HasPrefix(sql, "update comment_deliveries d"):
 			settlePID = event.pid
 		case !from.IsZero() && settlePID != 0 && event.pid == settlePID && sql == "commit":
-			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=pending_route_lookup_start end=settle_commit_end settle_backend_pid=%d",
+			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=attempt_claim_start end=settle_commit_end settle_backend_pid=%d",
 				from.Sub(started), event.start.Add(event.elapsed).Sub(from), settlePID)
 			return
 		}
 	}
-	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
+	t.Log("first_attempt_client_bounds unavailable: attempt claim, fake send POST or settlement commit marker not found")
 }

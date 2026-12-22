@@ -393,7 +393,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 								control["anchor"] = map[string]any{"artifact": own.document, "quote": "A project document."}
 							case "message parent":
 								control["in_reply_to"] = ownScene.message
-								kind, event = "message", "message.answered"
+								kind, event = "message", "comment.created"
 							}
 							operation := delegationOperation{name: "same-project secondary " + reference.name, method: http.MethodPost,
 								path: reference.path, body: control, kind: kind, event: event}

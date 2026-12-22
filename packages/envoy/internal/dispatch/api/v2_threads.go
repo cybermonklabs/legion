@@ -10,7 +10,6 @@ package api
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -86,9 +85,9 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // messageWriteRefusals are the refusals of the message an issue's or a session's message list
-// takes (createStoredMessage), with more, the route's own, after them: its body, its target,
-// delivery and in_reply_to, a reply to a deleted message, and a quote its in_reply_to_block does
-// not hold or holds more than once (replyQuoteRefusal, namedBlock.setQuote).
+// takes, with more, the route's own, after them: its body, its target, delivery and in_reply_to,
+// a reply to a deleted message, and a quote its in_reply_to_block does not hold or holds more
+// than once (replyQuoteRefusal, namedBlock.setQuote).
 func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
@@ -122,7 +121,7 @@ const messageThreadText = "Each thread is one row: its root message's own fields
 
 func v2CommentIDs() *idRoute { return &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound} }
 
-func v2MessageIDs() *idRoute { return &idRoute{Kind: "message", NotFound: apicode.MessageNotFound} }
+func v2MessageIDs() *idRoute { return &idRoute{Kind: "comment", NotFound: apicode.MessageNotFound} }
 
 // v2HandoffList is the List of an issue's handoffs: no bounds of its own, so 50 and 200
 // (listBounds.limits), which its description words its page from.
@@ -333,10 +332,10 @@ func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id str
 		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 
-// requireMessageV2 answers whether the message id names exists, and where it does not writes 404
-// MESSAGE_NOT_FOUND (requireHeldV2).
+// requireMessageV2 answers whether the post id names exists, a comment of any owner, and where it
+// does not writes 404 MESSAGE_NOT_FOUND (requireHeldV2).
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
+	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from comments where id = $1)`,
 		errorf(apicode.MessageNotFound, "no message has the id %s", id))
 }
 
@@ -736,24 +735,36 @@ func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r), nil)
 }
 
-// getMessageV2 answers GET /api/v2/messages/{id}: the conversation the message belongs to, under
-// the read rule of GET /api/v1/messages/{id} (readableThreadAs) with the session the decoded query
-// names, and the blocks of the message the path names with include=blocks.
+// getMessageV2 answers GET /api/v2/messages/{id}: the conversation the post belongs to, read as
+// GET /api/v1/messages/{id} reads it (readMessageConversation) under the comment's own read rule
+// with the session the decoded query names, and the blocks of the post the path names with
+// include=blocks, read as the comment's blocks are (getCommentBlocks).
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	r = asMessageRoute(r, true)
+	if !s.admitsDirectPostRead(w, r) || !s.requireAuthenticated(w, r) {
 		return
 	}
 	id := r.PathValue("id")
 	if !s.requireMessageV2(w, r, id) {
 		return
 	}
-	read, ok := s.readableThreadAs(w, r, id, requestSession(r))
-	if !ok {
+	read, err := s.readMessageConversation(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
 	if slices.Contains(v2Query[messageReadV2Query](r).Include, "blocks") {
-		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, s.requestReader(r), refs.ItemMessage, id)
+		who := s.requestReader(r)
+		_, session, _, _, err := s.directPostOwner(r.Context(), id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if session != nil {
+			who = model.Actor{Kind: "session", ID: *session, Proven: true}
+		}
+		blocks, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, refs.ItemComment, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -766,7 +777,8 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 // editMessageV2 answers PATCH /api/v2/messages/{id}: the edit PATCH /api/v1/messages/{id} makes
 // (editMessageAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	r = asMessageRoute(r, false)
+	if s.refusedDirectPostWrite(w, r) || !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
@@ -778,34 +790,29 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteMessageV2 answers DELETE /api/v2/messages/{id}: the delete DELETE /api/v1/messages/{id}
-// makes (deleteMessageAs), by the caller correctionActor resolves from the body's actor, a body
+// makes (deleteCommentAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	r = asMessageRoute(r, false)
+	if s.refusedDirectPostWrite(w, r) || !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
 	if !ok {
 		return
 	}
-	s.deleteMessageAs(w, r, actor)
+	s.deleteCommentAs(w, r, actor)
 }
 
 // listMessageCorrectionsV2 answers GET /api/v2/messages/{id}/corrections: a page of the bodies GET
-// /api/v1/messages/{id}/history reads, under the read rule of GET /api/v2/messages/{id}
-// (readableThreadAs) with the session the decoded query names.
+// /api/v2/comments/{id}/corrections reads, under the comment's own read rule with the session the
+// decoded query names.
 func (s *server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	r = asMessageRoute(r, true)
+	if !s.admitsDirectPostRead(w, r) || !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
-	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
-		return
-	}
-	if _, ok := s.readableThreadAs(w, r, id, requestSession(r)); !ok {
-		return
-	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemMessage)
+	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
 }
 
 // createMessageDeliveryV2 answers POST /api/v2/messages/{id}/deliveries: the retry POST
@@ -829,80 +836,24 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	s.retryMessageDelivery(w, r, actor, input.Delivery)
 }
 
-// putDeliveryStateV2 answers PUT /api/v2/messages/{id}/deliveries/{attempt}/state: the accept POST
-// /api/v1/messages/{id}/deliveries/{attempt}/accept makes (acceptDeliveryAs), once the no-op rule
-// of dispatch://INFRA-4071/spec R8 has found the body is a change. The attempt already accepted as
-// the same session answers the attempt and writes nothing (putChangesNothing).
-//
-// The no-op rule checks the session recorded by the first accept. The route alone
-// does not authorize an accepted attempt's replay.
+// putDeliveryStateV2 answers PUT /api/v2/messages/{id}/deliveries/{attempt}/state: the take POST
+// /api/v1/messages/{id}/deliveries/{attempt}/accept makes (takeCommentDeliveryOf), which answers
+// the attempt the same session already accepted and writes nothing.
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
+	r = asMessageRoute(r, true)
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
-		return
-	}
-	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
-		return
-	}
-	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
-	if !ok {
+		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") ||
+		!s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	body := v2Body[acceptDeliveryStateInput](r)
-	actor, ok := s.requireActor(w, r, body.Actor)
-	if !ok {
-		return
-	}
-	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
-		message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		present := body
-		present.State = "accepted"
-		accepter := setBy("")
-		if attemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = setBy(actorIdentity(actor))
-		}
-		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
-			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
-			return
-		}
-	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
+	s.takeCommentDeliveryOf(w, r, commentTakeInput{State: body.State, Actor: body.Actor})
 }
 
-// deliveryAttemptV2 is the attempt number names of message messageID, and where the message has no
-// such attempt - number is no whole number of 1 or more, one past message_deliveries.attempt's
-// integer column (fitsIntegerColumn), or one that names none - it writes 404 DELIVERY_NOT_FOUND
-// (dispatch://INFRA-4071/spec R7) and answers false, making no query with a number past the
-// column.
-func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {
-	missing := errorf(apicode.DeliveryNotFound, "message %s has no delivery attempt %s", messageID, number)
-	attempt, err := strconv.Atoi(number)
-	if err != nil || attempt < 1 || !fitsIntegerColumn(attempt) {
-		s.writeHandlerError(w, r, missing)
-		return model.MessageDelivery{}, false
-	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
-		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
-	`, messageID, attempt))
-	if errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, r, missing)
-		return model.MessageDelivery{}, false
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read the delivery attempt: %w", err))
-		return model.MessageDelivery{}, false
-	}
-	return read, true
-}
-
-// replyMessageV2 answers POST /api/v2/messages/{id}/replies: the targeted session's answer POST
+// replyMessageV2 answers POST /api/v2/messages/{id}/replies: the session's answer POST
 // /api/v1/messages/{id}/reply records (answerMessageDelivery), its follow_up the decoded query's.
-// The caller is held to a bearer credential before the message is read, as /api/v1 holds it.
+// The caller is held to a bearer credential before the post is read, as /api/v1 holds it, and the
+// path names a post: a definition's id is answered at /api/v1 alone.
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
@@ -914,8 +865,9 @@ func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 
 // listIssueMessagesV2 answers GET /api/v2/issues/{key}/messages: one page of the threads GET
 // /api/v1/issues/{key}/messages lists, the roots read by the statement both versions run
-// (issueRootMessages) and only the page's threads hydrated.
+// (issueMessageRoots) and only the page's threads hydrated.
 func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
+	r = asMessageRoute(r, true)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -924,13 +876,13 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueMessagesV2Query](r).pageQuery
-	roots, err := s.issueRootMessages(r.Context(), key)
+	roots, err := s.issueMessageRoots(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	listed := pageOf(roots, query)
-	reads, err := s.hydrateMessageThreads(r.Context(), s.requestReader(r), listed.Items, wantsDisplayTrees(r))
+	reads, err := s.messageThreadsOf(r.Context(), s.requestReader(r), listed.Items, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -945,61 +897,48 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 // createIssueMessageV2 answers POST /api/v2/issues/{key}/messages: the message POST
 // /api/v1/issues/{key}/messages posts (postIssueMessage).
 func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
+	if _, _, err := s.optionalActor(r); err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
+	s.postIssueMessage(w, r, v2Body[createMessageInput](r))
 }
 
 // listAgentMessagesV2 answers GET /api/v2/agents/{session_id}/messages: the session's
-// conversations GET /api/v1/agents/{session_id}/messages reads (agentConversationRootsCTE), every
-// one of them paged by limit and offset in its one activity order rather than /api/v1's window of
-// the 50 that moved last and every unread one, unread=true keeping those holding a reply the
-// caller has not read. A session with no conversation answers an empty page, as a {session_id}
-// keeps the answer /api/v1 gives it (dispatch://INFRA-4071/spec R7).
+// conversations GET /api/v1/agents/{session_id}/messages reads (agentCommentRoots), every one of
+// them paged by limit and offset in its one activity order rather than /api/v1's window of the 50
+// that moved last and every unread one, unread=true keeping those holding a reply the caller has
+// not read. A session with no conversation answers an empty page, as a {session_id} keeps the
+// answer /api/v1 gives it (dispatch://INFRA-4071/spec R7).
 func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	r = asMessageRoute(r, true)
+	query := v2Query[agentMessagesV2Query](r)
+	who, args, ok := s.agentMessageRoots(w, r, query.Unread)
 	if !ok {
 		return
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.MessageInput, "session id is required")
-		return
-	}
-	query := v2Query[agentMessagesV2Query](r)
-	args := append(unreadDirectRepliesArgs(actor.ID, &sessionID), query.Unread)
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentConversationRootsCTE+`
-		select count(*) from roots where not $4::boolean or unread
-	`, args...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentCommentRoots+`
+		select count(*) from roots where not $7::boolean or unread`, args...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
 		return
 	}
-	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`
-		select `+messageColumns+`, unread
-		from roots
-		where not $4::boolean or unread
-		order by moved desc, id desc
-		limit $5 offset $6
-	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
+	reads, err := s.agentConversations(r.Context(), who, agentCommentRoots+`
+		select `+commentColumns+`, unread
+		from comments join roots using (id)
+		where not $7::boolean or unread
+		order by last_moved desc, id desc
+		limit $8 offset $9`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	items := make([]agentMessageV2, len(reads))
-	for index := range reads {
-		read := &reads[index]
-		items[index] = agentMessageV2{
-			agentConversationMessage: read.Message,
-			Replies:                  read.Replies,
-			Unread:                   read.Unread,
-		}
+	for index, read := range reads {
+		items[index] = agentMessageV2{agentConversationMessage: read.Message, Replies: read.Replies, Unread: read.Unread}
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }

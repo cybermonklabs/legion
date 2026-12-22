@@ -108,6 +108,37 @@ func TestLoadCommentRecipientsReadsEveryThreadOfABatchInOneQuery(t *testing.T) {
 	}
 }
 
+// A message.* event names the post it replies to by its id (in_reply_to), and every stored message
+// is a comment with the same id: the batch reads each such post's author from its comment, so a
+// message the base stored and a post only a comment holds both answer their author, and an id no
+// post holds answers none.
+func TestTheBatchReadsTheAuthorOfAMessageItRepliesToFromItsComment(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	moved := seedMessage(t, database, "T-1", model.Actor{Kind: "session", ID: "session-writer"}, "Draft done.", nil)
+	posted := seedThreadComment(t, database, "T-1", "", model.Actor{Kind: "session", ID: "session-poster"}, nil)
+	const unknown = "00000000-0000-0000-0000-000000000099"
+	want := newWanted()
+	for _, id := range []string{moved, posted, unknown} {
+		if _, _, err := want.messageAuthor(id); err != nil {
+			t.Fatalf("ask for the author of %s: %v", id, err)
+		}
+	}
+	found, err := loadLookups(context.Background(), database.Pool, want)
+	if err != nil {
+		t.Fatalf("load the batch's lookups: %v", err)
+	}
+	for id, session := range map[string]string{moved: "session-writer", posted: "session-poster"} {
+		if author, held, err := found.messageAuthor(id); err != nil || !held || author.Kind != "session" || author.ID != session {
+			t.Errorf("the author of %s = %+v (held %t, %v); want session %s", id, author, held, err, session)
+		}
+	}
+	if author, held, err := found.messageAuthor(unknown); err != nil || held {
+		t.Errorf("the author of a post nothing holds = %+v (held %t, %v); want none", author, held, err)
+	}
+}
+
 // refusingServer listens for Postgres connections and refuses each at its startup message with a
 // FATAL error of code, as a server at max_connections (53300) or still starting (57P03) does, and
 // returns its address.

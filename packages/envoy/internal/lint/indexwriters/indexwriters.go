@@ -109,13 +109,11 @@ var IndexPasses = map[string]string{
 	// caller writes, and its own artifacts' addresses (commentStored).
 	"api/comment_create.go#queueCommentRow":     "the comment its caller writes: the create request's own body, or the issue write's own words",
 	"api/comment_create.go#queueCommentCreated": "the facts the comment's row write stated and the comment.created event it appended",
-	// An edit of an issue message's words and a delete of a message or a comment, each made for a
-	// run, restate the post's node from the row they locked, caused by their own event, so the
-	// run's change of the post is named (changed_by_run). None reads a row of either side to
-	// decide what the other says: the clear of the post's row is clearDeletedPostBody's, below.
-	"api/message_corrections.go#editMessageAs":   "the edit request's own body, the message's row it locked and the message's own event",
-	"api/message_corrections.go#deleteMessageAs": "the delete request, the message's row it locked and the message's own event",
-	"api/comment_delete.go#deleteCommentAs":      "the delete request, the comment's row it locked and the comment's own event",
+	// A delete of a comment, made for a run, restates the post's node from the row it locked,
+	// caused by its own event, so the run's change of the post is named (changed_by_run). It reads
+	// no row of either side to decide what the other says: the clear of the post's row is
+	// clearDeletedPostBody's, below.
+	"api/comment_delete.go#deleteCommentAs": "the delete request, the comment's row it locked and the comment's own event",
 	// The orphaning of a comment's anchor, which the accept and the reject arms of
 	// commentActionAs and deleteCommentAs queue when their document write finds the anchor's mark
 	// gone (docs.ErrAnchorOrphaned). It sets the orphaned key of the anchor the comment's own row
@@ -123,7 +121,7 @@ var IndexPasses = map[string]string{
 	// it sets no column the store projects (censustest.ProjectedColumns' anchor) and reads no
 	// side of a projection to write the other.
 	"api/comment_actions.go#recordOrphanedCommentAnchor": "the comment its caller locked and the document write that found its anchor's mark gone",
-	// The clear a delete of a comment or a message makes: one update of the post's own row, with
+	// The clear a delete of a comment makes: one update of the post's own row, with
 	// an empty body, no suggestion and the delete's mark - the transaction's now() its caller
 	// read and the caller the delete is recorded under - and, where an insert suggestion's quote
 	// is the comment's own words, that quote key emptied in the anchor the row holds, its other
@@ -187,13 +185,11 @@ var IndexPasses = map[string]string{
 	// after that ask's ask.opened, with those asks' ties and the answer states it wrote
 	// (graphstore.QueueCaused, causedByEvent).
 	"docs/settlement.go#appendEvents": "the facts the settlement's index pass, its asks' nodes, ties and follows and its answer states stated and the events it appended after them",
-	// The node of every ask and message a request or a settlement creates, before its row, in the
-	// project or between the parties it belongs to, and caused by the event the create appends.
-	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
-	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement opens and the document that holds it",
-	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
-	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
-	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
+	// The node of every ask a request or a settlement creates, before its row, in the project it
+	// belongs to, and caused by the event the create appends.
+	"api/reviews.go#openApprovalAsk":        "the approval request the request opens and the ask.opened it appended",
+	"docs/ask_blocks.go#createAskBlock":     "the ask block the settlement opens and the document that holds it",
+	"docs/new_document.go#QueueNewArtifact": "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It

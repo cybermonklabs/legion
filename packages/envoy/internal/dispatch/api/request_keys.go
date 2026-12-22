@@ -273,8 +273,8 @@ type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id stri
 // delivery retry answers and a reply route answers for an error report - names its post by
 // comment_id or message_id and holds no body, and is replayed as it was kept (keyedAnswerPost),
 // its post deleted or not. So is the accept of a delivery, which holds the body of a direct
-// message: only a message on an issue is edited or deleted (lockedMessageForCorrection), so that
-// body is the one the message holds. Each key names a registered route
+// post: a direct post is neither edited nor deleted (refusedDirectPostWrite), so that body is the
+// one the post holds. Each key names a registered route
 // (TestEveryKeyedRouteTableNamesARoute).
 var keyedRereads = map[string]keyedReread{
 	http.MethodPatch + " /api/v1/comments/{id}":        (*server).rereadComment,
@@ -1567,11 +1567,11 @@ func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 // answerEndedQuery is answerEndedByDelete's statement: $1 is the id of every object the kept
 // answer holds, and $2 and $3, pairwise, the document and the number of every version it lists
 // (answerHoldings). It reads no time: a post deleted now, and a version a delete renamed, ends
-// the answer whenever the delete began (answerEndedByDelete says why). Each arm reads by an
-// index: the two primary keys, and artifact_versions' unique (artifact_id, number).
+// the answer whenever the delete began (answerEndedByDelete says why). A message is the comment of
+// the same id, whose delete mark the mirror keeps, so the comments arm reads it. Each arm reads by
+// an index: the primary key, and artifact_versions' unique (artifact_id, number).
 const answerEndedQuery = `
 	select exists (select 1 from comments where id = any($1::uuid[]) and deleted_at is not null)
-	    or exists (select 1 from messages where id = any($1::uuid[]) and deleted_at is not null)
 	    or exists (
 	        select 1 from unnest($2::uuid[], $3::bigint[]) held (artifact_id, number)
 	        join artifact_versions v on v.artifact_id = held.artifact_id and v.number = held.number
@@ -1607,7 +1607,7 @@ const answerEndedQuery = `
 //
 // It reads no time, neither the delete's nor the key's. A delete's deleted_at is when its
 // transaction began (clearDeletedPostBody), before it waited for the owner's lock
-// (lockedCommentForCorrection, lockedMessageForCorrection), so a keyed write that claimed its key
+// (lockedCommentForCorrection), so a keyed write that claimed its key
 // after that, took the lock first and read the post before the delete committed keeps the body
 // under a key newer than the delete. An answer kept after a delete committed holds the post
 // without its body, or the version under its new name, so ending it as well costs only its

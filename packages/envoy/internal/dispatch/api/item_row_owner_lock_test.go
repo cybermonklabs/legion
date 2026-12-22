@@ -192,24 +192,6 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyApprovalHandBack,
 	},
 	{
-		name:     "the issue message route",
-		file:     "internal/dispatch/api/messages.go",
-		function: "createStoredMessage",
-		ready:    readyIssueMessage,
-	},
-	{
-		name:     "the issue message edit route",
-		file:     "internal/dispatch/api/message_corrections.go",
-		function: "editMessageAs",
-		ready:    readyMessageEdit,
-	},
-	{
-		name:     "the session reply route",
-		file:     "internal/dispatch/api/message_delivery.go",
-		function: "insertSessionReply",
-		ready:    readySessionReply,
-	},
-	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
 		function: "backfillAnchorBlock",
@@ -759,79 +741,11 @@ func readyApprovalHandBack(t *testing.T) lockedItemWrite {
 		})
 }
 
-// readyIssueMessage drives POST /api/v1/issues/{key}/messages, which inserts the message row
-// under the issue's owner lock (createStoredMessage, lockIssue).
-func readyIssueMessage(t *testing.T) lockedItemWrite {
-	t.Helper()
-	fixture := newItemRowFixture(t, testServerOptions{}, "Issue message", "A spec.\n")
-	const body = "The message the held lock delays."
-	return fixture.routeWrite(t, "the message it inserts",
-		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPost,
-				"/api/v1/issues/"+fixture.issueKey+"/messages", map[string]any{"body": body}, "alice")
-		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("create the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			if stored := fixture.messageBody(t, decodeBody[model.Message](t, answer).ID); stored != body {
-				t.Fatalf("the message's stored body = %q, want %q", stored, body)
-			}
-		})
-}
-
-// readyMessageEdit drives PATCH /api/v1/messages/{id}, which rewrites the message row under its
-// issue's owner lock (editMessage, lockedMessageForCorrection's lockIssue).
-func readyMessageEdit(t *testing.T) lockedItemWrite {
-	t.Helper()
-	fixture := newItemRowFixture(t, testServerOptions{}, "Issue message edit", "A spec.\n")
-	message := createIssueMessage(t, fixture.handler, fixture.issueKey, map[string]any{"body": "The first wording."}, "alice")
-	const edited = "The wording the held lock delays."
-	return fixture.routeWrite(t, "the message row it rewrites",
-		func(handler http.Handler) *httptest.ResponseRecorder {
-			return dispatchRequest(t, handler, http.MethodPatch,
-				"/api/v1/messages/"+message.ID, map[string]any{"body": edited}, "alice")
-		},
-		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			if answer.Code != http.StatusOK {
-				t.Fatalf("edit the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			if stored := fixture.messageBody(t, message.ID); stored != edited {
-				t.Fatalf("the message's stored body = %q, want %q", stored, edited)
-			}
-		})
-}
-
-// readySessionReply drives POST /api/v1/messages/{id}/reply, the session's answer to a message
-// delivered to it, which inserts the reply message under the issue's owner lock the route takes
-// before it plans anything (insertSessionReply, replyMessage's lockIssue). The delivery it
-// answers needs a listener to take it, so this row stands one up and sends the message to that
-// session before the lock is held.
-func readySessionReply(t *testing.T) lockedItemWrite {
-	t.Helper()
-	return sessionReplyWrite(t,
-		func(t *testing.T, answer *httptest.ResponseRecorder, fixture itemRowFixture, messageID string) {
-			if answer.Code != http.StatusCreated {
-				t.Fatalf("reply to the message once the lock was released: status=%d body=%s",
-					answer.Code, answer.Body.String())
-			}
-			var replies int
-			if err := fixture.database.Pool.QueryRow(context.Background(),
-				`select count(*) from messages where in_reply_to = $1`, messageID).Scan(&replies); err != nil {
-				t.Fatalf("count the message's replies: %v", err)
-			}
-			if replies != 1 {
-				t.Fatalf("the message has %d replies, want the one the route answered with", replies)
-			}
-		}, nil)
-}
-
-// sessionReplyWrite is readySessionReply's write with what it must leave given by its caller:
-// answered checks the reply's answer once the lock is given back, and meanwhile, where it is not
-// nil, is the holder's write while the reply waits. Each is handed the fixture and the id of the
-// message the reply answers.
+// sessionReplyWrite is a session's answer, through POST /api/v1/messages/{id}/reply, to an issue
+// message delivered to it, with what it must leave given by its caller: answered checks the
+// reply's answer once the lock is given back, and meanwhile, where it is not nil, is the holder's
+// write while the reply waits. Each is handed the fixture and the id of the message the reply
+// answers.
 func sessionReplyWrite(
 	t *testing.T,
 	answered func(t *testing.T, answer *httptest.ResponseRecorder, fixture itemRowFixture, messageID string),
@@ -992,17 +906,6 @@ func (f itemRowFixture) commentResolved(t *testing.T, commentID string) bool {
 		t.Fatalf("read the comment's resolution: %v", err)
 	}
 	return resolved
-}
-
-// messageBody is the message's stored body, read from the pool.
-func (f itemRowFixture) messageBody(t *testing.T, messageID string) string {
-	t.Helper()
-	var body string
-	if err := f.database.Pool.QueryRow(context.Background(),
-		`select body from messages where id = $1`, messageID).Scan(&body); err != nil {
-		t.Fatalf("read the message's body: %v", err)
-	}
-	return body
 }
 
 // askQuestion is the ask's stored question, read from the pool.

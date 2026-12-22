@@ -3017,14 +3017,14 @@ type errorBody struct {
 // helper both versions share must never return or write a v2-only code (one /api/v1 alone answers
 // likewise on /api/v2); a refusal only /api/v2 gives is decided on a path only /api/v2 takes.
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, 0, message)
+	writeVersionedError(w, requestAPIVersion(r), messageRouteCode(r, code), 0, message)
 }
 
 // writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
-	writeVersionedError(w, requestAPIVersion(r), code, status, message)
+	writeVersionedError(w, requestAPIVersion(r), messageRouteCode(r, code), status, message)
 }
 
 // writeVersionedError is writeError and writeErrorAt for a version given rather than read from a
@@ -3041,7 +3041,7 @@ func writeVersionedError(w http.ResponseWriter, version apiVersion, code apicode
 // like): the handler writes that body with this name and status, as writeError would write its
 // own.
 func refusalPair(r *http.Request, code apicode.Code) (string, int) {
-	return renderCode(requestAPIVersion(r), code, 0)
+	return renderCode(requestAPIVersion(r), messageRouteCode(r, code), 0)
 }
 
 // codePair is the name and status code answers with under version, and whether that version

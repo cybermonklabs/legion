@@ -19,8 +19,12 @@ import (
 // conditional edit's admission's (docs.conditionalEditQueueLockNamespace, "QUEU"), the API's test
 // hooks' (api.testHookLockNamespace, "HOOK"), the API's person marks locks'
 // (api.personMarksLockNamespace, "MARK"), the HNSW freeze backend's work guard
-// (hnswfreeze.WorkNamespace, "FRZE") and the hashtext of a name (the dependency locks), none of
-// which is this value, so an owner lock never waits on one of those whatever its owner hashes to.
+// (hnswfreeze.WorkNamespace, "FRZE"), the mirror's arm (MirrorCarryArmNamespace, "ARMD"), the
+// delivery changes' lock (delivery.lockChangesStatement, (6900, 0)), the Legion observations' lock
+// (legion.ObservationsLockKey, (6901, 0)), the merge window's check-write reservations
+// (mergewindow.reserveCheckWrite, 0x4d575254, "MWRT") and the hashtext of a name (the dependency
+// locks), none of which is this value, so an owner lock never waits on one of those whatever its
+// owner hashes to.
 // It is exported, with LockKey, so a test reads an owner's lock out of pg_locks by the keys this
 // file takes it with rather than by spelling them again (api/files_test.go).
 const OwnerLockNamespace int32 = 0x4F574E52
@@ -40,6 +44,14 @@ const OwnerLockNamespace int32 = 0x4F574E52
 const (
 	OwnerLockGateNamespace int32 = 0x4F574E47
 	OwnerLockGateKey       int32 = 0
+)
+
+// MirrorCarryArmNamespace and MirrorCarryArmKey identify the mirror's arm ("ARMD", 0).
+// A message-side write that finds the mirror unarmed takes this key shared until commit; the arm
+// migration takes it exclusively before arming, so the copy sees every write that skipped carrying.
+const (
+	MirrorCarryArmNamespace int32 = 0x41524D44
+	MirrorCarryArmKey       int32 = 0
 )
 
 // OwnerLockProtocol is the owner lock protocol this build registers in server_processes

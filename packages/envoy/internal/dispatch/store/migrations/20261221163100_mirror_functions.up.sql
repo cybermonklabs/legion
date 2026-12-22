@@ -10,6 +10,26 @@
 -- after them all; every function is made here, before any trigger, so a write a trigger mirrors in
 -- the window between two of those migrations never calls a function that does not exist yet.
 --
+-- The arm. Every function that writes the comment side from the message side, the two windows
+-- functions of 20261221163134 and 20261221163135 among them, reads the gate (mirror_armed) before
+-- it writes a twin and before any return for an owner that has no comment. The gate reads
+-- mirror_carry_armed plainly: armed, the function carries, and takes no advisory lock and no
+-- locking read. Unarmed, it takes the arm's key, the advisory lock (x'41524d44'::int, 0) ('ARMD'),
+-- shared, and reads the row again in a statement of its own: armed by then, it carries; still
+-- unarmed, it writes no twin, and its writer's transaction holds the shared key until it ends. This
+-- migration leaves the row unarmed, and the arm (20261221163136), after every mirror trigger
+-- migration and just before the copy, takes the key alone under its lock_timeout and then arms
+-- the row: it commits only after every transaction that wrote while unarmed, a shared request
+-- made while it waits queues behind it, and the copy's snapshot holds every write the mirror
+-- skipped. A trigger of a message-side table carries a message the copy has not reached whole and
+-- so makes its twin, and fifteen of them carry their own table's comment-side rows too, so no
+-- order of the one-table migrations could put every comment-side direction before the first twin;
+-- with the arm, a write of a twin's comment side finds every trigger standing. Until the arm no
+-- comment is marked moved, so the comment-side functions find nothing to carry either. Every base
+-- write that fires a message-side trigger runs at READ COMMITTED, so the second read sees the
+-- arm's commit; a repeatable-read snapshot taken before the arm would read it unarmed and skip the
+-- carry.
+--
 -- The echo guard. A trigger function returns at once while the transaction-local setting
 -- dispatch.mirroring is 'on'; otherwise it saves the setting (mirror_enter), sets it 'on', applies
 -- the write to the other side and sets back the value it saved (mirror_leave). Pair functions
@@ -72,11 +92,11 @@
 -- delete any it found.
 --
 -- `create table comment_block_texts_owed`, whose foreign key names comments, takes SHARE ROW
--- EXCLUSIVE on comments for the moment of the catalog write; `create function` takes no lock on any
--- table. Half a second, shorter than deadlock_timeout, makes this migration give up first with
--- 55P03, having applied nothing, and the runner tries it again within its retry budget
--- (internal/pgmigrate/doc.go). The release before this one calls none of these functions. Rolling
--- back past it is an image rollback alone.
+-- EXCLUSIVE on comments for the moment of the catalog write; `create table mirror_carry_armed` and
+-- `create function` take no lock on any table that stands. Half a second, shorter than
+-- deadlock_timeout, makes this migration give up first with 55P03, having applied nothing, and the
+-- runner tries it again within its retry budget (internal/pgmigrate/doc.go). The release before
+-- this one calls none of these functions. Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
 create table comment_block_texts_owed (
@@ -86,6 +106,23 @@ create table comment_block_texts_owed (
   blocks jsonb not null,
   primary key (comment_id, revision)
 );
+
+create table mirror_carry_armed (
+  id boolean primary key default true check (id),
+  armed boolean not null
+);
+insert into mirror_carry_armed (armed) values (false);
+
+-- Volatile, so its second read takes a snapshot of its own, after the key.
+create function mirror_armed() returns boolean language plpgsql as $$
+begin
+  if (select armed from mirror_carry_armed) then
+    return true;
+  end if;
+  perform pg_advisory_xact_lock_shared(x'41524d44'::int, 0);
+  return (select armed from mirror_carry_armed);
+end;
+$$;
 
 create function mirror_enter() returns text language plpgsql as $$
 declare
@@ -204,7 +241,7 @@ declare
   v_created timestamptz;
   r record;
 begin
-  if p_message is null or exists (select from comments where id = p_message) then
+  if p_message is null or not mirror_armed() or exists (select from comments where id = p_message) then
     return;
   end if;
   select created_at into v_created from messages where id = p_message;
@@ -315,6 +352,9 @@ declare
   v_answers uuid;
   v_session text;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   select * into m from messages where id = p_message;
   if not found then
     delete from comment_mentions where comment_id = p_message;
@@ -468,6 +508,9 @@ declare
   v_head uuid;
   v_owner text;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   perform mirror_carry_message(p_message);
   select * into m from messages where id = p_message;
   select * into d from message_deliveries where message_id = p_message and attempt = p_attempt;
@@ -495,10 +538,11 @@ begin
   if not found then
     insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
                                     created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-                                    connected_only, withdrawn_at, command_outcome, command_outcome_at)
+                                    connected_only, withdrawn_at, command_outcome, command_outcome_at,
+                                    queues_unknown_session)
     values (p_message, m.target, p_attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id, d.state, d.error, d.reply_id,
             d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency,
-            d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at)
+            d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true)
     on conflict (comment_id, target, attempt) do nothing;
   end if;
   perform mirror_message_mention(p_message);
@@ -568,6 +612,9 @@ declare
   v_revision integer;
   v_number integer;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   perform mirror_carry_message(p_message);
   select * into b from message_blocks where message_id = p_message and block_id = p_block;
   if not found then
@@ -652,6 +699,9 @@ declare
   v_revision integer;
   v_next integer;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   perform mirror_carry_message(p_message);
   select * into s from message_block_state where message_id = p_message;
   if not found then
@@ -714,7 +764,7 @@ begin
   -- The base's index of a message with no issue records no reference (refs/item_blocks.go), and
   -- would delete one it found, so a post with no issue has its references on the comment side
   -- alone, as its reference queues are.
-  if not exists (select from messages where id = p_message and issue_key is not null) then
+  if not mirror_armed() or not exists (select from messages where id = p_message and issue_key is not null) then
     return;
   end if;
   perform mirror_carry_message(p_message);
@@ -776,6 +826,9 @@ returns void language plpgsql as $$
 declare
   v_body text;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   perform mirror_carry_message(p_message);
   select body into v_body from post_body_history
   where message_id = p_message and edited_at = p_edited_at and edited_by = p_edited_by order by id limit 1;
@@ -820,6 +873,9 @@ $$;
 
 create function mirror_going_post(p_request uuid, p_post uuid, p_from text) returns void language plpgsql as $$
 begin
+  if p_from = 'message' and not mirror_armed() then
+    return;
+  end if;
   if p_from = 'message' then
     perform mirror_carry_message(p_post);
     if exists (select from going_request_posts where request_id = p_request and message_id = p_post) then
@@ -847,6 +903,9 @@ create function mirror_message_dismissal_to_comment(p_message uuid, p_login text
 declare
   v_at timestamptz;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   perform mirror_carry_message(p_message);
   select dismissed_at into v_at from user_agent_thread_dismissed where message_id = p_message and login = p_login;
   if not found then
@@ -884,6 +943,9 @@ create function mirror_message_send_key_to_comment(p_message uuid) returns void 
 declare
   v_key text;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   perform mirror_carry_message(p_message);
   select send_request_key into v_key from message_send_request_keys where message_id = p_message;
   if not found then
@@ -926,6 +988,9 @@ create function mirror_ask_rewrite(p_ask uuid, p_from text) returns void languag
 declare
   a ask_rewrites%rowtype;
 begin
+  if p_from = 'message' and not mirror_armed() then
+    return;
+  end if;
   select * into a from ask_rewrites where ask_id = p_ask;
   if not found then
     return;
@@ -946,6 +1011,9 @@ create function mirror_role_note(p_event bigint, p_role text, p_from text) retur
 declare
   n outbox_role_undelivered_notes%rowtype;
 begin
+  if p_from = 'message' and not mirror_armed() then
+    return;
+  end if;
   select * into n from outbox_role_undelivered_notes where event_id = p_event and role = p_role;
   if not found then
     return;
@@ -967,6 +1035,9 @@ declare
   k kept_delivery_expiries%rowtype;
   v_twin text := case p_kind when 'message' then 'comment' else 'message' end;
 begin
+  if p_kind = 'message' and not mirror_armed() then
+    return;
+  end if;
   if p_kind = 'message' then
     perform mirror_carry_message(p_post);
     if not exists (select from comments where id = p_post) then
@@ -1000,6 +1071,9 @@ create function mirror_request_key(p_login text, p_key text) returns void langua
 declare
   v_recovery jsonb;
 begin
+  if not mirror_armed() then
+    return;
+  end if;
   select recovery into v_recovery from request_keys where login = p_login and idempotency_key = p_key;
   if not coalesce(v_recovery ? 'message_id', false)
      or (v_recovery->>'comment_id') is not distinct from (v_recovery->>'message_id') then
@@ -1017,7 +1091,7 @@ create function mirror_message_ref_to_comment(p_message uuid, p_to_kind text, p_
 declare
   r refs%rowtype;
 begin
-  if not exists (select from messages where id = p_message and issue_key is not null) then
+  if not mirror_armed() or not exists (select from messages where id = p_message and issue_key is not null) then
     return;
   end if;
   perform mirror_carry_message(p_message);
@@ -1079,7 +1153,7 @@ declare
   v_id text;
 begin
   for e in select jsonb_array_elements_text(p_new) except select jsonb_array_elements_text(p_old) loop
-    if e like 'pinned_items:message:%' then
+    if e like 'pinned_items:message:%' and mirror_armed() then
       v_id := substring(e from 22);
       if v_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
         perform mirror_carry_message(v_id::uuid);
@@ -1127,7 +1201,8 @@ declare
   v_twin_key text;
 begin
   if v_kind not in ('message', 'comment')
-     or v_post !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+     or v_post !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+     or (v_kind = 'message' and not mirror_armed()) then
     return;
   end if;
   if v_kind = 'message' then
@@ -1176,7 +1251,7 @@ declare
   v_enqueued timestamptz;
 begin
   if p_kind = 'message' then
-    if not exists (select from messages where id = p_id and issue_key is not null) then
+    if not mirror_armed() or not exists (select from messages where id = p_id and issue_key is not null) then
       return;
     end if;
     perform mirror_carry_message(p_id);

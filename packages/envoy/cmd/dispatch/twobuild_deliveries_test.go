@@ -378,30 +378,64 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		owed[recipient.Message.ID] = "the broadcast's copy for " + recipient.SessionID
 	}
 
-	// The previous build's keyed repeat of each write, which its key answers from the recovery
-	// point, and several passes of its delivery sweep beside them. Neither sends anything: a
-	// repeat opens no attempt, and the sweep's selection is the attempts no sender holds, which
-	// the claim this build's writers took keeps it off. TestAnOldBuildSendsNoIntentOfANewBuildAgain
-	// (internal/dispatch/api) drives that selection against an intent past the claim's lease.
+	// The previous build's keyed repeat of each write, and several passes of its delivery sweep
+	// beside them. Neither sends anything: a repeat opens no attempt, and the sweep's selection is
+	// the attempts no sender holds, which the claim this build's writers took keeps it off.
+	// TestAnOldBuildSendsNoIntentOfANewBuildAgain (internal/dispatch/api) drives that selection
+	// against an intent past the claim's lease. The comment's repeat is answered from its recovery
+	// point. The message's and the broadcast's name posts this build wrote as comments, with no
+	// message side: a previous build that carries the guard answers 503 RECOVERY_UNREADABLE with
+	// no Idempotency-Replayed header, one that does not answers its own refusal of a missing
+	// message, and this tree's own build, which dispatch_twobuild_same_test runs as the previous
+	// build, answers the first post replayed. None of the three writes anything.
+	sameSource := builds.previousIsThisSource(t)
+	before := postCountsOf(t, builds)
 	for _, repeat := range []struct {
-		what, path, body, key string
+		what, path, body, key, first string
 	}{
 		{"comment", "/api/v1/issues/" + issue.Key + "/comments", jsonBody(t, map[string]any{
 			"body":     "The mention of a release's first build.",
 			"mentions": []map[string]string{{"target": "session:" + intentSessionOne}},
-		}), "twobuild-intents-comment"},
+		}), "twobuild-intents-comment", comment.ID},
 		{"message", "/api/v1/issues/" + issue.Key + "/messages", jsonBody(t, map[string]any{
 			"body": "The message of a release's first build.", "delivery": "aside",
 			"target": "session:" + intentSessionOne,
-		}), "twobuild-intents-message"},
+		}), "twobuild-intents-message", message.ID},
 		{"broadcast", "/api/v1/broadcasts", jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
-		}), "twobuild-intents-broadcast"},
+		}), "twobuild-intents-broadcast", ""},
 	} {
-		if again := previous.send(t, http.MethodPost, repeat.path, repeat.body, asKeyed(dispatchTestLogin, repeat.key)); again.status >= http.StatusInternalServerError {
-			t.Errorf("the %s's keyed repeat on the %s answered %s", repeat.what, builds.previousName(), again)
+		again := previous.send(t, http.MethodPost, repeat.path, repeat.body, asKeyed(dispatchTestLogin, repeat.key))
+		replayed := again.header.Get(contracts.IdempotencyReplayedHeader)
+		switch {
+		case repeat.what == "comment":
+			if again.status >= http.StatusInternalServerError {
+				t.Errorf("the comment's keyed repeat on the %s answered %s", builds.previousName(), again)
+			}
+		case sameSource:
+			var first struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(again.body, &first); again.status != http.StatusCreated || replayed != "?1" || err != nil ||
+				(repeat.first != "" && first.ID != repeat.first) {
+				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post replayed",
+					repeat.what, builds.previousName(), again, replayed)
+			}
+		case again.status == http.StatusServiceUnavailable:
+			if again.code() != "RECOVERY_UNREADABLE" || replayed != "" {
+				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 503 RECOVERY_UNREADABLE and no replay",
+					repeat.what, builds.previousName(), again, replayed)
+			}
+		default:
+			if again.status < http.StatusBadRequest || replayed != "" {
+				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want its refusal of a missing message",
+					repeat.what, builds.previousName(), again, replayed)
+			}
 		}
+	}
+	if after := postCountsOf(t, builds); after != before {
+		t.Errorf("the %s's keyed repeats wrote posts: %+v after, %+v before", builds.previousName(), after, before)
 	}
 	testwait.Span(t, 3*intentSweep, "No test state can show that the previous build never sends: its keyed "+
 		"repeats and its delivery sweep run in its own process, outside synctest, and a send it made would "+
@@ -517,7 +551,7 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	if sends := listener.sends(); len(sends) != 0 {
 		t.Fatalf("the listener answered %d send of the killed process, want none: %+v", len(sends), sends)
 	}
-	messageID := pendingMessageOfIssue(t, builds, issue.Key)
+	messageID := pendingMessageOfIssue(t, builds, issue.Key, "The message the release before left.")
 
 	// An attempt a dead process left is owed only once it is older than the lease on it
 	// (model.DeliveryClaimLapse, a minute of wall clock that no setting shortens): the sweep's
@@ -551,16 +585,40 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	}
 }
 
-// pendingMessageOfIssue is the one targeted message of the issue, read from the database: the
-// create that wrote it never answered, since the process was killed inside its send.
-func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key string) string {
+// pendingMessageOfIssue is the post of the issue whose body is body, read from the database: the
+// create that wrote it never answered, since the process was killed inside its send. A message
+// the previous release wrote is read as the comment with its id.
+func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key, body string) string {
 	t.Helper()
 	var id string
 	if err := builds.database.Pool.QueryRow(context.Background(),
-		`select id::text from messages where issue_key = $1 and target is not null`, key).Scan(&id); err != nil {
+		`select id::text from comments where issue_key = $1 and body = $2`, key, body).Scan(&id); err != nil {
 		t.Fatalf("read the message the previous build left on %s: %v", key, err)
 	}
 	return id
+}
+
+// postCounts is how many posts and broadcasts the database holds.
+type postCounts struct{ comments, messages, broadcasts int }
+
+// postCountsOf counts the posts of each side and the broadcasts.
+func postCountsOf(t *testing.T, builds *twoBuilds) postCounts {
+	t.Helper()
+	var counts postCounts
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from comments), (select count(*) from messages), (select count(*) from broadcasts)
+	`).Scan(&counts.comments, &counts.messages, &counts.broadcasts); err != nil {
+		t.Fatalf("count the posts: %v", err)
+	}
+	return counts
+}
+
+// previousIsThisSource is whether the previous build is this checkout's own source, the pairing
+// dispatch_twobuild_same_test runs.
+func (b *twoBuilds) previousIsThisSource(t *testing.T) bool {
+	t.Helper()
+	_, commit := twoBuildCurrentSource(t)
+	return b.build.commit == commit
 }
 
 // ageOwedDeliveryAttempts puts every pending attempt and the claim on it five minutes back, past

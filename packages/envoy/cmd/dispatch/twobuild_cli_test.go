@@ -287,10 +287,11 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("after dispatch comment --reply-to, the %s lists no reply %q to %s: %+v", otherName, replyBody, commentID, comments)
 	}
 
-	// message
+	// message: every post is a comment, so a message either build's CLI writes, a moved message's
+	// twin among them, is read in the issue's comments
 	messageBody := "A message " + word
 	run("message", "--issue", issueKey, "--body", messageBody)
-	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/messages", messageBody)
+	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/comments", messageBody)
 
 	// ask
 	question := "Which wave goes first for " + word + "? Recommendation: the quiet one, since it carries the least risk."
@@ -428,7 +429,7 @@ func TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed(t *testing.
 	}
 	reasonPosted := func(key, reason string) bool {
 		t.Helper()
-		return strings.Contains(string(getJSON(t, current, "/api/v1/issues/"+key+"/messages", nil)), reason)
+		return strings.Contains(string(getJSON(t, current, "/api/v1/issues/"+key+"/comments", nil)), reason)
 	}
 	// closeWithChildren runs cli's close of a new family with --include-children against server,
 	// requires the reason, the exit and both statuses to agree, and answers whether it closed.

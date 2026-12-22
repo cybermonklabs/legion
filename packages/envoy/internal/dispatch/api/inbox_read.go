@@ -355,7 +355,7 @@ func (s *server) markInboxReadUnder(
 // project its events name.
 // Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
 // An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (createStoredMessage, own_dismiss.go).
+// writes the individual reply read marks and no dismissal (writeComment, own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
@@ -363,14 +363,14 @@ func (s *server) markInboxReadUnder(
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
-//  2. the root message of every Agent thread a dismissal writes a mark for, `for update`, in
+//  2. the root comment of every Agent thread a dismissal writes a mark for, `for update`, in
 //     ascending id order (inboxDismissLockAgentRoots, api/inbox_dismiss.go), which the version
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
-//  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
-//     message_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
+//  4. the caller's own user_agent_comment_thread_dismissed rows, `for no key update`, in ascending
+//     comment_id order (inboxDismissLockAgentThreads, api/inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
 //     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other

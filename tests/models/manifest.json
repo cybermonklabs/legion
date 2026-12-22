@@ -510,9 +510,11 @@
         "packages/envoy/internal/dispatch/store/migrations/20261221163131_refs_grammar_owed_mirror.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261221163132_refs_result_forms_owed_mirror.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261221163133_refs_store_forms_owed_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261221163134_embeddings_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261221163135_embedding_window_states_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261221163136_mirror_carry_arm.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261221163200_comments_copy.up.sql",
-        "packages/envoy/internal/dispatch/store/migrations/20261221163201_embeddings_mirror.up.sql",
-        "packages/envoy/internal/dispatch/store/migrations/20261221163202_embedding_window_states_mirror.up.sql",
+        "packages/envoy/internal/dispatch/store/migrations/20261221163201_embeddings_park_and_twin.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261221163203_comments_moved_delete_key.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261221163204_comment_mentions_copy.up.sql",
         "packages/envoy/internal/dispatch/store/migrations/20261221163205_comment_deliveries_copy.up.sql",
@@ -549,7 +551,8 @@
         { "name": "owedTogether", "kind": "hold" },
         { "name": "indexedOnce", "kind": "hold" },
         { "name": "embeddedOnce", "kind": "hold" },
-        { "name": "writeDuringCopy", "kind": "witness" }
+        { "name": "writeDuringCopy", "kind": "witness" },
+        { "name": "embedBeforePark", "kind": "witness" }
       ],
       "faults": [
         {

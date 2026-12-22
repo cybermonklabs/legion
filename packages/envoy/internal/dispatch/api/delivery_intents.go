@@ -38,6 +38,25 @@ func intentAddressee(target string) string {
 	return strings.TrimPrefix(target, "session:")
 }
 
+// committedIntentNamesSession reports whether attempt, still pending and pinned to no session, is
+// session's by the delivery intent committed for it: the intent's addressee (intentAddressee) is
+// the session the relay sends the attempt to, which may answer or take the attempt before the relay
+// pins it there. It is the one rule of a comment's reply and of the take; an attempt already pinned
+// or settled is judged by the session it names.
+func committedIntentNamesSession(ctx context.Context, tx pgx.Tx, attempt model.CommentDelivery, session string) (bool, error) {
+	if attempt.SessionID != nil || attempt.State != model.DeliveryStatePending {
+		return false, nil
+	}
+	var named bool
+	err := tx.QueryRow(ctx, `
+		select exists (
+			select 1 from delivery_intents
+			where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 and addressee = $5
+		)
+	`, model.IntentPostComment, attempt.CommentID, attempt.Target, attempt.Attempt, session).Scan(&named)
+	return named, err
+}
+
 // mentionForTarget builds the mention shape a comment create or edit stores in comment_mentions,
 // its event payload and its answer: resolved_session_id names the session for a session: target
 // and is nil for a role: target, whose holder the relay resolves at delivery
@@ -74,14 +93,21 @@ func messageEventOwnerKey(message model.Message, target string) string {
 	return "agent:" + intentAddressee(target)
 }
 
-// attemptDelivery is what attempt 1 of a direct post carries beside its mode: the urgency the
-// person set, whether it may reach only a running session, and the person who asked for it
-// (comment_deliveries.requested_by), whose post the take holds a person to have requested, as a
-// direct message's first attempt records its author. Every other comment's attempt carries none.
+// attemptDelivery is what attempt 1 of a post carries beside its mode. A direct post's carries the
+// urgency the person set, whether it may reach only a running session, and the person who asked
+// for it (comment_deliveries.requested_by), whose post the take holds a person to have requested,
+// as a direct message's first attempt records its author; every other comment's carries none of
+// them. queuesUnknownSession marks the attempt of a post a message route wrote
+// (comment_deliveries.queues_unknown_session), which every later attempt of its mention keeps.
+// createdAt, where set, is the attempt's creation time: a post a message route wrote opens its
+// attempt 1 at the post's own creation time, as every message's first attempt was; nil leaves it
+// the transaction's.
 type attemptDelivery struct {
-	urgency       *string
-	connectedOnly bool
-	requestedBy   *model.Actor
+	urgency              *string
+	connectedOnly        bool
+	requestedBy          *model.Actor
+	queuesUnknownSession bool
+	createdAt            *time.Time
 }
 
 // queueMentionAttempt queues attempt 1 of one mention of commentID on the writer's ledger and
@@ -103,10 +129,11 @@ func queueMentionAttempt(
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
-			                                urgency, connected_only, requested_by)
-			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6)
+			                                urgency, connected_only, requested_by, queues_unknown_session, created_at)
+			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6, $7, coalesce($8::timestamptz, now()))
 			returning `+commentDeliveryColumns,
 			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly), requester,
+			delivery.queuesUnknownSession, delivery.createdAt,
 		).QueryRow(func(row pgx.Row) error {
 			read, err := scanCommentDelivery(row)
 			*attempt = read
@@ -221,7 +248,7 @@ type retriedIntent struct {
 }
 
 // commitRetryIntent is the part of a Retry that its claim transaction runs before its commit
-// (claimCommentDeliveryAttempt or recordPendingMessageDelivery, unbound, through the hook the
+// (claimCommentDeliveryAttempt, unbound, through the hook the
 // Retry route passes): it commits the delivery intent of the attempt the claim took
 // (insertDeliveryIntentTx), then runs the beforeDeliveryCommit seam on tx, naming the intent it
 // inserted, or none for an attempt that already had one.

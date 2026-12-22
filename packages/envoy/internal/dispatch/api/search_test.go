@@ -590,15 +590,14 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 }
 
 // seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
-// n.", and answers their ids. It writes each message's row and its graph node, as
-// createStoredMessage writes them, in one transaction, and leaves out of that transaction the
-// issue's owner lock (lockIssue), a keyed request's recovery point (queueRequestKeyRecovery), the
-// event, and the block and reference index (planPendingItem, indexWrite). Search reads none of
-// those: its keyword message arm reads the row and its issue, the filter over every arm reads the
-// node's visibility (searchKindsCTE), and the page reads message_blocks only for the blocks a
-// meaning window covers (searchPageAndTailReading), which a server with no embedder has none of.
-// The seed records no event, so the node's facts carry none (graphstore.NoEvent), where the
-// route's carry the message's own.
+// n.", and answers their ids. It writes each message's row and its graph node, as the message
+// create of the release before wrote them, in one transaction, and leaves out of that transaction
+// the issue's owner lock, a keyed request's recovery point, the event, and the block and reference
+// index. Search reads none of those: its keyword message arm reads the row and its issue, the
+// filter over every arm reads the node's visibility (searchKindsCTE), and the page reads
+// message_blocks only for the blocks a meaning window covers (searchPageAndTailReading), which a
+// server with no embedder has none of. The seed records no event, so the node's facts carry none
+// (graphstore.NoEvent), where the route's carried the message's own.
 func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -615,11 +614,15 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	`, count).Scan(&ids, &createdAt); err != nil {
 		t.Fatalf("draw the ids of %d messages: %v", count, err)
 	}
+	project, _, err := graphstore.ScopeOf(ctx, tx, &issueKey, nil)
+	if err != nil {
+		t.Fatalf("read the project of %s: %v", issueKey, err)
+	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
-			t.Fatalf("plan the node of message %s: %v", id, err)
-		}
+		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{
+			graphstore.Created(graphstore.MessageNode(id, project, nil, author, createdAt)),
+		}, nil)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {

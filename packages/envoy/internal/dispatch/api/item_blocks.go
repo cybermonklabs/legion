@@ -42,18 +42,10 @@ func (s *server) getCommentBlocks(w http.ResponseWriter, r *http.Request) {
 	s.writeItemBlocks(w, r, refs.ItemComment, who)
 }
 
-// getMessageBlocks answers GET /api/v1/messages/{id}/blocks: the message's current blocks, under
-// the read rule of GET /api/v1/messages/{id} (readableMessageThread), so a session reads the blocks
-// of a direct message only in a conversation it is in.
+// getMessageBlocks answers GET /api/v1/messages/{id}/blocks: the blocks of the post's comment, read
+// as GET /api/v1/comments/{id}/blocks reads them (getCommentBlocks), under its session rule.
 func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.readableMessageThread(w, r); !ok {
-		return
-	}
-	who, ok := s.actingReader(w, r)
-	if !ok {
-		return
-	}
-	s.writeItemBlocks(w, r, refs.ItemMessage, who)
+	s.getCommentBlocks(w, asMessageRoute(r, true))
 }
 
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, who model.Actor) {

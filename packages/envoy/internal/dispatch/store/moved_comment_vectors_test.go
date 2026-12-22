@@ -72,9 +72,10 @@ func (p *mirrorPosts) expectCopy(what, id string, want bool) {
 // on a database it migrates one migration at a time, and after each write holds
 // moved_comment_vectors to the comment_block windows marked moved that hold a vector and a project
 // and whose comment stands (expectCopies), in their projects' partitions.
-//   - After each migration from the first mirror trigger migration to the last one before the copy,
-//     the base writes by SQL a message, a comment_block window of the comment the mirror inserted,
-//     as its tick writes one, and then a vector on it, as its embed scan commits one.
+//   - After each migration from the arm (movedFirstCarryMigration) to the last one
+//     before the copy, the base writes by SQL a message, a comment_block window of the comment the
+//     mirror inserted, as its tick writes one, and then a vector on it, as its embed scan commits
+//     one.
 //   - After the copy: the vector copy's twin of a window embedded before the migrations; the park
 //     twin of a window pending at them, and its vector; a moved post of a project made later, whose
 //     copy is in the default partition; a base window the mirror twins, and the vector a base scan
@@ -93,8 +94,8 @@ func (p *mirrorPosts) expectCopy(what, id string, want bool) {
 // Production change that fails it: the copy triggers dropped (a mirrored base write leaves no
 // copy); embeddings_moved_copy without its delete on an update that clears the vector (the cleared
 // window's copy stays); comments_moved_delete_key without its delete branch (the directly deleted
-// comment's copies stay); or the copy triggers created after the first mirror trigger migration
-// (the base's window written in between has no copy).
+// comment's copies stay); or the copy triggers created after the arm (the base's window
+// written in between has no copy).
 func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 	t.Parallel()
 	p, migrations := openMovedWindowPosts(t)
@@ -111,8 +112,8 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 	p.baseWindow("message", embedded, "b1", "A post whose window holds a vector.")
 	p.embedWindow("message_block", windowOf("message", embedded, "b1"), "base-model", 0.5)
 
-	p.migrateOneAtATime(migrationsIn(migrations, 0, movedFirstMirrorTriggerMigration), nil)
-	p.migrateOneAtATime(migrationsIn(migrations, movedFirstMirrorTriggerMigration, movedCommentsCopyMigration), func(version int) {
+	p.migrateOneAtATime(migrationsIn(migrations, 0, movedFirstCarryMigration), nil)
+	p.migrateOneAtATime(migrationsIn(migrations, movedFirstCarryMigration, movedCommentsCopyMigration), func(version int) {
 		at := func(what string) string { return fmt.Sprintf("after migration %d, %s", version, what) }
 		message := post()
 		p.baseMessage(message, "MIRROR-1", "A message the base writes in the migration window.")

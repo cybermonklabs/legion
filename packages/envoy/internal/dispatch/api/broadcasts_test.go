@@ -804,16 +804,17 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 	}
 	// Every recipient carries its attempt from the moment the broadcast is written, opened
 	// pending and unclaimed: a recipient with no attempt could only be moved by a delivery in
-	// another mode, which is a second frame wherever the first one landed.
+	// another mode, which is a second frame wherever the first one landed. Each copy is a direct
+	// post, whose attempt names its session only once the relay's prepare has resolved it, as every
+	// comment attempt does, so a pending one names none.
 	for _, recipient := range created.Recipients {
 		if len(recipient.Message.Deliveries) != 1 {
 			t.Fatalf("%s carries %#v, want one attempt opened with the broadcast",
 				recipient.SessionID, recipient.Message.Deliveries)
 		}
 		attempt := recipient.Message.Deliveries[0]
-		if attempt.Attempt != 1 || attempt.State != "pending" || attempt.Delivery != "btw" ||
-			attempt.SessionID != recipient.SessionID {
-			t.Fatalf("%s attempt = %#v, want attempt 1 pending in the broadcast's mode",
+		if attempt.Attempt != 1 || attempt.State != "pending" || attempt.Delivery != "btw" || attempt.SessionID != "" {
+			t.Fatalf("%s attempt = %#v, want attempt 1 pending in the broadcast's mode, naming no session yet",
 				recipient.SessionID, attempt)
 		}
 	}
@@ -824,11 +825,12 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 		t.Fatalf("recipients = %#v", delivered.Recipients)
 	}
 	for _, recipient := range delivered.Recipients {
-		// The worker settles the attempt the write opened; it never opens a second one beside it.
+		// The worker settles the attempt the write opened; it never opens a second one beside it,
+		// and the attempt it sent names the session it was sent to.
 		if len(recipient.Message.Deliveries) != 1 || recipient.Message.Deliveries[0].Attempt != 1 ||
-			recipient.Message.Deliveries[0].State != "sent" {
-			t.Fatalf("%s attempts = %#v, want the one attempt settled sent",
-				recipient.SessionID, recipient.Message.Deliveries)
+			recipient.Message.Deliveries[0].State != "sent" || recipient.Message.Deliveries[0].SessionID != recipient.SessionID {
+			t.Fatalf("%s attempts = %#v, want the one attempt settled sent to %s",
+				recipient.SessionID, recipient.Message.Deliveries, recipient.SessionID)
 		}
 	}
 }
@@ -920,7 +922,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		func() (int, bool) {
 			var pending int
 			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from message_deliveries where message_id = $1 and state = 'pending'`,
+				`select count(*) from comment_deliveries where comment_id = $1 and state = 'pending'`,
 				message).Scan(&pending); err != nil {
 				t.Fatalf("count pending attempts: %v", err)
 			}
@@ -930,12 +932,12 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	listenerState.Lock()
 	sends := append([]string(nil), listenerState.sends...)
 	listenerState.Unlock()
-	if len(sends) != 1 || sends[0] != message+":steer" {
-		t.Fatalf("listener sends = %#v, want only the human's mode change (%s:steer)", sends, message)
+	if want := model.CommentMentionIdempotencyKey(message, "session:planner", "steer"); len(sends) != 1 || sends[0] != want {
+		t.Fatalf("listener sends = %#v, want only the human's mode change (%s)", sends, want)
 	}
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from message_deliveries where message_id = $1`, message).Scan(&attempts); err != nil {
+		`select count(*) from comment_deliveries where comment_id = $1`, message).Scan(&attempts); err != nil {
 		t.Fatalf("count attempts: %v", err)
 	}
 	if attempts != 2 {

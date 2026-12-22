@@ -116,11 +116,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.blocks"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.texts"},
 	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
-	// comment_deliveries or message_deliveries, neither of them projected.
+	// comment_deliveries, which is not projected.
 	{Function: Function{"internal/dispatch/api/post_history.go", "api.queueDeletedPostSettlement"}, Verb: "update", Table: "read.table"},
 	// A delivery intent's claim mirrored onto its attempt row - the relay's re-take of it
 	// (intentClaimMirrorSQL) and the outbox's adoption of an older build's attempt
-	// (Outbox.adoptAttempt): comment_deliveries or message_deliveries, neither of them projected.
+	// (Outbox.adoptAttempt): comment_deliveries, which is not projected.
 	{Function: Function{"internal/dispatch/api/relay_intent.go", "api.intentClaimMirrorSQL"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
@@ -170,14 +170,14 @@ var RuntimeTableSites = []RuntimeTableSite{
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a
 // column of it a tuple projects, by the file each is in and the function that issues the
 // statement: the comment create's row, which the comment route and the comment an issue write
-// leaves both queue (queueCommentRow), the comment reply, a session's reply from a delivery
-// callback, the seed's batches of comments, each beside the nodes the batch's rows project, and the
-// comment write of the backfill and of the block-index tick.
+// leaves both queue (queueCommentRow), the comment reply, which a session's reply from a delivery
+// callback at a message route writes too, the seed's batches of comments, each beside the nodes
+// the batch's rows project, and the comment write of the backfill and of the block-index tick.
 var CommentsRowWriters = []Function{
 	{"internal/dispatch/api/comment_create.go", "api.queueCommentRow"},
 	{"internal/dispatch/api/comment_delivery.go", "api.*server.answerCommentDelivery"},
-	{"internal/dispatch/api/message_delivery.go", "api.*server.insertSessionReply"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeComments"},
+	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeMessages"},
 	{"internal/dispatch/refs/comment_nodes.go", "refs.CommentWrite.Queue"},
 }
 

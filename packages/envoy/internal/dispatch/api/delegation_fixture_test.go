@@ -224,8 +224,10 @@ type delegationScene struct {
 	conversation    string
 }
 
-// deliveredMessage waits for the relay's committed receipt before a test reads its effects.
-// Subscribe before the write so a fast relay cannot publish the receipt before the wait begins.
+// deliveredMessage waits for the relay's committed receipt before a test reads its effects: the
+// comment.delivery of attempt 1 of the post create wrote, since every post a message route writes is
+// a comment. Subscribe before the write so a fast relay cannot publish the receipt before the wait
+// begins.
 func (rig *delegationAPIRig) deliveredMessage(t *testing.T, create func() string) string {
 	t.Helper()
 	published, stop := rig.deps.Events.Subscribe()
@@ -233,12 +235,12 @@ func (rig *delegationAPIRig) deliveredMessage(t *testing.T, create func() string
 	relayBesideOnce(t, rig.database)
 	id := create()
 	for {
-		event := testwait.Receive(t, "the relay's message.delivery receipt for "+id, published)
+		event := testwait.Receive(t, "the relay's comment.delivery receipt for "+id, published)
 		if event.Type == "" {
-			t.Fatalf("the event subscription closed before message %s was delivered", id)
+			t.Fatalf("the event subscription closed before post %s was delivered", id)
 		}
-		if receipt, ok := event.Payload.(model.MessageDeliveryEventPayload); ok &&
-			event.Type == "message.delivery" && receipt.MessageID == id && receipt.Attempt == 1 {
+		if receipt, ok := event.Payload.(model.CommentDeliveryEventPayload); ok &&
+			event.Type == "comment.delivery" && receipt.CommentID == id && receipt.Attempt == 1 {
 			return id
 		}
 	}

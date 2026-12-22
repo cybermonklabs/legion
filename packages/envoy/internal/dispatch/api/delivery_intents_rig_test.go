@@ -413,14 +413,15 @@ func awaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) [
 	})
 }
 
-// awaitIntentOfMessage waits until a message of body holds a delivery intent, committed, and
-// answers the message's id and its intents: the write a request running on a goroutine of its own
-// makes has committed.
+// awaitIntentOfMessage waits until a message of body - the comment a message route wrote, or the
+// comment the mirror carried a base message into - holds a delivery intent, committed, and answers
+// the post's id and its intents: the write a request running on a goroutine of its own makes has
+// committed.
 func awaitIntentOfMessage(t *testing.T, database *store.Store, body string) (string, []model.DeliveryIntent) {
 	t.Helper()
 	intents := testwait.Until(t, fmt.Sprintf("the message %q to commit its delivery intent", body), func() ([]model.DeliveryIntent, bool) {
 		intents, err := readDeliveryIntents(context.Background(), database.Pool,
-			`post_id in (select id from messages where body = $1)`, body)
+			`post_id in (select id from comments where body = $1)`, body)
 		if err != nil {
 			t.Fatalf("read the delivery intents of the message %q: %v (delivery_intents is the table of dispatch://INFRA-7343's W2, and the writers commit their intents in it from its W3)", body, err)
 		}
@@ -468,7 +469,7 @@ func awaitAttemptSettledStepping(
 			`, post, target, attempt).Scan(&state)
 		} else {
 			err = database.Pool.QueryRow(context.Background(), `
-				select state from message_deliveries where message_id = $1 and attempt = $2
+				select state from comment_deliveries where comment_id = $1 and attempt = $2
 			`, post, attempt).Scan(&state)
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

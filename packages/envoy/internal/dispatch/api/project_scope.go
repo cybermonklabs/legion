@@ -363,22 +363,12 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 	`, id))
 }
 
-// projectOfMessage is the same one hop for a message, which hangs from an issue or from nothing
-// at all: a direct message between a person and a session belongs to no project, so it resolves
-// to none here, and the two routes a session answers its own delivery on are classed
-// scopeSession rather than this.
+// projectOfMessage is the same one hop for a message route's post, which is a comment
+// (commentProject): a post of a direct conversation belongs to no project, so it resolves to none
+// here, and the two routes a session answers its own delivery on are classed scopeSession rather
+// than this.
 func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
-	return messageProject(ctx, q, r.PathValue("id"))
-}
-
-func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
-	return scanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join projects p on p.key = i.project_key
-		where m.id = $1
-	`, id))
+	return commentProject(ctx, q, r.PathValue("id"))
 }
 
 // projectOfCheckResult is one hop to the project of the issue the result was recorded on,

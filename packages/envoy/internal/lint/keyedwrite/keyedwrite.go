@@ -248,8 +248,6 @@ var Reached = []Function{
 	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
 	{"internal/dispatch/api/delivery_intents.go", "server.commitRetryIntent"},
 	{"internal/dispatch/api/delivery_intents.go", "insertDeliveryIntentTx"},
-	{"internal/dispatch/api/messages.go", "server.createStoredMessage"},
-	{"internal/dispatch/api/message_delivery.go", "server.recordPendingMessageDelivery"},
 	{"internal/dispatch/architecture/importer.go", "Importer.touch"},
 }
 
@@ -262,16 +260,16 @@ var ReadsThroughAPool = []Function{
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that
 // may hold a pool, which the rule must see.
 var ReadsThroughAnInterface = []Function{
-	{"internal/dispatch/api/messages.go", "server.loadMessage"},
+	{"internal/dispatch/api/comment_queries.go", "server.loadComment"},
 }
 
 // SentOnThePool are functions whose every statement sent through an interface a keyed path hands
-// the pool: the keyed delivery writes hand loadMessage the pool (acceptDeliveryAs,
-// retryMessageDelivery). SentInATransaction are functions whose every such statement every keyed
-// path hands a transaction: createIssueFrom's, and writeNearCopyCheckApart's.
+// the pool: the keyed Retry hands loadComment the pool (retryCommentMention).
+// SentInATransaction are functions whose every such statement every keyed path hands a
+// transaction: createIssueFrom's, and writeNearCopyCheckApart's.
 var (
 	SentOnThePool = []Function{
-		{"internal/dispatch/api/messages.go", "server.loadMessage"},
+		{"internal/dispatch/api/comment_queries.go", "server.loadComment"},
 	}
 	SentInATransaction = []Function{
 		{"internal/dispatch/api/near_copy_checks.go", "server.writeNearCopyCheck"},

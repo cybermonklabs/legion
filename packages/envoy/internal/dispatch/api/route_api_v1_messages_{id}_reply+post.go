@@ -17,7 +17,7 @@ var _ = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodPost, "/messages/{id}/replies"),
 	WriteClass: scopeSession,
 	Delegation: delegationMessageReply,
-	ID:         &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
+	ID:         &idRoute{Kind: "comment", NotFound: apicode.MessageNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: replyRead{}, Request: messageReplyInput{}, Params: messageReplyQuery{},
 		// An attempt already answered is answered the stored reply, 200, marked duplicate

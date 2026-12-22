@@ -302,25 +302,28 @@ type messageThreadPage struct {
 	Remaining int                `json:"remaining"`
 }
 
-// messageThreadPageQuery selects roots and their activity for readMessageThreadPage. A
-// thread includes replies at every depth. Any entry can match author or supply a person's
+// messageThreadPageQuery selects the roots of an issue's message threads and their activity for
+// readMessageThreadPage: the issue's unanchored comments outside ask threads (listIssueMessageRootsQuery)
+// and the replies flattened onto them. Any entry can match author or supply a person's
 // participation. Creation times decide activity, including deleted entries but not edits.
 //
-// Under person=in, a user entry or an untargeted root qualifies. Under person=none, the root
-// must target a role or session and no entry may be by a user. Both filters exclude roots by
-// the issue project's daemon from the walk's seed, so even a person's reply cannot bring
-// them back. Without person, the daemon is an ordinary author.
+// A root is targeted where it names exactly one mention, the target a message of it reads
+// (messageTargetOfComment). Under person=in, a user entry or an untargeted root qualifies. Under
+// person=none, the root must be targeted and no entry may be by a user. Both filters exclude roots
+// by the issue project's daemon, so even a person's reply cannot bring them back. Without person,
+// the daemon is an ordinary author.
 var messageThreadPageQuery = `
- with recursive roots as (
-  select id, author, created_at, target
-  from messages
-  where issue_key = $1 and in_reply_to is null
-   and ($6 = '' or not (author->>'kind' = 'session' and author->>'id' = $7))
+ with roots as (
+  select c.id, c.author, c.created_at,
+   (select count(*) from comment_mentions m where m.comment_id = c.id) = 1 as targeted
+  from comments c
+  where c.issue_key = $1 and c.reply_to is null and c.ask_id is null and c.anchor is null
+   and ($6 = '' or not (c.author->>'kind' = 'session' and c.author->>'id' = $7))
  ), entries as (
-  select id as root_id, id, author, created_at from roots
+  select id as root_id, author, created_at from roots
   union all
-  select e.root_id, m.id, m.author, m.created_at
-  from entries e join messages m on m.in_reply_to = e.id
+  select r.id, c.author, c.created_at
+  from roots r join comments c on c.reply_to = r.id
  ), activity as (
   select root_id as id, max(created_at) as last_activity_at, bool_or(author->>'kind' = 'user') as has_person
   from entries group by root_id
@@ -328,12 +331,12 @@ var messageThreadPageQuery = `
  ), threads as (
   select a.id, a.last_activity_at from activity a join roots r on r.id = a.id
   where $6 = ''
-   or ($6 = 'in' and (a.has_person or r.target is null))
-   or ($6 = 'none' and not a.has_person and r.target is not null)
+   or ($6 = 'in' and (a.has_person or not r.targeted))
+   or ($6 = 'none' and not a.has_person and r.targeted)
  )` + selectThreadPage
 
-// readMessageThreadPage selects roots first, then uses hydrateMessageThreads as the list
-// does. This limits body and display tree work to the chosen threads.
+// readMessageThreadPage selects roots first, then builds their threads as the list does
+// (messageThreadsOf). This limits body and display tree work to the chosen threads.
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
@@ -344,17 +347,17 @@ func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 	if len(selected.positions) == 0 {
 		return result, nil
 	}
-	rows, err := pool.Query(ctx, `select `+messageColumns+`
+	rows, err := pool.Query(ctx, `select `+commentColumns+`
   from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
-  join messages on id = picked.thread_id order by picked.pos`, selected.ids())
+  join comments on id = picked.thread_id order by picked.pos`, selected.ids())
 	if err != nil {
 		return messageThreadPage{}, err
 	}
-	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return scanMessage(row) })
+	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return scanComment(row) })
 	if err != nil {
 		return messageThreadPage{}, err
 	}
-	reads, err := s.hydrateMessageThreads(ctx, who, roots, trees)
+	reads, err := s.messageThreadsOf(ctx, who, roots, trees)
 	if err != nil {
 		return messageThreadPage{}, err
 	}

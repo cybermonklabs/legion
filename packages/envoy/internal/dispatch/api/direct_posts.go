@@ -109,21 +109,27 @@ func (direct *directPost) noted(ctx context.Context, comment model.Comment) {
 }
 
 // createDirectPost is POST /agents/{session_id}/comments at both versions: a person's direct post
-// to the session the path names, written as a comment that session owns (writeComment). The
-// person is recorded with the credential's act (actingPerson), so a post an agent's token writes
-// is a card, never the person's turn. A Send under a request key keeps the key beside the post
-// when the person acts as themselves (comment_send_request_keys).
+// to the session the path names (writeDirectPost).
 func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
+	s.writeDirectPost(w, r, actor, v2Body[directPostInput](r))
+}
+
+// writeDirectPost writes input, actor's direct post to the session the path's {session_id}
+// names, as a comment that session owns (writeComment): the work of POST
+// /agents/{session_id}/comments and of the agent message routes. The person is recorded with the
+// credential's act (actingPerson), so a post an agent's token writes is a card, never the
+// person's turn. A Send under a request key keeps the key beside the post when the person acts as
+// themselves (comment_send_request_keys).
+func (s *server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor model.Actor, input directPostInput) {
 	session, err := requestSessionID(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	input := v2Body[directPostInput](r)
 	if input.Urgency != nil && !validMessageUrgency(*input.Urgency) {
 		writeError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
@@ -140,10 +146,11 @@ func (s *server) createDirectPost(w http.ResponseWriter, r *http.Request) {
 	s.writeComment(w, r, sessionOwner(session), comment, direct)
 }
 
-// awaitDirectPostAttempts waits up to a second for the relay's outcome of the attempt a direct
-// post's create opened (awaitRelayOutcome), and leaves it in comment as the relay settled it, or
-// pending, as a direct message's create answers its attempt.
-func (s *server) awaitDirectPostAttempts(ctx context.Context, comment *model.Comment, intents []string) {
+// awaitOneAttemptSettled waits up to a second for the relay's outcome of the one attempt a post's
+// create opened (awaitRelayOutcome) - a direct post's, or an issue message's at its message route -
+// and leaves it in comment as the relay settled it, or pending, as a message's create answered its
+// attempt.
+func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comment, intents []string) {
 	if len(comment.Deliveries) != 1 {
 		return
 	}
@@ -245,25 +252,33 @@ func (s *server) directPostOwner(ctx context.Context, id string) (direct bool, s
 }
 
 // admitsDirectPostRead holds a read by id of a post of a direct conversation to the session rule
-// a direct message's read keeps (readableThreadAs): a credential with the person scope reads it,
-// and every other is read as the session it proves, or else the one its session parameter names:
-// none at all is 400 SESSION_REQUIRED, and a session outside the conversation - not its session,
-// not a session that wrote in it, and not one the listener confirms as its session's successor -
-// is 403 THREAD_FORBIDDEN. A carried post to a role that no session owns is read by the person
-// scope alone. A comment an issue or a document owns, and an id no comment holds, are the route's
-// to answer. It reports whether the read may go on, once it has written the refusal where not.
+// a direct message's read kept: a credential with the person scope reads it, and every other is
+// read as the session it proves, or else the one its session parameter names: none at all is 400
+// SESSION_REQUIRED, and a session outside the conversation - not its session, not a session that
+// wrote in it, and not one the listener confirms as its session's successor - is 403
+// THREAD_FORBIDDEN. A carried post to a role that no session owns is read by the person scope
+// alone. A comment an issue or a document owns, and an id no comment holds, are the route's to
+// answer. It reports whether the read may go on, once it has written the refusal where not.
 func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := s.admitsDirectPostReadAs(w, r)
+	return ok
+}
+
+// admitsDirectPostReadAs is admitsDirectPostRead, with the session of the conversation where the
+// listener's confirmation of its successor is what admitted the read, which a message route's
+// read names in replaced_session; "" where anything else admitted it.
+func (s *server) admitsDirectPostReadAs(w http.ResponseWriter, r *http.Request) (string, bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
-		return true
+		return "", true
 	}
 	direct, owner, head, found, err := s.directPostOwner(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return false
+		return "", false
 	}
 	if !found || !direct || caller.Credential.Holds(model.ScopePerson) {
-		return true
+		return "", true
 	}
 	proven := ""
 	if caller.Credential != nil {
@@ -273,38 +288,41 @@ func (s *server) admitsDirectPostRead(w http.ResponseWriter, r *http.Request) bo
 	if proven != "" && session != "" && session != proven {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
-		return false
+		return "", false
 	}
 	if session == "" {
 		session = proven
 	}
 	if session == "" {
 		writeError(w, r, apicode.SessionRequired, "a direct conversation is read as a session in it: name yours in ?session=")
-		return false
+		return "", false
 	}
-	in, err := s.inDirectConversation(r, owner, head, session)
+	in, successor, err := s.inDirectConversation(r, owner, head, session)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return false
+		return "", false
 	}
 	if !in {
 		writeError(w, r, apicode.ThreadForbidden,
 			"session "+session+" is not in this direct conversation and did not replace its session")
-		return false
+		return "", false
 	}
-	return true
+	if successor {
+		return *owner, true
+	}
+	return "", true
 }
 
 // inDirectConversation reports whether session is in the direct conversation of owner whose head
 // is head: it is owner, it wrote a post of the conversation, or the listener confirms it as
-// owner's successor, under the caller rule a reply's successor is held to (lookUpRoleHolderReply).
-// A conversation no session owns has none of them.
-func (s *server) inDirectConversation(r *http.Request, owner *string, head, session string) (bool, error) {
+// owner's successor, under the caller rule a reply's successor is held to (lookUpRoleHolderReply),
+// which successor reports. A conversation no session owns has none of them.
+func (s *server) inDirectConversation(r *http.Request, owner *string, head, session string) (in, successor bool, err error) {
 	if owner == nil {
-		return false, nil
+		return false, false, nil
 	}
 	if *owner == session {
-		return true, nil
+		return true, false, nil
 	}
 	var wrote bool
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
@@ -312,25 +330,26 @@ func (s *server) inDirectConversation(r *http.Request, owner *string, head, sess
 			select 1 from comments
 			where (id = $1 or reply_to = $1) and author->>'kind' = 'session' and author->>'id' = $2
 		)`, head, session).Scan(&wrote); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if wrote {
-		return true, nil
+		return true, false, nil
 	}
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
-		return false, nil
+		return false, false, nil
 	}
 	actor.Kind, actor.ID = "session", session
 	route := "session:" + *owner
 	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, owner, actor, s.callerPrincipal(r))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return resolution.allows(route), nil
+	allowed := resolution.allows(route)
+	return allowed, allowed, nil
 }
 
 // refusedDirectPostWrite answers a write of a post of a direct conversation through a comment

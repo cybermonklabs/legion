@@ -15,8 +15,8 @@ import (
 // nobody has a row on is named as [] rather than left out. threadID is the thread as the
 // triggers key it: an ask's id; a comment's ask, else the root it replies to, else itself; an
 // issue message's root up in_reply_to. A writer whose write phase is one batch has the event's
-// insert read them instead (ThreadLoginsOf). A direct (issue-less) message keeps no row here,
-// and names its thread root's author instead (api/thread_logins.go, directThreadLogins).
+// insert read them instead (ThreadLoginsOf). A post of a direct conversation keeps no row here:
+// its Inbox row is the Agent row of its conversation's person.
 func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]string, error) {
 	logins := []string{}
 	if err := q.QueryRow(ctx, threadLoginsQuery("$1"), threadID).Scan(&logins); err != nil {

@@ -43,4 +43,6 @@ drop function mirror_message_owner(uuid);
 drop function mirror_thread_head(uuid);
 drop function mirror_leave(text);
 drop function mirror_enter();
+drop function mirror_armed();
+drop table mirror_carry_armed;
 drop table comment_block_texts_owed;

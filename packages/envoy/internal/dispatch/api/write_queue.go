@@ -73,11 +73,10 @@ func (s *server) queueLoggedEvent(ledger *docs.Ledger, event model.Event, logins
 	})
 }
 
-// queueLoggedEventOn is queueLoggedEvent's step on b itself, for a route that runs its write
-// phase as a batch of its own (store.RunWrite: createStoredMessage, editMessageAs, deleteMessageAs):
-// the event's insert with the thread_logins it reads, then the stamp of fromKind/fromID's new
-// reference edges with the event's id, none for an empty fromKind. appended receives the event
-// once the batch has run it, for the route to publish after its commit.
+// queueLoggedEventOn is queueLoggedEvent's step on b itself: the event's insert with the
+// thread_logins it reads, then the stamp of fromKind/fromID's new reference edges with the
+// event's id, none for an empty fromKind. appended receives the event once the batch has run it,
+// for the route to publish after its commit.
 func (s *server) queueLoggedEventOn(
 	b *store.WriteBatch, event model.Event, logins *events.Logins, fromKind, fromID string, appended func(model.Event),
 ) error {
@@ -137,11 +136,11 @@ func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *d
 	return changes, queueReplacement(ledger, replacement)
 }
 
-// queueItemReferences plans the index of the blocks of a comment or an issue message this
-// transaction writes at `at`, as writer, and the mentions each holds, with the reconciliation of
-// the item's own references (planPendingItem), and queues the index's statements and the
-// reconciliation's, in that order, in tx's write phase. A direct message (cites false) writes no
-// mention, so its blocks hold none either: its blocks alone are indexed, and it moves nothing.
+// queueItemReferences plans the index of the blocks of a comment this transaction writes at `at`,
+// as writer, and the mentions each holds, with the reconciliation of the item's own references
+// (planPendingItem), and queues the index's statements and the reconciliation's, in that order,
+// in tx's write phase. An item that cites nothing (cites false) writes no mention, so its blocks
+// hold none either: its blocks alone are indexed, and it moves nothing.
 // Every read below runs under the ledger the write queues on, whatever context the route passed
 // (docs.Ledger.ReadContext). read is the item's index and held references where its caller read
 // them in a batch of its own (readNewComment), and nil to read them here.
@@ -160,12 +159,10 @@ func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *doc
 // those fields and only for a body that names a question block (refs.NewPendingDocument,
 // refs.PendingDocument), since no read of that row can answer it yet.
 //
-// Every route that writes a comment or an issue message plans through this one call, in one of
-// three shapes: the one whose insert is queued on a ledger and whose index is queued beside it
-// (queueItemReferences), the one whose insert is queued on a batch it runs itself
-// (createStoredMessage), and the two delivery replies, which have not made the insert at all
-// when they plan and run the planned step where they make their write (planCommentReply,
-// planMessageReply). read is what planItemWrite takes.
+// Every route that writes a comment plans through this one call, in one of two shapes: the one
+// whose insert is queued on a ledger and whose index is queued beside it (queueItemReferences),
+// and the delivery reply, which has not made the insert at all when it plans and runs the planned
+// step where it makes its write (planCommentReply). read is what planItemWrite takes.
 func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
 	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
@@ -186,17 +183,15 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledge
 	return changes, ledger.Queue(write)
 }
 
-// planEditedItem is planItemWrite for a rewrite of a stored comment's or issue message's body
-// from previous to body, at `at`, with the block ids the editor carried (carried; nil: the ids
-// follow the text): an edit of either kind, and a delete's clear, whose body is empty
-// (clearDeletedPostBody). writer is the author the item's row records, whom its short ids
-// resolve for (refs.NewReader). Both kinds it rewrites cite what they mention, and the counted
-// targets also name every target the item still cites when the rewrite moves the head of its
-// text, which each of its edges shows (refs.EditedTargets, which reads both texts with the shared
-// grammar against this server's deployment). It is the one plan of every such rewrite, which its
-// caller queues where it makes the write: on a comment's ledger (queueEditedItemReferences, and
-// deleteCommentAs's through clearDeletedPostBody) or on the batch a message's route runs itself
-// (editMessageAs, and deleteMessageAs's through clearDeletedPostBody).
+// planEditedItem is planItemWrite for a rewrite of a stored comment's body from previous to body,
+// at `at`, with the block ids the editor carried (carried; nil: the ids follow the text): an edit,
+// and a delete's clear, whose body is empty (clearDeletedPostBody). writer is the author the
+// item's row records, whom its short ids resolve for (refs.NewReader). A rewrite cites what it
+// mentions, and the counted targets also name every target the item still cites when the rewrite
+// moves the head of its text, which each of its edges shows (refs.EditedTargets, which reads both
+// texts with the shared grammar against this server's deployment). It is the one plan of every
+// such rewrite, which its caller queues on the comment's ledger (queueEditedItemReferences, and
+// deleteCommentAs's through clearDeletedPostBody).
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
@@ -209,9 +204,8 @@ func (s *server) planEditedItem(
 // of its own references, counts what they and edited (the targets an edit moves although its
 // edges stay; nil for a first write) move, and returns those counts with the step that writes
 // both, for the route to run where it makes the write: queued on its ledger
-// (queueItemReferences), on the batch of a transaction that runs its write phase itself
-// (createStoredMessage), or as a batch of its own beside the statements of a route that writes
-// as it goes (store.RunWrite, the two delivery replies). The reconciliation is queued after the
+// (queueItemReferences), or as a batch of its own beside the statements of a route that writes
+// as it goes (store.RunWrite, the delivery reply). The reconciliation is queued after the
 // index, so it settles the item's row of the forms queue after both deletes
 // (refs.Replacement.SettlingForms), and the excerpt of each block is cut in the plan, against this
 // server's deployment (refs.PlanItemIndex).
@@ -219,8 +213,7 @@ func (s *server) planEditedItem(
 // Every read it makes runs under the context it is given, which its caller derives from the
 // ledger the write queues on (queueItemReferences, docs.Ledger.ReadContext), so a mention of a
 // row this transaction has queued resolves to that row (refs.Pending). A transaction that runs
-// its own write phase has queued no row and reads under the context it holds
-// (createStoredMessage, planCommentReply, planMessageReply).
+// its own write phase has queued no row and reads under the context it holds (planCommentReply).
 //
 // document is what the route hands over for an item whose row this transaction has not written,
 // so that no read of it can answer: the document its `#id`s resolve against

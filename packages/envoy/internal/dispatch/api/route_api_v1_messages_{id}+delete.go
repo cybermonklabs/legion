@@ -18,7 +18,7 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).deleteMessage,
 	Successor:  successorIs(http.MethodDelete, "/messages/{id}"),
 	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "message", NotFound: apicode.NotFound},
+	ID:         &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.Message{}, Request: actorInput{}, OptionalRequest: true,
 	},

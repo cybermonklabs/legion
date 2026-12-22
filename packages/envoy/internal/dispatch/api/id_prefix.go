@@ -302,7 +302,7 @@ func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err 
 // route that reads the artifact by id (parseArtifactID). A handler that sends the value to its
 // query as written reads it as the row it names, as the project check behind this layer does
 // (project_scope.go): a comment's and a message's delivery retry and reply, and a
-// message delivery's accept (loadComment, loadMessage).
+// message delivery's accept (loadComment).
 func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}

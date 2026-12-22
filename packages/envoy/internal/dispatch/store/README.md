@@ -486,6 +486,32 @@ The index builder resolves `search_items_bm25_config()` into a schema-qualified 
 After changing the parser, configuration or dictionaries, rebuild the BM25 indexes.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
+**Every stored message is a comment with the same id, and the mirror keeps the two sides of a moved post equal while both builds serve.**
+A moved post is a message of the build before release 1 together with the comment of the same id, which the copy or the mirror carried to the comment side and marked `comments.moved`, or a reply or an answer this build writes in the thread of one, which `comments_moved_mark` marks at its insert and the mirror carries to the message side.
+A comment that starts a conversation in this build is not marked, and nothing writes a message side for it.
+The mirror triggers come one table to a migration, each committed before the copy, and call the functions of `20261221163100_mirror_functions`, which come before any trigger.
+`storetest.MovedPairs` names every pair they keep equal, and `TestEveryWriteToAMovedPostReachesTheOtherSide` writes each of them.
+A trigger carries a write of one side to the other in the writer's transaction, by the pair's key and only where a mapped column differs, so a mirrored write that changes nothing writes nothing.
+It returns at once while the transaction-local setting `dispatch.mirroring` is `on`, which the mirror and the copy set around their own writes, so a write the mirror makes fires no further mirror.
+A base write to a message the copy has not reached carries that message whole first (`mirror_carry_message`), so no comment-side foreign key fails.
+
+The functions that write the comment side from the message side make no twin until the arm, `mirror_carry_arm`, sets the one row of `mirror_carry_armed`, after every trigger migration and just before the copy.
+A writer whose trigger reads the row unarmed takes the arm's key, the advisory lock `(x'41524d44'::int, 0)` (`ARMD`), shared until its transaction ends, and reads the row again.
+The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and the copy's snapshot holds every write the mirror skipped.
+The copy migrations then carry each message, its attempts and every side record to the comment side, one table to a migration, reading their source rows `for share` and writing a row only where a mapped column differs, so a row a trigger carried first is kept.
+The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
+This build's Go code reads and writes no message table and no column that names a message (`internal/lint/messagetables`); only the triggers touch them.
+Each build records that in its fleet announcement (`server_build_announcements.reads_no_message_table`), which the release that drops the message tables reads.
+[The post mirror model](postmirror/README.md) holds the mirror's rules against a model of its two directions and replays its traces on Postgres.
+
+**The graph census's comment pass states the nodes the copy and the mirror leave.**
+A trigger writes no graph node, since every graph write goes on a write phase's batch (`graphstore/write.go`), so the copy and the mirror write each comment with no node and no facts.
+The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a first deploy's backlog spreads over ticks.
+It states the node, the facts and the author of each comment that names no node.
+It restates the parties of each comment whose owner the mirror moved for a base write, which the trigger records in `comment_owner_moves`.
+And it gives the node of a direct post that a build before this one stated with no parties the parties of its conversation (`graphstore.ThreadParties`), walking the direct posts from a cursor of its own (`comment_parties_cursor`).
+Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
+
 **The moved posts' windows and block texts reach their comments after the migrations.**
 Every stored message is a comment with the same id, and the copy migrations and the mirror triggers carry each message-side row to its comment, but for two kinds of row.
 The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMovedEmbeddings`, which the block-index tick runs as an arm of its own: a migration that copied them would take one shared advisory key per owner through `meaning_vectors_sync` until it commits, out of the lock table every session needs.

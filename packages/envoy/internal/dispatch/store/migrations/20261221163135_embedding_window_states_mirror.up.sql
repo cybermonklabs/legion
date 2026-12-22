@@ -1,8 +1,13 @@
--- 20261221163202_embedding_window_states_mirror.up.sql
+-- 20261221163135_embedding_window_states_mirror.up.sql
 --
 -- The stamps of a moved post's windows on both sides: the message_block row of
 -- embedding_window_states, owner message/<id>, and the comment_block row of its comment,
--- comment/<id>, as storetest.MovedPairs pairs them.
+-- comment/<id>, as storetest.MovedPairs pairs them. It comes before the arm (20261221163136), as
+-- every mirror does, so a stamp written on a twin's comment side finds its mirror standing from the
+-- first twin on. The mirror of a message_block stamp reads the gate (mirror_armed, 20261221163100)
+-- before it looks for the owner's comment, as every function that writes the comment side from the
+-- message side does, so it writes no twin until the arm, and a writer that finds it unarmed holds
+-- the arm's key shared until it ends.
 --
 --   embedding_window_states_mirror   each insert, update and delete of such a stamp reaches its twin
 --                                    in the writer's transaction (block_state and written_at), as
@@ -21,7 +26,7 @@
 --                                    BEFORE row triggers that take the moved owner's message-side
 --                                    meaning_vectors key shared before a stamp is written outside
 --                                    the mirroring guard, as embeddings_owner_key does for a window
---                                    (20261221163201).
+--                                    (20261221163134).
 --
 -- `create function` takes no lock on any table, and each `create trigger` takes SHARE ROW
 -- EXCLUSIVE on embedding_window_states, which holds its writes, not its reads, until commit, and
@@ -55,6 +60,9 @@ begin
     v_kind := 'message_block';
     v_side := 'message';
   else
+    return null;
+  end if;
+  if r.kind = 'message_block' and not mirror_armed() then
     return null;
   end if;
   v_owner := mirror_window_owner(r.owner_key);

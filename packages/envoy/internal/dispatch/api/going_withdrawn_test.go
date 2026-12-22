@@ -127,7 +127,8 @@ func TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal(t *testin
 	}
 }
 
-// Row 2: the same for an issue message.
+// Row 2: the same for an issue message, deleted through its message route. The message route
+// writes the post as a comment, so the run reads and names it as one.
 func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{}
@@ -135,10 +136,10 @@ func TestGoingStreamAfterAnIssueMessageItReadIsDeletedGivesOnlyTheWithdrawal(t *
 	issue := createInteractionIssue(t, rig.handler, "GWM", "Where the answer reads", "The issue the message is on.")
 	const phrase = "zarquonwithdrawnmessage"
 	message := createIssueMessage(t, rig.handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
-	run := askQuotingPost(t, rig, answerer, "GWM", "message", message.ID, phrase)
+	run := askQuotingPost(t, rig, answerer, "GWM", "comment", message.ID, phrase)
 
-	if before := rig.readStream(t, run.ID, ""); before != quotingStream("message", message.ID, phrase) {
-		t.Fatalf("before the delete the stream wrote\n%q\nwant\n%q", before, quotingStream("message", message.ID, phrase))
+	if before := rig.readStream(t, run.ID, ""); before != quotingStream("comment", message.ID, phrase) {
+		t.Fatalf("before the delete the stream wrote\n%q\nwant\n%q", before, quotingStream("comment", message.ID, phrase))
 	}
 	deleteIssueMessage(t, rig.handler, message.ID, "alice")
 

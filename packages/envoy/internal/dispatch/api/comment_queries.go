@@ -341,7 +341,9 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
-	// ReplacedSession names the first recipient only for the requested role attempt.
+	// ReplacedSession names the session the reader replaced: the first recipient of the
+	// requested role attempt, or the session of a direct conversation whose successor the
+	// listener confirmed the reader as (admitsDirectPostReadAs).
 	ReplacedSession string `json:"replaced_session,omitempty"`
 }
 
@@ -353,7 +355,8 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.admitsDirectPostRead(w, r) {
+	replaced, ok := s.admitsDirectPostReadAs(w, r)
+	if !ok {
 		return
 	}
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
@@ -372,6 +375,9 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if replaced != "" {
+		read.ReplacedSession = replaced
 	}
 	WriteJSON(w, http.StatusOK, read)
 }

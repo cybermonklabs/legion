@@ -35,11 +35,11 @@ func intentPastBoundTriedText(bound time.Duration) string {
 }
 
 // relayIntent is the one relay of a delivery intent (model.DeliveryIntent, model.RelayFunc)
-// committed by any of the six delivery writers (comment create, comment edit, message create,
-// broadcast create, and the two Retries) or adopted by the outbox: one flow for every post kind
-// (dispatch://INFRA-7343, plan v9 W4, F-dispatch-server-318), over the attempt of the intent's
-// kind (relayedAttempt): commentRelay for a mention, messageRelay for a direct message or a
-// broadcast's copy.
+// committed by any of the delivery writers (comment create, comment edit, a direct post's create,
+// broadcast create, the Retry) or adopted by the outbox: one flow for every post kind
+// (dispatch://INFRA-7343, plan v9 W4, F-dispatch-server-318), over the attempt's comment
+// (commentRelay), which a message-kind intent's post is too: a moved post, the comment of the
+// message's id.
 //
 // The flow: load the post, which settles the intent refused with no send where it is gone; take
 // the attempt's claim, and settle with no send an attempt already settled, refused or past its
@@ -191,8 +191,7 @@ func (s *server) relayIntent(
 
 // relayedAttempt is the attempt one delivery intent settles, as relayIntent drives it: the steps
 // that differ by the intent's post kind, each implementation holding what its own steps read for
-// the steps after them. commentRelay is a mention's (comment_deliveries), messageRelay a direct
-// message's or a broadcast copy's (message_deliveries).
+// the steps after them. commentRelay is the one implementation (comment_deliveries).
 type relayedAttempt interface {
 	// load reads the attempt's post; found is false where the post is gone.
 	load(ctx context.Context) (found bool, err error)
@@ -227,12 +226,9 @@ type relayedAttempt interface {
 	readRow(ctx context.Context, tx pgx.Tx, claim attemptClaim) (row settledAttempt, mine bool, err error)
 }
 
-// relayedAttemptOf is the attempt intent settles, of its post's kind.
+// relayedAttemptOf is the attempt intent settles: its post's comment's, of every post kind.
 func (s *server) relayedAttemptOf(intent model.DeliveryIntent) relayedAttempt {
-	if intent.PostKind == model.IntentPostComment {
-		return &commentRelay{s: s, intent: intent}
-	}
-	return &messageRelay{s: s, intent: intent}
+	return &commentRelay{s: s, intent: intent}
 }
 
 // relayAttemptState is what a relay's pre-send inspection of the post and its attempt row found.
@@ -608,9 +604,6 @@ func (s *server) settlePastBoundIntent(
 	failure := intentPastBoundText(length)
 	if intent.LastError != nil && *intent.LastError != "" {
 		failure = *intent.LastError
-		if message, ok := attempt.(*messageRelay); ok {
-			message.title = message.resolve(ctx).title
-		}
 	} else {
 		if intent.FirstTriedAt != nil {
 			failure = intentPastBoundTriedText(length)

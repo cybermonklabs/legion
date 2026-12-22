@@ -51,10 +51,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}
 	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
-	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
-	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
-	// requirement, and the constraint under that issue.
-	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
+	// rewords, the comment it deletes, the trade-off lens on the spec, the pre-mortem a risk stands
+	// under, the issue whose spec holds a requirement, and the constraint under that issue.
+	var swept, run, reworded, edited, deletedComment, lens, premortem, requiring, constraint string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
 	}
@@ -174,35 +173,26 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
-		// A message the request stores on the issue, targeted at a session the listener takes the
-		// send of at once: the message's node, in the issue's project, and the session's node the
-		// relay's settle of its attempt records.
+		// A message the issue message route stores on the issue, targeted at a session the listener
+		// takes the send of at once: a comment of the issue's project, its node and who wrote it, and
+		// the session's node the relay's settle of its attempt records. The session's answer at the
+		// message reply route is the comment reply drive's writer (answerCommentDelivery).
 		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
-			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
+		Sites: comment("api/relay_intent.go#settleRelayIntent", "api/comment_create.go#queueCommentRow",
+			"api/comment_create.go#queueCommentCreated", "graphstore/people.go#QueueReached",
+			"graphstore/people.go#QueueSessionRecorded"),
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
 				"body": "Over to you.", "target": "session:" + messageSession, "delivery": "steer",
 			}, "alice", http.StatusCreated)).ID
-			r.settledAttempts(t, "message", r.message, model.DeliveryStateSent)
+			r.settledAttempts(t, "comment", r.message, model.DeliveryStateSent)
 		},
-		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindMessage)),
-	}, {
-		// The session's reply to that message, a comment of the same issue's project that the
-		// mirror carries to the message side: its node and who wrote it.
-		Name: "api/message_delivery.go#insertSessionReply", Database: r.database,
-		Sites: []string{"api/message_delivery.go#insertSessionReply", "graphstore/people.go#QueueAuthored"},
-		Drive: func(t *testing.T) {
-			r.request(t, http.MethodPost, "/api/v1/messages/"+r.message+"/reply", map[string]any{
-				"actor": sessionActor(messageSession), "attempt": 1, "body": "On it.",
-			}, "", http.StatusCreated)
-		},
-		Counts: map[graphcensus.StoredKind][]string{
+		Counts: merged(sessionNodeCounted, map[graphcensus.StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
-		},
+		}),
 	}, {
 		// A broadcast to the message's session: the copy it stores for that session, a direct post
 		// on no issue, written as a comment is: its node, between alice and the session, who wrote
@@ -475,21 +465,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: changedByRunCounted(graphstore.KindComment),
 	}, {
-		// A message of alice's on the issue, its words edited for a run she asked: the message's
-		// node named changed by it.
-		Name: "api/message_corrections.go#editMessageAs, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#editMessageAs"},
-		Ready: func(t *testing.T) {
-			correctedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
-				map[string]any{"body": "A message a run edits."}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Edit the message.")
-		},
-		Drive: func(t *testing.T) {
-			r.requestForRun(t, run, http.MethodPatch, "/api/v1/messages/"+correctedMessage,
-				map[string]any{"body": "A message a run edited."}, "alice", http.StatusOK)
-		},
-		Counts: changedByRunCounted(graphstore.KindMessage),
-	}, {
 		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
 		// changed by it.
 		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
@@ -503,20 +478,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			r.requestForRun(t, run, http.MethodDelete, "/api/v1/comments/"+deletedComment, nil, "alice", http.StatusOK)
 		},
 		Counts: changedByRunCounted(graphstore.KindComment),
-	}, {
-		// A message of alice's on the issue deleted for a run she asked: the message's node named
-		// changed by it.
-		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
-		Ready: func(t *testing.T) {
-			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
-				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Delete the message.")
-		},
-		Drive: func(t *testing.T) {
-			r.requestForRun(t, run, http.MethodDelete, "/api/v1/messages/"+deletedMessage, nil, "alice", http.StatusOK)
-		},
-		Counts: changedByRunCounted(graphstore.KindMessage),
 	}, {
 		// A trade-off lens on the spec with its verdict and one finding, as alice invokes it.
 		Name: "api/reasoning_write.go#writeReasoningNodes, a lens and its finding", Database: r.database,

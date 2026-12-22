@@ -51,12 +51,12 @@ func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id 
 }
 
 // correctionActor is the writer of a write that records who made it and takes every credential:
-// a correction, an edit or a delete, of a comment (editCommentAs, deleteCommentAs) or of an issue
-// message (editMessageAs, deleteMessageAs, message_corrections.go); a document's title correction
-// (renameArtifactTo, artifact_rename.go); and a suggestion's accept and reject and a thread's
-// reopen (commentActionAs, reopenCommentAs). The /api/v1 and the /api/v2 route of each resolve it
-// before the shared work runs. The author of a post is a session or a person, so the corrections
-// read both, and each of the others records the one it resolves.
+// a correction, an edit or a delete, of a comment (editCommentAs, deleteCommentAs), an issue
+// message's through its message route among them (message_corrections.go); a document's title
+// correction (renameArtifactTo, artifact_rename.go); and a suggestion's accept and reject and a
+// thread's reopen (commentActionAs, reopenCommentAs). The /api/v1 and the /api/v2 route of each
+// resolve it before the shared work runs. The author of a post is a session or a person, so the
+// corrections read both, and each of the others records the one it resolves.
 //
 // The session comes first, through requireActor: the one the credential proves, or the one the
 // body names, which is how a bearer names its writer on every other write it makes, the post's
@@ -97,14 +97,12 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 	return s.requireActor(w, r, supplied)
 }
 
-// lockedCommentForCorrection is the prologue both corrections of a comment take, the comment
-// twin of lockedMessageForCorrection (message_corrections.go): the prologue that does not refuse
-// a closed owner - a wrong post nobody can correct after the issue closes is the defect these
-// two routes exist for, and a correction adds no new work to a closed issue - and then the
-// refusals in the order every write of this change takes them: the author first, so a caller
-// that is not the author learns nothing else about the post; then a post already deleted, since
-// a delete is final. A comment has no kind to refuse on, which the message twin refuses between
-// the two. verb names the write in each refusal.
+// lockedCommentForCorrection is the prologue both corrections of a comment take: the prologue
+// that does not refuse a closed owner - a wrong post nobody can correct after the issue closes is
+// the defect these two routes exist for, and a correction adds no new work to a closed issue - and
+// then the refusals in the order every write of this change takes them: the author first, so a
+// caller that is not the author learns nothing else about the post; then a post already deleted,
+// since a delete is final. verb names the write in each refusal.
 //
 // The author is compared as a writer and not field by field: a person's actor carries the
 // credential that acted beside them (model.ActorAct), so an agent correcting its person's
@@ -121,7 +119,7 @@ func (s *server) lockedCommentForCorrection(
 		return model.Comment{}, false
 	}
 	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
+		refuseNotTheAuthor(w, r, verb, comment.Author, actor)
 		return model.Comment{}, false
 	}
 	if comment.DeletedAt != nil {
@@ -131,13 +129,17 @@ func (s *server) lockedCommentForCorrection(
 	return comment, true
 }
 
-// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
-// "message" - whose writer is not its author: the refusal of lockedCommentForCorrection and of
-// lockedMessageForCorrection (message_corrections.go), on /api/v1 and /api/v2 alike. Its message
-// names both writers the author check compared, the author Dispatch records and the writer this
-// request resolved to (correctionActor), so a caller refused learns which writer it was taken
-// for and whose post it tried to change.
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
+// refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post whose writer is not its
+// author: the refusal of lockedCommentForCorrection, on /api/v1 and /api/v2 alike, which names the
+// post a message on a message route (asMessageRoute). Its message names both writers the author
+// check compared, the author Dispatch records and the writer this request resolved to
+// (correctionActor), so a caller refused learns which writer it was taken for and whose post it
+// tried to change.
+func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, verb string, author, writer model.Actor) {
+	kind := "comment"
+	if _, ok := messageRouteOf(r); ok {
+		kind = "message"
+	}
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
 		kind, verb, writerNamed(author), writerNamed(writer)))
@@ -577,7 +579,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	s.publish(r.Context(), *event)
 	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
-	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
+	answerPost(w, r, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
 }
 
 // planCommentChangedForRun plans the write of comment's node that names it changed at at by by,

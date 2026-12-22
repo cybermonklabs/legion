@@ -622,7 +622,7 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 				earlier := rig.send(t, "an earlier release's switch",
 					map[string]any{"body": line, "delivery": "steer", "connected_only": true})
 				if _, err := rig.database.Pool.Exec(context.Background(),
-					`update message_deliveries set connected_only = null where message_id = $1`, earlier.ID); err != nil {
+					`update comment_deliveries set connected_only = null where comment_id = $1`, earlier.ID); err != nil {
 					t.Fatalf("write the switch's attempt 1 as an earlier release wrote it: %v", err)
 				}
 				judged := []judgedAttempt{
@@ -696,11 +696,19 @@ func TestTheSwitchRuleCaseByCase(t *testing.T) {
 		},
 		{
 			// No route sends a session's targeted message on no issue, so its rows are written
-			// here: the author alone keeps it from being a switch.
+			// here: the author alone keeps it from being a switch. Its first attempt is written
+			// failed, since the comment the mirror carries it into holds its mention only once an
+			// attempt names the mention's mode; the person's Retry then opens attempt 2.
 			name: "the line in a message a session sent",
 			judge: func(t *testing.T, rig switchRuleRig) []judgedAttempt {
 				retried := rig.store(t, session, line)
-				judged := []judgedAttempt{rig.press(t, "a person's Retry of a session's message", retried, "steer", 1, false)}
+				if _, err := rig.database.Pool.Exec(context.Background(), `
+					insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
+					values ($1::uuid, 1, 'steer', 's1', 'failed', 'the session is stopped')
+				`, retried); err != nil {
+					t.Fatalf("write the session's message's first attempt: %v", err)
+				}
+				judged := []judgedAttempt{rig.press(t, "a person's Retry of a session's message", retried, "steer", 2, false)}
 				stranded := rig.strand(t, session, line, "steer", false)
 				rig.sweep(t)
 				return append(judged, rig.attempt(t, "the sweep's resume of a session's message", stranded, 1, false))
@@ -899,7 +907,7 @@ func TestARetryOfASwitchAnEarlierReleaseWroteIsRefusedForAStoppedSession(t *test
 	message := decodeBody[model.Message](t, created)
 	// The row as an earlier release left it: the column it never wrote reads null.
 	if _, err := database.Pool.Exec(context.Background(),
-		`update message_deliveries set connected_only = null where message_id = $1 and attempt = 1`, message.ID); err != nil {
+		`update comment_deliveries set connected_only = null where comment_id = $1 and attempt = 1`, message.ID); err != nil {
 		t.Fatalf("write attempt 1 as an earlier release wrote it: %v", err)
 	}
 	storedBefore := len(listener.sentTo("s1"))
@@ -987,12 +995,13 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	}
 }
 
-// connectedOnlyFlags reads message_deliveries.connected_only of every attempt of messageID,
-// oldest first, as the claim reads it (model.ConnectedOnlySQL).
+// connectedOnlyFlags reads comment_deliveries.connected_only of every attempt of messageID's
+// comment, oldest first, as the claim reads it (model.ConnectedOnlySQL): a post release 1 wrote,
+// and a message the mirror carried with its attempts.
 func connectedOnlyFlags(t *testing.T, database *store.Store, messageID string) []bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select `+model.ConnectedOnlySQL+` from message_deliveries where message_id = $1 order by attempt
+		select `+model.ConnectedOnlySQL+` from comment_deliveries where comment_id = $1 order by attempt
 	`, messageID)
 	if err != nil {
 		t.Fatalf("read the connected_only flags of %s: %v", messageID, err)

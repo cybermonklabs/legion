@@ -824,22 +824,32 @@ type tourContract struct {
 // the emitter writes, so an answer is held to what the clients' types say.
 func newTourContract(t *testing.T) *tourContract {
 	t.Helper()
-	location, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(OpenAPIV2DocumentPath)))
+	return newDocumentContract(t, apiV2)
+}
+
+// newDocumentContract is newTourContract for the committed document of version.
+func newDocumentContract(t *testing.T, version apiVersion) *tourContract {
+	t.Helper()
+	path := OpenAPIV2DocumentPath
+	if version == apiV1 {
+		path = OpenAPIDocumentPath
+	}
+	location, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, version)))
 	if err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+		t.Fatalf("read the committed /api/v%d document: %v", version, err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		t.Fatalf("the committed /api/v2 document is no JSON object")
+		t.Fatalf("the committed /api/v%d document is no JSON object", version)
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		t.Fatalf("load the committed /api/v%d document: %v", version, err)
 	}
 	return &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 }
