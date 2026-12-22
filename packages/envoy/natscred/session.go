@@ -4,6 +4,12 @@
 // (Service). Each comes as the nats.Option a connection is dialled with and a Keeper that holds the
 // open connection to a credential the server still admits, reconnecting it on a fresh one before
 // the old one lapses.
+//
+// FromEnvironment reads the seed or service credential a process's environment names, and
+// CredentialName describes it without connecting or starting a keeper. HoldsSeed detects nkey
+// seeds in values that must not carry them, and CheckSOCKS5Proxy uses it to refuse a proxy
+// address that would expose a seed in a dial error. These rules stay outside natsurl so URL-only
+// callers do not link the seed detector.
 package natscred
 
 import (
@@ -164,19 +170,28 @@ func (c *sessionCredential) presentedToken() (string, time.Time) {
 func (c *sessionCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
+	_ = c.run(ctx, c.onToken(nc))
+}
+
+// reconnector is a *nats.Conn, or in a test of the decision a connection with no server behind it.
+type reconnector interface {
+	ForceReconnect() error
+}
+
+func (c *sessionCredential) onToken(conn reconnector) func(context.Context, *cipherclient.Token) error {
 	first := true
-	_ = c.run(ctx, func(_ context.Context, token *cipherclient.Token) error {
+	return func(_ context.Context, token *cipherclient.Token) error {
 		presented, expiry := c.presentedToken()
 		outlives := first && expiry.After(c.renewal(token))
 		first = false
 		if outlives || token.AccessToken == presented {
 			return nil
 		}
-		if err := nc.ForceReconnect(); err != nil {
+		if err := conn.ForceReconnect(); err != nil {
 			return fmt.Errorf("natscred: reconnect with the renewed token: %w", err)
 		}
 		return nil
-	})
+	}
 }
 
 // allOf is every option in order, as one.

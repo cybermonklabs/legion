@@ -345,36 +345,6 @@ func (h *keywordHistory) check(fail func(string, ...any), index int, key keyword
 	}
 }
 
-// checkLast holds each item's version at the last kept time, after every change, to its last row:
-// an item unchanged since its last version holds that version, whose vector and body check held to
-// its present column and text.
-func (h *keywordHistory) checkLast(fail func(string, ...any)) {
-	rows, err := h.database.Pool.Query(h.t.Context(), `select kind, id, max(event_seq) from search_text_versions group by kind, id`)
-	if err != nil {
-		h.t.Fatalf("read each item's last row: %v", err)
-	}
-	lastSeq, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct {
-		key keywordItem
-		seq int32
-	}, error) {
-		var last struct {
-			key keywordItem
-			seq int32
-		}
-		err := row.Scan(&last.key.kind, &last.key.id, &last.seq)
-		return last, err
-	})
-	if err != nil {
-		h.t.Fatalf("read each item's last row: %v", err)
-	}
-	end := len(h.kept) - 1
-	for _, last := range lastSeq {
-		if got := h.versions[end][last.key]; len(got) == 1 && got[0].eventSeq != last.seq {
-			fail("at the end: %s %s holds its version of seq %d, not its last row's seq %d", last.key.kind, last.key.id, got[0].eventSeq, last.seq)
-		}
-	}
-}
-
 // deleteMarks reads the delete mark of each deleted comment and message as it stands now, which
 // the relation answers on every version of the post at every time (store.TextVersions).
 func (h *keywordHistory) deleteMarks() map[keywordItem]*time.Time {
