@@ -80,6 +80,7 @@ Each item below names a status and code, then its meaning.
 - The first answer, with `Idempotency-Replayed: ?1`
 
   When a repeat is answered by replaying a stored answer (with the same run named in `Dispatch-Going-Run` or none, method, route, path values, query, media type and body), the layer returns the stored status, headers and body without running the handler again.
+  The one header a key does not keep is `Dispatch-Token-Expires`: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
 

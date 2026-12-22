@@ -13,7 +13,7 @@ import (
 )
 
 // An answer given before a request's body is read reaches some clients as a failed connection
-// rather than as the answer (INFRA-258). An HTTP/1.1 client that sends its whole
+// rather than as the answer. An HTTP/1.1 client that sends its whole
 // body before it reads the answer - WebKit and Firefox uploading a file - is still sending when
 // net/http, finding the body unread, writes the answer and closes the connection; the close resets
 // it, and the client drops the answer with it. So every layer's early answer - the keyed layer's
@@ -98,14 +98,17 @@ func (s *server) uploadRefusal(err error) error {
 	return err
 }
 
-// versionHeaders are the headers a /api/v1 answer carries whichever layer writes it, and that the
-// drain keeps on the 413 it writes in place of a layer's answer: Deprecation, and Sunset while the
-// end is ahead, which the router sets before any route runs (routes/router.go, endAPIV1), and the
-// Link to the successor, which linkSuccessor sets again when the 413's status is written (R3.1,
-// R3.4 of dispatch://INFRA-4071/spec).
+// drainKeptHeaders are the headers the drain keeps on the 413 it writes in place of a layer's
+// answer, those every answer to the request carries whichever layer writes it. On /api/v1 they
+// are Deprecation, and Sunset while the end is ahead, which the router sets before any route runs
+// (routes/router.go, endAPIV1), and the Link to the successor, which linkSuccessor sets again when
+// the 413's status is written (R3.1, R3.4 of dispatch://INFRA-4071/spec).
 // A /api/v2 answer carries neither Deprecation nor Sunset. Its Link instead keeps the service-desc
 // value routes.ServiceDescLink sets before any route runs.
-var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
+// On both, an answer to a personal token names its expiry (tokenExpiresHeader), which the
+// limited-token gate sets before any layer behind it answers (refuseLimitedToken), so the 413
+// that replaces such an answer names it too.
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", tokenExpiresHeader}
 
 // drainBeforeAnswer serves a route whose requests carry a body - every route but a GET - so that
 // whatever layer answers a request, and however little of its body that layer read, the answer
@@ -208,14 +211,14 @@ func (w *drainingWriter) begin(status int) {
 		return
 	}
 	// The body runs past the limit: the answer is the limit's, which carries none of the headers
-	// the layer that answered set, but those of the version it answers in (versionHeaders).
+	// the layer that answered set, but those every answer to the request carries (drainKeptHeaders).
 	header := w.ResponseWriter.Header()
-	var kept [len(versionHeaders)][]string
-	for index, name := range versionHeaders {
+	var kept [len(drainKeptHeaders)][]string
+	for index, name := range drainKeptHeaders {
 		kept[index] = header[name]
 	}
 	clear(header)
-	for index, name := range versionHeaders {
+	for index, name := range drainKeptHeaders {
 		if kept[index] != nil {
 			header[name] = kept[index]
 		}

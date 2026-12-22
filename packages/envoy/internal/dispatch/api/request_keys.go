@@ -37,7 +37,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// One keyed path for every write (INFRA-258). A caller names the intent behind a write with an
+// One keyed path for every write. A caller names the intent behind a write with an
 // Idempotency-Key header, the same on every retry of that intent (the IETF Idempotency-Key
 // draft; Google AIP-155): the dashboard mints one per press and the agents' client one per command,
 // and both retry a failed fetch, a timeout, a 5xx but 503 CHECK_STATES_UNSETTLED, a 408, a 429 and
@@ -981,10 +981,11 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 }
 
 // heldRequestKey is the row a repeat found under its key. Its headers column holds the first
-// answer's headers, the values its handler recorded for a /api/v1 answer's Link, and the facts of
-// a marked file-picker upload if it kept that answer. readHeldRequestKey separates those values
-// from the headers. It holds no time of the key's claim: whether a delete ended the key's answer
-// is not timed against it (answerEndedByDelete says why).
+// answer's headers but a personal token's expiry (settleRequestKey), the values its handler
+// recorded for a /api/v1 answer's Link, and the facts of a marked file-picker upload if it kept
+// that answer. readHeldRequestKey separates those values from the headers, and drops the expiry
+// a row an earlier build stored holds. It holds no time of the key's claim: whether a delete
+// ended the key's answer is not timed against it (answerEndedByDelete says why).
 // finished is the recovery point's mark that every step ran (keyedRoute.resumes).
 type heldRequestKey struct {
 	digest           string
@@ -1238,7 +1239,8 @@ func (s *server) claimRequestKey(
 }
 
 // readHeldRequestKey reads the row login's key holds, its recovery point as every reader reads it
-// (recoveryPointRead); found is false when it holds none.
+// (recoveryPointRead) and its headers without a personal token's expiry; found is false when it
+// holds none.
 func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held heldRequestKey, found bool, err error) {
 	err = s.deps.Store.Pool.QueryRow(ctx, `
 		select request_digest, method, path, attempt, status, headers, response,
@@ -1260,6 +1262,10 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
+	// A row a build that kept the expiry stored, still read for contracts.IdempotencyKeyTTL across
+	// a rolling release, holds the expiry of the token whose request ran, and a repeat names its
+	// own credential's (nameTokenExpiry), none for a cookie.
+	delete(held.headers, tokenExpiresHeader)
 	return held, true, nil
 }
 
@@ -1511,7 +1517,8 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 // replayStoredAnswer answers a repeat with the first request's stored answer: its status, every
-// header its handler set, and its body, whose write_recipients alone is read again
+// header its handler set but a personal token's expiry, which names the repeat's own token where it
+// presents one (nameTokenExpiry), and its body, whose write_recipients alone is read again
 // (refreshWriteRecipients); on /api/v1, with the Link the first answer carried, from
 // the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
@@ -1745,6 +1752,10 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 // its recovery point) when the request committed a write, and runs it again when it did not. The
 // answer is kept with the values the handler recorded on r for a /api/v1 answer's Link and with
 // the facts of a marked file-picker upload. Neither is part of the stored answer's public headers.
+// It is kept without the expiry of the personal token that made the request (tokenExpiresHeader):
+// a key is its person's whichever of their credentials sends it (requestKeyLogin), so another of
+// their tokens or their session cookie can repeat the request, and its answer names that
+// credential's own expiry.
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
 ) {
@@ -1761,6 +1772,10 @@ func (s *server) settleRequestKey(
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
+	if _, named := headers[tokenExpiresHeader]; named {
+		headers = maps.Clone(headers)
+		delete(headers, tokenExpiresHeader)
+	}
 	if response != nil {
 		if answer.recipients != nil {
 			encoded, err := json.Marshal(answer.recipients)
@@ -1949,7 +1964,7 @@ func bindRequestKeyRecovery[T recoveryPoint](ctx context.Context, tx pgx.Tx, poi
 }
 
 // queueRequestKeyRecovery is bindRequestKeyRecovery for a transaction whose writes go out as one
-// pipelined batch (INFRA-636): the same statement, queued at the place the write makes it, whose
+// pipelined batch: the same statement, queued at the place the write makes it, whose
 // refusal the batch reports as it reads that statement's result. The refusal comes back from the
 // write phase rather than before it, so the statements queued after it have run by then and the
 // transaction the caller abandons rolls them back with this one.
@@ -2010,9 +2025,10 @@ func replayKeptOrRecovered[T recoveryPoint](
 // keyedAnswer is the writer a keyed request's handler answers on. It holds the answer until the
 // key has stored it, so a client that is answered finds its key answered too; an answer past
 // keyedAnswerKept is written through as it comes, and kept as its status alone. Its headers are
-// its own, the ones the handler set, and the key keeps them with the answer, so a replay carries
-// every header the first answer did (a Location as much as a Content-Type); they reach the client
-// with the answer.
+// its own, the ones the handler and the layers outside it set, and the key keeps them with the
+// answer, so a replay carries every header the first answer did (a Location as much as a
+// Content-Type) but a personal token's expiry, which names the repeat's own token
+// (settleRequestKey); they reach the client with the answer.
 //
 // It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
