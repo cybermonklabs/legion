@@ -39,9 +39,10 @@
 //
 // # Checkpoints
 //
-// The position the daemon applied through is kept per durable in consumer_positions, keyed by the
-// logical name (withStreamPosition, consumernames.LogicalOf): a fixed name is its own logical name,
-// and on fresh names the checkpoint is the durable's, whichever creation applied the message.
+// Each logical Dispatch, GitHub and wake consumer records the server's acknowledged prefix
+// in intake_epochs, bound to the physical consumer and stream incarnation that gave that floor.
+// The capture and write happen outside message handlers; recreating the durable starts at the
+// first sequence not covered, and a range the stream no longer holds is recorded and repaired.
 //
 // # The ERROR line
 //

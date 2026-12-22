@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// plantedWrapper runs write in a transaction, as serializedTx does: write is a body all the same.
+// plantedWrapper runs write in a transaction, as the outbox's settling does: write is a body all the
+// same.
 func plantedWrapper(ctx context.Context, pool *store.Pool, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(ctx, pool, write)
 }

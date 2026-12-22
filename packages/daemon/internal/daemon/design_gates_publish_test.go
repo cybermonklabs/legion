@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -131,6 +132,9 @@ func (d *gatePublishDispatch) IssueEvent(_ context.Context, key string, id int64
 func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "gatePublishDispatch", project, id)
 }
+func (d *gatePublishDispatch) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "gatePublishDispatch", after, limit)
+}
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -197,7 +201,7 @@ func (r *gatePublishRig) clock() time.Time { return time.Now().UTC().Add(r.ahead
 // already run would hold, and how they read those records back.
 func (r *gatePublishRig) inTx(fn func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error { return fn(r.ctx, tx) }); err != nil {
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error { return fn(ctx, tx) }); err != nil {
 		r.t.Fatalf("the rig's transaction: %v", err)
 	}
 }
@@ -221,6 +225,9 @@ func (r *gatePublishRig) seedRoot(key string, at phase.Phase, rank string) {
 			return err
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: len(slots), AdmittedAt: r.clock()}); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err = r.records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow)

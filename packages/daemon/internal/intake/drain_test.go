@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -80,20 +81,40 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// transactions counts the read-write transactions a pool's connections begin. A read-only
-// transaction, which every read outside a fact runs in (store.TransactWith), is not counted: it
-// takes no fact lock and writes nothing.
-type transactions struct{ begun atomic.Int64 }
+// transactions counts read-write transactions, including a BEGIN sent in an opening batch.
+// Checkpoints are writes of their own outside message handling, so perMessage subtracts them.
+type transactions struct{ begun, checkpoints atomic.Int64 }
 
-func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	sql := strings.ToLower(strings.TrimSpace(data.SQL))
+func (c *transactions) count(sql string) {
+	sql = strings.ToLower(strings.TrimSpace(sql))
 	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
+	}
+	if strings.HasPrefix(sql, "update intake_epochs set checkpoint_seq") {
+		c.checkpoints.Add(1)
+	}
+}
+
+func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	c.count(data.SQL)
+	return ctx
+}
+
+// perMessage is the read-write transactions begun but the checkpoints'.
+func (c *transactions) perMessage() int64 { return c.begun.Load() - c.checkpoints.Load() }
+
+func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *transactions) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		c.count(query.SQL)
 	}
 	return ctx
 }
 
-func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*transactions) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*transactions) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // warnings keeps every log line at warn or above the consumer and the handlers write, one JSON
 // object a line, so the row reads each line's message and fields as slog wrote them.
@@ -144,11 +165,13 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// GitHub answers that the approver can write to the repository; the count is every review the
 	// consumer asked GitHub about.
 	var asked atomic.Int64
-	consumers, err := intake.OpenConsumers(requests, js, testpg.Counted(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(requests, js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the drain's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the drain's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the drain's consumers"),
 		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) {
 			asked.Add(1)
 			return true, nil
@@ -158,6 +181,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	counter.begun.Store(0)
+	counter.checkpoints.Store(0)
 	github, err := stream.Consumer(requests, "legion-go-"+drainProject+"-github")
 	if err != nil {
 		t.Fatalf("read the GitHub consumer: %v", err)
@@ -220,10 +244,10 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		// Each Legion event costs its fact's transaction, and each review or checks settlement of
 		// a pull request the daemon does not record costs the transaction that keeps it (kept.go),
 		// which calls no handler's Apply. Every other event of another pull request, and every
-		// workflow run, still costs none.
-		if begun := counter.begun.Load(); begun > drainLegion+drainKept {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
-				begun, waiting, drainLegion, drainKept)
+		// workflow run, still costs none; the checkpoints are counted apart.
+		if begun := counter.perMessage(); begun > drainLegion+drainKept {
+			t.Fatalf("%d transactions begun beside %d checkpoints with %d messages still waiting, want one for each of the %d Legion events, one for each of the %d kept facts, and none for any other",
+				begun, counter.checkpoints.Load(), waiting, drainLegion, drainKept)
 		}
 		return false
 	}) {
@@ -275,11 +299,13 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above but lagWatch's line:\n%s", others.String())
 	}
 
-	// Only the Legion events and the kept facts took a transaction, and each Legion event was
-	// applied. A kept fact's transaction writes its mark and its kept row and calls no handler's
-	// Apply (kept.go), so the marks hold the Legion events and the kept reviews and settlements.
-	if begun := counter.begun.Load(); begun != drainLegion+drainKept {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event, one for each kept fact and none for any other", begun, drainLegion+drainKept)
+	// Only the Legion events and the kept facts took a transaction beside the checkpoints, and each
+	// Legion event was applied. A kept fact's transaction writes its mark and its kept row and calls
+	// no handler's Apply (kept.go), so the marks hold the Legion events and the kept reviews and
+	// settlements.
+	if begun := counter.perMessage(); begun != drainLegion+drainKept {
+		t.Errorf("%d transactions begun beside %d checkpoints, want %d: one for each Legion event, one for each kept fact and none for any other",
+			begun, counter.checkpoints.Load(), drainLegion+drainKept)
 	}
 	var want []string
 	for _, event := range backlog {

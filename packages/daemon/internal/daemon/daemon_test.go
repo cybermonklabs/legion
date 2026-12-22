@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -432,7 +433,7 @@ func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 func boots(t *testing.T, cfg config.Config) (int, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -862,7 +863,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 				// once written, as the migration that added the columns left every earlier row.
 				key := cfg.Project + "-1"
 				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
-				st, err := store.Open(context.Background(), cfg.PostgresDSN)
+				st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 				if err != nil {
 					t.Fatalf("open the store: %v", err)
 				}
@@ -1128,7 +1129,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	cfg := testConfig(t)
 	issue := cfg.Project + "-1"
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1352,7 +1353,7 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	cfg := testConfig(t)
 	issue := cfg.Project + "-6"
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2230,7 +2231,7 @@ func seedLiveTreeOn(t *testing.T, cfg config.Config, repo string) string {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2340,7 +2341,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	if warned := warnLinesNaming(logged.String(), "leaves it unworkable for now", `"repo":"acme/gone"`, "the name and default branch of acme/gone could not be read: "); len(warned) != 1 {
 		t.Fatalf("WARN lines naming acme/gone's read error = %q, want one", warned)
 	}
-	st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), d.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2688,8 +2689,12 @@ func TestRunRefusesToBootWithoutTheNotificationStream(t *testing.T) {
 	}
 }
 
-// Intake ending while the daemon runs (here its durable consumer is deleted) stops the daemon with
-// that error, instead of the daemon serving on with nothing reading Dispatch or GitHub.
+// Intake ending while the daemon runs stops the daemon with that error, instead of the daemon
+// serving on with nothing reading Dispatch or GitHub. A lost durable alone no longer ends intake:
+// intake makes it again in place. What ends it here is the gap it then finds and cannot repair:
+// the stream dropped messages the Dispatch durable had not reached, and the durable knows no
+// Dispatch event to re-read the global log from (intake's cursorlessGapError), so only the
+// listing and catch-up of the daemon's next boot can cover them.
 func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	t.Parallel()
 	natsURL := workflowNATS(t)
@@ -2704,7 +2709,8 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 			githubAPI: repositoriesGitHub(t), owedRest: testOwedPassRest,
 		}))
 	}()
-	stream, err := workflowJetStream(t, natsURL).Stream(context.Background(), "ENVOY_NOTIFICATIONS")
+	js := workflowJetStream(t, natsURL)
+	stream, err := js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
 	if err != nil {
 		t.Fatalf("open the notification stream: %v", err)
 	}
@@ -2717,13 +2723,24 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 		info, err := durable.Info(context.Background())
 		return err == nil && info.NumWaiting > 0
 	})
+	var last uint64
+	for n := range 3 {
+		ack, err := js.Publish(context.Background(), fmt.Sprintf("notifications.unrelated.%d", n), []byte(`{}`))
+		if err != nil {
+			t.Fatalf("publish an unrelated message: %v", err)
+		}
+		last = ack.Sequence
+	}
+	if err := stream.Purge(context.Background(), jetstream.WithPurgeSequence(last+1)); err != nil {
+		t.Fatalf("purge the stream: %v", err)
+	}
 	if err := stream.DeleteConsumer(context.Background(), consumer); err != nil {
 		t.Fatalf("delete %s: %v", consumer, err)
 	}
 	select {
 	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), consumer) {
-			t.Fatalf("run = %v, want the daemon stopped by its intake naming %s", err, consumer)
+		if err == nil || !strings.Contains(err.Error(), consumer) || !strings.Contains(err.Error(), "no Dispatch event cursor") {
+			t.Fatalf("run = %v, want the daemon stopped by its intake naming %s and its gap with no Dispatch event cursor", err, consumer)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("the daemon kept running after its intake ended")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,24 +20,30 @@ import (
 
 // standInBacklog is a GitHub backlog the start read waits on (githubBacklog): the stream's last
 // sequence is last, and the consumer reads caught up from the read after behind reads, with waiting
-// messages before that; behind < 0 never catches up. throughs is each sequence it was read against.
+// messages before that; behind < 0 never catches up.
 type standInBacklog struct {
-	last     int64
-	behind   int
-	waiting  uint64
-	mu       sync.Mutex
-	reads    int
-	throughs []int64
-	caught   atomic.Bool
+	last        uint64
+	behind      int
+	waiting     uint64
+	mu          sync.Mutex
+	targetReads int
+	reads       int
+	targets     []intake.GitHubCatchUpTarget
+	caught      atomic.Bool
 }
 
-func (b *standInBacklog) DispatchTarget(context.Context) (int64, error) { return b.last, nil }
+func (b *standInBacklog) GitHubTarget(context.Context) (intake.GitHubCatchUpTarget, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.targetReads++
+	return intake.GitHubCatchUpTarget{StreamCreated: time.Unix(1, 0), Through: b.last}, nil
+}
 
-func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intake.GitHubCatchUp, error) {
+func (b *standInBacklog) GitHubCaughtUp(_ context.Context, target intake.GitHubCatchUpTarget) (intake.GitHubCatchUp, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads++
-	b.throughs = append(b.throughs, through)
+	b.targets = append(b.targets, target)
 	if b.behind >= 0 && b.reads > b.behind {
 		b.caught.Store(true)
 		return intake.GitHubCatchUp{CaughtUp: true}, nil
@@ -91,14 +98,17 @@ func TestTheStartReadWaitsForTheGitHubBacklog(t *testing.T) {
 		t.Fatal("the start read asked GitHub for a pull request while the GitHub consumer was behind the stream")
 	}
 	backlog.mu.Lock()
-	reads, throughs := backlog.reads, backlog.throughs
+	reads, targetReads, targets := backlog.reads, backlog.targetReads, backlog.targets
 	backlog.mu.Unlock()
+	if targetReads != 1 {
+		t.Fatalf("the start read captured the stream target %d times, want once", targetReads)
+	}
 	if reads != 4 {
 		t.Fatalf("the start read read the GitHub consumer %d times, want 4: three behind, the fourth caught up", reads)
 	}
-	for _, through := range throughs {
-		if through != 94_392 {
-			t.Fatalf("the start read read the GitHub consumer against %v, want the stream's last sequence 94392 each time", throughs)
+	for _, target := range targets {
+		if target.Through != 94_392 || !target.StreamCreated.Equal(time.Unix(1, 0)) {
+			t.Fatalf("the start read checked targets %v, want sequence 94392 on the original stream each time", targets)
 		}
 	}
 	assertBacklogLines(t, logs, true)
@@ -119,6 +129,34 @@ func TestTheStartReadReadsAfterItsBoundAndSaysSo(t *testing.T) {
 	assertBacklogLines(t, logs, false)
 }
 
+func TestTheStartReadBoundsAnUnansweredGitHubPositionRead(t *testing.T) {
+	t.Parallel()
+	backlog := &blockingGitHubBacklog{}
+	logs, _ := startAfterBacklog(t, backlog, func() bool { return true }, 50*time.Millisecond)
+	if !backlog.deadlineReached {
+		t.Fatal("the backlog wait did not cancel its unanswered GitHub position read at the boot bound")
+	}
+	assertBacklogLines(t, logs, false)
+}
+
+type blockingGitHubBacklog struct{ deadlineReached bool }
+
+func (*blockingGitHubBacklog) GitHubTarget(context.Context) (intake.GitHubCatchUpTarget, error) {
+	return intake.GitHubCatchUpTarget{StreamCreated: time.Unix(1, 0), Through: 1}, nil
+}
+
+func (b *blockingGitHubBacklog) GitHubCaughtUp(ctx context.Context, _ intake.GitHubCatchUpTarget) (intake.GitHubCatchUp, error) {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		b.deadlineReached = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		return intake.GitHubCatchUp{}, ctx.Err()
+	case <-timer.C:
+		return intake.GitHubCatchUp{}, errors.New("position read never received a deadline")
+	}
+}
+
 // A stream whose last sequence cannot be read is waited on no more: the start reads at once, says
 // why, and its lines say backlog_caught_up false.
 func TestTheStartReadReadsAtOnceWhereTheStreamCannotBeRead(t *testing.T) {
@@ -133,12 +171,12 @@ func TestTheStartReadReadsAtOnceWhereTheStreamCannotBeRead(t *testing.T) {
 // unreadableStream is a GitHub backlog whose stream's last sequence cannot be read.
 type unreadableStream struct{}
 
-func (unreadableStream) DispatchTarget(context.Context) (int64, error) {
-	return 0, errors.New("nats: timeout")
+func (unreadableStream) GitHubTarget(context.Context) (intake.GitHubCatchUpTarget, error) {
+	return intake.GitHubCatchUpTarget{}, errors.New("nats: timeout")
 }
 
-func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCatchUp, error) {
-	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after DispatchTarget answered")
+func (unreadableStream) GitHubCaughtUp(context.Context, intake.GitHubCatchUpTarget) (intake.GitHubCatchUp, error) {
+	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after GitHubTarget answered")
 }
 
 // assertBacklogLines fails unless logs hold one recovered_by_boot_read line, of #86's state, and
@@ -152,5 +190,54 @@ func assertBacklogLines(t *testing.T, logs *syncBuffer, caughtUp bool) {
 	summaries := loggedMessages(t, logs.String(), "boot_read_summary")
 	if len(summaries) != 1 || summaries[0]["recovered"] != float64(1) || summaries[0]["backlog_caught_up"] != caughtUp {
 		t.Fatalf("the start read logged the summaries %v, want one counting one recovery, with backlog_caught_up %t", summaries, caughtUp)
+	}
+}
+
+func TestGitHubCoverageRepairReadsWithoutWaitingForItsConsumer(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+	seedSecondIssue(t, pool)
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{name: "gone is covered", code: http.StatusGone},
+		{name: "unavailable fails repair", code: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/widgets/pulls/86":
+					http.Error(w, "not found", http.StatusNotFound)
+				case "/repos/acme/widgets/pulls/87":
+					http.Error(w, http.StatusText(tc.code), tc.code)
+				default:
+					t.Errorf("unexpected GitHub read: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected endpoint", http.StatusBadRequest)
+				}
+			}})
+			logs := &syncBuffer{}
+			w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
+			backlog := &standInBacklog{behind: -1}
+			w.githubBacklog, w.catchUpBound, w.catchUpEvery = backlog, 50*time.Millisecond, 5*time.Millisecond
+			note, err := w.repairGitHubCoverage(t.Context())
+			if backlog.targetReads != 0 || backlog.reads != 0 {
+				t.Fatalf("repair queried GitHub intake while holding its repair gate: %d target reads, %d position reads", backlog.targetReads, backlog.reads)
+			}
+			if summaries := loggedMessages(t, logs.String(), "boot_read_summary"); len(summaries) != 0 {
+				t.Fatalf("a coverage repair logged boot-read summaries: %v", summaries)
+			}
+			if tc.code == http.StatusGone {
+				if err != nil || !strings.Contains(note, "CAPTURE-1's pull request (GitHub answered GET /pulls/86 with 404)") ||
+					!strings.Contains(note, "CAPTURE-2's pull request (GitHub answered GET /pulls/87 with 410)") {
+					t.Fatalf("repair of two missing pull requests = %q, %v; want both reported as covered", note, err)
+				}
+				return
+			}
+			if note != "" || err == nil || !strings.Contains(err.Error(), "read CAPTURE-2's pull request") {
+				t.Fatalf("repair with GitHub unavailable for CAPTURE-2 = %q, %v; want a failed repair naming CAPTURE-2", note, err)
+			}
+		})
 	}
 }

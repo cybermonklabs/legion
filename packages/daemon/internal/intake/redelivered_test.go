@@ -113,11 +113,13 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: redeliveredProject, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 10, redeliveredProject, log)
-	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.Counted(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: redeliveredProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the redelivery's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the redelivery's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the redelivery's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the redelivery's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

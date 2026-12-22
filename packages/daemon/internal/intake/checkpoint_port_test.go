@@ -1,0 +1,139 @@
+package intake
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+)
+
+func TestAFreshBootAdoptsTheEpochOfACandidateThatReachedJetStream(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	logical := WakeConsumerName(spec.Project)
+	seqs := publishWakes(t, js, 3)
+	candidate := consumernames.FreshName(logical)
+	putRecord(t, pool, logical, consumernames.Record{Start: seqs[1], Op: &consumernames.Op{
+		Kind: consumernames.OpCreate, Candidate: candidate, Owner: "a daemon stopped after its create", ReservedAt: time.Now(),
+	}})
+	tracked := testpg.ForProject(pool)
+	if err := writeTyped(ctx, tracked, func(ctx context.Context, tx pg.Tx) error {
+		_, err := record.StartIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: logical, Physical: candidate,
+			StreamCreated: stream.CachedInfo().Created, Filters: []string{legionWakeSubject},
+			StartSeq: seqs[1], CheckpointSeq: seqs[0], CheckpointTime: time.Now()})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: candidate, FilterSubject: legionWakeSubject,
+		AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: seqs[1],
+		Metadata: map[string]string{consumernames.LogicalMetadataKey: logical}}); err != nil {
+		t.Fatal(err)
+	}
+	calls := watchConsumerCalls(t, js.Conn())
+	consumers := openIntake(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	epoch, found, err := consumers.latestEpoch(ctx, logical)
+	if err != nil || !found || epoch.Epoch != 1 || epoch.Physical != candidate || epoch.OpenedAt.IsZero() || epoch.StartSeq != seqs[1] {
+		t.Fatalf("candidate %s did not open its prepared epoch: %+v (found %t, %v)", candidate, epoch, found, err)
+	}
+	selected := selectionOf(t, pool, logical)
+	if selected.Current != candidate || selected.Op != nil || selected.Start != epoch.StartSeq {
+		t.Fatalf("selection %+v does not name the same candidate and start as epoch %+v", selected, epoch)
+	}
+	for _, name := range calls.created(t) {
+		if consumernames.LogicalOf(name) == logical {
+			t.Fatalf("boot created another durable %s despite the surviving candidate %s", name, candidate)
+		}
+	}
+}
+
+func TestADelayedCheckpointCannotAdvanceTheNextFilterGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := testpg.ForProject(migratedPool(t))
+	const logical = "legion-go-CAPTURE-github"
+	now := time.Now()
+	var old record.IntakeEpoch
+	if err := writeTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		old, err = record.AdoptIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: logical, Physical: logical,
+			StreamCreated: now, Filters: []string{"notifications.github.old.>"},
+			StartSeq: 1, CheckpointSeq: 2, CheckpointTime: now})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
+		generation, err := record.AdoptIntakeStream(ctx, tx, logical, old.Epoch, now, []string{"notifications.github.new.>"})
+		if err == nil && generation == old.FilterGeneration {
+			return errors.New("filter generation did not advance")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
+		return record.PutIntakeCheckpoint(ctx, tx, logical, old.Epoch, old.FilterGeneration, 10, now, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := readTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
+		epoch, found, err := record.LatestIntakeEpoch(ctx, tx, logical)
+		if err != nil {
+			return err
+		}
+		if !found || epoch.CheckpointSeq != 2 {
+			t.Fatalf("a delayed sample for generation %d advanced the new generation: %+v", old.FilterGeneration, epoch)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFreshCheckpointSetsTheStartOfTheNextPhysicalReservation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	cutover(t, pool, consumernames.CutoverDone)
+	js, stream, _ := freshJetStream(t)
+	spec := freshSpec(t, &lockedBuffer{}, js)
+	first := openIntake(t, js, pool, spec)
+	defer first.Close()
+	logical := WakeConsumerName(spec.Project)
+	old := selectionOf(t, pool, logical)
+	prefix := publishWakes(t, js, 3)
+	if got := fetchSeqs(t, stream, old.Current); !slices.Equal(got, prefix) {
+		t.Fatalf("first physical durable delivered %v, want %v", got, prefix)
+	}
+	if err := first.checkpointConsumer(ctx, first.durables[wakeDurable]); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteConsumer(ctx, old.Current); err != nil {
+		t.Fatal(err)
+	}
+	tail := publishWakes(t, js, 2)
+	second := openIntake(t, js, pool, spec)
+	defer second.Close()
+	selected := selectionOf(t, pool, logical)
+	info := heldInfo(t, stream, selected.Current)
+	if selected.Current == old.Current || selected.Start != tail[0] || info == nil || info.Config.OptStartSeq != selected.Start {
+		t.Fatalf("selection %+v and consumer %+v must both start at the next sequence %d on a new physical name", selected, info, tail[0])
+	}
+	if got := fetchSeqs(t, stream, selected.Current); !slices.Equal(got, tail) {
+		t.Fatalf("new physical durable delivered %v, want %v", got, tail)
+	}
+}

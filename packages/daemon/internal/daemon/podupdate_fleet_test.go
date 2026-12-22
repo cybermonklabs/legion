@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -157,7 +158,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		}, claims...)
 	}
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -265,7 +266,7 @@ func (r *fleetRig) podless(issue string) {
 func (r *fleetRig) restart() *fleetRig {
 	r.t.Helper()
 	r.sup.stop()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store again: %v", err)
 	}
@@ -485,6 +486,9 @@ func (d *fleetHandoffs) IssueEvent(_ context.Context, key string, id int64) (jso
 }
 func (d *fleetHandoffs) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", project, id)
+}
+func (d *fleetHandoffs) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "fleetHandoffs", after, limit)
 }
 func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil

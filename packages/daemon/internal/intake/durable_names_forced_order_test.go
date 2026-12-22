@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -231,8 +232,8 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	if err != nil {
 		t.Fatalf("read message 20: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 20, $2)`,
-		wake, applied.Time.Truncate(time.Microsecond)); err != nil {
+	if _, err := pool.Exec(ctx, `update intake_epochs set checkpoint_seq = 20, checkpoint_time = $2
+		where consumer = $1 and epoch = 1`, wake, applied.Time.Truncate(time.Microsecond)); err != nil {
 		t.Fatalf("keep the checkpoint of message 20: %v", err)
 	}
 	bootAs(t, "the second boot", js, stream, pool, spec)
@@ -258,7 +259,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	go func() {
 		boot, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		consumers, err := OpenConsumers(boot, js, countedFixturePool(pool), spec)
+		consumers, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec)
 		consumers.Close()
 		booted <- err
 	}()
@@ -310,7 +311,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 // out says which boot and which group was not ready.
 func bootAs(t *testing.T, label string, js jetstream.JetStream, stream jetstream.Stream, pool *pgxpool.Pool, spec ConsumerSpec) {
 	t.Helper()
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("%s: OpenConsumers: %v; the consumers' groups: %s", label, err, describeGroups(stream))
 	}
 }
@@ -466,11 +467,11 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 						case got.boot != nil:
 							t.Fatalf("the third boot on fixed names: %v", got.boot)
 						case want == loses && !slices.Equal(got.delivered, seqRange(22, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
-						case want == delivers && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 20 to 30: the late write lands nothing it serves from", got.delivered)
-						case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(20, 30)):
-							t.Fatalf("the fixed name made again at message 20 delivered %v after the restart, want 22 to 30 or 20 to 30", got.delivered)
+							t.Fatalf("the fixed name made again after checkpoint 20 delivered %v after the restart, want 22 to 30: the predecessor's floor 21 in its state", got.delivered)
+						case want == delivers && !slices.Equal(got.delivered, seqRange(21, 30)):
+							t.Fatalf("the fixed name made again after checkpoint 20 delivered %v after the restart, want 21 to 30: the late write lands nothing it serves from", got.delivered)
+						case want == losesOrDelivers && !slices.Equal(got.delivered, seqRange(22, 30)) && !slices.Equal(got.delivered, seqRange(21, 30)):
+							t.Fatalf("the fixed name made again after checkpoint 20 delivered %v after the restart, want 22 to 30 or 21 to 30", got.delivered)
 						}
 					})
 					t.Run("treatment: a fresh name made again", func(t *testing.T) {
@@ -516,7 +517,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	paused, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := OpenConsumers(paused, js, countedFixturePool(pool), spec)
+		_, err := OpenConsumers(paused, js, testpg.ForProject(pool), spec)
 		stopped <- err
 	}()
 	parked := held.Reached(t)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -20,7 +21,7 @@ import (
 
 // The daemon's start read waits for the GitHub consumer to apply every message the notification
 // stream held at the start (the daemon's awaitGitHubBacklog): GitHubCaughtUp, read against the
-// stream's last sequence then (DispatchTarget), says so once the consumer's ack floor reaches it, or
+// stream's last sequence then (GitHubTarget), says so once the consumer's ack floor reaches it, or
 // once nothing on its filter subjects waits for it. Three GitHub messages wait at the start. The
 // consumer is behind while they wait, while it holds them delivered and not acknowledged - in their
 // handlers - with nothing else waiting, and while two of them are acknowledged; it is caught up once
@@ -42,6 +43,8 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 		AckWait: time.Hour, NakDelay: time.Second, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the caught-up consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the caught-up consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the caught-up consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the caught-up consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -56,18 +59,18 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	for n := 1; n <= 3; n++ {
 		publish(github(n))
 	}
-	atStart, err := consumers.DispatchTarget(ctx)
-	if err != nil || atStart != 3 {
-		t.Fatalf("UNKNOWN: the stream's last sequence at the start is %d (%v), want 3: the case's premise", atStart, err)
+	atStart, err := consumers.GitHubTarget(ctx)
+	if err != nil || atStart.Through != 3 {
+		t.Fatalf("UNKNOWN: the stream's last sequence at the start is %d (%v), want 3: the case's premise", atStart.Through, err)
 	}
-	caughtUp := func(through int64, want bool, when string) {
+	caughtUp := func(target intake.GitHubCatchUpTarget, want bool, when string) {
 		t.Helper()
-		read, err := consumers.GitHubCaughtUp(ctx, through)
+		read, err := consumers.GitHubCaughtUp(ctx, target)
 		if err != nil {
-			t.Fatalf("GitHubCaughtUp(%d) %s: %v", through, when, err)
+			t.Fatalf("GitHubCaughtUp(%d) %s: %v", target.Through, when, err)
 		}
 		if read.CaughtUp != want {
-			t.Fatalf("GitHubCaughtUp(%d) %s = %+v, want caught up %t", through, when, read, want)
+			t.Fatalf("GitHubCaughtUp(%d) %s = %+v, want caught up %t", target.Through, when, read, want)
 		}
 	}
 	caughtUp(atStart, false, "with three messages of the start waiting")
@@ -100,9 +103,9 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 	caughtUp(atStart, true, "with the three acknowledged and a fourth published since waiting")
 
 	publish("notifications.dispatch.issue." + nulProject + "." + nulIssue + ".issue.updated")
-	later, err := consumers.DispatchTarget(ctx)
-	if err != nil || later != 5 {
-		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 5: the case's premise", later, err)
+	later, err := consumers.GitHubTarget(ctx)
+	if err != nil || later.Through != 5 {
+		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 5: the case's premise", later.Through, err)
 	}
 	caughtUp(later, false, "with the fourth waiting")
 	batch, err = consumer.Fetch(1, jetstream.FetchMaxWait(10*time.Second))
@@ -132,9 +135,9 @@ func TestTheGitHubConsumerIsCaughtUpOnceItAcknowledgedWhatTheStreamHeld(t *testi
 		t.Fatalf("UNKNOWN: the GitHub consumer delivered %d messages, want the sixth: the case's premise", naked)
 	}
 	caughtUp(later, true, "with a GitHub message after the position naked for a retry")
-	latest, err := consumers.DispatchTarget(ctx)
-	if err != nil || latest != 6 {
-		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 6: the case's premise", latest, err)
+	latest, err := consumers.GitHubTarget(ctx)
+	if err != nil || latest.Through != 6 {
+		t.Fatalf("UNKNOWN: the stream's last sequence is %d (%v), want 6: the case's premise", latest.Through, err)
 	}
 	caughtUp(latest, false, "with the GitHub message at the position naked for a retry")
 }

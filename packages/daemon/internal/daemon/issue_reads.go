@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -45,11 +47,8 @@ const issueRead = 30 * time.Second
 // late, or never. Until it comes the record holds a head, a review or a mergeability GitHub has
 // moved past, and every later decision is judged against it.
 //
-// It runs at two moments and at no other: as the workflow runtime starts (readIssuesAtStart), which
-// covers the deliveries made while the daemon was down, and once an agent's handoff has been
-// recorded (readHandedOff), the moment the daemon next decides on the pull request's state. It
-// reads one task's pull request, not every open pull request, so a handoff costs the reads of its
-// own task's pull request alone.
+// Boot and GitHub coverage repair use it to find a pull request whose opening webhook was lost.
+// After an agent's handoff is recorded (readHandedOff), it reads only that task's pull request.
 //
 // A failed read is returned to the caller, which logs it; the record then stands as it was, and the
 // next read of the issue asks again. It answers whether GitHub is still computing the merge of the
@@ -521,40 +520,48 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // fact was recovered of (startReads). A read the daemon's stop cuts short counts in none of them,
 // so a start whose reads fall short of those it listed shows that it read only part of the record.
 //
-// It lists nothing before the GitHub consumer has applied what the stream held at the start, or a
-// bound has passed (awaitGitHubBacklog): an event a daemon down for hours left waiting on the stream
-// is no lost one, and a start that read before it would log what it brings as recovered. Each
-// recovered_by_boot_read line, and the summary, carries backlog_caught_up, false where the start
-// read anyway, so a recovery read after the backlog is a lost event's.
+// The boot waits for the GitHub consumer to apply what the stream held at the start, or for
+// the wait's bound to pass (awaitGitHubBacklog). Each recovery and the summary carry
+// backlog_caught_up so a recovery read before catch-up is not counted as a lost event.
 func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 	caughtUp := w.awaitGitHubBacklog(ctx)
 	if ctx.Err() != nil {
 		return
 	}
+	w.readWorkflowPullRequests(ctx, &startReads{caughtUp: caughtUp})
+}
+
+// readWorkflowPullRequests runs the reads shared by boot and GitHub coverage repair, with
+// boot accounting only when counted is non-nil. It returns pull requests GitHub answered 404
+// or 410 for, and joins the other failed reads. Boot ignores the result after logging it.
+func (w *workflowRuntime) readWorkflowPullRequests(ctx context.Context, counted *startReads) (missing []string, failed error) {
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
+		if counted != nil && ctx.Err() == nil {
 			w.log.Warn("list the issues to read the pull request of as the daemon starts", "error", err)
 		}
-		return
+		return nil, err
 	}
-	counted := startReads{caughtUp: caughtUp}
-	for _, read := range reads {
-		if read.pull.number > 0 {
-			counted.listed++
+	if counted != nil {
+		for _, read := range reads {
+			if read.pull.number > 0 {
+				counted.listed++
+			}
 		}
+		defer func() {
+			w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered,
+				"backlog_caught_up", counted.caughtUp)
+		}()
 	}
-	defer func() {
-		w.log.Info("boot_read_summary", "listed", counted.listed, "read", counted.read, "failed", counted.failed, "owed", counted.owed, "recovered", counted.recovered,
-			"backlog_caught_up", counted.caughtUp)
-	}()
 	for i, read := range reads {
 		if ctx.Err() != nil {
-			return
+			return missing, errors.Join(failed, ctx.Err())
 		}
 		answer, err := w.readStartRead(ctx, read)
 		if err == nil {
-			w.countStartRead(&counted, read, answer)
+			if counted != nil {
+				w.countStartRead(counted, read, answer)
+			}
 			if answer.computing {
 				if pull, ok := w.startReadPull(ctx, read); ok {
 					w.ladderAtStart(ctx, read.issue, pull)
@@ -562,34 +569,61 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			}
 			continue
 		}
-		if read.pull.number > 0 && ctx.Err() == nil {
+		if counted != nil && read.pull.number > 0 && ctx.Err() == nil {
 			counted.failed++
 		}
 		var limit *githubrest.Answer
-		if errors.As(err, &limit) && limit.RateLimited {
+		answered := errors.As(err, &limit)
+		if answered && (limit.Status == http.StatusNotFound || limit.Status == http.StatusGone) {
+			missing = append(missing, fmt.Sprintf("%s's pull request (GitHub answered %s %s with %d)", read.issue, limit.Method, limit.Path, limit.Status))
+		} else {
+			failed = errors.Join(failed, fmt.Errorf("read %s's pull request: %w", read.issue, err))
+		}
+		if answered && limit.RateLimited {
 			// Every read after this one on the same installation meets the same limit, so the start
 			// reads no more issues; the hand-off below makes no GitHub call, so this read and each
 			// one after it with an open pull request recorded go to the reads of their base, which
 			// wait out the limit, and one handed off with none open is read at its next handoff.
-			w.log.Error("read an issue's pull request as the daemon starts: GitHub's rate limit; the start reads no more issues: each one left with an open pull request goes to the reads of its base, and one with none open is read at its next handoff",
-				"issue", read.issue, "task", read.task, "left", len(reads)-i, "error", err)
+			if counted != nil {
+				w.log.Error("read an issue's pull request as the daemon starts: GitHub's rate limit; the start reads no more issues: each one left with an open pull request goes to the reads of its base, and one with none open is read at its next handoff",
+					"issue", read.issue, "task", read.task, "left", len(reads)-i, "error", err)
+			}
 			for at, left := range reads[i:] {
-				if at > 0 && left.pull.number > 0 {
+				if counted != nil && at > 0 && left.pull.number > 0 {
 					counted.failed++
 				}
 				w.startReadFailed(ctx, left)
 			}
-			return
+			return missing, failed
 		}
-		if read.left {
-			w.log.Warn("read a pull request its issue left on another repository as the daemon starts; the next start reads it again",
-				"issue", read.issue, "repo", read.pull.repo, "pullRequest", read.pull.number, "error", err)
-		} else {
-			w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
-				"issue", read.issue, "task", read.task, "error", err)
+		if counted != nil {
+			if read.left {
+				w.log.Warn("read a pull request its issue left on another repository as the daemon starts; the next start reads it again",
+					"issue", read.issue, "repo", read.pull.repo, "pullRequest", read.pull.number, "error", err)
+			} else {
+				w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
+					"issue", read.issue, "task", read.task, "error", err)
+			}
 		}
 		w.startReadFailed(ctx, read)
 	}
+	return missing, failed
+}
+
+// repairGitHubCoverage reads the present of every pull request the workflow follows. It does not
+// await backlog catch-up: the GitHub fetch is held until this repair's result commits in intake.
+// A 404 or 410 is covered; the note names each missing pull request. Other failures are returned
+// to intake for retry. Its connections count in the class the boot's start read takes.
+func (w *workflowRuntime) repairGitHubCoverage(ctx context.Context) (string, error) {
+	missing, err := w.readWorkflowPullRequests(pg.Worker(ctx, pg.ClassSupervise), nil)
+	if err != nil {
+		return "", err
+	}
+	note := "read every pull request the workflow follows"
+	if len(missing) != 0 {
+		note += "; GitHub no longer has " + strings.Join(missing, ", ")
+	}
+	return note, nil
 }
 
 // readStartRead makes one read of the start (startRead): of the open pull request it names by its

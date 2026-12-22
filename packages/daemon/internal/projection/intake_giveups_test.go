@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -27,7 +28,7 @@ import (
 // carries the key with its two lists empty.
 func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_projection_giveups"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_projection_giveups"))
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -180,4 +181,17 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 			t.Errorf("the newest listed give-up = %+v, want the undecodable message %d with the subject %q", got, newest.ID, want)
 		}
 	})
+}
+
+// The state's view of the open give-ups carries each consumer's count of repair give-ups as the
+// record reads it, and leaves the list out while the record has none.
+func TestTheStateCarriesEachConsumersRepairGiveUpCount(t *testing.T) {
+	t.Parallel()
+	view := intakeGiveUpsView(record.IntakeGiveUps{Repairs: []record.IntakeRepairGiveUpCount{{Consumer: "legion-go-LEGION-dispatch", Open: 2}}})
+	if want := []api.IntakeRepairGiveUpCountView{{Name: "legion-go-LEGION-dispatch", Open: 2}}; !slices.Equal(view.Repairs, want) {
+		t.Fatalf("the view's repairs = %+v, want %+v", view.Repairs, want)
+	}
+	if none := intakeGiveUpsView(record.IntakeGiveUps{}); none.Repairs != nil {
+		t.Fatalf("a record with no repair give-up projects repairs %+v, want none", none.Repairs)
+	}
 }

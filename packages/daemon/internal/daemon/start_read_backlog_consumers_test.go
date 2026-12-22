@@ -35,6 +35,8 @@ func TestTheStartReadWaitsOnTheDaemonsOwnGitHubConsumer(t *testing.T) {
 		AckWait: time.Hour, NakDelay: time.Millisecond, Logger: quietLogger(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the start read's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the start read's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the start read's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the start read's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

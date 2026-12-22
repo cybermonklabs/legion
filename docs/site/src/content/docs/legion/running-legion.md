@@ -1415,6 +1415,14 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+- **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
+  `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
+  trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
+  barrier exclusive. Under `serial`, every write holds the barrier exclusive and the daemon applies
+  one write of the project at a time. Until the daemon scopes its writes to their trees, every
+  write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
+  does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
+  the daemon.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges
@@ -2491,13 +2499,17 @@ Closing the terminal leaves the project without one, and the daemon logs
   [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
   and what to check.
 
-  The `intake give-ups` lines count, for each durable consumer, the messages the daemon gave up on
-  that no replay or discard has closed, with the newest stream sequence among them: that sequence
-  is the `--through-seq` with which `legion intake replay` and `legion intake discard` take all of
-  them ([below](#replay-or-discard-a-message-the-intake-gave-up)). Under them each of the ten
-  newest give-ups has a line: its record's id, which `--give-up` takes, its consumer, subject and
-  stream sequence, when the daemon gave it up, after how many deliveries and why, and the first
-  line of its last error. With none open the one line reads `intake give-ups: none`.
+  The `intake give-ups` lines count, for each durable consumer, the stream messages the daemon gave
+  up on that no replay or discard has closed, with the newest stream sequence among them: that
+  sequence is the `--through-seq` with which `legion intake replay` and `legion intake discard`
+  take all of them ([below](#replay-or-discard-a-message-the-intake-gave-up)). An `intake repair
+  give-ups <consumer>: <n> open, each by --give-up <id>` line counts the Dispatch events a coverage
+  repair gave up on (`intakeGiveUps.repairs` in `--json`), which no `--through-seq` takes: replay or
+  discard each by its id. Under them each of the ten newest give-ups of both kinds has a line: its
+  record's id, which `--give-up` takes, its consumer, subject and stream sequence (for a repair's,
+  `dispatch-log:<event id>` and the Dispatch event id), when the daemon gave it up, after how many
+  deliveries and why, and the first line of its last error. With none open the one line reads
+  `intake give-ups: none`.
   [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
   says what each reason means and what to do.
 

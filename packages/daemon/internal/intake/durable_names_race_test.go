@@ -11,6 +11,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The daemon's race regressions that need no hold point: each leaves the daemon's database and the
@@ -21,7 +23,7 @@ import (
 // openIntake boots the daemon's intake once and fails t when it refuses.
 func openIntake(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, spec ConsumerSpec) *Consumers {
 	t.Helper()
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -100,7 +102,7 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	selectedAndLost(t, pool, wake)
 	calls := watchConsumerCalls(t, js.Conn())
 
-	_, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if !errors.Is(err, consumernames.ErrNoSafeStart) {
 		t.Fatalf("OpenConsumers = %v, want the refusal for no safe start", err)
 	}
@@ -117,11 +119,8 @@ func TestAMissingCurrentWithNoSafeStartIsRefused(t *testing.T) {
 	oneErrorLine(t, logs, wake, consumernames.OperationMissingCurrent)
 }
 
-// Family 6, a checkpoint with no selection record: the daemon applied facts on its Dispatch
-// consumer (consumer_positions keeps the logical name's position), and its selection record is
-// not there. The boot stops with the ERROR line before it creates anything, and writes no record:
-// a lost record is never taken for a new project. On main the boot creates the consumer at the
-// stored time.
+// A durable whose logical epoch still exists but whose selection record is missing must refuse
+// before any creation: the daemon cannot take it for a newly enabled project.
 func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -130,13 +129,13 @@ func TestACheckpointWithNoSelectionRecordIsRefused(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := freshSpec(t, logs, js)
 	dispatch := dispatchConsumerName(spec.Project)
-	if _, err := pool.Exec(context.Background(), `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, 7, $2)`,
-		dispatch, time.Now().Add(-time.Hour)); err != nil {
+	if _, err := pool.Exec(context.Background(), `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time)
+		values ($1, 1, 8, 7, $2)`, dispatch, time.Now().Add(-time.Hour)); err != nil {
 		t.Fatalf("keep the Dispatch consumer's checkpoint: %v", err)
 	}
 	calls := watchConsumerCalls(t, js.Conn())
 
-	if consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err == nil {
+	if consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err == nil {
 		t.Fatalf("OpenConsumers opened %v over a checkpoint with no selection record, want a refusal", consumers)
 	}
 	if created := calls.created(t); len(created) != 0 {

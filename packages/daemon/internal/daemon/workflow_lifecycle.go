@@ -89,12 +89,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		},
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
-	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
-	// client sets neither reader. OpenConsumers refuses it, naming the missing field.
+	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent), and a Dispatch gap is
+	// repaired from its global log (ReadDispatchLog). A workflow with no client sets none of the
+	// three. OpenConsumers refuses it, naming the missing field.
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+		spec.ReadDispatchLog = w.dispatch.EventLogPage
 	}
+	spec.RepairGitHub = w.repairGitHubCoverage
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
@@ -269,9 +272,8 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		// The start read is the daemon's one read of every issue in the workflow, once the GitHub
-		// consumer has applied what the stream held at the start (awaitGitHubBacklog): it covers the
-		// facts no event brought.
+		// The boot read waits for GitHub intake up to its bound. The repair callback registered
+		// in connect shares the reads, not the wait: intake holds its GitHub fetch during repair.
 		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})

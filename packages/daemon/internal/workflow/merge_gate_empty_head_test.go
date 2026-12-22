@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A implements; B, the task that merges, needs A and implements nothing, and its one step is the
@@ -83,7 +84,7 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 func completionAnswered(t *testing.T, f *attestationFixture, id string, fact intake.HandoffComplete) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, f.pool, f.engine)
-	return intake.ApplyFact(context.Background(), countedFixturePool(f.pool), "api", id, fact, completion(f.pool, f.engine, id), f.engine, admissionStub{})
+	return intake.ApplyFact(context.Background(), testpg.ForProject(f.pool), "api", id, fact, completion(f.pool, f.engine, id), f.engine, admissionStub{})
 }
 
 // factAnswered applies fact under id as applyFactsRaw does, but answers its error rather than
@@ -91,5 +92,5 @@ func completionAnswered(t *testing.T, f *attestationFixture, id string, fact int
 func factAnswered(t *testing.T, f *attestationFixture, id string, fact intake.Fact) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, f.pool, f.engine)
-	return intake.ApplyFact(context.Background(), countedFixturePool(f.pool), "api", id, fact, f.engine, admissionStub{})
+	return intake.ApplyFact(context.Background(), testpg.ForProject(f.pool), "api", id, fact, f.engine, admissionStub{})
 }

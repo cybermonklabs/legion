@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The daemon state's `consumers[]` gain `coverageGap`, a consumer's oldest unresolved coverage gap,
+  with, while its repair fails, `held`, the case that keeps it with no bound, and `lastError`, the
+  repair's last error, and `givenUpGap`, its gap that closed as given up most recently, for a day
+  after it closed, with its note; `intakeGiveUps` gains `repairs`, each consumer's count of the
+  open give-ups a coverage repair made. All three are under daemon API contract entry
+  `20261218222518` (`intake-coverage-gap`). A gap's `reason` and `held` are read as text.
+time: 2026-12-12T13:37:19Z
+custom:
+    Issue: INFRA-8387

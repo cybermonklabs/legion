@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -699,7 +700,9 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard,
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, Logger: quietLogger(), ReviewPermission: rig.w.reviewerCanWrite,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the renamed link's consumers"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers")})
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the renamed link's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the renamed link's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the renamed link's consumers")})
 	if err != nil {
 		t.Fatalf("open the intake consumers: %v", err)
 	}
@@ -1001,7 +1004,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1137,7 +1140,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1251,6 +1254,9 @@ func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
@@ -1650,6 +1656,9 @@ func (r *linkedRig) seedGadgetLink(t *testing.T, at phase.Phase, status string) 
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

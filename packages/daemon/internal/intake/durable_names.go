@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -20,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The daemon's durables on fresh names (ConsumerSpec.Names, consumernames.ModeFresh). Each of the
@@ -36,12 +35,10 @@ import (
 // The protocol is consumernames.Names: every call is refused until the operator's convert has
 // written the cutover marker "done" into the database's sentinel, and a missing table, sentinel or
 // record is a refusal, never a fall back to the fixed names. The daemon adds rules of its own. A
-// logical name with a checkpoint (consumer_positions) and no record stops, since a lost record is
-// not a new project (missingRecord). A durable whose name never existed starts at the next
-// message, DeliverNew, as the fixed names start a consumer with no stored position, and once its
-// create lands the record saves its own delivered sequence + 1 as the start a recovery creates at
-// (first). Nothing here reads the stream: a last floor carries the stream identity the sentinel
-// records (streamID). And the daemon deletes none of its fresh names: its NATS grant
+// logical name with an epoch and no record stops, since a lost record is not a new project.
+// The selection record retains the stream identity from the sentinel. When intake has a
+// completed prefix, it supplies the start to the naming protocol before it reserves a new
+// physical consumer. The daemon deletes none of its fresh names: its NATS grant
 // (natsgrant.Daemon) has no consumer delete, so a name it retires after a create nobody answered
 // stays on the server until the operator's `envoy-infra consumer-names cleanup` deletes it
 // (durableServer.Delete).
@@ -357,11 +354,24 @@ func (d *durableNames) close() {
 // own connection, so a failed repositories change or rank-projects change stops nothing and its
 // caller retries it.
 func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return d.openWithStart(ctx, config, d.first, 0, nil)
+}
+
+func (d *durableNames) openWithStart(ctx context.Context, config jetstream.ConsumerConfig, first func(context.Context) (consumernames.Start, error),
+	lower uint64, prepare func(context.Context, string, consumernames.Start) error) (jetstream.Consumer, error) {
 	logical := config.Durable
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
+	create := d.create(config)
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: func(ctx context.Context, physical string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
+		if prepare != nil {
+			if err := prepare(ctx, physical, start); err != nil {
+				return nil, err
+			}
+		}
+		return create(ctx, physical, start)
+	}, First: first, Lower: lower})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -374,7 +384,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 			return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 		}
 	}
-	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+	if prepare == nil && created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
 		d.toldOfGap(logical)
 	}
 	js, err := d.on(ctx, current)
@@ -425,7 +435,7 @@ func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.Con
 	case sel.Record.Current == "":
 		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects no consumer", logical))
 	case sel.Missing:
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects %s, which the stream does not hold", logical, sel.Record.Current))
+		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects %s, which the stream does not hold: %w", logical, sel.Record.Current, jetstream.ErrConsumerNotFound))
 	}
 	return sel.Info, nil
 }
@@ -481,28 +491,23 @@ func (d *durableNames) requireStreamID(ctx context.Context, logical string) erro
 	return d.failed(logical, consumernames.Selection{Logical: logical}, consumernames.OperationSelect, errNoStreamID)
 }
 
-// missingRecord refuses logical when the daemon keeps a checkpoint for it (consumer_positions,
-// keyed by the logical name) and no selection record: the record was lost, and taking the name
-// for a new project would start it at the next message and skip what it had not applied. A name
-// with no checkpoint is a new project's. The checkpoint is read in one read-only transaction
-// (store.ReadOnly).
+// missingRecord refuses to treat a known intake consumer with a lost selection as new.
 func (d *durableNames) missingRecord(ctx context.Context, logical string) error {
-	what := "read the checkpoint of durable consumer " + logical
-	seq, err := store.ReadOnly(ctx, d.pool, what, func(ctx context.Context, tx pgx.Tx) (int64, error) {
-		seq, err := record.StoredStreamSeq(ctx, tx, logical)
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", what, err)
-		}
-		return seq, nil
+	var epoch record.IntakeEpoch
+	var found bool
+	err := readTyped(ctx, d.pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		epoch, found, err = record.LatestIntakeEpoch(ctx, tx, logical)
+		return err
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
+		return fmt.Errorf("read the checkpoint of durable consumer %s: %w", logical, err)
+	}
+	if !found {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("%w: %s applied through stream sequence %d, and intake_consumers holds no row for it; the operator's `envoy-infra consumer-names replay` gives it a start",
-		errCheckpointWithoutRecord, logical, seq)
+	return fmt.Errorf("%w: %s has an intake epoch at stream sequence %d, and intake_consumers holds no row for it; the operator's `envoy-infra consumer-names replay` gives it a start",
+		errCheckpointWithoutRecord, logical, epoch.CheckpointSeq)
 }
 
 // streamID is the identity of ENVOY_NOTIFICATIONS as the operator recorded it in the sentinel

@@ -245,7 +245,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			gave := givenUp(t, st, failingMessage("LEGION", 42))
 			inTx(t, st, func(tx pgx.Tx) {
 				for _, failure := range []IntakeFailure{open, gave} {
-					cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", failure.Consumer, failure.StreamSeq, failure.StoredAt)
+					cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", failure.Consumer, failure.Origin, failure.StreamSeq, failure.StoredAt)
 					must(t, err)
 					if cleared != !failure.GivenUp() {
 						t.Fatalf("ClearIntakeFailure of record %d (given up %t) cleared %t, want the open failure alone cleared", failure.ID, failure.GivenUp(), cleared)
@@ -609,7 +609,7 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 		if _, ok, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", open.ID, GiveUpBound, "not ours", later); err != nil || ok {
 			t.Errorf("LEGION's give-up of OTHER's open failure = %t, %v; want nothing given up", ok, err)
 		}
-		if cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", open.Consumer, open.StreamSeq, open.StoredAt); err != nil || cleared {
+		if cleared, err := records.ClearIntakeFailure(ctx, tx, "LEGION", open.Consumer, open.Origin, open.StreamSeq, open.StoredAt); err != nil || cleared {
 			t.Errorf("LEGION's clear of OTHER's open failure = %t, %v; want nothing cleared", cleared, err)
 		}
 		giveUps, err := records.OpenIntakeGiveUps(ctx, tx, "LEGION", 50)

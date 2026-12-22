@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -216,12 +217,8 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	}
 }
 
-// A Dispatch fact already recorded is not read again: a second delivery of one stored event makes
-// no read and runs no handler, not even its ReadFact, and its line, its stream position and a
-// replay of it keep the bookkeeping of a duplicate. Another project's event makes no read
-// either. A recorded id is a duplicate on any subject: the same event delivered again on another
-// issue's subject makes no read, prepares and applies nothing, and writes the duplicate line,
-// naming that subject, and no not-stored line.
+// Applying or replaying an already-recorded Dispatch fact neither reads the event nor runs its
+// handler. A duplicate retains its log line, but its fact transaction writes no checkpoint.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {
@@ -237,8 +234,12 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 		if lines := r.linesSaying(droppedDuplicateLine); len(lines) != 1 {
 			t.Errorf("%d lines say %q, want one, the second delivery's: %v", len(lines), droppedDuplicateLine, lines)
 		}
-		if seq := storedStreamSeq(t, r.raw, readBackConsumer); seq != 11 {
-			t.Errorf("the durable's recorded position is stream sequence %d, want 11, the second delivery's", seq)
+		var epochs int
+		if err := r.raw.QueryRow(context.Background(), `select count(*) from intake_epochs where consumer = $1`, readBackConsumer).Scan(&epochs); err != nil {
+			t.Fatalf("count intake epochs: %v", err)
+		}
+		if epochs != 0 {
+			t.Errorf("the fact transaction wrote %d consumer epochs, want none", epochs)
 		}
 		requireAsked(t, first, 1, 0, 0)
 		requireAsked(t, second, 1, 0, 0)
@@ -314,7 +315,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			} else {
 				missing.ReadDispatchProjectEvent = nil
 			}
-			if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), missing); err == nil || !strings.Contains(err.Error(), field) {
+			if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), missing); err == nil || !strings.Contains(err.Error(), field) {
 				t.Errorf("OpenConsumers without %s = %v, want a refusal naming that field", field, err)
 			}
 			if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
@@ -322,7 +323,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			}
 		})
 	}
-	if _, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 		t.Errorf("OpenConsumers of the same spec with a reader: %v, want the consumers opened", err)
 	}
 	if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); err != nil {

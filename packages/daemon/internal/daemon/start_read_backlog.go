@@ -19,12 +19,11 @@ const (
 	startReadCatchUpEvery = time.Second
 )
 
-// githubBacklog is what the start read waits on (awaitGitHubBacklog): the notification stream's
-// last sequence (intake.Consumers.DispatchTarget) and the GitHub consumer's reading against it
-// (intake.Consumers.GitHubCaughtUp).
+// githubBacklog captures the notification stream's incarnation and last sequence, then checks
+// whether the GitHub consumer has caught up to that same point.
 type githubBacklog interface {
-	DispatchTarget(ctx context.Context) (int64, error)
-	GitHubCaughtUp(ctx context.Context, through int64) (intake.GitHubCatchUp, error)
+	GitHubTarget(ctx context.Context) (intake.GitHubCatchUpTarget, error)
+	GitHubCaughtUp(ctx context.Context, target intake.GitHubCatchUpTarget) (intake.GitHubCatchUp, error)
 }
 
 // backlog is the GitHub backlog the start read waits on: a test's stand-in, else the intake
@@ -53,34 +52,35 @@ func (w *workflowRuntime) awaitGitHubBacklog(ctx context.Context) bool {
 	if backlog == nil {
 		return true
 	}
-	through, err := backlog.DispatchTarget(ctx)
+	bound, every := cmp.Or(w.catchUpBound, startReadCatchUpBound), cmp.Or(w.catchUpEvery, startReadCatchUpEvery)
+	wait, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	target, err := backlog.GitHubTarget(wait)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("start read: the notification stream's last sequence could not be read, so the start reads without waiting for the GitHub backlog", "error", err)
 		}
 		return false
 	}
-	bound, every := cmp.Or(w.catchUpBound, startReadCatchUpBound), cmp.Or(w.catchUpEvery, startReadCatchUpEvery)
-	deadline := time.Now().Add(bound)
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-	for {
-		read, err := backlog.GitHubCaughtUp(ctx, through)
-		if err == nil && read.CaughtUp {
+	var read intake.GitHubCatchUp
+	for wait.Err() == nil {
+		read, err = backlog.GitHubCaughtUp(wait, target)
+		if err == nil && read.CaughtUp && wait.Err() == nil {
 			return true
 		}
-		if !time.Now().Before(deadline) {
-			attrs := []any{"through", through, "pending", read.Waiting, "bound", bound.String()}
-			if err != nil {
-				attrs = append(attrs, "error", err)
-			}
-			w.log.Warn("start read: the GitHub backlog was not caught up; reading anyway", attrs...)
-			return false
-		}
 		select {
-		case <-ctx.Done():
-			return false
+		case <-wait.Done():
 		case <-tick.C:
 		}
 	}
+	if ctx.Err() == nil {
+		attrs := []any{"through", target.Through, "stream_created", target.StreamCreated, "pending", read.Waiting, "bound", bound.String()}
+		if err != nil {
+			attrs = append(attrs, "error", err)
+		}
+		w.log.Warn("start read: the GitHub backlog was not caught up; reading anyway", attrs...)
+	}
+	return false
 }

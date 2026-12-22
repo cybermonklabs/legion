@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -27,9 +28,6 @@ type fixedNaming struct {
 	stream jetstream.Stream
 	pool   store.TxPool
 	spec   ConsumerSpec
-	// remade is the open failures of the durables openConsumer made again at a stored position in
-	// this boot (remadeFailures), which the consumers' deliveries read.
-	remade *remadeFailures
 
 	// marker is what the fixed names know of the cutover marker (rereadMarker): the count of the
 	// connection's reconnects at its last read, and the refusal once a read found the store
@@ -43,8 +41,8 @@ type fixedNaming struct {
 
 // newFixedNaming is the fixed names of spec's project on stream, whose marker the boot has just
 // read at the connection's present count of reconnects.
-func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures) *fixedNaming {
-	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec, remade: remade}
+func newFixedNaming(js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec) *fixedNaming {
+	f := &fixedNaming{js: js, stream: stream, pool: pool, spec: spec}
 	f.marker.reconnects = js.Conn().Stats().Reconnects
 	return f
 }
@@ -55,7 +53,17 @@ func (f *fixedNaming) open(ctx context.Context, config jetstream.ConsumerConfig)
 	if err := f.rereadMarker(ctx); err != nil {
 		return nil, err
 	}
-	return openConsumer(ctx, f.js, f.stream, f.pool, f.spec, f.remade, config)
+	existing, err := f.stream.Consumer(ctx, config.Durable)
+	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
+		config.DeliverPolicy = jetstream.DeliverNewPolicy
+		return f.stream.CreateConsumer(ctx, config)
+	}
+	if err != nil {
+		return nil, err
+	}
+	created := existing.CachedInfo().Config
+	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
+	return f.stream.UpdateConsumer(ctx, config)
 }
 
 // info is the info of the durable named name, read fresh through a handle of its own.

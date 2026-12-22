@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -98,8 +100,10 @@ func streamPublisher(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(subj
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")},
 		AckWait: testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "streamPublisher"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "streamPublisher")}
-	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(pool), spec)
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "streamPublisher"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "streamPublisher"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "streamPublisher")}
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -218,6 +219,8 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the boot reconcile's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the boot reconcile's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the boot reconcile's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the boot reconcile's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -396,7 +399,7 @@ func newAncestryLine(t *testing.T, tree string, recorded ...record.Issue) *ances
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: tree, Index: 0, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		return openTreeTx(context.Background(), tx, "LEGION", tree)
+		return openTreeTx(ctx, tx, "LEGION", tree)
 	}); err != nil {
 		t.Fatalf("seed the running tree: %v", err)
 	}
@@ -606,7 +609,7 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 		if err := line.records.PutSlot(context.Background(), tx, record.Slot{Issue: other, Index: 1, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		return openTreeTx(context.Background(), tx, "LEGION", other)
+		return openTreeTx(ctx, tx, "LEGION", other)
 	}); err != nil {
 		t.Fatalf("fill the second slot: %v", err)
 	}

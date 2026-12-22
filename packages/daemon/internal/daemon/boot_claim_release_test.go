@@ -14,11 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -203,6 +205,9 @@ func newBootClaimRig(t *testing.T, fixtures []bootClaimFixture, answer func(int)
 				if err != nil {
 					return err
 				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
 				_, err = records.OpenTreeLifecycle(ctx, tx, token, fixture.key, treelifecycle.AuthorityOperator)
 				return err
 			}
@@ -247,6 +252,7 @@ func bootClaimConsumersOn(t *testing.T, pool *store.Pool) (*intake.Consumers, je
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
 		AckWait: time.Second, NakDelay: time.Millisecond, Logger: quietLogger(), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "bootClaimConsumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "bootClaimConsumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "bootClaimConsumers"), RepairGitHub: githubtest.NoCoverageRepair(t, "bootClaimConsumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
