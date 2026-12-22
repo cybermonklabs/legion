@@ -4,8 +4,10 @@ load("//tools/moves/registry:inputs.bzl", "registry_modules")
 exports_files(
     [
         "main.go",
+        "testdata/fold/base/go.sum",
         "testdata/fold/go.sum",
         "testdata/fold/patches-base/go.sum",
+        "testdata/fold/workspace/go.work.sum",
     ],
     visibility = ["//tools/moves/registry:__pkg__"],
 )
@@ -28,8 +30,10 @@ go_binary(
 registry_modules(
     name = "fixture_modules",
     srcs = [
+        "testdata/fold/base/go.sum",
         "testdata/fold/go.sum",
         "testdata/fold/patches-base/go.sum",
+        "testdata/fold/workspace/go.work.sum",
     ],
     visibility = ["//tools/moves/registry:__pkg__"],
 )

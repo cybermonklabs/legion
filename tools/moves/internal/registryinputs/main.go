@@ -122,13 +122,14 @@ func (r gitRepo) commit(ref string) (string, error) {
 }
 
 // file returns the blob at path in rev, fetching it in a blobless checkout, and false where rev
-// has no file at path or path names nothing inside the repository.
+// has no regular file at path or path names nothing inside the repository.
 func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 	if !filepath.IsLocal(path) {
 		return nil, false, nil
 	}
 	entry, err := r.line("--literal-pathspecs", "ls-tree", rev, "--", path)
-	if err != nil || len(strings.Fields(entry)) < 2 || strings.Fields(entry)[1] != "blob" {
+	fields := strings.Fields(entry)
+	if err != nil || len(fields) < 2 || fields[0] == "120000" || fields[1] != "blob" {
 		return nil, false, err
 	}
 	args := []string{"cat-file", "blob", rev + ":" + path}
@@ -411,10 +412,13 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					continue
 				}
 				// The test folds the sources on the entry's base and, for a patch's preimages, on
-				// patches_base. Each tidy starts from what those sources require, so it can read
-				// any version their go.sum files name, and it ends at what the head's root go.sum
-				// names.
-				reads := [][2]string{{span.after, "go.sum"}}
+				// patches_base. Each tidy starts from what those sources require, so it can read any
+				// version that their go.sum files name, or that the workspace they shared selects
+				// (the root go.work.sum); the base's tidy ends at what the head's root go.sum names.
+				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+				if patchesBase != "" {
+					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
+				}
 				for _, source := range m.Sources {
 					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
 					if patchesBase != "" {
@@ -426,7 +430,11 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 					if err != nil {
 						return data, err
 					}
-					if present {
+					// The downloader reads the files one after another, so each ends its last line.
+					if present && len(raw) > 0 {
+						if raw[len(raw)-1] != '\n' {
+							raw = append(raw, '\n')
+						}
 						key := sha256.Sum256(raw)
 						sums[hex.EncodeToString(key[:])] = raw
 					}

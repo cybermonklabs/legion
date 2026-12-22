@@ -19,13 +19,14 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// foldTestdata holds the go.sum files the projector writes for the fold fixture, from which the
-// fixture's declared module tree is made (//tools/moves/internal/registryinputs:fixture_modules):
-// go.sum, the head's root go.sum and the folded module's at the entry's base, and
-// patches-base/go.sum, the folded module's at patches_base.
+// foldTestdata holds the files the projector writes for the fold fixture, from which the fixture's
+// declared module tree is made (//tools/moves/internal/registryinputs:fixture_modules): go.sum, the
+// head's root go.sum; base/go.sum, the folded module's at the entry's base, which also names the
+// go.mod of a version that the fold's tidy drops; patches-base/go.sum, the folded module's at
+// patches_base; and workspace/go.work.sum, the root go.work.sum at the entry's base.
 var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata", "fold")
 
-var foldSums = []string{"go.sum", filepath.Join("patches-base", "go.sum")}
+var foldSums = []string{"go.sum", filepath.Join("base", "go.sum"), filepath.Join("patches-base", "go.sum"), filepath.Join("workspace", "go.work.sum")}
 
 const foldID = "20261222120000-fold"
 
@@ -107,7 +108,7 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	}
 	dir := testrepo.Init(t, map[string]string{
 		"a/go.mod":  "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/mod v0.40.0\n",
-		"a/go.sum":  sums[foldSums[1]],
+		"a/go.sum":  sums[foldSums[2]],
 		"a/a.go":    "package a\n\nimport \"golang.org/x/mod/semver\"\n\nvar Valid = semver.IsValid(\"v1.0.0\")\n",
 		"a/doc.txt": "the folded module\n",
 	})
@@ -117,11 +118,13 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	}
 	patchesBase := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	mainTip := testrepo.Commit(t, dir, map[string]string{
-		"a/go.mod": "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/tools v0.52.0\n\nrequire (\n\tgolang.org/x/mod v0.42.0 // indirect\n\tgolang.org/x/sync v0.24.0 // indirect\n)\n",
-		"a/go.sum": sums[foldSums[0]],
-		"a/a.go":   "package a\n\nimport \"golang.org/x/tools/go/packages\"\n\nvar Mode = packages.NeedName\n",
-	}, nil, "the folded module requires golang.org/x/tools")
-	m := manifest.Manifest{ID: foldID, Kind: manifest.ModuleMerge, Sources: []string{"a"}, Module: "example.com/fold", Writes: []string{"a", "go.mod", "go.sum"}}
+		"a/go.mod":    "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/tools v0.52.0\n\nrequire (\n\tgolang.org/x/mod v0.42.0 // indirect\n\tgolang.org/x/sync v0.24.0 // indirect\n)\n",
+		"a/go.sum":    sums[foldSums[1]],
+		"a/a.go":      "package a\n\nimport \"golang.org/x/tools/go/packages\"\n\nvar Mode = packages.NeedName\n",
+		"go.work":     "go 1.27\n\nuse ./a\n",
+		"go.work.sum": sums[foldSums[3]],
+	}, nil, "the folded module requires golang.org/x/tools, in a workspace")
+	m := manifest.Manifest{ID: foldID, Kind: manifest.ModuleMerge, Sources: []string{"a"}, Module: "example.com/fold", Writes: []string{"a", "go.mod", "go.sum", "go.work", "go.work.sum"}}
 	testrepo.Git(t, dir, "checkout", "-q", "--detach", testrepo.MoveCommit(t, r, patchesBase, m))
 	testrepo.Write(t, dir, map[string]string{"a/doc.txt": "the folded module, patched\n"})
 	diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", "a/doc.txt") + "\n"

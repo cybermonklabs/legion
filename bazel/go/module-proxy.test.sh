@@ -16,8 +16,9 @@ failures=0
 # download would, then runs $MODULE_PROXY_TEST_EDIT in the directory it was called in, where a case
 # changes a module file. module-proxy.sh calls it at the tree's root (go.work) and in mod/.
 # `go mod download <module>@<version>...` writes the zip, go.mod and info of each version it names,
-# and `go list -m -json <module>@<version>...` the go.mod and info alone; each refuses to run
-# outside a module whose go.sum holds the sums, where go would not hold the files to them.
+# and `go list -m -json <module>@<version>...` the go.mod and info alone. Each refuses to run where
+# the go.sum is not the case's sums ($MODULE_PROXY_TEST_SUMS), since go would not hold the files to
+# them there.
 mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
@@ -38,8 +39,8 @@ case "$*" in
   exit 2
   ;;
 esac
-if [ "$named" = yes ] && ! grep -q '^example.com/t v1.0.0/go.mod ' go.sum 2>/dev/null; then
-  echo "stand-in go: named versions fetched outside a module that holds the sums" >&2
+if [ "$named" = yes ] && ! cmp -s go.sum "${MODULE_PROXY_TEST_SUMS:-/dev/null}"; then
+  echo "stand-in go: named versions fetched where the go.sum is not the case's sums" >&2
   exit 2
 fi
 for version in "${versions[@]}"; do
@@ -92,26 +93,40 @@ run "workspace: a download that adds a sum is refused, naming the file" workspac
 run "released: a download that changes a module's go.mod is reported, and the pinned zip kept" released 0 \
   "wrote the module files above" '[ ! -f go.mod ] || printf "require example.com/n v1.0.0\n" >> go.mod'
 
-# sums: the go.sum names example.com/m v1.0.0 by its zip and its go.mod, and example.com/t v1.0.0,
-# which the tree's go.mod does not require, by its go.mod alone. The tree holds m's zip and both
-# go.mod files, and no zip of t.
-name="sums: each version the sums name is fetched, and only the go.mod of one they name by it alone"
-case_dir=$(mktemp -d "$work/case.XXXXXX")
-mkdir -p "$case_dir/tree"
-printf 'module example.com/use\n\ngo 1.24\n\nrequire example.com/m v1.0.0\n' > "$case_dir/tree/go.mod"
-printf 'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' > "$case_dir/tree/go.sum"
-status=0
-out=$(TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
-at=$case_dir/out/example.com
-if [ "$status" != 0 ]; then
-  echo "FAIL: $name: exit $status, want 0; output: $out"
-  failures=$((failures + 1))
-elif [ ! -f "$at/m/@v/v1.0.0.zip" ] || [ ! -f "$at/m/@v/v1.0.0.mod" ] || [ ! -f "$at/t/@v/v1.0.0.mod" ] || [ -e "$at/t/@v/v1.0.0.zip" ]; then
-  echo "FAIL: $name: the tree holds $(cd "$case_dir/out" && find . -type f | LC_ALL=C sort | tr '\n' ' '); output: $out"
-  failures=$((failures + 1))
-else
-  echo "ok: $name (exit $status)"
-fi
+# run_sums <name> <sums> <want> <unwanted>: a tree whose one file is sub/go.sum holding <sums>, which
+# the stand-in go requires as the go.sum of the directory it fetches named versions in, downloaded
+# in sums mode: the proxy tree holds each path of <want> and none of <unwanted>.
+run_sums() {
+  local name=$1 sums=$2 want=$3 unwanted=$4 status=0 out case_dir path missing=""
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  mkdir -p "$case_dir/tree/sub"
+  printf '%b' "$sums" > "$case_dir/tree/sub/go.sum"
+  out=$(MODULE_PROXY_TEST_SUMS="$case_dir/tree/sub/go.sum" TMPDIR="$case_dir" bash "$script" "$work/sdk/bin/go" \
+    "$pinned" "$case_dir/tree" "$case_dir/out" module_proxy_test sums 2>&1) || status=$?
+  for path in $want; do
+    [ -f "$case_dir/out/$path" ] || missing="$missing $path"
+  done
+  for path in $unwanted; do
+    [ ! -e "$case_dir/out/$path" ] || missing="$missing !$path"
+  done
+  if [ "$status" != 0 ] || [ ! -d "$case_dir/out" ]; then
+    echo "FAIL: $name: exit $status, want 0 and a tree; output: $out"
+    failures=$((failures + 1))
+  elif [ -n "$missing" ]; then
+    echo "FAIL: $name: the tree holds $(cd "$case_dir/out" && find . -type f | LC_ALL=C sort | tr '\n' ' '), against$missing; output: $out"
+    failures=$((failures + 1))
+  else
+    echo "ok: $name (exit $status)"
+  fi
+}
+
+# example.com/t v1.0.0, which no go.mod in the tree requires, is named by its go.mod line alone.
+run_sums "sums: each version the sums name is fetched, and only the go.mod of one they name by it alone" \
+  'example.com/m v1.0.0 h1:abc=\nexample.com/m v1.0.0/go.mod h1:def=\nexample.com/t v1.0.0/go.mod h1:ghi=\n' \
+  "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
+run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
+  'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
+run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
 
 [ "$failures" = 0 ] || { echo "module-proxy.test.sh: $failures case(s) failed"; exit 1; }
 echo "module-proxy.test.sh: every case passed"

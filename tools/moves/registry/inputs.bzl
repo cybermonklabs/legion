@@ -81,7 +81,7 @@ registry_inputs = repository_rule(
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and module_merge heads' module files.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum files their module_merge folds can read.",
 )
 
 def _registry_test_files_impl(ctx):
