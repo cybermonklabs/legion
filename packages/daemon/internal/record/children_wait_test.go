@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A parent's wait on its open children round-trips whole: the held start it keeps in
@@ -115,6 +116,69 @@ func TestReadingAChildWaitDoesNotInventATerminalReportFence(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
+	ctx, st := t.Context(), migratedStore(t)
+	const parent, child = "LEGION-220", "LEGION-230"
+	const project, repo = "LEGION", "acme/widgets"
+	at := time.Unix(100, 0).UTC()
+	now := at
+	records := NewStoreWithBlockerMerges(project, time.Minute, func() time.Time { return now })
+	inTx(t, st, func(tx pgx.Tx) {
+		ancestor, dependent := issueFixture(parent), issueFixture(child)
+		ancestor.Parent, dependent.Parent, dependent.Tree = nil, ParentOf(parent), parent
+		dependent.LastDispatchSeq, dependent.Phase = 1, phase.Admitted
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		mirrorParent := func(seq int64, status string) {
+			t.Helper()
+			must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: parent, Project: project,
+				Seq: seq, Status: Carry(status)}))
+		}
+		mirrorParent(1, "in_progress")
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
+			Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry([]string{parent})}))
+		readCycle := func(store Store, want string) {
+			t.Helper()
+			children, err := store.DispatchChildren(ctx, tx, []string{parent})
+			must(t, err)
+			waits, err := OpenChildWaits(ctx, tx, store, project, []Issue{ancestor}, children, nil)
+			must(t, err)
+			open := waits[parent].Open
+			if len(open) != 1 || open[0].Key != child || open[0].Cycle != want {
+				t.Fatalf("open children = %+v, want %s with cycle %q", open, child, want)
+			}
+		}
+		readCycle(records, parent)
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
+			Issue: parent, Seq: 1, ReadAt: at, Known: true, Repo: repo, CreatedAt: at.Add(-time.Minute),
+			Pulls: []BlockerPull{{Repo: repo, HeadRepo: repo, Number: 1, Branch: "feature/one", Base: "main",
+				DefaultBranch: "main", State: PullRequestMerged, Attributed: true,
+				CreatedAt: at.Add(-time.Minute), MergedAt: at, ClosedAt: at}},
+		}}))
+		readCycle(records, "")
+		readCycle(NewStore(), parent)
+		mirrorParent(2, "in_progress")
+		readCycle(records, parent)
+		_, err := records.AcceptBlockerMerges(ctx, tx, child, dependent.Generation, "merge", []string{parent})
+		must(t, err)
+		readCycle(records, "")
+		readCycle(NewStore(), parent)
+		dependent.Generation++
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		readCycle(records, parent)
+		mirrorParent(3, DoneStatus)
+		readCycle(records, "")
+
+		now = at.Add(time.Second)
+		mirrorParent(4, "in_progress")
+		must(t, records.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{
+			Issue: parent, Seq: 4, ReadAt: now, Known: true, Repo: repo, Reopened: []time.Time{now},
+		}}))
+		readCycle(records, parent)
+		ancestor.Status = DoneStatus
+		readCycle(NewStore(), "")
+	})
 }
 
 // SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue

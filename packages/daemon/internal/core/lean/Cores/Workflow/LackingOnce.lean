@@ -699,13 +699,28 @@ theorem reads_low {a b : List Task} (h : LowerLe a b) (fr to : String) : reads b
   unfold reads
   rw [hneeds, visitReads_low h]
 
+theorem attestationNamed_low {a b : List Task} (h : LowerLe a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.taskOf e.attester
+  have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
+      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
+      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
+    rcases hv with he | he | he
+    · rw [he]
+      exact ⟨rfl, rfl, rfl⟩
+    · exact ⟨he.1, he.2.1, he.2.2.1⟩
+    · rw [he]
+      exact ⟨rfl, rfl, rfl⟩
+  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
+  rw [implementationInputs_low h, implementationInputs_congr_needs hv'.2.1]
+
 theorem containsAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks)
     (he : sb.evidence = sa.evidence) (t : Task) : containsAttestationHeads sb t = containsAttestationHeads sa t := by
   suffices hHeads : heldAttestationHeads sb t = heldAttestationHeads sa t by
     simp only [containsAttestationHeads, hHeads]
   unfold heldAttestationHeads
   rw [implementationInputs_low ht t, he]
-  simp only [reads_low ht]
+  simp only [reads_low ht, attestationNamed_low ht]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := ht.taskOf x.task
@@ -724,7 +739,7 @@ theorem neededAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tas
     (he : sb.evidence = sa.evidence) (t : Task) : neededAttestationHeads sb t = neededAttestationHeads sa t := by
   unfold neededAttestationHeads
   rw [implementationInputs_low ht t, he]
-  simp only [reads_low ht]
+  simp only [reads_low ht, attestationNamed_low ht]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := ht.taskOf x.task

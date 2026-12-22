@@ -220,6 +220,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 				s.PullRequest = c.pullRequestOf(*issue, *pull)
 			}
 		}
+		// The core fences the architect's move on the run its route read.
+		// The engine's requestRefusal reads no run for a BackwardMove: it is not an EnteredRequest.
 		if err == nil && e.Kind == workflow.EventBackward && e.Backward.Role == workflow.Architect {
 			task := e.Backward.Run.Task
 			// After the acceptance ends, another task's open run must not fence this move.

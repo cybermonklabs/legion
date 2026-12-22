@@ -89,6 +89,7 @@ var settingsEmitted = map[string]string{
 	"Config.NatsURLs":                                "nats_urls",
 	"Config.DispatchURL":                             "dispatch_url",
 	"Config.DispatchTokenBroker":                     "dispatch_token_broker (absent while false)",
+	"Config.BlockerMergeEndsWait":                    "blocker_merge_ends_wait (absent while false)",
 	"Config.Projects":                                "projects",
 	"Config.Gates":                                   "gates",
 	"Config.GitHubApps":                              "github_apps",
@@ -125,6 +126,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Resources":                           "runtime.kubernetes.resources",
 	"Kubernetes.AgentSecrets":                        "runtime.kubernetes.agent_secrets",
 	"Kubernetes.SessionStore":                        "runtime.kubernetes.session_store (the kind alone: neither the Secret key nor the instance and login behind it is emitted)",
+	"Kubernetes.CaptureSessionEvidence":              "runtime.kubernetes.capture_session_evidence",
 	"Kubernetes.Plugins":                             "runtime.kubernetes.plugins",
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
@@ -273,9 +275,6 @@ var settingsExcluded = map[string]string{
 	"StallLimits.CallGrace":              "derived: LEGION_STALL_CALL_GRACE_MS in the daemon's environment, not a legion.yaml key",
 	"StallLimits.Step":                   "derived: LEGION_STALL_STEP_MS in the daemon's environment, not a legion.yaml key",
 	"Hook.Prompt":                        "the words a hook puts in front of its roles, which the deployment writes for its own agents and no pod needs to read from a route every registered session reads; `hooks[].prompt_file` carries the path of the file the other form holds them in, as `instructions` carries a path and never its text",
-	"Experiment.StartsAt":                "not shown: the daemon uses the issue creation cutoff to enroll units; pods read the recorded arm",
-	"Experiment.EndsAt":                  "not shown: the daemon uses the end cutoff to enroll units; pods read the recorded arm",
-	"Experiment.LiveTrial":               "not shown: the daemon uses this flag to record trial prompt intent; it is not a pod setting",
 	"Variant.ConfigFilesField":           "derived: the key an operator wrote the arm's `config_files` under, built by config.Project.ExperimentsDeclared from the project key and the names beside it, which the settings already carry",
 	"Variant.MemoryBlock":                "derived: whether the arm is the `memory` block's rather than the `experiments` key's, set by config.Project.ExperimentsDeclared, which the settings already tell by carrying the block under `memory` and the key under `experiments`",
 	"Config.Revision":                    "not a setting: the commit this binary was built from, which `legion start` sets from cmd/legion's link-time revision and no legion.yaml key names",
@@ -323,6 +322,12 @@ var settingsExcluded = map[string]string{
 
 	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
 	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
+
+	// An issue-level experiment's dated window and live trial, which the daemon's own draw and launch
+	// read (internal/experiment) and no pod or plugin reads from the state.
+	"Experiment.StartsAt":  "not shown yet: projects.<KEY>.experiments.<name>.starts_at, the first Dispatch issue creation time a dated experiment draws for, which only the daemon's draw reads (experiment.DrawAndRecord) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Experiment.EndsAt":    "not shown yet: projects.<KEY>.experiments.<name>.ends_at, the Dispatch issue creation time a dated experiment stops drawing at, which only the daemon's draw reads (experiment.DrawAndRecord) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Experiment.LiveTrial": "not shown yet: projects.<KEY>.experiments.<name>.live_trial, whether an issue-level hash experiment's launches record their intended prompt text, which only the daemon's launch reads (experiment.Launch.Arms) and no pod or plugin reads from the state; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 }
 
 // Every exported field of every struct the walk reaches (settingsConfigTypes) is named in exactly
@@ -473,8 +478,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache", "idle_release",
-		"memory_guard", "volume_trim", "sandbox",
+		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
+		"repository_cache", "idle_release", "memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
 		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
@@ -1388,6 +1393,29 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 			raw, present := keysOf(t, encoded)["dispatch_token_broker"]
 			if got := string(raw); present != (tc.want != "") || got != tc.want {
 				t.Fatalf("settings.dispatch_token_broker = %q (present %t), want %q", got, present, tc.want)
+			}
+		})
+	}
+}
+
+func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on   bool
+		want string
+	}{
+		"on":  {true, "true"},
+		"off": {false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := settingsFixtureConfig(t)
+			cfg.BlockerMergeEndsWait = tc.on
+			encoded, err := json.Marshal(SettingsOf(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, present := keysOf(t, encoded)["blocker_merge_ends_wait"]
+			if got := string(raw); present != (tc.want != "") || got != tc.want {
+				t.Fatalf("settings.blocker_merge_ends_wait = %q (present %t), want %q", got, present, tc.want)
 			}
 		})
 	}

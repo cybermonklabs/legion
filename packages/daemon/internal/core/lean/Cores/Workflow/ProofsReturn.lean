@@ -189,7 +189,7 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
     ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) := by
   intro x hx
   have ha := failedInputs_mem s t place entry x hx
-  unfold attestedInputs at ha
+  simp only [attestedInputs_eq] at ha
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first

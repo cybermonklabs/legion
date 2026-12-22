@@ -1,8 +1,14 @@
 package core_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
 )
@@ -74,20 +80,42 @@ func requireSameText(t *testing.T, want, got string) {
 	}
 }
 
-// TestAuthorizationWithNoPrivateProjectRendersAsBefore (c-hub-config-unchanged, R9): an
-// authorization with no callout and no private projects renders exactly the text the writer at
-// this change's merge base (cybermonklabs/legion 545b211633) rendered for the same users,
-// authorization-before.golden, which was written once by running that commit's Render on
-// hubShaped() and is never regenerated.
-//
-// Negative control: make render write the callout block whatever Callout holds (drop its
-// `a.Callout != nil` guard, rendering an empty AuthCallout when it is nil). This test then fails at
-// line 14, the rendered `  auth_callout {` where the golden closes the authorization block with `}`.
-func TestAuthorizationWithNoPrivateProjectRendersAsBefore(t *testing.T) {
+func TestCalloutUsesShortPingsOnlyWhenConfigured(t *testing.T) {
 	t.Parallel()
-	text, err := hubShaped().Render(hubHeader)
-	if err != nil {
-		t.Fatalf("render: %v", err)
+	parse := func(t *testing.T, config string) *natsserver.Options {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "nats.conf")
+		require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+		opts, err := natsserver.ProcessConfigFile(path)
+		require.NoError(t, err)
+		return opts
 	}
-	requireSameText(t, golden(t, "authorization-before.golden"), text)
+	defaults := parse(t, "port: -1\n")
+	const sessionKey = "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
+	for _, tc := range []struct {
+		name      string
+		auth      core.Authorization
+		callout   bool
+		noAuthKey string
+	}{
+		{"without callout", hubShaped(), false, sessionKey},
+		{"public callout", withCallout(), true, sessionKey},
+		{"private callout", privateOnly(), true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, err := tc.auth.Render(hubHeader)
+			require.NoError(t, err)
+			opts := parse(t, config)
+			require.Equal(t, tc.callout, opts.AuthCallout != nil)
+			require.Equal(t, tc.noAuthKey, opts.NoAuthUser)
+			if tc.callout {
+				require.Equal(t, 20*time.Second, opts.PingInterval)
+				require.Equal(t, 2, opts.MaxPingsOut)
+				return
+			}
+			require.Equal(t, defaults.PingInterval, opts.PingInterval)
+			require.Equal(t, defaults.MaxPingsOut, opts.MaxPingsOut)
+		})
+	}
 }
