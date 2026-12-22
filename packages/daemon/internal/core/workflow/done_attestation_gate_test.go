@@ -41,7 +41,7 @@ func TestSettlingAMergeGateWithStaleEvidenceOfADoneInput(t *testing.T) {
 							PassedHead: "hm", JoinedHead: "hm", JoinedInputs: joined, PullState: PullRequestOpen, PullHead: "hm",
 							ReadCompared: read, ReadComparedKnown: true},
 						{ID: "t", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskDone,
-							Needs: []string{"b"}, PassedHead: "ht", PassedHeadOnMain: tc.testerOnMain, JoinedHead: "ht",
+							Needs: []string{"b"}, AttestationTargets: []string{"b"}, PassedHead: "ht", PassedHeadOnMain: tc.testerOnMain, JoinedHead: "ht",
 							JoinedInputs: []Input{{Key: "b", Head: "hb"}, {Key: "head:t", Head: "ht"}}},
 					},
 					Rows: []Row{{Task: "m", Place: 1, Role: Implementer, Commit: "hm", Completed: 1, Verdict: VerdictPass}},

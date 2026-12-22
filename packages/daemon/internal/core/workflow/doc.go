@@ -645,9 +645,11 @@
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
 // which its inputs were attested by an attester that does not read T, all ready; neither the inputs
 // a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
-// it compared), its needs are done, its join is current, and all attesting steps that read T or
-// any of its inputs passed at those inputs' current heads. T's join holds the head at which each
-// input was attested by an attester that does not read T. A merge into another issue's branch is no
+// it compared), its needs are done, and its join is current. Each listed testing or review
+// step of a task with implementation attests its own task; only an explicit attests edge
+// lets a step attest another task. The built-in acceptance role never attests. T's join holds
+// the current attestation heads for inputs attested by a step that does not read T.
+// A merge into another issue's branch is no
 // merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
 // where T's work is not on main, the ancestry read T's attestation waits for is asked
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs

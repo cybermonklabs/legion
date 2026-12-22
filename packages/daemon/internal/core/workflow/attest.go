@@ -335,27 +335,27 @@ func implementationInputs(tasks []Task, t Task) []string {
 	return inputs
 }
 
-// attestedInputs is the work the step at place of t attests: t's own where t implements and its
-// last implementation step is behind the step, since a step before it reads no implementation of
-// the task yet; else the implementation inputs t reads, but a task carried from an ended change
-// whose work did not merge (Task.EndedUnmerged): t attests what it joined, and its join reads no
-// such task once its steps passed (joinIds).
+// An ordinary need supplies work for a join, not an attestation target.
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
 	}
-	if step, ok := stepAt(t, place); !ok || !step.Attests {
+	if step, ok := stepAt(t, place); !ok || !step.Attests || step.Role == "acceptance" || step.Owner {
 		return nil
 	}
-	if implements(t) {
-		if place < lastImplementation(t) {
-			return nil
-		}
-		return []string{t.ID}
+	last := lastImplementation(t)
+	if place < last {
+		return nil
 	}
 	var inputs []string
-	for _, id := range implementationInputs(s.Tasks, t) {
-		if input, _ := taskOf(s.Tasks, id); !input.EndedUnmerged {
+	if last != 0 {
+		inputs = append(inputs, t.ID)
+	}
+	for _, id := range t.AttestationTargets {
+		if id == t.ID || !slices.Contains(t.Needs, id) {
+			continue
+		}
+		if input, found := taskOf(s.Tasks, id); found && !input.EndedUnmerged {
 			inputs = append(inputs, id)
 		}
 	}
@@ -401,7 +401,8 @@ func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range joinIds(tasks, t) {
 		need, ok := taskOf(tasks, id)
-		if !ok || !attestationInputPassed(need) || need.PassedHead == "" {
+		if !ok || need.PassedHead == "" || !stepsPassed(need) &&
+			(!attestationInputPassed(need) || !taskAttestsInput(State{Attests: true, Tasks: tasks}, t, id)) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
@@ -1464,6 +1465,15 @@ func gateAttestationsCovered(s State, merger Task) bool {
 	return true
 }
 
+func taskAttestsInput(s State, t Task, id string) bool {
+	for p := range t.Line {
+		if slices.Contains(attestedInputs(s, t, int64(p+1)), id) {
+			return true
+		}
+	}
+	return false
+}
+
 // taskAttested says whether every attester that reads task, and every attester of each input such
 // an attester co-reads with it, covered its inputs: a co-read input stays returnable until each of
 // those attesters passed.
@@ -1472,12 +1482,13 @@ func taskAttested(s State, task string) bool {
 	for grew := true; grew; {
 		grew = false
 		for _, attester := range s.Tasks {
-			if !slices.ContainsFunc(attester.Line, func(step LineStep) bool { return step.Attests }) {
-				continue
-			}
-			inputs := []string{attester.ID}
-			if !implements(attester) {
-				inputs = implementationInputs(s.Tasks, attester)
+			var inputs []string
+			for i := range attester.Line {
+				for _, id := range attestedInputs(s, attester, int64(i+1)) {
+					if !slices.Contains(inputs, id) {
+						inputs = append(inputs, id)
+					}
+				}
 			}
 			if !slices.ContainsFunc(inputs, func(id string) bool { return slices.Contains(required, id) }) {
 				continue

@@ -9,7 +9,7 @@ func TestTheMergeGateWaitsOnlyForTheTasksItReads(t *testing.T) {
 		{Phase: Merging, Role: Merger, Claim: cMerger},
 	}, At: 1, State: TaskRunning}
 	tester := func(id string, needs ...string) Task {
-		return Task{ID: id, Needs: needs, Line: []LineStep{{Phase: Testing, Role: Tester, Attests: true}}}
+		return Task{ID: id, Needs: needs, AttestationTargets: needs, Line: []LineStep{{Phase: Testing, Role: Tester, Attests: true}}}
 	}
 	for _, tc := range []struct {
 		name            string
@@ -75,7 +75,7 @@ func TestAnAttesterCanPassOrReturnAnInputAtItsOwnMergeGate(t *testing.T) {
 		t.Run(verdict, func(t *testing.T) {
 			s := mergingTask()
 			const worker = "LEG-7/tester-2"
-			tester := Task{ID: "t", Needs: []string{"m"}, Line: []LineStep{
+			tester := Task{ID: "t", Needs: []string{"m"}, AttestationTargets: []string{"m"}, Line: []LineStep{
 				{Phase: Testing, Role: Tester, Claim: worker, Attests: true},
 			}}
 			s.Tasks = append(s.Tasks, tester)
@@ -86,6 +86,14 @@ func TestAnAttesterCanPassOrReturnAnInputAtItsOwnMergeGate(t *testing.T) {
 
 			// T has joined the head M already passed. A consumer that does not attest M
 			// has no start yet: it needs the actual merge, not this gated head.
+			ordinary := tester
+			ordinary.AttestationTargets = nil
+			if _, ready := joinInputs(s.Tasks, ordinary); ready {
+				t.Fatal("an ordinary dependent joined a task before its actual merge")
+			}
+			if got, ready := joinInputs(s.Tasks, tester); !ready || len(got) != 1 || got[0] != (Input{Key: "m", Head: "m1"}) {
+				t.Fatalf("the named attester did not join the head at the gate: %v (ready %t)", got, ready)
+			}
 			tester.At, tester.State, tester.JoinedHead = 1, TaskRunning, "t1"
 			tester.JoinedInputs = []Input{{Key: "m", Head: "m1"}}
 			s.Tasks = putTask(s.Tasks, 1, tester)

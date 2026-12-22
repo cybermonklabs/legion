@@ -22,7 +22,8 @@ func auxiliaryGateState() State {
 		gate("m", "a"), gate("n", "b"),
 		{ID: "t", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true},
 			{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 2, State: TaskDone,
-			Needs: []string{"a", "b", "c"}, PassedHead: "ht", PassedHeadOnMain: true, JoinedHead: "ht", Pass: 3, JoinAttempt: 2},
+			Needs: []string{"a", "b", "c"}, AttestationTargets: []string{"a", "b", "c"},
+			PassedHead: "ht", PassedHeadOnMain: true, JoinedHead: "ht", Pass: 3, JoinAttempt: 2},
 	}, Runs: []Run{
 		{Task: "m", Place: 1, Role: Implementer, Claim: "impl-m", Entry: 1, Given: true},
 		{Task: "n", Place: 1, Role: Implementer, Claim: "impl-n", Entry: 2, Given: true},
@@ -136,6 +137,8 @@ func TestAnExternalMergeTakesItsOwnGateWithoutRepairingStaleEvidence(t *testing.
 func TestOrdinaryNeedsDoNotOweExtraAttestations(t *testing.T) {
 	t.Parallel()
 	s := auxiliaryGateState()
+	i, _ := taskIndex(s.Tasks, "t")
+	s.Tasks[i].AttestationTargets = nil
 	next, effects := Step(s, NewSettle(200))
 	if starts := auxiliaryOwes(effects, "t"); len(starts) != 0 {
 		t.Fatalf("t needs a, b and c but names none in attests; got extra starts %+v", starts)
