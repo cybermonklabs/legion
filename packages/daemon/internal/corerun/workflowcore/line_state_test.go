@@ -142,3 +142,33 @@ func TestRetroLineLoadsLastImplementationRole(t *testing.T) {
 		}
 	}
 }
+
+// A task whose only implementation step is a role of the plan of the type implementation, with no
+// step implementer (R14: no plan needs a particular step), runs as a task that implements: its
+// coder's step implements, its retro is the coder's, and its line ends with the merge. Its control
+// is the line of the owner's acceptance alone, which implements nothing.
+func TestALineWhoseOnlyImplementationStepIsARoleOfThePlanImplements(t *testing.T) {
+	t.Parallel()
+	l := line{
+		task:    record.PlanTask{Task: "a"},
+		planned: true,
+		steps: []record.PlanStep{
+			{Task: "a", Position: 1, Role: "coder", Type: "implementation"},
+			{Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+		},
+		phases: []phase.Phase{phase.Step, phase.Reviewing, phase.Retro, phase.Merging},
+	}
+	steps, err := l.lineSteps("legion", "LEGION-208")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 4 || !steps[0].Implements || steps[2].Phase != workflow.Retro || steps[2].Role != "coder" || steps[3].Phase != workflow.Merging {
+		t.Fatalf("the coder's line = %+v, want the coder's step implementing, the coder's retro and the merge", steps)
+	}
+	if record.OwnersRetro(l.steps) {
+		t.Fatalf("OwnersRetro(%+v) = true, want false: the coder implements", l.steps)
+	}
+	if !record.OwnersRetro([]record.PlanStep{{Task: "a", Position: 1, Role: "acceptance", AgentKey: "owner", Type: "review"}}) {
+		t.Fatalf("control: OwnersRetro of the owner's acceptance alone = false, want true")
+	}
+}

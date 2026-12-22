@@ -39,7 +39,6 @@ func joinKeyReasons(t Task, found *reasons) {
 }
 
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
-	implementerAt := 0
 	firstImplementation, lastImplementation := 0, 0
 	for i, step := range t.Steps {
 		at := i + 1
@@ -52,21 +51,12 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
-		if implementerAt == 0 && step.Role == "implementer" {
-			implementerAt = at
-		}
 		if defs[step.Role].Type == TypeImplementation {
 			if firstImplementation == 0 {
 				firstImplementation = at
 			}
 			lastImplementation = at
 		}
-	}
-	if implementerAt == 0 && firstImplementation > 0 {
-		found.yet(noImplementer, t.ID, func() string {
-			return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
-				t.ID, quoted(t.Steps[firstImplementation-1].Role), firstImplementation)
-		})
 	}
 	// The reviewer's round is decided by a review of its task's pull request, and a task that
 	// implements nothing and needs no task has none, so such a step could never end.

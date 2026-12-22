@@ -254,7 +254,8 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 // implementer` is refused with the reason of a step that reads a pull request before the
 // implementer. A server given no deployment judges against Legion's own roles alone, and answers
 // as a server given them does. A role of the plan of the type implementation after the implementer
-// is taken: the last implementation step's agent does the retro.
+// is taken: the last implementation step's agent does the retro. So is such a role as the task's
+// only implementation step, with no step implementer (R14: no plan needs a particular step).
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
@@ -273,6 +274,7 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", nil, []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil, nil},
 		{"a coder after the implementer", legions, "implementer coder", []dispatch.DocumentBlock{roleBlock("coder", plan.TypeImplementation)}, nil},
+		{"a coder as the only implementation step", legions, "coder reviewer acceptance:owner", []dispatch.DocumentBlock{roleBlock("coder", plan.TypeImplementation)}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)

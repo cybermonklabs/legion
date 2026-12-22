@@ -125,7 +125,6 @@ const (
 	taskIssue
 	acceptanceNoKey
 	stepKey
-	noImplementer
 	readsBeforeImplementer
 	joinOff
 	joinRole
@@ -164,7 +163,6 @@ var causeWords = [causes]string{
 	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	noImplementer:          "tasks with no step implementer that have a step of the type implementation",
 	readsBeforeImplementer: "testing or review steps before the last implementation step",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",

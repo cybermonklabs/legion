@@ -767,10 +767,13 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 			stepsNeeding("b", "reviewer implementer", "a")), want: []Refusal{
 			{Task: "b", Reason: "step 1 of task b names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
 		}},
+		// R14: no plan needs a particular step, so a task whose only implementation step is a role
+		// the plan defines of the type implementation, with no step implementer, is taken, needing
+		// another task or none.
 		{name: "a step of a role of the plan of the type implementation in a task that needs another", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
-			stepsNeeding("b", "coder tester", "a")), want: []Refusal{
-			{Task: "b", Reason: "task b has no step implementer and names coder at step 1, a step of the type implementation: a task with no step implementer has no step of that type in this release." + yet},
-		}},
+			stepsNeeding("b", "coder tester", "a"))},
+		{name: "a role of the plan of the type implementation as the only implementation step of a task that needs none",
+			plan: oneTask("a", "coder reviewer acceptance:owner")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Refusals(definingRole(tc.plan, "coder", TypeImplementation), builtin); !reflect.DeepEqual(got, tc.want) {
