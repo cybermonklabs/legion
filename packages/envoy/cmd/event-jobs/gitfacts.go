@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -46,7 +47,10 @@ type gitFactsJob struct {
 	github  githubClient
 	gitBase string
 	git     string
-	gitEnv  []string
+	// gitEnv is the environment of each git the job runs that does not reach GitHub; a fetch gets
+	// gitEnvironment(home, the token now) instead (fetchOutput).
+	gitEnv []string
+	home   string
 	// workDir holds a bare clone of each repository that the runs keep and fetch into.
 	workDir string
 	// backfillPRs are the pull requests of each repository, by listed or former name, that its
@@ -178,6 +182,7 @@ type storedReturnFix struct {
 type storedApproval struct {
 	PR             uint64 `json:"pr"`
 	ReviewID       uint64 `json:"review_id"`
+	Reviewer       string `json:"reviewer"`
 	ApprovedMillis int64  `json:"approved_ms"`
 	ApprovedHead   string `json:"approved_head"`
 	Dismissed      uint8  `json:"dismissed"`
@@ -191,8 +196,7 @@ type pullRoot struct {
 
 func runGitFacts(ctx context.Context) error {
 	keys := [...]string{
-		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD",
-		"GITHUB_TOKEN", "EVENT_JOBS_WORK_DIR",
+		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD", "EVENT_JOBS_WORK_DIR",
 	}
 	var values [len(keys)]string
 	for i, key := range keys {
@@ -201,7 +205,11 @@ func runGitFacts(ctx context.Context) error {
 			return fmt.Errorf("%s is required", key)
 		}
 	}
-	endpoint, user, password, token, workDir := values[0], values[1], values[2], values[3], values[4]
+	endpoint, user, password, workDir := values[0], values[1], values[2], values[3]
+	token, _, err := githubTokenSetting()
+	if err != nil {
+		return err
+	}
 	backfill, err := parseBackfillPRs(os.Getenv("EVENT_JOBS_GIT_BACKFILL_PRS"))
 	if err != nil {
 		return err
@@ -217,10 +225,11 @@ func runGitFacts(ctx context.Context) error {
 	}
 	job := gitFactsJob{
 		store:       store,
-		github:      newGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, nil),
+		github:      newTokenGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, nil),
 		gitBase:     envOr("GIT_FACTS_GIT_BASE", "https://github.com"),
 		git:         "git",
-		gitEnv:      gitEnvironment(home, token),
+		gitEnv:      gitEnvironment(home, ""),
+		home:        home,
 		workDir:     workDir,
 		backfillPRs: backfill,
 		now:         time.Now,
@@ -443,29 +452,32 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	if err != nil {
 		return err
 	}
-	fixRows, err := j.returnFixes(ctx, r, read, list, reviews, githubReviews)
+	approvals, err := j.store.approvals(ctx, repo.name)
+	if err != nil {
+		return fmt.Errorf("read the stored approvals: %w", err)
+	}
+	fixRows, err := j.returnFixes(ctx, r, read, list, reviews, githubReviews, approvals)
 	if err != nil {
 		return err
 	}
-	approvalRows, err := j.approvalRows(ctx, repo, reviews, githubReviews)
-	if err != nil {
-		return err
-	}
+	approvalRows := j.approvalRows(repo, reviews, githubReviews, approvals)
 
-	// The merge rows go before the git_pr_runs rows, with insert_quorum of every replica: a pull
-	// request's newest git_pr_runs row is then a run whose merge rows every replica holds. The
-	// git_runs row goes last; an insert the store did not confirm stops the run.
+	// A pull request's git_pr_runs row marks its read complete, so it goes after every fact of the
+	// read: a run that stops before it leaves the pull request on the next run's list, which reads
+	// it again. The merge rows go first, with insert_quorum of every replica, so a pull request's
+	// newest git_pr_runs row is a run whose merge rows every replica holds. The git_runs row goes
+	// last; an insert the store did not confirm stops the run.
 	for _, insert := range []struct {
 		table string
 		body  []byte
 	}{
 		{"git_base_commits", rowsBody(baseRows)},
 		{"git_merges", rowsBody(mergeRows)},
-		{"git_pr_runs", rowsBody(runRows)},
 		{"git_conflicts", rowsBody(conflictRows)},
 		{"git_pair_conflicts", rowsBody(pairRows)},
 		{"git_return_fixes", rowsBody(fixRows)},
 		{"git_approvals", rowsBody(approvalRows)},
+		{"git_pr_runs", rowsBody(runRows)},
 		{"git_runs", rowsBody([]gitRunRow{{Repo: repo.name, RunAt: r.stamp, Tip: read.tip, OK: 1, BackfillFrom: backfillFrom.Format(millisLayout)}})},
 	} {
 		if len(insert.body) == 0 {
@@ -581,8 +593,8 @@ func (j *gitFactsJob) fetch(ctx context.Context, repo codeRepository, list []pul
 	}
 	url := j.gitBase + "/" + repo.name + ".git"
 	for batch := range slices.Chunk(refspecs, fetchBatch) {
-		args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url}, batch...)
-		if _, err := j.gitOutput(ctx, dir, args...); err != nil {
+		args := append([]string{"--quiet", "--no-tags", "--no-write-fetch-head", "--", url}, batch...)
+		if _, err := j.fetchOutput(ctx, dir, args...); err != nil {
 			return nil, err
 		}
 	}
@@ -622,12 +634,30 @@ func (j *gitFactsJob) gitCommand(ctx context.Context, dir string, args ...string
 }
 
 func (j *gitFactsJob) gitOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return commandOutput(j.gitCommand(ctx, dir, args...), args[0])
+}
+
+// fetchOutput runs git fetch with args, with the GitHub token as it is right before the fetch:
+// the token file's minter replaces an installation token before it expires, and a run, a
+// backfill's above all, can outlast one.
+func (j *gitFactsJob) fetchOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	token, err := j.github.token.get()
+	if err != nil {
+		return nil, err
+	}
+	cmd := j.gitCommand(ctx, dir, append([]string{"fetch"}, args...)...)
+	if token != "" {
+		cmd.Env = gitEnvironment(j.home, token)
+	}
+	return commandOutput(cmd, "fetch")
+}
+
+func commandOutput(cmd *exec.Cmd, name string) ([]byte, error) {
 	var stderr bytes.Buffer
-	cmd := j.gitCommand(ctx, dir, args...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, bytes.TrimSpace(stderr.Bytes()))
+		return nil, fmt.Errorf("git %s: %w: %s", name, err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return out, nil
 }
@@ -882,8 +912,10 @@ func (j *gitFactsJob) conflicts(ctx context.Context, r *gitRun, read *repoRead, 
 	return rows, nil
 }
 
-// onset bisects the first-parent commits after lastTip up to the tip, which conflicts with head,
-// for the first that conflicts.
+// onset answers the first of the first-parent commits after lastTip up to the tip that conflicts
+// with head. It reads them in order rather than bisecting: whether a commit conflicts with head
+// can change back and forth along the chain, as when a later commit reverts the one that brought
+// the conflict.
 func (j *gitFactsJob) onset(ctx context.Context, read *repoRead, head, lastTip string) (string, error) {
 	lo, ok := read.index[lastTip]
 	if !ok || lastTip == "" {
@@ -892,20 +924,13 @@ func (j *gitFactsJob) onset(ctx context.Context, read *repoRead, head, lastTip s
 	if conflicted, _, err := j.mergeTree(ctx, read.dir, lastTip, head); err != nil || conflicted {
 		return "", err
 	}
-	hi := len(read.chain) - 1
-	for hi-lo > 1 {
-		mid := (lo + hi) / 2
-		conflicted, _, err := j.mergeTree(ctx, read.dir, read.chain[mid].SHA, head)
-		if err != nil {
-			return "", err
-		}
-		if conflicted {
-			hi = mid
-		} else {
-			lo = mid
+	for _, commit := range read.chain[lo+1:] {
+		conflicted, _, err := j.mergeTree(ctx, read.dir, commit.SHA, head)
+		if err != nil || conflicted {
+			return commit.SHA, err
 		}
 	}
-	return read.chain[hi].SHA, nil
+	return "", nil
 }
 
 // pairConflicts answers, for each tree root with at most pairLimit open pull requests of list,
@@ -986,9 +1011,13 @@ type review struct {
 
 // returnFixes answers, for each changes-requested review of a reviewer login on a pull request of
 // list, the lines changed from the review's commit H to N, the commit of that login's next
-// approving or changes-requested review of the pull request, else its head.
+// approving or changes-requested review of the pull request, else its head. A login's reviews come
+// from the stored review items, from GitHub's reviews in the backfill, and, for the reviews GitHub
+// alone gave, from what the backfill stored of them: its events.git_return_fixes rows (changes
+// requested) and its events.git_approvals rows (approved, with their login). So a later run reads
+// the same sequence of reviews as the backfill, and keeps each endpoint a later review gave.
 func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead, list []pullState, items []reviewItem,
-	githubReviews map[uint64][]githubReview) ([]gitReturnFixRow, error) {
+	githubReviews map[uint64][]githubReview, approvals []storedApproval) ([]gitReturnFixRow, error) {
 	logins := r.reviewers[read.repo.name]
 	if len(logins) == 0 {
 		return nil, nil
@@ -1021,6 +1050,9 @@ func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead
 	}
 	for _, fix := range stored {
 		add(fix.PR, review{id: fix.ReviewID, login: fix.Reviewer, state: "changes_requested", commit: fix.ReviewSHA, submitted: fix.ReviewedMillis})
+	}
+	for _, a := range approvals {
+		add(a.PR, review{id: a.ReviewID, login: a.Reviewer, state: "approved", commit: a.ApprovedHead, submitted: a.ApprovedMillis})
 	}
 	var rows []gitReturnFixRow
 	for _, p := range list {
@@ -1081,16 +1113,27 @@ func (c *lineCounts) classify(path, text string) {
 	}
 }
 
+// remoteLacks reports whether a fetch of one commit failed because the remote does not have it:
+// git's upload-pack refuses the want as "not our ref", or as an unadvertised object. Any other
+// failure, of the network, of the credential or of git, is not an answer about the commit.
+func remoteLacks(err error) bool {
+	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object")
+}
+
 // fixLines counts each line added or removed by `git show -U0 -w` of each commit of
 // `git rev-list --first-parent --no-merges from..to`, by class. It fetches either commit the clone
-// lacks; ok is false where the remote no longer has it.
+// lacks; ok is false where the remote answers that it does not have it, and any other failed fetch
+// is an error.
 func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (lineCounts, bool, error) {
 	for _, sha := range []string{from, to} {
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
 			continue
 		}
-		if _, err := j.gitOutput(ctx, read.dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
-			return lineCounts{}, false, nil
+		if _, err := j.fetchOutput(ctx, read.dir, "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
+			if remoteLacks(err) {
+				return lineCounts{}, false, nil
+			}
+			return lineCounts{}, false, err
 		}
 	}
 	var counts lineCounts
@@ -1110,31 +1153,40 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	if err := cmd.Start(); err != nil {
 		return counts, false, err
 	}
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64<<10), 64<<20)
+	// A line's class needs only its path and its first bytes, so a line longer than the buffer is
+	// read by its first chunk and the rest is skipped: a generated one-line file can be longer than
+	// any buffer the job would hold.
+	reader := bufio.NewReaderSize(stdout, 64<<10)
 	var path, oldPath string
-	inHunk := false
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch {
-		case strings.HasPrefix(line, "\x01"), strings.HasPrefix(line, "diff --git "):
-			path, oldPath, inHunk = "", "", false
-		case !inHunk && strings.HasPrefix(line, "--- "):
-			oldPath = diffPath(line[4:], "a/")
-		case !inHunk && strings.HasPrefix(line, "+++ "):
-			if path = diffPath(line[4:], "b/"); path == "" {
-				path = oldPath
-			}
-		case strings.HasPrefix(line, "@@"):
-			inHunk = true
-		case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
-			counts.classify(path, line[1:])
+	inHunk, lineStart := false, true
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		full := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !full && !errors.Is(err, io.EOF) {
+			cancel()
+			_ = cmd.Wait()
+			return counts, false, err
 		}
-	}
-	if err := scanner.Err(); err != nil {
-		cancel()
-		_ = cmd.Wait()
-		return counts, false, err
+		if line := string(bytes.TrimSuffix(chunk, []byte("\n"))); lineStart && line != "" {
+			switch {
+			case strings.HasPrefix(line, "\x01"), strings.HasPrefix(line, "diff --git "):
+				path, oldPath, inHunk = "", "", false
+			case !inHunk && strings.HasPrefix(line, "--- "):
+				oldPath = diffPath(line[4:], "a/")
+			case !inHunk && strings.HasPrefix(line, "+++ "):
+				if path = diffPath(line[4:], "b/"); path == "" {
+					path = oldPath
+				}
+			case strings.HasPrefix(line, "@@"):
+				inHunk = true
+			case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
+				counts.classify(path, line[1:])
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		lineStart = !full
 	}
 	if err := cmd.Wait(); err != nil {
 		return counts, false, fmt.Errorf("git log %s..%s: %w: %s", from, to, err, bytes.TrimSpace(stderr.Bytes()))
@@ -1156,14 +1208,11 @@ func diffPath(name, prefix string) string {
 }
 
 // approvalRows answers the events.git_approvals rows the store lacks: one for each approving
-// review, from GitHub's reviews in the backfill (GitHub reports a dismissed approval as DISMISSED,
-// so it is not written) and from the stored review items in state approved, and a row with
-// dismissed = 1 for each approval a stored item with action dismissed names. It never asks GitHub.
-func (j *gitFactsJob) approvalRows(ctx context.Context, repo codeRepository, items []reviewItem, githubReviews map[uint64][]githubReview) ([]gitApprovalRow, error) {
-	stored, err := j.store.approvals(ctx, repo.name)
-	if err != nil {
-		return nil, fmt.Errorf("read the stored approvals: %w", err)
-	}
+// review, with its login, from GitHub's reviews in the backfill (GitHub reports a dismissed
+// approval as DISMISSED, so it is not written) and from the stored review items in state approved,
+// and a row with dismissed = 1 for each approval a stored item with action dismissed names. It
+// never asks GitHub. stored is what events.git_approvals holds.
+func (j *gitFactsJob) approvalRows(repo codeRepository, items []reviewItem, githubReviews map[uint64][]githubReview, stored []storedApproval) []gitApprovalRow {
 	have := make(map[uint64]storedApproval, len(stored))
 	for _, a := range stored {
 		have[a.ReviewID] = a
@@ -1172,7 +1221,7 @@ func (j *gitFactsJob) approvalRows(ctx context.Context, repo codeRepository, ite
 	for _, number := range slices.Sorted(maps.Keys(githubReviews)) {
 		for _, g := range githubReviews[number] {
 			if g.State == "APPROVED" {
-				approved[g.ID] = gitApprovalRow{Repo: repo.name, PR: number, ReviewID: g.ID,
+				approved[g.ID] = gitApprovalRow{Repo: repo.name, PR: number, ReviewID: g.ID, Reviewer: g.User.Login,
 					ApprovedAt: g.SubmittedAt.UTC().Format(millisLayout), ApprovedHead: g.CommitID}
 			}
 		}
@@ -1183,13 +1232,13 @@ func (j *gitFactsJob) approvalRows(ctx context.Context, repo codeRepository, ite
 		case item.Action == "dismissed":
 			dismissed[item.ReviewID] = true
 		case item.ReviewState == "approved":
-			approved[item.ReviewID] = gitApprovalRow{Repo: repo.name, PR: item.Number, ReviewID: item.ReviewID,
+			approved[item.ReviewID] = gitApprovalRow{Repo: repo.name, PR: item.Number, ReviewID: item.ReviewID, Reviewer: item.Author,
 				ApprovedAt: time.UnixMilli(item.SubmittedMillis).UTC().Format(millisLayout), ApprovedHead: item.CommitID}
 		}
 	}
 	for id, a := range have {
 		if _, ok := approved[id]; !ok {
-			approved[id] = gitApprovalRow{Repo: repo.name, PR: a.PR, ReviewID: id,
+			approved[id] = gitApprovalRow{Repo: repo.name, PR: a.PR, ReviewID: id, Reviewer: a.Reviewer,
 				ApprovedAt: time.UnixMilli(a.ApprovedMillis).UTC().Format(millisLayout), ApprovedHead: a.ApprovedHead}
 		}
 	}
@@ -1202,7 +1251,7 @@ func (j *gitFactsJob) approvalRows(ctx context.Context, repo codeRepository, ite
 		}
 		rows = append(rows, row)
 	}
-	return rows, nil
+	return rows
 }
 
 type gitBaseCommitRow struct {
@@ -1268,6 +1317,7 @@ type gitApprovalRow struct {
 	Repo         string `json:"repo"`
 	PR           uint64 `json:"pr"`
 	ReviewID     uint64 `json:"review_id"`
+	Reviewer     string `json:"reviewer"`
 	ApprovedAt   string `json:"approved_at"`
 	ApprovedHead string `json:"approved_head"`
 	Dismissed    uint8  `json:"dismissed"`
