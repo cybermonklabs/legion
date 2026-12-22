@@ -97,7 +97,9 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 //
 // A known claim with no locator holds no pane, so it protects nothing here. The located ones also
 // join the watch: they are the processes the daemon recorded before it restarted, and the sweep
-// reports on them from now on. Under runtime.tmux.take_over, a located claim whose locator the
+// reports on them from now on. Under dispatch_token_broker the runtime takes up each such pane's
+// registration at the secrets broker from the record its launch left (keepAdoptedPaneSessions).
+// Under runtime.tmux.take_over, a located claim whose locator the
 // runtime it takes over recorded (foreign: a Sandbox role process of a daemon that ran the project
 // under kubernetes before this one) names no pane, protects nothing and joins no watch: it becomes
 // displaced, and the next sweep reports it Gone and Displaced, so the claim relaunches here,
@@ -150,6 +152,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located, identity = r.reconcilePaneUsers(ctx, retained)
 	}
 	r.adoptExactly(located)
+	if r.paneBroker != nil {
+		r.keepAdoptedPaneSessions(located)
+	}
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {

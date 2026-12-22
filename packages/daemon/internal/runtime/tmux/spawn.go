@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -317,6 +319,12 @@ type PaneInputs struct {
 	// public write with the setup error naming the check; told neither, it refuses none for the
 	// check's absence.
 	LeakCheck, LeakCheckManifestSHA256 string
+	// DispatchBroker is what an Oh My Pi pane under dispatch_token_broker is told in place of
+	// DISPATCH_TOKEN_FILE, NAME=value each (paneBroker): the secrets broker, the box's machine
+	// identity, the pane's own key directory and DISPATCH_TOKEN_BROKER=1, under which its `dispatch`
+	// reads no bearer and trades for a token of its own session. Nil for a pane told the shared
+	// bearer.
+	DispatchBroker []string
 }
 
 // paneStateDir is what this runtime's panes are told as their LEGION_STATE_DIR
@@ -337,7 +345,9 @@ func (r *Runtime) paneStateDir() string {
 // the controller's marker LEGION_CONTROLLER=1 — the daemon, state (the panes' own state
 // directory under a pane user, PaneInputs.PaneStateDir) and, for a tree pane, workspace
 // variables; for the controller, its empty LEGION_SLACK_CHANNELS; the Envoy and Dispatch
-// variables; for a pane with a GHOwnersDir, GH_CONFIG_DIR, its default owner's directory of gh
+// variables (DISPATCH_URL, then the shared bearer's DISPATCH_TOKEN_FILE, or under
+// dispatch_token_broker an Oh My Pi pane's broker variables in its place,
+// PaneInputs.DispatchBroker); for a pane with a GHOwnersDir, GH_CONFIG_DIR, its default owner's directory of gh
 // files, with GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the empty string, which gh ignores, so no
 // token in the daemon's environment outranks the file — a non-empty GH_TOKEN would — then
 // LEGION_GH_OWNERS_DIR, the bundle's root, and
@@ -405,7 +415,12 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
 		add("DISPATCH_URL", in.DispatchURL)
-		add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
+		if in.DispatchBroker == nil {
+			add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
+		}
+		for _, pair := range in.DispatchBroker {
+			pairs = append(pairs, "-e", pair)
+		}
 	}
 	if in.GHOwnersDir != "" {
 		add("GH_CONFIG_DIR", ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
@@ -620,6 +635,14 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // the operator's takeover is on (takingOverSession): the search is the same search either way,
 // and a session nothing holds is the same fact however the daemon is configured, which is also
 // what a taken-over runtime's session gets, since nothing tells it from this host's own.
+//
+// Under dispatch_token_broker an Oh My Pi pane gets a Dispatch identity of its own (paneBroker):
+// its key and its session are made before the launch lock (newPaneIdentity), and written and
+// registered at the secrets broker under it, past the refusal of a live claim and before the pane
+// opens (registerPane), any registration the runtime kept for an earlier pane of the claim ended
+// first. A registration the broker refuses fails the launch, and a pane that then does not open
+// has its registration released. The pane is told the broker variables in place of
+// DISPATCH_TOKEN_FILE, and its registration is kept written from then on (keepPaneSession).
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
@@ -643,6 +666,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
 		var found string
 		if r.sessionInDatabase(backend) {
@@ -657,6 +681,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		// file, or under a session database the row by the path its file would have had, and no
 		// id.
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
+	}
+	var identity *paneIdentity
+	if r.paneBroker != nil && backend == runtime.BackendOmp {
+		made, err := newPaneIdentity(spec, resumedByID)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		identity = &made
 	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
 	// launch would wait out; only the writes into the claim's directories wait for the refusal.
@@ -681,14 +713,28 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
+	var broker []string
+	if identity != nil {
+		r.endPaneSession(spec.Claim, "")
+		keyDir, err := r.registerPane(ctx, spec.Claim, *identity)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		broker = append(slices.Clone(r.paneBroker.pairs), cipherclient.KeyDirVar+"="+keyDir)
+		if identity.fresh {
+			host.Session = identity.registration.Session
+		}
+	}
 	// The pane's PATH is the launcher directory first, then the pane's own PATH — the operator's
 	// own pane variable (`runtime.tmux.pane_env`) where that names one, else the daemon's own as
 	// the pane environment carries it — with the launcher directory removed (paneLaunchPath). The
 	// operator leads the PATH they write with that directory, and boot refuses one that does not,
 	// the pane variable's included (daemon's readTmux, CheckLauncherFirst).
 	path := r.paneLaunchPath()
-	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
+	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
 	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
 	}
 	if promptArms != "" {
@@ -735,8 +781,17 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
+		DispatchBroker: broker,
 	}, files)
-	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
+		return runtime.Locator{}, err
+	}
+	if identity != nil {
+		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
+	}
+	return loc, nil
 }
 
 // launchGitHubCredential is the GitHub credential a launch mints for its claim before the launch

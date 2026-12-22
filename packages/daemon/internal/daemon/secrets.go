@@ -99,9 +99,10 @@ func pruneAllBut(dir string, claims []supervise.Claim, log *slog.Logger) {
 }
 
 // removeSecretFiles removes every file of dir that remove selects, and every directory it selects
-// whose name ends in `-gh` — a claim's directory of gh files (runtime.GHConfigDir), which goes
-// with the claim's other files, whole; remove is told whether the entry is a directory, since a
-// claim owns its gh directory as a directory alone (runtime.ClaimOwns). A directory not made yet
+// that is named as a claim's directory is (runtime.IsClaimDir) — a claim's directory of gh files
+// (runtime.GHConfigDir) or a tmux pane's agent-secrets directory (runtime.AgentSecretsDir), which
+// go with the claim's other files, whole; remove is told whether the entry is a directory, since a
+// claim owns those as directories alone (runtime.ClaimOwns). A directory not made yet
 // holds nothing; a file that will not go is logged and left for the next prune, never a failed
 // write. Every other subdirectory is never a pane's: the daemon's own provider-env directory
 // (config.ProviderEnvDir) lives here, and outlives every claim.
@@ -129,13 +130,17 @@ func removeSecretFiles(dir string, log *slog.Logger, remove func(name string, di
 	}
 	for _, entry := range entries {
 		isDir := entry.IsDir()
-		if (isDir && !strings.HasSuffix(entry.Name(), claim.GHDirSuffix)) || !remove(entry.Name(), isDir) {
+		if (isDir && !runtime.IsClaimDir(entry.Name())) || !remove(entry.Name(), isDir) {
 			continue
 		}
 		path := filepath.Join(resolved, entry.Name())
 		if isDir {
 			if err := rolefile.RemoveTree(path); err != nil {
-				log.Error("secrets: remove a pane's gh directory", "dir", entry.Name(), "error", err)
+				what := "secrets: remove a pane's gh directory"
+				if !strings.HasSuffix(entry.Name(), claim.GHDirSuffix) {
+					what = "secrets: remove a pane's agent-secrets directory"
+				}
+				log.Error(what, "dir", entry.Name(), "error", err)
 			}
 			continue
 		}

@@ -21,10 +21,13 @@ func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Reposit
 	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role}
 }
 
+// untrack stops watching loc's process, which is stopped or gone, and ends the registration at the
+// secrets broker the runtime keeps for it, where it keeps one (endPaneSession).
 func (r *Runtime) untrack(loc runtime.Locator) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	delete(r.tracked, loc.Incarnation)
+	r.trackedMu.Unlock()
+	r.endPaneSession(loc.Claim, loc.Incarnation)
 }
 
 // adoptExactly makes what the runtime watches because a sweep told it of — an adopted process —
@@ -55,10 +58,10 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 	}
 }
 
-// untrackClaim stops watching every process of the claim, its displaced one included.
+// untrackClaim stops watching every process of the claim, its displaced one included, and ends the
+// registration at the secrets broker the runtime keeps for the claim's pane, where it keeps one.
 func (r *Runtime) untrackClaim(token claim.Token) {
 	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
 	for incarnation, entry := range r.tracked {
 		if entry.locator.Claim == token {
 			delete(r.tracked, incarnation)
@@ -70,6 +73,8 @@ func (r *Runtime) untrackClaim(token claim.Token) {
 			delete(r.paneReplaced, incarnation)
 		}
 	}
+	r.trackedMu.Unlock()
+	r.endPaneSession(token, "")
 }
 
 // displaceExactly makes the displaced set exactly the foreign locators of the known claims a
