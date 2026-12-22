@@ -200,9 +200,10 @@ func (c *call) runs(name string) bool {
 }
 
 // holdings is what each stop holds now, with the origin pins where the table names the origins'
-// kinds (originHoldings), and the faults of each stop whose holdings are not those table.Held
-// pins for it, of each origin kind with no reason or each reason of a kind held nowhere, and of
-// each line of table.Held that the census cannot read or that pins what no stop holds.
+// kinds (originHoldings) and the entries of Census.ValueMethods (valueHoldings), and the faults
+// of each stop whose holdings are not those table.Held pins for it, of each origin kind with no
+// reason or each reason of a kind held nowhere, and of each line of table.Held that the census
+// cannot read or that pins what no stop holds.
 func (r *run) holdings(table Census) (holdings, []finding) {
 	pinned, faults := pinnedHoldings(table.Held)
 	held := holdings{}
@@ -216,6 +217,7 @@ func (r *run) holdings(table Census) (holdings, []finding) {
 		}
 		faults = append(faults, r.c.findingAt(stop.nodes[0], checkHeld, stop.named+" holds "+differing(was, items)+"; beneath it now "+differing(items, was)+". "+heldAdvice))
 	}
+	faults = append(faults, r.valueHoldings(table, pinned, held)...)
 	if table.Origins != nil {
 		origins := r.originHoldings()
 		for _, key := range slices.Sorted(maps.Keys(origins)) {

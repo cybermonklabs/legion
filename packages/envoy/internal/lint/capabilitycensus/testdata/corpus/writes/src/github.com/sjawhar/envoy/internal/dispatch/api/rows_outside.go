@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -120,6 +121,12 @@ func (s *server) publishStepEvent(step ruleStep) error {
 	return serverDeps.Events.Publish(events.Event{Kind: "step.judged", Key: step.key})
 }
 
+// hookStep adds a hook to the step's events, through events.Hooks.Then.
+// corpus+: writes/admitted-builtin-handed-a-func
+func (s *server) hookStep() events.Hooks {
+	return events.Hooks{}.Then(func(events.Event) {})
+}
+
 // A call of the files store's Put.
 // corpus: writes/files-put
 func (s *server) putStepFile(ctx context.Context, step ruleStep) error {
@@ -223,4 +230,26 @@ func (log *stepDraftLog) Write(draft []byte) (int, error) {
 		return 0, err
 	}
 	return len(draft), nil
+}
+
+// stepLogHandler is the log handler a judge's logger hands each record.
+type stepLogHandler struct{ key string }
+
+func (handler *stepLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+// A write on the pool in the Handle of a module log handler that a judge's slog.Logger runs.
+// corpus: writes/slog-handler-module-writer
+func (handler *stepLogHandler) Handle(ctx context.Context, record slog.Record) error {
+	_, err := sharedPool.Exec(ctx, `insert into step_logs (key, message) values ($1, $2)`, handler.key, record.Message)
+	return err
+}
+
+func (handler *stepLogHandler) WithAttrs([]slog.Attr) slog.Handler { return handler }
+
+func (handler *stepLogHandler) WithGroup(string) slog.Handler { return handler }
+
+// logStepJudged logs through a logger over a stepLogHandler, whose Handle slog runs.
+// corpus+: writes/slog-handler-module-writer
+func (s *server) logStepJudged(step ruleStep) {
+	slog.New(&stepLogHandler{key: step.key}).Info("step judged")
 }

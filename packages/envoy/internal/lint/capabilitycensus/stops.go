@@ -176,6 +176,21 @@ type Census struct {
 	// tell still enters a type only a cut makes. The census reports an entry that names no
 	// function of the program, and store.endRead's while the route's row declares an as-of read.
 	AtCut map[string]string
+	// ValueMethods are the methods of the module that the walk of the capability route's writes
+	// reaches only through a value whose type the census reads from conversions alone, and does not
+	// enter there (writes.go): where a call of the standard library runs them on a value it is
+	// handed (methodsRun), and where a call of an interface's method dispatches to them. Each is
+	// named by the census's name, with why no value the capability route's walk holds is one: where
+	// each value of its type is made and converted. A call that names one still enters it.
+	// Census.Held pins what each holds ("value <name>"): each write beneath it and each statement
+	// there whose SQL the census cannot read, as beneath a Drops stop, each call outside the module
+	// the walk does not pass there ("<function> calls <call>"), each call there of the standard
+	// library that runs the methods of a value it is handed ("<function> runs the methods <call>
+	// runs"), whose methods the walk enters where a call of its own runs them, and each call there
+	// of another entry ("<function> runs <entry>"), which its own pins hold; so a change beneath one
+	// fails it until it is read again. An entry that names no method of the program, or one the
+	// walk reaches through no value, is a fault.
+	ValueMethods map[string]string
 	// ResolutionCalls are the functions of the module the caller resolution calls that the walk
 	// passes and does not enter only where the walk from the capability route's handler reaches
 	// the call, never a judge, each by the census's name with its reason.
@@ -485,6 +500,7 @@ var Stops = Census{
 	Resolution:      resolutionWrites,
 	OutboundReads:   outboundReads,
 	AtCut:           atCut,
+	ValueMethods:    valueMethods,
 	ResolutionCalls: resolutionCalls,
 	BuiltReads:      builtReads,
 	CheckLayers: []string{
@@ -1212,10 +1228,25 @@ var resultOnly = map[string]string{
 	"files.VerifyingReader.Read io.Reader.Read":             "it reads the stored object's body it wraps, checking its size and hash (store.go)",
 	"githubapp.restBody.Read io.Reader.Read":                "it reads GitHub's answer body it wraps, cut at its limit (rest.go)",
 	"oauthrefusal.readOf.Read io.Reader.Read":               "it reads the answer body it wraps, keeping its first bytes and error (record.go)",
+	"clock.realTimer.Reset time.Timer.Reset":                "it resets the process's own timer the clock made, in-process state (clock.go)",
 	"api.server.readFor net/http.ResponseController.SetReadDeadline": "it bounds how long the request's own connection is read, " +
 		"a deadline of this process's socket",
 	"api.spillWriter.Write os.File.Write": "it writes the keyed request's body to the temporary file readKeyedBody creates for that request " +
 		"alone (os.CreateTemp, request_keys.go), which the request's keyedBody.close closes and removes",
+}
+
+// valueMethods are the methods the walk of the capability route's writes reaches only through a
+// value whose type the census reads from conversions alone (Census.ValueMethods).
+var valueMethods = map[string]string{
+	"bus.severableConn.Write": "it writes to the NATS connection's socket: a severableConn is the net.Conn the bus's dialer (severableDialer.Dial, sever.go) " +
+		"makes for nats.go, at the listener's start, and only nats.go writes to it, so no value the capability route's walk holds is one",
+	"docs.processHeaderConn.Write": "it writes to a document socket's hijacked connection: processHeaderWriter.Hijack (socket_admission.go) makes it for the " +
+		"websocket upgrade of a document socket's request, and only that upgrade and ygo's room write to it, so no value the capability route's walk holds is one",
+	"docs.socketEndConn.Write": "it writes ygo's frames to a document socket's hijacked connection: awarenessLimitWriter.Hijack (awareness_limit.go) makes it " +
+		"on a document socket's upgrade, and only ygo's websocket writer writes to it, so no value the capability route's walk holds is one",
+	"docs.awarenessLimitConn.Read": "it reads the frames a document socket's peer sends: awarenessLimitWriter.Hijack (awareness_limit.go) makes it over the " +
+		"hijacked connection on a document socket's upgrade and resets the upgrade's reader onto it, and only ygo's websocket reader reads it, so no value " +
+		"the capability route's walk holds is one",
 }
 
 // syncLockReason is why the walk passes a lock of package sync.

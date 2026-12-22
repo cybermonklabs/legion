@@ -149,49 +149,119 @@ var pgxReads = []string{
 	pgxModule + "/pgconn.PgError.Error", pgxModule + "/pgconn.PgError.SQLState", pgxModule + "/pgconn.SafeToRetry", pgxModule + "/pgconn.Timeout",
 }
 
-// methodsRun are the methods of the values it is handed that a call of a package of the standard
-// library runs, by the package's path. json's encoding and decoding runs a value's own encoding
-// methods at any depth of it, errors' Is and As run the Is, As and Unwrap of each error of a chain,
-// fmt's formatting runs a value's Error, String, Format and GoString, slog's handlers resolve a
-// LogValue and format as fmt and json do, and sort's Sort runs Len, Less and Swap. A package that
-// reads or writes through an io interface runs those methods of the value it is handed: a reader's
-// Read (bytes' ReadFrom, the decoders of base64, binary, hex, json and jsontext, io's ReadAll,
-// CopyN and TeeReader, the reader mime's CharsetReader answers), ReadByte (binary's ReadUvarint)
-// and ReadRune (regexp's MatchReader), and a writer's Write (bytes' WriteTo, the encoders, fmt's
-// Fprint, the gzip and HMAC writers over it, the hash an HMAC wraps, io's CopyN and TeeReader,
-// slog's handlers), WriteString (strings' Reader.WriteTo and Replacer.WriteString) and ReadFrom
-// (io's CopyN). No package the census passes closes, seeks, or writes a byte or a rune to, a value
-// it is handed.
+// methodsRun are the methods of the values it is handed that a call of the standard library runs,
+// by the call as Census.ResultOnly names one (outsideCall.keys): a package, a function, a method,
+// or an interface whose methods a value of a standard-library type runs on the values it wraps.
+// json's encoding and decoding runs a value's own encoding methods at any depth of it, errors'
+// Is and As run the Is, As and Unwrap of each error of a chain, fmt's formatting runs a value's
+// Error, String, Format and GoString, slog's logger runs its handler's Enabled, Handle, WithAttrs
+// and WithGroup and its handlers resolve a LogValue and format as fmt and json do, writing what
+// they format, and sort's Sort runs Len, Less and Swap. A call that reads or writes through an io
+// interface runs a reader's Read, ReadByte or ReadRune, or a writer's Write, WriteString,
+// ReadFrom or WriteTo, of the value it is handed or wraps; no call the census passes closes or
+// seeks one. net/http's ResponseController runs a response writer's Unwrap and the method it
+// stands for (FlushError or Flush for its Flush). An HMAC runs the Write, Sum, Reset, Size and
+// BlockSize of the hash the constructor hmac.New is handed makes, a function the walk follows as
+// any handed one, so a call of a hash.Hash, which may be an HMAC, runs them too.
 var methodsRun = map[string][]string{
-	"bytes":                  {"Read", "Write"},
-	"compress/gzip":          {"Write"},
-	"crypto/hmac":            {"Write"},
-	"encoding/base64":        {"Read", "Write"},
-	"encoding/binary":        {"Read", "Write", "ReadByte"},
-	"encoding/hex":           {"Read", "Write"},
-	"encoding/json":          jsonMethods,
-	"encoding/json/jsontext": {"Read", "Write"},
-	"encoding/json/v2":       jsonMethods,
-	"errors":                 {"Is", "As", "Unwrap"},
-	"fmt":                    {"Error", "String", "Format", "GoString", "Write"},
-	"hash":                   {"Write"},
-	"io":                     {"Read", "Write", "ReadFrom"},
-	"log/slog":               {"LogValue", "Error", "String", "Format", "GoString", "MarshalJSON", "MarshalText", "Write"},
-	"mime":                   {"Read"},
-	"regexp":                 {"ReadRune"},
-	"sort":                   {"Len", "Less", "Swap"},
-	"strings":                {"Write", "WriteString"},
+	"encoding/json":    jsonMethods,
+	"encoding/json/v2": jsonMethods,
+	"errors":           {"Is", "As", "Unwrap"},
+	"fmt":              {"Error", "String", "Format", "GoString"},
+	"log/slog":         {"LogValue", "Error", "String", "Format", "GoString", "MarshalJSON", "MarshalText", "Write", "Enabled", "Handle", "WithAttrs", "WithGroup"},
+	"sort.Sort":        sortMethods,
+	"sort.Stable":      sortMethods,
+	"sort.IsSorted":    sortMethods,
+	"crypto/hmac.New":  hashMethods,
+	"hash.Hash":        hashMethods,
+
+	"bytes.Buffer.ReadFrom":                     {"Read"},
+	"bytes.Buffer.WriteTo":                      {"Write"},
+	"bytes.Reader.WriteTo":                      {"Write"},
+	"strings.Reader.WriteTo":                    {"Write", "WriteString"},
+	"strings.Replacer.WriteString":              {"Write", "WriteString"},
+	"compress/gzip.Writer.Write":                {"Write"},
+	"compress/gzip.Writer.Flush":                {"Write"},
+	"compress/gzip.Writer.Close":                {"Write"},
+	"encoding/binary.Read":                      {"Read"},
+	"encoding/binary.Write":                     {"Write"},
+	"encoding/binary.ReadUvarint":               {"ReadByte"},
+	"encoding/binary.ReadVarint":                {"ReadByte"},
+	"encoding/json.Encoder.Encode":              {"Write"},
+	"encoding/json.Decoder.Decode":              {"Read"},
+	"encoding/json.Decoder.Token":               {"Read"},
+	"encoding/json.Decoder.More":                {"Read"},
+	"encoding/json/v2.MarshalWrite":             {"Write"},
+	"encoding/json/v2.MarshalEncode":            {"Write"},
+	"encoding/json/v2.UnmarshalRead":            {"Read"},
+	"encoding/json/v2.UnmarshalDecode":          {"Read"},
+	"encoding/json/jsontext.Encoder.WriteToken": {"Write"},
+	"encoding/json/jsontext.Encoder.WriteValue": {"Write"},
+	"encoding/json/jsontext.Decoder.ReadToken":  {"Read"},
+	"encoding/json/jsontext.Decoder.ReadValue":  {"Read"},
+	"encoding/json/jsontext.Decoder.PeekKind":   {"Read"},
+	"encoding/json/jsontext.Decoder.SkipValue":  {"Read"},
+	"fmt.Fprint":                                {"Write"},
+	"fmt.Fprintf":                               {"Write"},
+	"fmt.Fprintln":                              {"Write"},
+	"io.ReadAll":                                {"Read"},
+	"io.ReadFull":                               {"Read"},
+	"io.ReadAtLeast":                            {"Read"},
+	"io.Copy":                                   {"Read", "Write", "ReadFrom", "WriteTo"},
+	"io.CopyBuffer":                             {"Read", "Write", "ReadFrom", "WriteTo"},
+	"io.CopyN":                                  {"Read", "Write", "ReadFrom"},
+	"io.Reader":                                 {"Read"},
+	"io.Writer":                                 {"Write"},
+	"mime.WordDecoder.Decode":                   {"Read"},
+	"mime.WordDecoder.DecodeHeader":             {"Read"},
+	"regexp.MatchReader":                        {"ReadRune"},
+	"regexp.Regexp.MatchReader":                 {"ReadRune"},
+	"regexp.Regexp.FindReaderIndex":             {"ReadRune"},
+	"regexp.Regexp.FindReaderSubmatchIndex":     {"ReadRune"},
+
+	"net/http.ResponseController.SetReadDeadline":  {"Unwrap", "SetReadDeadline"},
+	"net/http.ResponseController.SetWriteDeadline": {"Unwrap", "SetWriteDeadline"},
+	"net/http.ResponseController.Flush":            {"Unwrap", "FlushError", "Flush"},
+	"net/http.ResponseController.Hijack":           {"Unwrap", "Hijack"},
+	"net/http.ResponseController.EnableFullDuplex": {"Unwrap", "EnableFullDuplex"},
 }
 
-var jsonMethods = []string{"MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText", "Read", "Write"}
+var (
+	jsonMethods = []string{"MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText"}
+	hashMethods = []string{"Write", "Sum", "Reset", "Size", "BlockSize"}
+	sortMethods = []string{"Len", "Less", "Swap"}
+)
 
-// ioInterfaces are the interfaces of io whose methods methodsRun names, by the method's name. A call
-// runs a module method of such a name only on a value of a type that implements the interface,
+// runInterfaces are the interfaces of the standard library through which a call of methodsRun
+// runs a module method, by the method's name: a named interface ("io.Writer"), or, where the
+// package tests the value against an interface it does not export, a method whose signature that
+// interface's one shares ("net/http.ResponseController.SetReadDeadline"), as an interface of that
+// method alone. A call runs such a method only on a value of a type that implements the interface,
 // which some function converted to an interface, so the walk enters it as it follows a call of the
-// interface's method (runIOMethods); one of another signature, such as refs.ItemRepair's Write of a
-// transaction, is no reader's or writer's.
-var ioInterfaces = map[string]string{
-	"Read": "Reader", "Write": "Writer", "WriteString": "StringWriter", "ReadFrom": "ReaderFrom", "ReadByte": "ByteReader", "ReadRune": "RuneReader",
+// interface's method (runTypedMethods); one of another signature, such as refs.ItemRepair's Write
+// of a transaction, is none of these. A name methodsRun gives and this does not runs by its name.
+var runInterfaces = map[string]string{
+	"Read":             "io.Reader",
+	"Write":            "io.Writer",
+	"WriteString":      "io.StringWriter",
+	"ReadFrom":         "io.ReaderFrom",
+	"WriteTo":          "io.WriterTo",
+	"ReadByte":         "io.ByteReader",
+	"ReadRune":         "io.RuneReader",
+	"Sum":              "hash.Hash",
+	"Reset":            "hash.Hash",
+	"Size":             "hash.Hash",
+	"BlockSize":        "hash.Hash",
+	"Flush":            "net/http.Flusher",
+	"Hijack":           "net/http.Hijacker",
+	"FlushError":       "net/http.ResponseController.Flush",
+	"SetReadDeadline":  "net/http.ResponseController.SetReadDeadline",
+	"SetWriteDeadline": "net/http.ResponseController.SetWriteDeadline",
+	"EnableFullDuplex": "net/http.ResponseController.EnableFullDuplex",
+	"Enabled":          "log/slog.Handler",
+	"Handle":           "log/slog.Handler",
+	"WithAttrs":        "log/slog.Handler",
+	"WithGroup":        "log/slog.Handler",
 }
 
 // statementKind is what a statement does. A batch's send (sendsBatch) is judged by the statements
@@ -235,14 +305,16 @@ type place struct {
 // writeSite is one reached call of a function: its caller, where, and the call that hands the
 // function its arguments, from shift on: an api caller's from its syntax (expr), any other's from
 // its summary (site). passed marks a function handed as a value or declared as a literal, whose
-// parameters no argument of the call places.
+// parameters no argument of the call places, and byValue a method the call reaches through a value
+// whose type the census reads only from conversions: a call of the standard library runs it on a
+// value it is handed (runMethods), or a call of an interface's method dispatches to it.
 type writeSite struct {
-	caller *node
-	at     place
-	expr   *ast.CallExpr
-	site   *program.CallSite
-	shift  int
-	passed bool
+	caller          *node
+	at              place
+	expr            *ast.CallExpr
+	site            *program.CallSite
+	shift           int
+	passed, byValue bool
 }
 
 // writeStatement is a statement a function the walk reached sends: its site (Census.Resolution's
@@ -344,6 +416,11 @@ type writesWalk struct {
 	// what Postgres's scanner reads of each text the walk judged (readSQL).
 	ran     map[string]bool
 	scanned map[string]sqlRead
+	// valueMet is each entry of Census.ValueMethods the walk reached through a value, which it
+	// passes there; pinsCalls marks the walk beneath such an entry (valueWrites), which makes an
+	// item of each call outside the module it does not pass.
+	valueMet  map[string]bool
+	pinsCalls bool
 }
 
 // writes is each finding of the walk of the capability route's writes, and of the entries of
@@ -408,6 +485,15 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 			findings = append(findings, c.staleAt(name, checkWrites, "Census.AtCut names a function the program does not hold: point the entry at the function it names"))
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(table.ValueMethods)) {
+		switch {
+		case len(c.named[name]) == 0:
+			findings = append(findings, c.staleAt(name, checkWrites, "Census.ValueMethods names a method the program does not hold: point the entry at the method it names"))
+		case !w.valueMet[name]:
+			findings = append(findings, c.staleAt(name, checkWrites, "Census.ValueMethods names "+name+", which the walk of the capability route's writes reaches "+
+				"through no value, neither a call of the standard library that runs it on a value it is handed nor a call of an interface's method: take the entry off"))
+		}
+	}
 	return findings
 }
 
@@ -427,6 +513,48 @@ func (c *checker) dropWrites(r *run, nodes []*node, route *walk) map[string]int 
 	return w.items
 }
 
+// valueWrites is what an entry of Census.ValueMethods holds: beneath nodes, its method's, each
+// write and each statement whose SQL the census cannot read, off any transaction, as beneath a
+// Drops stop (dropWrites), and each call outside the module the walk does not pass,
+// "<function> calls <call>".
+func (c *checker) valueWrites(r *run, table Census, nodes []*node) map[string]int {
+	w := c.newWritesWalk(r, table, true)
+	w.pinsCalls = true
+	for _, n := range nodes {
+		w.visit(n)
+	}
+	w.settleRowReads()
+	w.judgeStatements()
+	return w.items
+}
+
+// valueMethodKey begins the stop of an entry of Census.ValueMethods in Census.Held's lines.
+const valueMethodKey = "value "
+
+// valueHoldings adds to held what each entry of Census.ValueMethods holds (valueWrites), under
+// "value <name>", takes its lines out of pinned, and is the fault of each entry whose holdings
+// differ from those Census.Held pins for it.
+func (r *run) valueHoldings(table Census, pinned, held holdings) []finding {
+	var faults []finding
+	for _, name := range slices.Sorted(maps.Keys(table.ValueMethods)) {
+		nodes := r.c.named[name]
+		if len(nodes) == 0 {
+			continue
+		}
+		key := valueMethodKey + name
+		items := r.c.valueWrites(r, table, nodes)
+		held[key] = items
+		was := pinned[key]
+		delete(pinned, key)
+		if !maps.Equal(items, was) {
+			faults = append(faults, r.c.findingAt(nodes[0], checkHeld, "the entry of Census.ValueMethods of "+name+" holds "+differing(was, items)+"; beneath it now "+
+				differing(items, was)+". It holds only what Census.Held pins for it (capabilitycensus's stops_held.txt): pin a write or a call beneath it only where "+
+				"the entry's reason holds for it; "+heldOutVar+"=<path> writes the lines the census finds"))
+		}
+	}
+	return faults
+}
+
 // newWritesWalk is a walk of the writes of the capability route, or beneath a Drops stop (drops),
 // under run r. Beneath a Drops stop, of a route any row of routeLayerTable may wrap, what the
 // walk of routeLayers converts is admitted from the start; the capability route's own rows are
@@ -437,6 +565,7 @@ func (c *checker) newWritesWalk(r *run, table Census, drops bool) *writesWalk {
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
 		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
+		valueMet: map[string]bool{},
 	}
 	if drops && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
@@ -654,10 +783,21 @@ func (w *writesWalk) release(held heldCall) {
 }
 
 // edge records site, a reached call of callee, and walks callee: but a function Census.OutboundReads
-// or Census.AtCut names, which the walk passes, and one Census.ResolutionCalls names, which it
-// passes only on the walk from the handler, however the call reaches it.
+// or Census.AtCut names, which the walk passes, one Census.ResolutionCalls names, which it passes
+// only on the walk from the handler, however the call reaches it, and a method Census.ValueMethods
+// names, which it passes where it reaches it through a value (writeSite.byValue), and beneath
+// another entry (pinsCalls) wherever it is called, with an item of the call, since the entry's own
+// pins hold what lies beneath it.
 func (w *writesWalk) edge(callee *node, site writeSite) {
 	if callee == nil {
+		return
+	}
+	if _, entry := w.table.ValueMethods[callee.name]; entry && (site.byValue || w.pinsCalls) {
+		if w.pinsCalls {
+			w.items[heldName(site.caller)+" runs "+callee.name]++
+		} else {
+			w.valueMet[callee.name] = true
+		}
 		return
 	}
 	if _, resolution := w.table.ResolutionCalls[callee.name]; resolution {
@@ -984,7 +1124,8 @@ func assigned(info *types.Info, body *ast.BlockStmt, variable *types.Var) bool {
 
 // implementations walks each function site runs: what it names, what its variable or field holds,
 // but a Scan of a row no function hands on as a pgx.Row (rowCallee), and, for a call of an
-// interface method, the method of a type the gate has not admitted.
+// interface method, the method of a type the gate has not admitted; the method a call of an
+// interface method runs it reaches through a value (writeSite.byValue).
 func (w *writesWalk) implementations(site *program.CallSite, call writeSite) {
 	if rowReadCall(site) {
 		if method, recv, ok := w.c.rowOrigin(call.caller, call.expr, call.site, w.tx); ok {
@@ -1000,9 +1141,12 @@ func (w *writesWalk) implementations(site *program.CallSite, call writeSite) {
 		}
 		held := heldCall{callee: node, site: shifted(node, call, site.Call.Arity), judging: w.judging}
 		if gated {
-			if types, ok := w.c.implementing(site, callee); ok && !w.gate.admits(types) {
-				w.gate.hold(types, held)
-				continue
+			if types, ok := w.c.implementing(site, callee); ok {
+				held.site.byValue = true
+				if !w.gate.admits(types) {
+					w.gate.hold(types, held)
+					continue
+				}
 			}
 		}
 		w.edge(held.callee, held.site)
@@ -1033,6 +1177,7 @@ func (w *writesWalk) settleRowReads() {
 				}
 				read.entered[node], changed = true, true
 				held := heldCall{callee: node, site: shifted(node, read.call, read.site.Call.Arity), judging: read.judging}
+				held.site.byValue = typed
 				if typed && !w.gate.admits(types) {
 					w.gate.hold(types, held)
 					continue
@@ -1731,7 +1876,7 @@ func (w *writesWalk) readSummary(n *node) {
 			if !w.nonSQLWrite(n, at, site.Name, site.Callee.Path, recv, method) && !w.outboundRead(site.Name) {
 				w.implementations(site, call)
 			}
-		case values[site.Call.At]:
+		case values[site.Call.At], builtinCall(site):
 		default:
 			w.throughCall(n, at, call, site.Call.Arity)
 		}
@@ -1754,6 +1899,14 @@ func (w *writesWalk) readSummary(n *node) {
 	for _, literal := range w.c.held[fn] {
 		w.edge(w.c.nodes[literal], writeSite{caller: n, at: placeOf(n, literal.Function.At), passed: true})
 	}
+}
+
+// builtinCall reports whether site, a call a summary keeps that names no function, calls a builtin
+// of the language: the summary keeps one that is handed a func value, such as append(steps, step),
+// whose builtin runs no code of the module.
+func builtinCall(site *program.CallSite) bool {
+	_, builtin := types.Universe.Lookup(site.Call.Expr).(*types.Builtin)
+	return builtin
 }
 
 // outsideIn is call, a call outside the module pkg's summary keeps, as the walk names it.
@@ -1885,7 +2038,7 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 	case call.path == "net/http" && slices.Contains(answerTypes, call.recv):
 		return
 	case standardLibrary(call.path) && slices.ContainsFunc(call.keys(), named):
-		w.runMethods(n, where, call.path)
+		w.runMethods(n, where, call)
 		return
 	}
 	if entry, read := w.table.ThirdParty[call.String()]; read {
@@ -1920,6 +2073,10 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 	if via != "" {
 		through = " through " + via
 	}
+	if w.pinsCalls {
+		w.items[heldName(n)+" calls "+call.String()+through]++
+		return
+	}
 	w.report(n, where, "it calls "+call.String()+through+", outside the module, which Census.ResultOnly does not name as computing only its result nor "+
 		"Census.ThirdParty or Census.OutboundReads as a read, so the capability route may write through it: move the call out of the judge's path, or name it with why it writes nothing")
 }
@@ -1943,26 +2100,42 @@ func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func) {
 	w.unkeptCalls(n, where, ref, name)
 }
 
-// runMethods enters, at the first call of package path the walk passes, each method of the
-// program's non-test code that methodsRun names for path, declared or reached through an embedded
-// type: the call runs those methods of the values it is handed, which the census cannot tell, so
-// the walk enters every one, a method of io's interfaces as runIOMethods does. A method no summary
-// keeps is judged by what its package's summary lists it as running (unkeptCalls).
-func (w *writesWalk) runMethods(n *node, where place, path string) {
-	names := methodsRun[path]
-	if len(names) == 0 || w.ran[path] {
-		return
+// runMethods enters, at the first call the walk passes of each key of call that methodsRun names,
+// each method of the program's non-test code that methodsRun names for the key, declared or
+// reached through an embedded type: the call runs those methods of the values it is handed, which
+// the census cannot tell, so the walk enters every one, a method runInterfaces names as
+// runTypedMethods does, and none Census.ValueMethods names. A method no summary keeps is judged by
+// what its package's summary lists it as running (unkeptCalls). Beneath an entry of
+// Census.ValueMethods (pinsCalls) the walk enters none, and makes an item of the call: the walk of
+// the capability route enters them where a call of its own runs them, and the item shows a call
+// beneath the entry that runs others.
+func (w *writesWalk) runMethods(n *node, where place, call outsideCall) {
+	for _, key := range call.keys() {
+		names := methodsRun[key]
+		if len(names) == 0 || w.ran[key] {
+			continue
+		}
+		w.ran[key] = true
+		if w.pinsCalls {
+			w.items[heldName(n)+" runs the methods "+key+" runs"]++
+			continue
+		}
+		w.runNamed(n, where, names)
 	}
-	w.ran[path] = true
-	site := writeSite{caller: n, at: where, passed: true}
+}
+
+// runNamed enters, at a call of n's at where, each method of the program's non-test code of a name
+// of names (runMethods).
+func (w *writesWalk) runNamed(n *node, where place, names []string) {
+	site := writeSite{caller: n, at: where, passed: true, byValue: true}
 	for _, each := range w.c.all {
-		if name := w.methodName(each); name != "" && ioInterfaces[name] == "" && slices.Contains(names, name) {
+		if name := w.methodName(each); name != "" && runInterfaces[name] == "" && slices.Contains(names, name) {
 			w.edge(each, site)
 		}
 	}
 	for _, name := range names {
-		if iface := ioInterfaces[name]; iface != "" {
-			w.runIOMethods(site, iface, name)
+		if spec := runInterfaces[name]; spec != "" {
+			w.runTypedMethods(site, spec, name)
 		}
 	}
 	for _, pkg := range w.c.prog.Packages {
@@ -1971,7 +2144,7 @@ func (w *writesWalk) runMethods(n *node, where place, path string) {
 		}
 		for _, fn := range pkg.Unkept {
 			recv, method, isMethod := strings.Cut(fn.Name, ".")
-			if !isMethod || !slices.Contains(names, method) || ioInterfaces[method] != "" && !w.ioSigned(pkg.Path, recv, ioInterfaces[method], method) {
+			if !isMethod || !slices.Contains(names, method) || runInterfaces[method] != "" && !w.typedSigned(pkg.Path, recv, runInterfaces[method], method) {
 				continue
 			}
 			w.unkeptCalls(n, where, program.Ref{Path: pkg.Path, Name: fn.Name}, pkg.Name+"."+fn.Name)
@@ -1991,16 +2164,17 @@ func (w *writesWalk) methodName(n *node) string {
 	return ""
 }
 
-// runIOMethods enters, at site, the method name of each type of the program's non-test code that
-// implements iface, an interface of io, as a call of the interface's method resolves it
-// (program.Program.TypeImplementers), once the gate admits a type whose method it is: a value
-// reaches an io interface only by a conversion, as the walk reads a call of the interface's method.
-func (w *writesWalk) runIOMethods(site writeSite, iface, name string) {
-	declared := w.ioInterface(iface)
-	if declared == nil {
+// runTypedMethods enters, at site, the method name of each type of the program's non-test code
+// that implements spec's interface (runInterfaces), as a call of the interface's method resolves
+// it (program.Program.TypeImplementers), once the gate admits a type whose method it is: a value
+// reaches such an interface only by a conversion, as the walk reads a call of the interface's
+// method.
+func (w *writesWalk) runTypedMethods(site writeSite, spec, name string) {
+	iface := w.runInterface(spec, name)
+	if iface == nil {
 		return
 	}
-	implementers := w.c.prog.TypeImplementers(declared.Type(), name)
+	implementers := w.c.prog.TypeImplementers(iface, name)
 	for _, fn := range slices.SortedFunc(maps.Keys(implementers), func(x, y *program.Func) int { return strings.Compare(x.Name, y.Name) }) {
 		callee := w.c.nodes[fn]
 		if callee == nil || !callee.api && fn.Package.Path == apiPath || !w.c.inProduction(callee) {
@@ -2015,25 +2189,43 @@ func (w *writesWalk) runIOMethods(site writeSite, iface, name string) {
 	}
 }
 
-// ioInterface is io's interface iface as the pass's packages hold it: each package whose calls run
-// a method of one names it in its own API, so the pass imports io where such a call is made.
-func (w *writesWalk) ioInterface(iface string) *types.TypeName {
-	if pkg := w.c.typesPackage("io"); pkg != nil {
-		declared, _ := pkg.Scope().Lookup(iface).(*types.TypeName)
-		return declared
+// runInterface is the interface spec names (runInterfaces) for its method name, as the pass's
+// packages hold the types it is made of: each package whose calls run such a method names them in
+// its own API, so the pass imports them where such a call is made; nil where they hold none.
+func (w *writesWalk) runInterface(spec, name string) types.Type {
+	slash := strings.LastIndex(spec, "/") + 1
+	last, rest, _ := strings.Cut(spec[slash:], ".")
+	pkg := w.c.typesPackage(spec[:slash] + last)
+	if pkg == nil {
+		return nil
 	}
-	return nil
+	typeName, method, single := strings.Cut(rest, ".")
+	declared, ok := pkg.Scope().Lookup(typeName).(*types.TypeName)
+	if !ok {
+		return nil
+	}
+	if !single {
+		return declared.Type()
+	}
+	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(declared.Type()), true, pkg, method)
+	fn, ok := object.(*types.Func)
+	if !ok {
+		return nil
+	}
+	sig := fn.Signature()
+	alone := types.NewFunc(token.NoPos, nil, name, types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic()))
+	return types.NewInterfaceType([]*types.Func{alone}, nil).Complete()
 }
 
-// ioSigned reports whether the method name of the module's type recv of package path, one no
-// summary keeps, has the signature of the method of io's interface iface, or the pass's packages
-// hold no such type, whose signature the census cannot tell then.
-func (w *writesWalk) ioSigned(path, recv, iface, name string) bool {
-	declared, object := w.ioInterface(iface), w.declaredMethod(path, recv, name)
-	if declared == nil || object == nil {
+// typedSigned reports whether the method name of the module's type recv of package path, one no
+// summary keeps, has the signature of the method of spec's interface (runInterfaces), or the
+// pass's packages hold no such type or interface, whose signature the census cannot tell then.
+func (w *writesWalk) typedSigned(path, recv, spec, name string) bool {
+	iface, object := w.runInterface(spec, name), w.declaredMethod(path, recv, name)
+	if iface == nil || object == nil {
 		return true
 	}
-	want, _, _ := types.LookupFieldOrMethod(declared.Type(), false, declared.Pkg(), name)
+	want, _, _ := types.LookupFieldOrMethod(iface, false, nil, name)
 	method, ok := want.(*types.Func)
 	return !ok || types.Identical(object.Signature(), method.Signature())
 }

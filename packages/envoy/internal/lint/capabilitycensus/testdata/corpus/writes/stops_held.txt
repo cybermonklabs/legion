@@ -15,3 +15,8 @@ walk api.server.storeTreesDetached	caller api.server.handleDrafts	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 404 NOT_FOUND	1
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
+value api.stepEcho.Write	api.stepEcho.Write writes step_echoes	1
+value api.stepRelay.Write	api.stepRelay.Write writes step_relay_frames	1
+value api.stepSocket.Write	api.stepSocket.Write calls os.File.Write	1
+value api.stepSocket.Write	api.stepSocket.Write writes step_socket_frames	1
+value api.stepTap.Deliver	api.stepTap.Deliver writes step_taps	1
