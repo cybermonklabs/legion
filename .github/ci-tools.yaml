@@ -1274,6 +1274,42 @@ tools:
     mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
     mirror_member: ""
 
+  # Docker Compose, the plugin production's hosts install (packages/envoy/deploy/scripts/
+  # install-docker-debian.sh takes Docker's current one), as a binary the deploy scripts' tests
+  # resolve their compose files with as a declared input (bazel/tools/defs.bzl's docker_compose
+  # tool). ci_tools_archive reads this row and the -aarch64 row below for the repositories
+  # docker_compose_linux_amd64 and _linux_arm64. Its own pin. The release ships bare binaries; the
+  # digest is the one the release's own docker-compose-linux-x86_64.sha256 gives.
+  - name: docker-compose
+    version: 5.8.1
+    digest: cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+    digest_of: the release binary docker-compose-linux-x86_64, whole
+    primary_source: github-release
+    primary: https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
+    mirror_member: ""
+
+  # Docker Compose for an arm64 machine: the release of the row above, built for aarch64. The
+  # digest is the one the release's own docker-compose-linux-aarch64.sha256 gives.
+  - name: docker-compose-aarch64
+    version: 5.8.1
+    digest: e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
+    digest_of: the release binary docker-compose-linux-aarch64, whole
+    primary_source: github-release
+    primary: https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-aarch64
+    mirror_member: ""
+
   # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports
   # (the compose 2.12.2 image row of .github/ci-images.yaml ships it), as a binary a test runs as a
   # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
@@ -1469,6 +1505,43 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
+    mirror_member: ""
+
+  # Node.js 24.22.3, a release of the Node 24 line ci.yaml's setup-node steps install
+  # (node-version: 24), as a tree a test runs as a declared input in place of the runner's node
+  # (bazel/tools/defs.bzl's node tool: bin/node, with npm and npx beside it). ci_tools_archive reads
+  # this row and the -aarch64 row below for the repositories node_linux_amd64 and node_linux_arm64.
+  # Its own pin. The tarball is the one setup-node itself downloads, a release asset of
+  # actions/node-versions that packs nodejs.org's build for linux-x64 with the tree at its top; the
+  # digest is the one GitHub records for this asset.
+  - name: node
+    version: 24.22.3
+    digest: faf4815c1caac7dcf36330c1c0fcda0ecff7168faba5b4859df2bf9c0958b739
+    digest_of: the release tarball node-24.22.3-linux-x64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/actions/node-versions/releases/download/24.22.3-43134179821/node-24.22.3-linux-x64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/actions/node-versions/releases/download/24.22.3-43134179821/node-24.22.3-linux-x64.tar.gz
+    mirror_member: ""
+
+  # Node.js for an arm64 machine: the release of the row above, built for arm64. The digest is the
+  # one GitHub records for this asset.
+  - name: node-aarch64
+    version: 24.22.3
+    digest: c52287b10f150027425ec108f64d0099124145f708716ad1af57af16e42269a7
+    digest_of: the release tarball node-24.22.3-linux-arm64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/actions/node-versions/releases/download/24.22.3-43134179821/node-24.22.3-linux-arm64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/actions/node-versions/releases/download/24.22.3-43134179821/node-24.22.3-linux-arm64.tar.gz
     mirror_member: ""
 
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
