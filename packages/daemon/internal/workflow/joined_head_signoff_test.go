@@ -100,13 +100,13 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			case claim.RoleTester:
 				done.Verdict, done.Commit = "pass", joined.JoinedHead
 			case claim.RoleReviewer:
-				done.Commit = joined.JoinedHead
+				done.Verdict, done.Commit = "pass", forward
 			}
 			done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", tc.first).Entry.Entry
-			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.first == claim.RoleReviewer {
-				approvedAt(t, f, "b", "a", forward)
+				seedJoinedReviewRead(t, f, "b", "a", done)
 			}
+			mustTake(t, "B's "+string(tc.first)+" step", completeRaw(t, f.pool, f.engine, "b-"+string(tc.first), done))
 			if tc.later {
 				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 				pull.HeadSHA = "head-b-later"
@@ -144,37 +144,15 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 	}
 }
 
-// approvedAt approves task's review at head as the workflow core takes a reviewer's approval
-// (INFRA-3570 S3: the engine's own round, approveAttestation and its TriggerReviewApproved move, is
-// gone): the decision on the reviewer's row and the ancestry read of head finding input at its passed
-// head (the read's evidence at this entry and join attempt) are seeded, and GitHub's clean read of
-// task's pull request at head settles the round in the core, which attests the input and moves the
-// task on.
-func approvedAt(t *testing.T, f *attestationFixture, task, input, head string) {
+// A review of the forward head needs a read proving that the new head still contains A.
+func seedJoinedReviewRead(t *testing.T, f *attestationFixture, task, input string, report intake.HandoffComplete) {
 	t.Helper()
 	records := record.NewStore()
 	onTask(t, f.pool, f.engine, f.issue.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := f.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: head}
-		if err := records.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
-		run, err := f.engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
 		attester, _ := s.plan.TaskOf(task)
 		read, _ := s.plan.TaskOf(input)
 		return records.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: input,
-			Attester: task, Position: s.walk.Place.Position, Entry: run.Entry.Entry, Attempt: attester.JoinAttempt,
-			SourceHead: read.PassedHead, ReadHead: head, Verdict: "read", Report: row.HandoffRecord})
+			Attester: task, Position: s.walk.Place.Position, Entry: report.Entry, Attempt: attester.JoinAttempt,
+			SourceHead: read.PassedHead, ReadHead: report.Commit, Verdict: "read", Report: report.HandoffRecord})
 	})
-	pull := f.pulls[task]
-	mustTake(t, "GitHub's clean read of "+task+"'s pull request at "+head, applyFactsRaw(t, f.pool, f.engine)("clean-"+task+"-"+head,
-		intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: head,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReviewsRequested: new(0),
-			HeadChecks: record.HeadChecksConcluded, ReadAt: f.engine.Now()}))
 }
