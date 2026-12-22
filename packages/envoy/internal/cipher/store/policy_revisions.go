@@ -233,15 +233,28 @@ func (s *Store) ServingSuccessor(ctx context.Context, serves string, head policy
 }
 
 // EndPolicyReplica deletes process's row: a process that stops counts at its address no longer.
-// Its address stays in policy_addresses. It takes the policy head for share first, as a fenced
-// operation does, so it waits for a commit under way, which may count the row, and no commit
-// that begins after it returns counts the row.
+// Its address stays in policy_addresses. It holds the head as WithdrawPolicyCandidacy does.
 func (s *Store) EndPolicyReplica(ctx context.Context, process string) error {
+	return s.underSharedHead(ctx, `delete from policy_replicas where process = $1`, process)
+}
+
+// WithdrawPolicyCandidacy clears the snapshot process's row offers, so no commit counts the row
+// toward any snapshot until the process offers one again (BeatPolicyReplica). It takes the policy
+// head for share first, as a fenced operation does: it waits for a commit under way, which may
+// count the offer and has landed once this returns, and no commit that begins after it counts the
+// offer.
+func (s *Store) WithdrawPolicyCandidacy(ctx context.Context, process string) error {
+	return s.underSharedHead(ctx, `update policy_replicas set snapshot_digest = '' where process = $1`, process)
+}
+
+// underSharedHead runs statement with args in a transaction that holds the policy head for share
+// first, at READ COMMITTED.
+func (s *Store) underSharedHead(ctx context.Context, statement string, args ...any) error {
 	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select from policy_head where singleton for share`); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `delete from policy_replicas where process = $1`, process)
+		_, err := tx.Exec(ctx, statement, args...)
 		return err
 	})
 }

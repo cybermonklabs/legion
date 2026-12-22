@@ -157,18 +157,20 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 //   - b_other_snapshot waits: b's replacement offers another snapshot of generation 2, which it
 //     could not publish without a load.
 //   - b_replacement_aged waits: b's replacement beats and then its row ages out.
+//   - a_withdrawn waits, at a: b's replacement offers the snapshot, but a's replacement withdraws
+//     its offer (WithdrawPolicyCandidacy) to prepare again.
 //
 // Once the head is at generation 2, ActivationWaiting answers no address for a commit of
-// generation 2 and names every address for one of generation 3. A beat deletes another row aged an
-// hour past its live_for, which a process that died leaves, and writes its own process's row again
-// however long it aged.
+// generation 2, even of a snapshot no row offers, and names every address for one of generation 3.
+// A beat deletes another row aged an hour past its live_for, which a process that died leaves, and
+// writes its own process's row again however long it aged.
 func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 	t.Parallel()
 	replica := func(process, serves string, generation int64, file, snapshot string) store.PolicyReplica {
 		return store.PolicyReplica{Process: process, Serves: serves, ProfileGeneration: generation, ProfileFileDigest: file, ConfigurationDigest: "configuration",
 			SnapshotDigest: snapshot, LiveFor: time.Minute}
 	}
-	opens := map[string]bool{"b_replacement": true, "b_retired": true, "b_stopped": false, "b_aged": false, "b_other_file": false, "b_other_snapshot": false, "b_replacement_aged": false}
+	opens := map[string]bool{"b_replacement": true, "b_retired": true, "b_stopped": false, "b_aged": false, "b_other_file": false, "b_other_snapshot": false, "b_replacement_aged": false, "a_withdrawn": false}
 	for _, row := range slices.Sorted(maps.Keys(opens)) {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
@@ -229,22 +231,29 @@ func TestAHigherGenerationWaitsForAProcessOfItAtEveryAddress(t *testing.T) {
 				if err = st.BeatPolicyReplica(ctx, replica("b-new", "https://b", 2, "two", "second")); err == nil {
 					_, err = st.Pool.Exec(ctx, `update policy_replicas set seen_at = seen_at - live_for - interval '1 second' where process = 'b-new'`)
 				}
+			case "a_withdrawn":
+				if err = st.BeatPolicyReplica(ctx, replica("b-new", "https://b", 2, "two", "second")); err == nil {
+					err = st.WithdrawPolicyCandidacy(ctx, "a-new")
+				}
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			committed, err := commit()
 			if !opens[row] {
-				if !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), "https://b") {
-					t.Fatalf("commit of generation 2 = %v; want %v naming b", err, policyrev.ErrActivationWaiting)
+				waitsAt := map[bool]string{true: "https://a", false: "https://b"}[row == "a_withdrawn"]
+				if !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), waitsAt) {
+					t.Fatalf("commit of generation 2 = %v; want %v naming %s", err, policyrev.ErrActivationWaiting, waitsAt)
 				}
 				return
 			}
 			if err != nil || committed.ProfileGeneration != 2 || committed.Revision == first.Revision {
 				t.Fatalf("commit of generation 2 = %+v, %v; want generation 2 committed", committed, err)
 			}
-			if waiting, err := st.ActivationWaiting(ctx, candidate); err != nil || len(waiting) != 0 {
-				t.Fatalf("ActivationWaiting for generation 2 with the head at it = %v, %v; want no address", waiting, err)
+			unoffered := candidate
+			unoffered.SnapshotDigest = "unoffered"
+			if waiting, err := st.ActivationWaiting(ctx, unoffered); err != nil || len(waiting) != 0 {
+				t.Fatalf("ActivationWaiting for generation 2, of a snapshot no row offers, with the head at generation 2 = %v, %v; want no address", waiting, err)
 			}
 			third := candidate
 			third.ProfileGeneration, third.ProfileFileDigest, third.SnapshotDigest = 3, "three", "third"

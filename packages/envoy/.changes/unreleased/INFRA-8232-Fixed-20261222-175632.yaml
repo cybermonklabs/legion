@@ -14,13 +14,14 @@ body: |-
   generation until every serving address has a process of it` naming those addresses and what runs
   there, while the old processes go on deciding. Once none is left, one staged process commits its
   snapshot and the others adopt it, each publishing the load it holds with no read of the secret
-  store. Before this, a new process at one address committed the new generation at once, and every
-  process at another address refused each decision `503 POLICY_STALE` until its own new process
-  started. `GET /healthz` now answers `503 POLICY_STALE` once a process finds the committed head
-  beyond its own generation, profile file or configuration and a process of that head serving at its
-  own address, so readiness hands the address's traffic over without leaving it with no ready
-  process. Every serving process must run this release before a roll that changes the profiles or
-  the configuration.
+  store; a staged process withdraws its offer before it prepares a new candidate, and commits none
+  older than two minutes. Before this, a new process at one address committed the new generation
+  at once, and every process at another address refused each decision `503 POLICY_STALE` until its
+  own new process started. `GET /healthz` now answers `503 POLICY_STALE` once a process finds the
+  committed head beyond its own generation, profile file or configuration and, at its own address,
+  a process of that head whose API answers its own readiness check and is not draining, so
+  readiness hands the address's traffic to it. Every serving process must run this release before
+  a roll that changes the profiles or the configuration.
 time: 2026-12-22T17:56:32Z
 custom:
     Issue: INFRA-8232

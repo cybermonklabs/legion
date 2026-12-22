@@ -13,10 +13,11 @@
 -- policy_replicas holds one row per process that can serve: written once everything of its start
 -- that can fail has succeeded, just before it serves (store BeatPolicyReplica), with the profile
 -- generation, profile-file digest and configuration digest of its immutable profile file and
--- configuration, and the snapshot digest of the complete load it holds ready or serves. serving
--- turns true once the process serves its API: a process behind the head drops out of readiness
--- only once a serving process of the head's identity is at its own address (cmd/cipherd
--- policyReplica), so an address never loses its last ready process to a roll. Its process beats
+-- configuration, and the snapshot digest of the load it holds ready or serves (empty while it
+-- prepares a new one, store WithdrawPolicyCandidacy). serving turns true once the process's API
+-- answers its own readiness check, and false again when it begins to drain: a process behind the
+-- head drops out of readiness only once a serving process of the head's identity is at its own
+-- address (cmd/cipherd policyReplica). Its process beats
 -- the row from then on; seen_at moves to the database's clock at each beat and never backward, so
 -- the processes of two clusters are compared on one clock, and a row is live while
 -- seen_at + live_for is not past. A process that stops deletes its row, and each beat deletes other

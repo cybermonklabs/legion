@@ -1562,10 +1562,14 @@ func TestTheBrokerFleetActivatesAGenerationAtEveryAddress(t *testing.T) {
 	booted := f.head(t).revision
 
 	newA := f.launchAt(t, fleetPublicURL, second)
-	waits := newA.AwaitRecord(t, activationWaitMessage, nil)
-	if adoptions := recordsWith(newA.Log(), policy.PolicyRevisionMessage, nil); len(adoptions) != 0 {
-		t.Errorf("A's generation-2 process adopted %v while B runs generation 1 alone; want it waiting, deciding nothing", adoptions)
+	log := testwait.Until(t, "A's generation-2 process to wait to activate its generation, or to adopt a revision", func() (string, bool) {
+		log := newA.Log()
+		return log, len(recordsWith(log, activationWaitMessage, nil)) != 0 || len(recordsWith(log, policy.PolicyRevisionMessage, nil)) != 0
+	})
+	if adoptions := recordsWith(log, policy.PolicyRevisionMessage, nil); len(adoptions) != 0 {
+		t.Fatalf("A's generation-2 process adopted %v while B runs generation 1 alone; want it waiting, deciding nothing", adoptions)
 	}
+	waits := recordsWith(log, activationWaitMessage, nil)[0]
 	for _, old := range []*fleetProcess{oldA, oldB} {
 		if status, body := old.client.Req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
 			t.Errorf("GET /healthz at the generation-1 process %s while A's replacement waits = %d %s; want 200", old.Addr, status, body)

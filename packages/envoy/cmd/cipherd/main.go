@@ -539,14 +539,9 @@ func main() {
 		// The metrics port, bound by the same boot after the others, on every deployment.
 		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
 		ListenWait:    rereadListenWait,
-		// A staged process skips the catch-up: Activate's load, after the LISTEN, is its catch-up.
-		Catchup: func(serving context.Context, current *policy.Current) error {
-			if current.Staged() {
-				return nil
-			}
-			return current.Refresh(serving)
-		},
-		Log: slog.Default(),
+		// A staged process's Refresh prepares its candidate again rather than publish it.
+		Catchup: func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:     slog.Default(),
 	})
 	fatal(err)
 	// A boot signalled before it had bound anything answers no serving context, having logged the
@@ -1003,13 +998,12 @@ func main() {
 	// its policy prepared and its proxy holding the intermediate it signs with. It records this
 	// process's candidacy at its address, so only a process ready to take traffic ever lets the
 	// store commit a higher profile generation; a staged process waits there until every address
-	// has one, then commits or adopts the head with no read of the secret store
-	// (policy.Current.Activate). The first signal ends that wait, and a process stopped there leaves
-	// having served nobody, its row deleted. Any other failure refuses the start, its row deleted
-	// first.
+	// has one, then commits or adopts the head with no read of the secret store, preparing again
+	// first if its candidate is older than policy.PrepareEvery (policy.Current.Activate). The first
+	// signal ends that wait, and a process stopped there leaves having served nobody, its row
+	// deleted. Any other failure refuses the start, its row deleted first.
 	replica.serving = serving
-	staged := current.Staged()
-	if staged && airlockCA != nil {
+	if current.Staged() && airlockCA != nil {
 		for airlockCA.Ready() != nil && ctx.Err() == nil {
 			pause := time.NewTimer(time.Second)
 			select {
@@ -1044,15 +1038,17 @@ func main() {
 	// as an outage.
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
-	// The row says this process serves from here, so an older process at its address may leave
-	// readiness without leaving the address with no ready process (policyReplica.Ready).
-	replica.Serving(serving)
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
 			stopNotify()
 		}
 	}()
+	// The row says this process serves once its API answers its own readiness check, so an older
+	// process at its address leaves readiness only for one that passes it (policyReplica.Ready),
+	// and stops saying so at the signal that begins the drain, when that check starts refusing.
+	go replica.HandOver(ctx, listener.Addr().String())
+	context.AfterFunc(ctx, func() { replica.Draining(serving) })
 	if proxyServer != nil {
 		go func() {
 			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {

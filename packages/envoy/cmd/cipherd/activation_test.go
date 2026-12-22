@@ -1,14 +1,96 @@
 package main
 
 import (
+	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// heldReplicaStore is a replicaStore that keeps each row it is given, in the order the writes
+// land. While hold is set, the next beat marks entered and lands only once hold is closed.
+type heldReplicaStore struct {
+	replicaStore
+	mu      sync.Mutex
+	landed  []store.PolicyReplica
+	hold    chan struct{}
+	entered chan struct{}
+}
+
+func (s *heldReplicaStore) BeatPolicyReplica(_ context.Context, r store.PolicyReplica) error {
+	s.mu.Lock()
+	hold := s.hold
+	s.hold = nil
+	s.mu.Unlock()
+	if hold != nil {
+		s.entered <- struct{}{}
+		<-hold
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.landed = append(s.landed, r)
+	return nil
+}
+
+func (s *heldReplicaStore) EndPolicyReplica(context.Context, string) error { return nil }
+
+func (s *heldReplicaStore) PolicyIdentity(context.Context) (policyrev.Head, error) {
+	return policyrev.Head{}, nil
+}
+
+// TestAReplicaBeatNeverLandsAfterALaterOffer: a beat that took the row offering snapshot one is
+// held in its write while the process announces snapshot two. The announcement lands only after
+// the beat, so the row the database keeps last offers snapshot two, and no beat brings back an
+// offer the process has replaced. (The named revert: take the row to beat outside the writes
+// lock, and the held beat lands snapshot one last.)
+func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
+	t.Parallel()
+	st := &heldReplicaStore{entered: make(chan struct{}, 1)}
+	serving, end := context.WithCancel(t.Context())
+	r := newPolicyReplica(st, "https://a.example")
+	r.serving = serving
+	t.Cleanup(func() { end(); r.Ended() })
+	offer := func(snapshot string) policy.Candidacy {
+		return policy.Candidacy{Generation: 2, ProfileFile: "two", Configuration: "sha256:c", Snapshot: snapshot}
+	}
+	if err := r.Announce(t.Context(), offer("one")); err != nil {
+		t.Fatal(err)
+	}
+	hold := make(chan struct{})
+	st.mu.Lock()
+	st.hold = hold
+	st.mu.Unlock()
+	beat := make(chan error, 1)
+	go func() {
+		_, err := r.write(t.Context(), false, func(*store.PolicyReplica) {})
+		beat <- err
+	}()
+	testwait.Receive(t, "the held beat's write", st.entered)
+	announced := make(chan error, 1)
+	go func() { announced <- r.Announce(t.Context(), offer("two")) }()
+	select {
+	case err := <-announced:
+		t.Fatalf("the announcement of snapshot two returned (%v) while the beat that took snapshot one was still writing", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(hold)
+	testwait.Receive(t, "the held beat", beat)
+	if err := testwait.Receive(t, "the announcement of snapshot two", announced); err != nil {
+		t.Fatal(err)
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if last := st.landed[len(st.landed)-1]; last.SnapshotDigest != "two" {
+		t.Fatalf("the rows landed in the order %+v; want the last to offer snapshot two", st.landed)
+	}
+}
 
 // TestServingAddressKeepsTheOriginAlone: the address policy_addresses records for a process is
 // its BROKER_PUBLIC_URL's scheme and host, lowercased, the scheme's own port left out, with no user

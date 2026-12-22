@@ -42,9 +42,13 @@ type Revisions interface {
 // Current.Activate calls it.
 type Activation interface {
 	// Announce records candidacy as this process's: everything of its start that can fail has
-	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. Its
-	// error refuses the start.
+	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. A
+	// write of this process's record never lands after a later one. Its error refuses the start.
 	Announce(ctx context.Context, candidacy Candidacy) error
+	// Withdraw takes back the snapshot this process offers: once it returns nil, no commit counts
+	// the offer any more, and a commit that counted it has landed. A staged process runs it before
+	// it replaces the load it offers.
+	Withdraw(ctx context.Context) error
 	// Wait answers nil once a commit of candidacy's snapshot would no longer wait, or the head is
 	// no longer the revision the candidacy's load read over; ErrPrepareAgain once the addresses it
 	// waits at offer another snapshot of the candidacy's generation, profile file and
@@ -198,20 +202,11 @@ func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-// commit commits set over base, the head the load read before it started listing at start. A
-// load whose List the store did not hold is full: its commit confirms or commits the head and
-// validates it at start. A load whose List the store answered from its last result
-// (listAnswer.held) is not, since that answer is no listing of the store as it is now: it may
-// commit a difference its describes read fresh, and validates nothing.
-func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time, full bool) (policyrev.Head, error) {
-	candidate, err := c.candidateOf(set, base, start, full)
-	if err != nil {
-		return policyrev.Head{}, err
-	}
-	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
-}
-
-// candidateOf is the candidate commit commits for set over base.
+// candidateOf is the candidate a load of set over base, the head the load read before it started
+// listing at start, commits. A load whose List the store did not hold is full: its commit confirms
+// or commits the head and validates it at start. A load whose List the store answered from its
+// last result (listAnswer.held) is not, since that answer is no listing of the store as it is now:
+// it may commit a difference its describes read fresh, and validates nothing.
 func (c *Current) candidateOf(set *Set, base int64, start time.Time, full bool) (policyrev.Candidate, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {

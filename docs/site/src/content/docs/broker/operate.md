@@ -3169,11 +3169,16 @@ pod whose commit would wait is staged: it keeps its first complete load, values 
 records its row, logs
 `broker: waiting to activate this process's profile generation until every serving address has a process of it`
 naming the addresses it waits at and what runs there, serves nobody on its API port, answers its
-liveness and startup probes on its metrics port, and asks again every five seconds. The older pods
-serve until the last address has a staged pod; then one staged pod commits its snapshot and the
-others adopt it, each publishing the load it holds with no read of the secret store, and serve.
-An older pod's `GET /healthz` answers `503 POLICY_STALE` once a pod of the new head serves at its
-own address, so readiness moves that address's traffic and never leaves it with no ready pod. A
+liveness and startup probes on its metrics port, and asks again every five seconds. A staged pod
+prepares a new candidate when its own is two minutes old, when the addresses offer different
+snapshots, or when the head moves at the old generation, withdrawing its offer under the head's lock
+first and adopting with no load where its snapshot has already won. The older pods serve until
+the last address has a staged pod; then one staged pod commits its snapshot and the others adopt
+it, each publishing the load it holds with no read of the secret store, and serve. An older pod's
+`GET /healthz` answers `503 POLICY_STALE` once a pod of the new head at its own address has
+answered its own `GET /healthz` 200 and is not draining; readiness then moves that address's
+traffic. The row cannot say when Kubernetes has added the new pod's endpoint, but the older pod
+leaves only after its own probe has failed, which takes longer than the new pod's first probe. A
 Deployment rolled alone completes only once the other rolls too. `envoy-broker policy-addresses`
 prints each address with its live pods. This needs every serving pod on a release that records its
 row: roll such a release with the profiles file and the configuration unchanged before a change
@@ -3307,10 +3312,10 @@ releases of names no kind binds included. Alert on the `proxy intermediate reque
 log line, which a pod writes for each failed request from the first one, well before its
 intermediate ends. A pod answers `503 POLICY_STALE` once a beat of its `policy_replicas` row, at
 most five seconds apart, has read a committed head of a profile generation, profile file or
-configuration its own cannot reach and a pod of that head serving at its own address: it would
-refuse every decision, so its readiness hands its address's traffic to that pod. Until such a pod
-serves there it stays ready and answers each decision `503 POLICY_STALE`, which clients retry,
-rather than leave its address with no ready pod. From the signal that stops it, it answers
+configuration its own cannot reach and, at its own address, a pod of that head whose API has
+answered its own `GET /healthz` 200 and that is not draining: it would refuse every decision, so
+its readiness hands its address's traffic to that pod. Until then it stays ready and answers each
+decision `503 POLICY_STALE`, which clients retry. From the signal that stops it, it answers
 `503 SHUTTING_DOWN` instead, for the
 whole drain, while every other route goes on being served exactly as before. Use it as a
 readiness probe and never as a liveness probe: a liveness probe reads a draining pod as a dead

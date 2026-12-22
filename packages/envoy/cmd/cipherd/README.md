@@ -261,24 +261,31 @@ process that stops deletes it.
 A commit of a greater generation waits while a recorded address has no live row of the candidate's
 generation, both digests and snapshot.
 A process whose first load would commit such a generation is staged instead: it keeps that load,
-its values and groups read, as its prepared candidate, publishes nothing of it, records its row,
-and logs `broker: waiting to activate this process's profile generation until every serving
-address has a process of it` with `generation`, `snapshot`, `addresses` and, for each address,
-the identities of its live processes (`running`), again whenever those change.
+its values and groups read, as its prepared candidate, publishes nothing of it (its catch-up after
+the LISTEN prepares it again), records its row, and logs `broker: waiting to activate this
+process's profile generation until every serving address has a process of it` with `generation`,
+`snapshot`, `addresses` and, for each address, the identities of its live processes (`running`),
+again whenever those change.
 It serves nobody and answers no health check on its API port; its metrics port answers, so its
 liveness and startup probes pass.
 It asks again every five seconds.
 Once no address waits, one staged process commits its prepared snapshot and every other adopts
 it, each publishing the load it holds with no read of the secret store, and serves.
-Where the addresses offer different snapshots of one generation, the store moved between their
-loads, and each loads again at most once a beat until they meet; a staged process also loads again
-every two minutes, and whenever the head moves at the old generation.
+A staged process prepares a new candidate when its own is two minutes old (it commits none older),
+when the addresses offer different snapshots of one generation (the store moved between their
+loads; at most once a beat, until they meet), and when the head moves at the old generation.
+Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
+replacing, and it adopts the head with no load where that snapshot has already won; while a load
+fails its offer stays withdrawn.
 Its first signal ends the wait, and it exits having served nobody, its row deleted.
 Until then the old processes go on deciding under the head they reach.
 Once the head moves, an old process answers each decision `503 POLICY_STALE`, which clients retry.
-Its `GET /healthz` answers `503 POLICY_STALE` too once a beat reads a process of the new head
-serving at its own address (`serving` in its row), so readiness moves its address's traffic to the
-new process and never leaves the address with no ready process.
+Its `GET /healthz` answers `503 POLICY_STALE` too once a beat reads, at its own address, a process
+of the new head marked `serving`: one whose API has answered its own `GET /healthz` 200, and that
+has not begun to drain.
+Readiness then moves its address's traffic to that process; a database row does not say when
+Kubernetes has added the new pod's endpoint, but the old pod leaves only after its own readiness
+probe has failed, which takes longer than the new pod's first probe.
 A Deployment rolled alone, with the other still at the lower generation, completes only once the
 other rolls too.
 This holds once every serving process runs a release that records its row: a process of an earlier
