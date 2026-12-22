@@ -20,10 +20,12 @@ def AllEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (e : Event) (s : State) (P : List (String × Int64)), InvAt P s → EventOK s e →
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
 
-/-- An event keeps the loader's conditions for joined starts, using the event-local invariant at its input. -/
+/-- An event keeps the joined-start and children-wait-owner conditions alongside the event-local invariant. -/
 def MemberEventsKeep (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (e : Event) (s : State) (P : List (String × Int64)), InvAt P s → MemberContract s →
-    IdsPositive (stepFn s e).2 → MemberContract (stepFn s e).1
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), InvAt P s →
+    (MemberContract s ∧ HeldRelease.ChildrenWaitOwnerAwaits s) →
+    IdsPositive (stepFn s e).2 →
+    MemberContract (stepFn s e).1 ∧ HeldRelease.ChildrenWaitOwnerAwaits (stepFn s e).1
 
 /-- The close leaves a next move for each open task of an issue that wants agents, from a state that keeps the
 invariant to one that keeps it, where the state its `AgentAvailable` reads keeps it too (`close_inv_mid`). -/
@@ -52,19 +54,20 @@ theorem pendAfter_agentAvailable (P : List (String × Int64)) («at» : Core.Tim
 /-- Acts that meet the contract on acts keep the invariant, and end with no start owed and `final` of their result. -/
 theorem acts_keep {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
     (hME : MemberEventsKeep stepFn) (hW : WriteKeeps) {guard : State → Act → Prop} {final : State → Prop} :
-    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s → MemberContract s →
+    ∀ (acts : List Act) (s : State) (P : List (String × Int64)), InvAt P s →
+      (MemberContract s ∧ HeldRelease.ChildrenWaitOwnerAwaits s) →
       ActsOK stepFn guard final s P acts → Inv (runActs stepFn s acts) ∧ final (runActs stepFn s acts)
   | [], s, P, h, hm, hF => by
     obtain ⟨hP, hf⟩ := hF
     subst hP
-    exact ⟨h.withMembers hm, hf⟩
+    exact ⟨h.withMembers hm.1 hm.2, hf⟩
   | .event e :: acts, s, P, h, hm, hF => by
     obtain ⟨-, hok, hid, hF⟩ := hF
     exact acts_keep hE hME hW acts (stepFn s e).1 (pendAfter P e) (hE e s P h hok hid) (hME e s P h hm hid) hF
   | .write s' :: acts, s, P, h, _, hF => by
     obtain ⟨-, Q, R, hw, hc, hn, ho, hF⟩ := hF
     exact acts_keep hE hME hW acts s' ((P ++ Q).filter fun p => p ∉ R) (hW s s' P Q R h hw hc.base hn ho)
-      hc.members hF
+      ⟨hc.members, hc.loadTasks.2.2⟩ hF
 
 /-- The state the close's `AgentAvailable` reads keeps the invariant: the `Settle`, then the engine's acts before it,
 which give every start they owe. -/
@@ -74,7 +77,7 @@ theorem close_inv_mid {stepFn : State → Event → State × List Effect} (hE : 
     Inv (runActs stepFn (stepFn s (NewSettle «at»)).1 mid) := by
   obtain ⟨h1, hM⟩ := hC
   have a1 := hE (NewSettle «at») s [] h.base (eventOK_settle s «at») h1
-  have am := hME (NewSettle «at») s [] h.base h.1.members h1
+  have am := hME (NewSettle «at») s [] h.base ⟨h.1.members, h.1.loadTasks.2.2⟩ h1
   rw [pendAfter_settle] at a1
   exact (acts_keep hE hME hW mid _ [] a1 am hM).1
 
@@ -86,12 +89,12 @@ theorem close_inv {stepFn : State → Event → State × List Effect} (hE : AllE
     Inv (closeFact stepFn s «at» mid post) := by
   obtain ⟨h1, hM⟩ := hC
   have a1 := hE (NewSettle «at») s [] h.base (eventOK_settle s «at») h1
-  have am := hME (NewSettle «at») s [] h.base h.1.members h1
+  have am := hME (NewSettle «at») s [] h.base ⟨h.1.members, h.1.loadTasks.2.2⟩ h1
   rw [pendAfter_settle] at a1
   obtain ⟨a2, h2, hpost⟩ := acts_keep hE hME hW mid _ [] a1 am hM
   let avail := NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation
   have a3 := hE avail _ [] a2.base (eventOK_agentAvailable _ _ _) h2
-  have am' := hME avail _ [] a2.base a2.1.members h2
+  have am' := hME avail _ [] a2.base ⟨a2.1.members, a2.1.loadTasks.2.2⟩ h2
   rw [show pendAfter [] avail = [] from pendAfter_agentAvailable _ _ _] at a3
   exact (acts_keep hE hME hW post _ [] a3 am' hpost).1
 
