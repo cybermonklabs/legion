@@ -309,3 +309,39 @@ func (e *Engine) markNewNeeds(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	}
 	return nil
 }
+
+// joinHeldNeeds queues, once a task passed its steps (startReady), the join of the needs of each
+// running task of stored whose next step a new need held (record.PlanTask.JoinsNeeds, heldForNeeds)
+// and whose needs are all done now: its step waits for nothing and runs no open attempt, so its
+// start is the one the core still owes. The join's end hands that start back (taskJoined). A task
+// whose step's attempt still runs joins its needs at its next step's start instead.
+func (e *Engine) joinHeldNeeds(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, cause string) error {
+	for _, row := range stored.Tasks {
+		if !row.JoinsNeeds || row.State != record.TaskRunning || row.StepWait != record.StepWaitNone ||
+			row.Place.Kind != record.PlaceStep || !needsDone(stored, row) {
+			continue
+		}
+		s, err := e.scopeOf(ctx, tx, issue, row.Task)
+		if err != nil {
+			return err
+		}
+		run, ran, err := e.store.LatestRun(ctx, tx, issue.Key, s.walk.stepPlaceOf(s.walk.Place))
+		if err != nil {
+			return err
+		}
+		if ran && run.Mark == record.RunOpen {
+			continue
+		}
+		role := s.walk.endingRole(s.walk.placePhase())
+		held, joins, err := e.heldForNeeds(ctx, tx, &s, role)
+		if err != nil {
+			return err
+		}
+		if held && joins {
+			if err := e.waitForJoin(ctx, tx, s, role, record.WaitedStart{StartReason: cause}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

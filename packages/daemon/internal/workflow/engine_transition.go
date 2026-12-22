@@ -340,11 +340,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.leave(ctx, tx, written, "done", "Legion (its tasks finished)")
 	}
 	if w.State.StepsPassed() {
-		if err := e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task)); err != nil {
-			return err
-		}
-		// A step a later version's new need held (StartStep) starts once that need is done.
-		return e.coreEvents.HandBack(ctx, tx, written.Key)
+		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 	}
 	return nil
 }

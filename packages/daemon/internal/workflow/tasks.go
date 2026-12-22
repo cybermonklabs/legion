@@ -97,6 +97,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stored == nil {
 		return nil
 	}
+	if err := e.joinHeldNeeds(ctx, tx, issue, stored, cause); err != nil {
+		return err
+	}
 	var ready []string
 	for _, row := range stored.Tasks {
 		if row.State == record.TaskWaiting && needsDone(stored, row) {
