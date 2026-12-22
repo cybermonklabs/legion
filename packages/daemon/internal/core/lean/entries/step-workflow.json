@@ -182,6 +182,16 @@
   },
   "theorems": [
     {
+      "name": "Workflow.selectAfter_frame",
+      "module": "Cores.Workflow.Ready",
+      "test": "TestLean_Ready_selectAfter_frame"
+    },
+    {
+      "name": "Workflow.selectReady_tasks",
+      "module": "Cores.Workflow.Ready",
+      "test": "TestLean_Ready_selectReady_tasks"
+    },
+    {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_step_good"

@@ -270,6 +270,9 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  waitingForNeeds : Bool := false
+  recordLeft : Bool := false
+  firstStepAvailability : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -514,6 +517,8 @@ def EventSignOff : EventKind := "sign_off"
 def EventBackward : EventKind := "backward"
 def EventRetry : EventKind := "retry"
 def EventWorkerLost : EventKind := "worker_lost"
+def EventReady : EventKind := "ready"
+def EventReadyFirstStart : EventKind := "ready_first_start"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile),
@@ -619,6 +624,30 @@ structure WorkerLost where
   limit : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
+structure Ready where
+  generation : Int64
+  source : String
+  completedTask : String
+  completedRole : String
+  trigger : String
+  cause : String
+  deriving DecidableEq, Repr, Inhabited
+
+structure ReadyFirstStart where
+  generation : Int64
+  task : String
+  place : Int64
+  origin : String
+  source : String
+  trigger : String
+  completedRole : String
+  cause : String
+  opening : Bool
+  stoppedAt : Int64
+  waiting : Bool
+  pass : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -633,7 +662,15 @@ structure Event where
   backward : Backward := default
   retry : Retry := default
   workerLost : WorkerLost := default
+  ready : Ready := default
+  firstStart : ReadyFirstStart := default
   deriving DecidableEq, Repr, Inhabited
+
+def NewReady (at_ : Core.Time) (r : Ready) : Event :=
+  { (default : Event) with kind := EventReady, «at» := at_, ready := r }
+
+def NewReadyFirstStart (at_ : Core.Time) (r : ReadyFirstStart) : Event :=
+  { (default : Event) with kind := EventReadyFirstStart, «at» := at_, firstStart := r }
 
 /-- `workflow.NewReport`. -/
 def NewReport (at_ : Core.Time) (r : Report) : Event :=
@@ -831,6 +868,27 @@ structure Message where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
+def EffectStartReady : EffectKind := "start_ready"
+
+structure ReadyOp where
+  act : String
+  task : String
+  place : Int64
+  role : String
+  phase : Phase
+  origin : String
+  source : String
+  trigger : String
+  completedTask : String
+  completedRole : String
+  cause : String
+  opening : Bool
+  stoppedAt : Int64
+  waiting : Bool
+  pass : Int64
+  children : List OpenChild
+  deriving DecidableEq, Repr, Inhabited
+
 structure Effect where
   id : Core.EffectID
   kind : EffectKind
@@ -850,6 +908,7 @@ structure Effect where
   agentWait : AgentWaitIdentity := default
   message : Message
   children : List OpenChild := []
+  ready : ReadyOp := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

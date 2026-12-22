@@ -1,11 +1,10 @@
 import Cores.Daemon.Table
-import Cores.Workflow.Step
+import Cores.Workflow.Ready
 
 /-!
-The exact copy of `internal/core/daemon/workflow.go`: the workflow core's place in the composed
-step, over `Workflow.step` and the table's copy `stepTable`. One definition per Go function, of the
-same name in lowerCamel, with Go's branches in Go's order. Go's `workflowRouting` is `WorkflowRouting`, threaded
-through its methods; a Go loop over a list is a `foldl` of the loop's body.
+The workflow core's place in the composed step, over a workflow transition and the table's copy
+`stepTable`. `stepWorkflowBy` links the complete workflow transition in `WorkflowLink`; the
+existing routing proofs specialize it to the inner transition `Workflow.step`.
 -/
 
 namespace Daemon
@@ -70,11 +69,13 @@ def issueIndex (issues : List Workflow.State) (issue : String) : Nat × Bool :=
   Workflow.binarySearchFunc issues issue fun s issue => compare s.issue issue
 
 /-- `core`. -/
-def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
+def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event)
+    (stepFn : Workflow.State → Workflow.Event → Workflow.State × List Workflow.Effect := Workflow.step) :
+    WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
   if !found then st
   else
-    let r := Workflow.step (st.s.issues.getD i default) e
+    let r := stepFn (st.s.issues.getD i default) e
     r.2.foldl (coreEffect l issue e.«at») { st with s := { st.s with issues := st.s.issues.set i r.1 } }
 
 /-- Go's `strings.Cut(s, "/")`: the text before the first `/`, and whether there is one. -/
@@ -82,11 +83,13 @@ def cut (s : String) : String × Bool :=
   (String.ofList (s.toList.takeWhile (· != '/')), s.toList.contains '/')
 
 /-- `workPoint`. -/
-def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) : WorkflowRouting :=
+def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID)
+    (stepFn : Workflow.State → Workflow.Event → Workflow.State × List Workflow.Effect := Workflow.step) :
+    WorkflowRouting :=
   let st :=
     if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
       let (issue, cut) := cut ref.subject
-      if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
+      if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) stepFn else st
     else st
   give l st (ownerCheckEvent at_ ref)
 
@@ -100,21 +103,37 @@ theorem workPoint_start_order (l : Limits) (st : WorkflowRouting) (at_ : Time) (
 /-- info: 'Daemon.workPoint_start_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workPoint_start_order
 
-/-- `tableEffect`. -/
+abbrev tableEffectBy (stepFn : Workflow.State → Workflow.Event → Workflow.State × List Workflow.Effect)
+    (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : TableEffect) : WorkflowRouting :=
+  if f.kind = "work_point" then workPoint l st at_ f.ref stepFn
+  else { st with effects := st.effects ++ [ofTable f] }
+
+/-- `tableEffect`, for the inner-route proofs. -/
 def tableEffect (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : TableEffect) : WorkflowRouting :=
   if f.kind = "work_point" then workPoint l st at_ f.ref
   else { st with effects := st.effects ++ [ofTable f] }
 
-/-- `table`. -/
+/-- `table`, for the inner-route proofs. -/
 def table (l : Limits) (st : WorkflowRouting) (e : TableEvent) : WorkflowRouting :=
   if e.kind = "point" then
     let r := stepTable l st.s.table e
     r.2.foldl (tableEffect l e.at_) { st with s := { st.s with table := r.1 } }
   else st
 
-/-- `StepWorkflow`: applies `e` to `s` under `l`. -/
-def stepWorkflow (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
-    WorkflowState × List WorkflowEffect :=
+/-- Applies `e` to `s` under `l` with the given workflow transition. -/
+abbrev stepWorkflowBy (stepFn : Workflow.State → Workflow.Event → Workflow.State × List Workflow.Effect)
+    (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
+  let st : WorkflowRouting := { s, effects := [] }
+  let st :=
+    if e.part = partWorkflow then core l st e.issue e.workflow stepFn
+    else if e.part = partTable ∧ e.table.kind = "point" then
+      let r := stepTable l st.s.table e.table
+      r.2.foldl (tableEffectBy stepFn l e.table.at_) { st with s := { st.s with table := r.1 } }
+    else st
+  (st.s, st.effects)
+
+/-- The composed step using only the inner workflow transition, for the existing routing proofs. -/
+def stepWorkflow (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
   let st : WorkflowRouting := { s, effects := [] }
   let st :=
     if e.part = partWorkflow then core l st e.issue e.workflow

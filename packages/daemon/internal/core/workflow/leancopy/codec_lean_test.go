@@ -179,7 +179,7 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag()}
+		ReadComparedKnown: g.flag(), WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -237,7 +237,12 @@ func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
 		AgentGeneration: g.num(), SignOffTask: g.text(), Backward: g.backward(), Retry: g.retry(),
-		WorkerLost: g.workerLost()}
+		WorkerLost: g.workerLost(),
+		Ready: workflow.Ready{Generation: g.num(), Source: workflow.ReadySource(g.text()),
+			CompletedTask: g.text(), CompletedRole: g.text(), Trigger: g.text(), Cause: g.text()},
+		FirstStart: workflow.ReadyFirstStart{Generation: g.num(), Task: g.text(), Place: g.num(),
+			Origin: workflow.ReadyOrigin(g.text()), Source: workflow.ReadySource(g.text()), Trigger: g.text(),
+			CompletedRole: g.text(), Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num()}}
 }
 
 func (g *codecGen) backward() workflow.Backward {
@@ -285,7 +290,12 @@ func (g *codecGen) effect() workflow.Effect {
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
-		Children: codecList(g, (*codecGen).openChild)}
+		Children: codecList(g, (*codecGen).openChild),
+		Ready: workflow.ReadyOp{Act: workflow.ReadyAct(g.text()), Task: g.text(), Place: g.num(),
+			Role: g.text(), Phase: workflow.Phase(g.text()), Origin: workflow.ReadyOrigin(g.text()),
+			Source: workflow.ReadySource(g.text()), Trigger: g.text(), CompletedTask: g.text(), CompletedRole: g.text(),
+			Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num(),
+			Children: codecList(g, (*codecGen).openChild)}}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {

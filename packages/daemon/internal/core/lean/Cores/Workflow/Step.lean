@@ -1949,7 +1949,7 @@ def signOff (s : State) (at_ : Core.Time) (task : String) : State × List Effect
       { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
-/-- Go's `Step`. -/
+/-- Go's inner `stepEvent`. `stepWithReady` applies the outer ready selection. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
