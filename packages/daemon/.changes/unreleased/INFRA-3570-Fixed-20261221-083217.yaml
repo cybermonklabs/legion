@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A ready child can start while an ancestor waits to merge. An ancestor's sign-off no longer
+  blocks admission, release or rerun. The tree's design gate, real dependencies and admission
+  capacity still apply. Daemon API contract entry `20261221081853_child-start-after-signoff`.
+time: 2026-12-21T08:32:17Z
+custom:
+  Issue: INFRA-3570

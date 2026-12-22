@@ -98,6 +98,7 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 
 // The seed covers every held reason and phase, and includes retired claims and legacy gate rows
 // so the bulk readers also have to agree with the single-record readers on historical data.
+// A ready child of a parent awaiting merge is in the waiting line (LEGION-173).
 func (r *observedRig) seedObserved(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()

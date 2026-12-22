@@ -52,7 +52,7 @@ pin a deployment only to a digest a run on `main` built.
 A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
 Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
-A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
+A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
 a failure the change caused needs a fix and a new build.
 A merge group's failed build may be re-run on the same commit the same way, GitHub's standard retry, while the queue still holds the group; a group the queue let go gets no verdict, and the queue tests the change again in a new group, which builds the image again.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:

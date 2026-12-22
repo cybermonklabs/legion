@@ -65,7 +65,7 @@ legion config check --config legion.yaml
 | `worker_stop_timeout_seconds must be at least 9 when runtime is kubernetes: …` | Raise it to 9 or more. A role's stop gives its agent 5 s to exit, drains its output for 1 s and waits at least 3 s for the CodeGraph warm-up to release its lease on the issue volume; a smaller grace would let the pod kill the shim with the lease held, and the role's relaunch would skip its own build for a minute. |
 | `projects must configure <PROJECT>, the daemon's own project` (or `projects must configure the project the key project names, the daemon's own`) | `project` must also be a key of `projects`. If the project key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, this message names it `project` instead. Other messages use `projects[<n>]`, its position in `projects` counted from 0, where this table writes `projects.<KEY>`. |
 | `postgres_dsn is required (or set LEGION_POSTGRES_DSN)` | Give the daemon its database. |
-| `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
+| `<LEGION_LEAK_CHECK_REPOSITORY or leak_check.repository> is set and the manifest sha256 is not: …` or `<LEGION_LEAK_CHECK_MANIFEST_SHA256 or leak_check.manifest_sha256> is set and the repository is not: …` | The deployment's shared leak check is two values, set together or not at all: the repository it is published from and the check's manifest digest, one sha256 over every file it runs from ([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). Set the half the message names, in the daemon's environment or in `legion.yaml`; or unset the half that is set, and the daemon runs no shared leak check. |
 | `connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec` | `postgres_dsn` sets `default_query_exec_mode` to `exec` or `simple_protocol`, in which pgx sends each value with no parameter type, so the store cannot apply its text rule to what it writes. Remove `default_query_exec_mode` from the DSN, or set another mode: `cache_statement` (pgx's default), `cache_describe` or `describe_exec`. |
 | `unknown key <key>` (or `unknown key at line <n> under <mapping>, whose name has no key's shape (…)`) | A typo, or a setting Legion no longer has; the message says which when it knows. `Unknown key "projects.<KEY>.repo": the daemon takes each issue's repository from Dispatch …` is one: set the issue's repository, or the project's default repository, in Dispatch and delete the key ([Upgrade](/legion/legion/running-legion/#upgrade)). A name outside the keys' grammar (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits), such as a token or a URL pasted where a key goes, is named by its line alone: open the file at that line. A typo holding a `-` or an upper-case letter is named by its line too. |
 | `omp_invocation is not used when runtime is kubernetes: …` | Remove it: every pod runs the worker image's Oh My Pi. |
@@ -117,7 +117,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.commit_issue_trailer_repos[<n>] must be "owner/name" (got "…")` or `projects.<KEY>.commit_issue_trailer_repos names <owner>/<name> twice` (or, for an entry the refusal does not print, `projects.<KEY>.commit_issue_trailer_repos[<n>] must be "owner/name": …` or `projects.<KEY>.commit_issue_trailer_repos[<n>] names the repository projects.<KEY>.commit_issue_trailer_repos[<m>] names: …`) | Each entry is one repository, written `owner/name`, and one repository is named once: names are compared as GitHub compares them, without case, so a second spelling of one name is the file saying the same thing twice. If an entry contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, the message gives its position alone. Open the file at that entry. |
 | `projects.<KEY>.commit_issue_trailer_repos[<n>] (<owner>/<name>) and projects.<KEY>.commit_issue_trailer_repos[<m>] (<owner>/<name>) name one repository: repository_renames makes … one repository, so the list names it twice; name it once` (an entry the refusal does not print is named by its place alone, with no `(<owner>/<name>)` after it) | A configured rename makes the two entries select the same repository. Keep the one the project uses now and delete the other. |
 | `<PROJECT> is already running (pid <n>)` (from `legion start` itself) | A daemon for this project is already registered on the machine: `legion status <PROJECT>`, `legion legions`. |
-| `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#one-daemon-of-a-project-on-a-database)). |
+| `project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` or `the hold keys of projects <PROJECT> and <OTHER> collide on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>` (from `legion start` itself, once its store opened and its tries of the project's hold spanned at least 90 seconds) | Another daemon holds this project on this database, where `<boot>` is the `daemon_boot row <id> (started <time>)` that the holder's session names, `daemon_boot row <id>` alone where its row cannot be read, or `a holder whose session names no boot`, which a daemon that recorded its boot also shows where naming it on its hold failed: if this daemon is to drive the project, stop that one first, with the pid the refusal names, on the pod or host whose name starts with the refusal's host, since the server can cut the host short; a pod and its replacement can share that start and that pid, and the `daemon_boot` row and the server session the refusal names tell the holder apart; where no running daemon is the holder, its server session outlived it, and [Clearing a hold a vanished daemon left](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#clearing-a-hold-a-vanished-daemon-left) reads the holder and ends that session; the second text means the holder's session names another project whose key equals this one's on this database, so give one of the two projects a database of its own ([One daemon of a project on a database](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)). |
 | `capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"` (after the `Config OK` line, exit 0) | A report, not a refusal: the deployment leaves a worker capability open. The check names the rows the file alone decides — `resource-limits` while a role lacks CPU and memory in both requests and limits, `secrets` while no broker is configured — and the daemon logs the same line at boot for every open row, `model-fallback` included when the probe read `retry.modelFallback` false under your overlay or could not read it at all (the probe's OK line marks that `model-fallback=unread`, the probe pod's log says why), `pool-capacity` when the image probe pod was Unschedulable before it scheduled (the detail counts the attempts that waited and quotes the scheduler's reason), and `repository-cache-room` when a repository cache's last health read carries a failure for lack of space, logged also at the first controller tick after the row opens (the detail names each such cache with its claim, its room and the step that failed, and says that room comes from growing the cache's claim in place and raising `runtime.kubernetes.repository_cache.volume`). Close the gap, or add the `capabilities.decided.<name>: "<reason>"` line it prints to record your decision. `legion state --json` lists every row under `capabilities`, each deployment row carrying `source` (`configuration` or `boot`, and `caches` on `repository-cache-room`), and the controller's daily report names each open one. In the daemon's log alone (the check prints no such row), a line without the `; to record a decision` tail — `capability <name> is open: pod <sandbox>/<container> (<role>, <issue>): <fact>`, or `pane <window>:<pane>` under tmux — is a live row (`subagents`, `web-search`, `mcp`, `repository-extensions`, `dispatch-envoy-tools`, `github`) that a running session's own check at its start failed: the daemon logs the fact alone, with the claim, role, issue and locator as the line's attributes, as the session reports ready, then this pod-naming form at boot and at the first controller tick after the set of open rows changed, and `legion state` shows the row `open` with that detail, naming each failing session. The fact is what the session measured inside its Oh My Pi (`web_search is not a registered tool`, `not connected: <server> (<error>)`, `agents the prompts dispatch that the task tool does not resolve: <names>`, `not discovered: <paths>`, `Envoy tools missing: <names>`, `dispatch read failed: <stderr>`, `gh viewer login failed: <stderr>`, or `did not finish within 8 s`, which the `github` row follows with the step `legion gh` was in: `did not finish within 8 s; at <step>, <ms> ms after legion gh started`, or `did not finish within 8 s; legion gh wrote no step`). No `capabilities.decided` line applies: fix what the fact names in the session's environment, and the row heals when that process is relaunched with the gap closed or reports anew at its next boot — a session that booted during a Dispatch, GitHub or search-provider outage reads open until then. The session's own report is under `issues.<KEY>.architect.capabilities` or `issues.<KEY>.workers.<role>.claim.capabilities` in `legion state --json`. |
 
 **At boot, after the check passes**, the daemon checks its GitHub Apps, the cluster and the image.
@@ -417,12 +417,16 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {why, waitingL
 ```
 
 `why.state` is `claim_stopped` for a claim nothing will wake (the stranded claims below),
-`waiting` for an issue that waits (in the admission line, as a merged issue in `verifying` whose close waits, or as an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository), `blocked` for one a Dispatch link or an open
-child below it holds, and `unlisted` for one the record holds in the workflow that stands in
-none of the three admission lists; `why.reason` is the sentence. An issue holding an admission
+`waiting` for an issue in the admission line, for a merged issue in `verifying` whose close
+waits, or for a start waiting for implementation approval or the recorded merge head.
+`blocked` is for one a Dispatch link or an open
+child below it holds, and `unlisted` is for one the record holds in the workflow that stands in
+none of the three admission lists;
+`why.reason` is the sentence. An issue holding an admission
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
-stranded claim names it, or its next change's start waits for the head of the merge that change
-starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record names no merged head reads
+stranded claim names it, its implementation start waits for design approval, or its next
+change's start waits for the head of its run's latest merge in the issue's own repository. An answered root
+reads `waiting`. A next change whose record names no merged head reads
 `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
@@ -582,7 +586,13 @@ start it by hand. Without `answeredAt`, check, in order:
 reported the design complete. If the project requires approval, check the requirements and
 Verification in Dispatch. Dispatch must record an approval from a person or a carry of one.
 An approval from an agent using its own credential, a GitHub App or a plan review does not count.
-The published design remains open after a draft; its value is not a task's approval.
+The published design remains open after a draft. Its value is for publication, not task starts.
+
+**Implementation waiting for approval.** When approval is what holds a start, `why.reason`
+shows the missing approval. For a child citing an ancestor's design, check that a person
+approved the cited spec version and that the approved Verification covers the cited
+requirements. For a child working under its own design, check that a person's approval of the
+tree root's spec and Verification still stands.
 
 <a id="a-dispatch-event-that-dispatch-does-not-store"></a>**A Dispatch event that Dispatch does not
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it
@@ -743,7 +753,7 @@ and the wait. The re-sent prompt tells the agent the turn stopped, names the HTT
 provider answered when it answered one, and carries none of the provider's own words. A content
 filter is sent again because Oh My Pi's router has already cooled the model that refused, so the
 next prompt goes to the next model of its fallback chain that is not cooling
-([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#starting-fresh-when-a-session-is-lost-or-wedged));
+([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
 any other and the `provider-errors` notice at six (below) is what tells a person. A session that
@@ -929,7 +939,7 @@ image pins, from the repository the deployment names (`LEGION_LEAK_CHECK_REPOSIT
 `LEGION_LEAK_CHECK_MANIFEST_SHA256` in the daemon's environment, or `leak_check.repository` and
 `leak_check.manifest_sha256` in `legion.yaml`), and pushes it to the pod's launcher, which installs
 it before any role of the pod starts
-([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#worker-image)). A
+([Worker image](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/worker-image.md#worker-image)). A
 deployment that names no check runs none: the daemon logs `daemon: the deployment leak check is
 not configured` once at boot, and no launch is refused for the check and no claim carries this
 sentence.
@@ -1019,7 +1029,10 @@ controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its t
 failed with no earlier step of the type implementation to take its work back, which stops the
 task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
+and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
+is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
+for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
+below). A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
@@ -1152,7 +1165,7 @@ is gone. A forget or a start the daemon refuses after this command stopped the c
 claim is started by running the same command again, and a claim the refusal left in another
 state, such as `launching` with its launch tried again at the probe interval, starts by itself.
 What a refusal does on its own, before any of this, is in the paragraphs above and in
-[Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes.md#starting-fresh-when-a-session-is-lost-or-wedged).
+[Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged).
 When the workflow refused that phase's restart — a lingering tree, whose members stay where they
 stood, is the usual cause — the command prints a second line under the claim's own, saying the
 claim is back in a new session owing no task and why nothing restarted its phase, and the
@@ -1858,7 +1871,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   provisions a fresh clone and workspace from its pushed branch on a disk of its own, except on a
   kept volume (below). Run no `jj`, `git` or `omp` in a running issue pod either: any role can
   plant configuration in its clone or workspace that starts a program with every role's
-  credentials in reach (`docs/kubernetes.md` in the repository, "A shell on an issue's disk").
+  credentials in reach (`docs/kubernetes/a-shell-on-an-issues-disk.md` in the repository, "A shell on an issue's disk").
 
   On a kept volume (`runtime.kubernetes.sandbox.microvm.keep_volume`), a failure of an init
   container can come from the volume itself. So the issue's next launch gives the issue a new,
@@ -1871,7 +1884,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   - The kubelet ended the pod itself, for example in an eviction for node pressure or for a
     storage limit, or in a graceful node shutdown.
 
-  The full rule is in `docs/kubernetes.md` in the repository ("A kept volume on a microVM pod",
+  The full rule is in `docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository ("A kept volume on a microVM pod",
   "The reset").
 - **An issue's work is gone after its pod was replaced.** That is the shape of the runtime, not a
   failure: an issue's disk is its pod's own and is deleted with the pod, so a stop, a close, a
@@ -1883,7 +1896,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   volume stays through a node loss and a replacement of the pod, and the next pod finds the
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
-  (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
+  (`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md` in the repository, "A kept volume on a microVM pod").
 - **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
   working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
   Nothing to do.
@@ -2259,7 +2272,7 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
   daemon reads the pod again after an hour, and a clean read ends the hold.
 - **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
   its workspace.
-  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#a-pod-no-reader-can-read)
+  [A pod no reader can read](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)
   says how the daemon decides it, what the `workspace-no-reader` notice and `podReleaseRecords`
   hold, what ends the hold, and what an operator does. To record a person's confirmation, run
   `legion issue confirm-pod-release` as
@@ -2422,6 +2435,49 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+- **A worker's completion refused `PLAN_SINKS_HELD`, and the issue held with `holdReason:
+  plan-sinks`.** The issue's plan has two or more tasks and records no needs for any of them. No
+  writer of this release stores such a plan, since intake holds a plan of two or more tasks to one
+  task that no task needs, so this release holds it. Every task of such a plan is needed by no
+  task, and this release takes an issue's merge only from the one such task, so no task of it
+  would merge. A plan whose needs are recorded is not held, whatever number of its tasks no task
+  needs. Until the issue's change
+  merges, the daemon holds it (at its boot, when it loads the issue, and when a first step or a
+  re-admission carries the plan) and steps none of its work. It logs `workflow: this release holds
+  an issue whose plan of two or more tasks records no needs` once when the hold begins, naming the
+  issue and the plan's version, and `workflow: a completion of an issue held for its plan's
+  unrecorded needs is refused` once for each refused completion. The architect is told once, in a
+  `held` notice that names the version and the version that ends the hold: one that keeps every
+  task with its steps and no needs, which the notice lists, even where the plan's document names
+  needs for them, and adds one task that needs every task. A later version can change only the
+  text of a task that has started, so a version that gives one of them needs is refused. Each
+  completion the issue's agents send is refused unspent, and the refusal tells the worker, in the
+  words the `legion` tool's description gives for the code
+  (`packages/contracts/fixtures/daemon-api/plan-sinks-held.json` holds the two equal), not to give
+  up: keep the work, end the turn, and send the same completion again once the architect has
+  registered the new version. An issue in verifying or at done is not held, and neither is an
+  issue at its merge where one task stands at its merge and every other is done: that task's
+  merged pull request is the issue's merge. Where two tasks stand at their merges, or one there
+  while another has work, the issue is held at merging and no merger starts; a person's merge of
+  one of those pull requests on GitHub moves that task alone on, done at its merge, and the issue
+  stays held, its notice standing, until the version that ends the hold. Every other call of an
+  agent that moves the issue's work or records an act of it (a move back, a sign-off, a retro
+  report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
+  wait, the architect's retry or escalation and an operator's `legion claims retry`) is refused
+  the same way, 409 `PLAN_SINKS_HELD` with the hold's words, then told that the call changed
+  nothing and that sending it again changes nothing while the hold stands (a worker to keep its
+  work and wait, the architect to register the version first; only a completion is told to send
+  itself again), and logs `workflow: a call of an agent on an issue held for its plan's unrecorded
+  needs is refused` once for each call. A sign-off or an architect's move back that names no task,
+  while two or more tasks of the plan run, is first answered 409 `TASK_REQUIRED`, which writes
+  nothing, as on any issue; the same call naming its task is then refused `PLAN_SINKS_HELD`. A
+  person's todo on such a root is taken and keeps the hold. A GitHub, Dispatch or daemon fact
+  whose move would start a step of the held issue (a
+  merge, a review, a join's end) is applied, and the start waits: the daemon logs `workflow: a
+  start of an issue held for its plan's unrecorded needs waits for the version that ends the
+  hold`, and the version that ends the hold starts each task it leaves standing at a step with no
+  run, logging `workflow: the version that ends the hold of its issue starts a task that stood at a
+  step with no run`.
 - **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
   task stands in, but not of the task's own current run at the step the task stands at: the run
   it reports is of another step of the task in the same phase (a late report of a step the task
@@ -3336,7 +3392,11 @@ tells nothing: that completion decides the issue.
   GitHub failing; `this Dispatch does not answer the webhook App check` is a Dispatch older than
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
   For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
-  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and failed outbox attempts stay queued on the existing retry backoff.
+  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a merge or close of the pull request reads it again at once.
+  A change of the issue's links does not make a failed read again; it reads a new link, and a link saved as unserved or unreadable.
+  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue at its first failure a day or more after it was queued.
+  Each ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
+  A re-admission reads the links again and seeds its gates again, and a next change reads the links again.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line

@@ -9899,7 +9899,7 @@ describe("executeDispatchTool", () => {
   // Dispatch records the role the recording session holds on the issue, never the role the call
   // names. The answer prints the role it stored, or the session or person that holds none, as
   // `dispatch results` names them, and prints the server's role_notice, which says why a session
-  // holds none and what to do, as a paragraph of its own before the pull-request body line.
+  // holds none and what to do, as a paragraph of its own before the result line.
   test("dispatch_result prints the role Dispatch stored, no role, and the role notice", async () => {
     const commit = "1".repeat(40);
     const record = async (answer: { role: string; session: string; notice?: string }) => {
@@ -9951,7 +9951,7 @@ describe("executeDispatchTool", () => {
       expect(asked).toContain("POST /api/v1/issues/DSP-42/results");
       return result.text;
     };
-    const line = `\n\nPull request body line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.`;
+    const line = `\n\nResult line:\n- Check k1 (before_merge): pass at ${commit}, recorded by tester.\n\nThe pull request body holds no result line: its one \`Checks:\` line names \`dispatch results --issue DSP-42\` and the head, and the role that owns the body writes it at its handoff.`;
 
     // The answer names the stored result's id after the recorder (`Result <id>.`).
     expect(await record({ role: "tester", session: "ses-tester" })).toBe(
@@ -10013,7 +10013,7 @@ describe("executeDispatchTool", () => {
         sleep: async () => {},
       })
     ).rejects.toThrow(
-      "answered no route for POST /api/v1/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the pull-request body line before the record. Nothing was recorded."
+      "answered no route for POST /api/v1/issues/DSP-42/results/dry-run each time the dry run was sent: this build is older than a result's dry run, so it cannot show the result line before the record. Nothing was recorded."
     );
     expect(asked.length).toBeGreaterThan(0);
     expect(
@@ -10685,9 +10685,9 @@ describe("executeDispatchTool", () => {
 
   // A check CI proves prints as one line: the check with its derived result, or with why it has
   // none in the sentence Dispatch wrote, and then the check's words. Whether a pass of it stands
-  // follows, then the pull-request body line Dispatch wrote for it, whole, since the implementer
-  // copies that line, then the derived result's reading. A recorded check beside it prints its one
-  // result, naming the session that recorded it and the head it stands at.
+  // follows, then the pull request line Dispatch wrote for it, whole, then the derived result's
+  // reading. A recorded check beside it prints its one result, naming the session that recorded
+  // it and the head it stands at.
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
@@ -21407,7 +21407,7 @@ describe("executeDispatchTool", () => {
           status: "open",
           route: null,
           open_asks: [],
-          children: [{ key: "DSP-43", title: "Child", status: "todo" }],
+          children: [{ key: "DSP-43", title: "Child", status: "todo", blockers: [] }],
           last_seq: 0,
         });
       }
@@ -21643,7 +21643,7 @@ describe("executeDispatchTool", () => {
           status: "open",
           route: null,
           open_asks: [],
-          children: [{ key: "DSP-43", title: "A child issue", status: "todo" }],
+          children: [{ key: "DSP-43", title: "A child issue", status: "todo", blockers: [] }],
           last_seq: 0,
         });
       }

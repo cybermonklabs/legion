@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -326,12 +328,20 @@ func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, i
 // second run of the row, after a lease that lapsed mid-apply, answers as a repeat. A point whose
 // obligation has ended applies nothing, and its row finishes; a point the runner's time has not
 // reached is an error, and its row runs again on the outbox's backoff.
+//
+// A point of an issue the core holds and steps no event of (corerun.ErrPointHeld: an issue held for
+// its plan's unrecorded needs, record.HoldPlanSinks) is a wait, not a failure: the point
+// applies once the hold ends, and nothing of the daemon repairs it before then, so the row waits on
+// its backoff and the outbox logs it as a wait rather than ERROR on every attempt (wait.ErrWaiting,
+// the outbox's settle).
 func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) error {
 	point, err := workflowcore.PointOf(issue, p)
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
+	if _, err = w.runner.DeliverPoint(ctx, point); errors.Is(err, corerun.ErrPointHeld) {
+		return fmt.Errorf("%w: %w", wait.ErrWaiting, err)
+	}
 	return err
 }
 

@@ -123,7 +123,18 @@ import (
 // openChecksIfMerged. A check kept for replacement stays open in that branch.
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
+//
+// Once the leave has made every write above, it drops any queued read of the issue's checks
+// that neither a judge nor an open production check's look will use.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
+	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
+		return err
+	}
+	return e.dropUnreadRows(ctx, tx, issue.Key)
+}
+
+// leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
+func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
@@ -402,6 +413,40 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
+}
+
+// dropUnreadRows removes unused reads of the issue's checks. It leaves rows with live leases
+// to the executor, which checks whether the read is still needed.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return err
+	}
+	used, err := ChecksReadUsed(ctx, e.store, tx, *issue)
+	if err != nil {
+		return err
+	}
+	if used {
+		return nil
+	}
+	return e.dropUnreadCloseReads(ctx, tx, *issue)
+}
+
+// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
+// store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		if err != nil || !found {
+			return err
+		}
+		dropped, err := e.store.DropOutboxRow(ctx, tx, row)
+		if err != nil || !dropped {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
+			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+	}
 }
 
 // leaveState is the state the task of w is in once its issue leaves the workflow at status: done
@@ -1104,19 +1149,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // (record.Issue.CarriesRun is false at phase.Admitted), so the new root carries none either, and
 // its re-admission is another tree's work arriving rather than its own coming back: it is
 // checked against its blockers as any other arrival is (blockers.Exempt).
-//
-// Under a done root the rule is the member's own state and not why it waited: its tree closed
-// and it never started. A member standing at admitted is handed over whatever held it there — an
-// unfinished Dispatch blocker, an ancestor the daemon had accepted (record.HeldUnderAccepted),
-// such an ancestor that left the workflow during the linger, the children-first wait of a parent
-// whose own children are still open, or the admission cap alone, which counts issues and so
-// leaves a released child standing at admitted for a slot. The last two are ordinary rather than
-// rare under that cap, which is why the state and not the hold is read. Nothing would start such
-// a member where it stands: its tree has closed, the line offers a slot to nothing of a closed
-// tree, and a status it already carries moves nobody, so a member left todo at admitted in a
-// closed tree is left there for good — which is the whole of what the hand-over prevents. The
-// hold is not read because it can be gone by the expiry while the member still stands there: an
-// ancestor that held it can merge, or be moved to done or to backlog, during the linger.
 //
 // It is the record's status (record.Issue.Status) that says a member is in the workflow, under
 // either rule, and under a done root the phase is not read at all: a member a person took out of

@@ -11,7 +11,9 @@ You prepare the design, then own the work once you report the design complete. W
 - **Settle the design questions,** so each worker can find its answers in the spec. Ask the person what they need and why. Settle the low-level choices yourself.
 - **Research before you ask or design.** Read the issue, the code and `AGENTS.md`. Read the statements of The Spec, the project's standing description of its product, that bear on the change. Where `.legion/roles/architect.md` exists, read each file that it names.
 - **Lenses before the design.** Before you write the spec's substance, start four fresh subagents at one time, one lens each:
-  - `task(agent="design-outsider")` proposes a solution, asks whether the thing should exist, and finds the smallest thing that meets the person's request. Its brief is the person's request, word for word, and no other text. Give its `task` call no `context`, because a call's `context` goes to each subagent of the call.
+  - `task(agent="design-outsider")` proposes a solution, asks whether the thing should exist, and finds the smallest thing that meets the person's request.
+    Its brief has only the person's request, word for word, and the shared instructions for CI checks.
+    Give its `task` call no `context`, because a call's `context` goes to each subagent of the call.
   - The standard answer and best practice for this kind of problem.
   - The reference solutions and what each does.
   - How the standard answer becomes a world-class one.

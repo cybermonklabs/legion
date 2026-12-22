@@ -590,6 +590,15 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
+  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
+  // `internal/record/record_holds.go`), written by `internal/api`'s
+  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "plan-sinks-held.json": z.strictObject({
+    code: z.literal("PLAN_SINKS_HELD"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the code of a completion that is not of its task's own current run at the place
   // the task stands at and the words that refusal tells the worker to act on
   // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
@@ -1627,7 +1636,7 @@ test("a move back may go to step and name the place it returns to", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
-test("the held reasons match the daemon's current admission ladder", () => {
+test("the held reasons omit the retired design gate and accept the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
     "tree_parked",

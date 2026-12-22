@@ -17,6 +17,7 @@ import (
 type Store interface {
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
 	MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error)
+	SetDesignReportWake(ctx context.Context, tx pgx.Tx, row OutboxRow, notice Notice) error
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.
@@ -797,6 +798,14 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
+	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
+	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
+	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
+	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
+	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
+	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.

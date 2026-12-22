@@ -105,6 +105,25 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+// SetDesignReportWake lets the leased request follow a resume without opening a gap for
+// admission to queue another request. Rebinding to the new launch reserves its mark in
+// the same transaction that takes away the wake's reservation.
+func (s *Postgres) SetDesignReportWake(ctx context.Context, tx pgx.Tx, row OutboxRow, notice Notice) error {
+	tag, err := tx.Exec(ctx, `update outbox
+		set payload = payload || jsonb_build_object('design_report_waking', $3::bool, 'design_report_launch', $4::bigint)
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken, notice.DesignReportWaking, notice.DesignReportLaunch)
+	if err != nil {
+		return fmt.Errorf("write the design report wake of row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("write the design report wake of row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	if !notice.DesignReportWaking {
+		_, err = s.markDesignReportLaunch(ctx, tx, row.Issue, notice.DesignReportGeneration, notice.DesignReportLaunch, notice.DesignReportSession)
+	}
+	return err
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -122,6 +123,21 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 // MarkDesignReportNotice keeps only the current ask for a root. Admission serializes this
 // with queueing the notice, and delivery never clears the mark for a failed send.
 func (s *Postgres) MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
+	var waking bool
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2
+			and payload->>'design_report_generation' = $3 and payload->>'design_report_session' = $4
+			and payload->>'design_report_waking' = 'true')`,
+		issue, DesignReportNeededNotice, strconv.FormatUint(generation, 10), session).Scan(&waking); err != nil {
+		return false, fmt.Errorf("read the design report request waking %s's architect: %w", issue, err)
+	}
+	if waking {
+		return false, nil
+	}
+	return s.markDesignReportLaunch(ctx, tx, issue, generation, launch, session)
+}
+
+func (s *Postgres) markDesignReportLaunch(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
 	source := string(DesignReportNeededNotice) + ":" + issue
 	key := fmt.Sprintf("%d:%d:%s", generation, launch, session)
 	fresh, err := s.MarkProcessed(ctx, tx, source, key)
@@ -153,6 +169,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 		return false, fmt.Errorf("read whether %s event %s is processed: %w", source, eventID, err)
 	}
 	return marked, nil
+}
+
+func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
@@ -276,7 +300,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
 // them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
-// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
+// operator runs on a roll forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), so an update this statement makes
 // leaves them at whatever the draw before this release left, and a row it inserts takes the
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutStanding can put back an owed mark

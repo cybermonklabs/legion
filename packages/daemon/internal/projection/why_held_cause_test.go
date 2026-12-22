@@ -103,19 +103,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 			{Key: "LEGION-900", Project: "LEGION", Status: "todo"},
 		},
 	}
-	// The root gave its slot back while its first phase waits for the merging ancestor.
-	releasedRoot := withCompletedDesign(treeRoot("LEGION-100", "todo", phase.Admitted), opened)
-	releasedRoot.ReleasedForWaitAt = &opened
-	acceptedAncestor := projectionStore{
-		issues: []record.Issue{releasedRoot,
-			treeMember("LEGION-101", "LEGION-100", "LEGION-100", "needs_review", phase.Merging),
-			treeMember("LEGION-102", "LEGION-100", "LEGION-101", "todo", phase.Admitted)},
-		lifecycles: []string{"LEGION-100"},
-		mirror: []record.DispatchIssueRow{
-			{Key: "LEGION-101", Project: "LEGION", Status: "needs_review", Parent: "LEGION-100"},
-			{Key: "LEGION-102", Project: "LEGION", Status: "todo", Parent: "LEGION-101"},
-		},
-	}
 	// The member of a triaged tree matches no earlier held reason.
 	unclassified := projectionStore{
 		issues: []record.Issue{treeRoot("LEGION-100", "triage", phase.Done),
@@ -184,9 +171,6 @@ func TestEveryEntryOfTheHeldSentenceTableIsServedThroughTheWholePass(t *testing.
 		{record.HeldDesignReport, api.WhyUnlisted}: {noReport,
 			api.HeldIssue{Issue: "LEGION-100", Reason: record.HeldDesignReport, HeldBy: byRoot},
 			"The first worker waits for the design report from the architect of LEGION-100."},
-		{record.HeldAcceptedAncestor, api.WhyUnlisted}: {acceptedAncestor,
-			api.HeldIssue{Issue: "LEGION-102", Reason: record.HeldAcceptedAncestor, HeldBy: []string{"LEGION-101"}},
-			"The daemon has accepted the head of LEGION-101 that the last step of its task passed, and LEGION-101 stands above it, so nothing of its own work starts while that issue stands in retro or merging."},
 		{record.HeldAwaitingChildren, api.WhyBlocked}: {awaitingChildren,
 			api.HeldIssue{Issue: "LEGION-101", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-102"}},
 			"It waits on its open children: the daemon runs no phase of its own work, and holds the start it had, while a child of it is open."},

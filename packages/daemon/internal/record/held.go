@@ -47,9 +47,6 @@ const (
 	// HeldChildrenFirst is a parent whose own Dispatch children are still open: none of its own
 	// work starts while they stand open (LineFacts.ChildWaits).
 	HeldChildrenFirst HeldReason = "children_first"
-	// HeldAcceptedAncestor is an issue beneath an ancestor the daemon has already accepted:
-	// nothing of it starts while that ancestor stands in retro or merging (HeldUnderAccepted).
-	HeldAcceptedAncestor HeldReason = "accepted_ancestor"
 	// HeldChildrenBeforeRetro is a parent whose task's last step is not the owner's acceptance,
 	// held before its retro while a hold on its acceptance holds it (HoldForChildren,
 	// HeldForChildren): issues beneath it whose work has still to happen (WorkBeneath), roots that
@@ -125,7 +122,6 @@ var HeldReasons = []HeldReason{
 	HeldDesignReport,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
-	HeldAcceptedAncestor,
 	HeldChildrenBeforeRetro,
 	HeldTaskStopped,
 	HeldCloseWaits,
@@ -173,10 +169,7 @@ type HeldFacts struct {
 	// such set, and the word must be read against the same trees the line's own ancestry hold
 	// is read against.
 	Live map[string]struct{}
-	// Chain is the records the accepted-ancestor walk reads, chainOf(ByKey, LineFacts.Parents):
-	// the pass's one chain (passChain), the same map Waiting walks, so the word and the hold that
-	// caused it answer alike about one chain.
-	Chain    map[string]Issue
+	// Unopened is the set of queued roots whose members still wait for promotion.
 	Unopened map[string]struct{}
 	Facts    LineFacts
 }
@@ -312,9 +305,6 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
 	_, unopened := facts.Unopened[issue.Tree]
-	// Each of these is read where its own word is, and not before it: the ancestry scan, the
-	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,
-	// which on a project of hundreds of records is most of them.
 	switch {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && (unopened || root.MembersOwed))):
@@ -342,12 +332,6 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	}
 	if children := facts.Facts.ChildWaits[issue.Key]; len(children.Open) > 0 {
 		return HeldChildrenFirst, openChildren(children)
-	}
-	// The ancestor is read through the rule that holds such an issue where it stands
-	// (acceptedAncestorHolding, which HeldUnderAccepted answers yes or no with), so the word
-	// and the hold that caused it name one ancestor and the chain is walked once.
-	if accepted := acceptedAncestorHolding(issue, facts.Chain); accepted != "" {
-		return HeldAcceptedAncestor, []string{accepted}
 	}
 	// The two holds an owner's plan makes stand here, below every word above, each of which holds
 	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
@@ -395,7 +379,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 // line already hold them, and a deferral the other loop went on to place is dropped here. The
 // first row dropped holds for a key is the one kept, so an issue two loops passed over keeps the
 // word of the first site that left it behind. A candidate dropped names nowhere reads the ladder
-// here (HeldReasonOf) over the same records and lifecycles as Waiting.
+// here (HeldReasonOf) over the same facts the drop sites read.
 //
 // The rows are sorted by issue key, which gives the state's body and the tick's notice a stable
 // order.
@@ -409,7 +393,6 @@ func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssu
 	held := HeldFacts{
 		ByKey:    pass.own(),
 		Live:     LiveRoots(issues, facts),
-		Chain:    pass.chain(),
 		Unopened: unopenedRoots(queued, func(key string) bool { _, holds := placed[key]; return holds }, facts),
 		Facts:    facts,
 	}

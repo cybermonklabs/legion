@@ -628,9 +628,9 @@ start_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
-# The one setting under test is worker_backends; no human approval is required, so the architect's
-# design completion starts planning. One runtime.tmux.pane_env block holds every
-# plain variable the run adds to its panes. Every pane is told the run's mark (LEGION_E2E_RUN,
+# No human approval is required, so the architect's design report starts planning. One
+# runtime.tmux.pane_env block holds every plain variable the run adds to its panes.
+# Every pane is told the run's mark (LEGION_E2E_RUN,
 # which the sweep reads the run's processes by, run_marks, lib/process-tree.sh, and which a pane
 # inherits from no LEGION_* name of the daemon's) and the four XDG base directories under the
 # state directory, where an agent's configuration, cache, data and state belong to the run rather
@@ -1319,7 +1319,7 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion)
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/envoy-dispatch" ./cmd/dispatch &&
+(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
@@ -1397,7 +1397,7 @@ wait_for_architect "$issue"
 until_true 300 "the proof's architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
-note "the architect completed its design and the issue reached planning"
+note "the architect's design report started planning"
 pass
 
 begin planner-handoff
