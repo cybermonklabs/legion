@@ -652,7 +652,9 @@ theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads 
 
 theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     containsAttestationHeads sb t = containsAttestationHeads sa t := by
-  unfold containsAttestationHeads
+  suffices hHeads : heldAttestationHeads sb t = heldAttestationHeads sa t by
+    simp only [containsAttestationHeads, hHeads]
+  unfold heldAttestationHeads
   rw [implementationInputs_rej h.tasks t, h.evidence]
   simp only [reads_rej h.tasks]
   congr 3

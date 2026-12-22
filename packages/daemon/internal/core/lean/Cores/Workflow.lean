@@ -213,6 +213,9 @@ import Cores.Workflow.Faults.UnmarkedEndStarts
 import Cores.Workflow.Faults.StartReadyUnguarded
 import Cores.Workflow.Faults.ReturnKeepsMark
 import Cores.Workflow.Witnesses.MarkReadByAttester
+import Cores.Workflow.Witnesses.SiblingTesters
+import Cores.Workflow.AttestHeadScope
+import Cores.Workflow.Faults.SiblingHeadsWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
