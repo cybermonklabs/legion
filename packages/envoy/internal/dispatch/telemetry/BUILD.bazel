@@ -72,6 +72,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_7_test": [
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
     ],
+    "telemetry_containers_49_test": [
+        "TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone",
+        "TestRepositoryCIQueueReworkRunnerMinutesAndMerges",
+        "TestRepositoryCIWaitsSplitIntoTheirCriticalPaths",
+        "TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch",
+    ],
 }
 
 CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
@@ -85,6 +91,7 @@ go_test(
         "github_rate_test.go",
         "github_use_instant_test.go",
         "github_use_test.go",
+        "repository_ci_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",

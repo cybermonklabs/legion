@@ -1,0 +1,381 @@
+package telemetry_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+)
+
+// repositoryCIVersion is the migration of the repository CI views.
+const repositoryCIVersion = 20261222064550
+
+// repositoryCIFixture is one day, 2026-12-10, of acme/widgets' CI, with a run and a job of
+// 2026-12-11 and a run of acme/gadgets the day's reads must leave out. Pull request 7's head aaaa
+// has two required runs, CI (build, then test, then ci-ok, with lint beside build) and PR title
+// (pr-title), a run of the workflow Slow that no required check names, and a second attempt of CI;
+// its merge group bbbb runs build, test and ci-ok. Head dddd of pull request 8 is still queued.
+// Head eeee of pull request 9 has a job written before its steps were read. Head ffff of pull
+// request 10 runs PR title, then CI ten minutes later. Run 600 was cancelled with no job, and run 700
+// of a push holds a job cancelled at 360 minutes, one cancelled after 1, and one no runner took.
+// Pull request 7 entered the merge queue twice, left it once on CI_FAILURE and merged 0.5 s after
+// its last removal; 9 merged on its removal of reason MERGE; 8 was dropped by hand; 11 merged into
+// release, and 14 closed unmerged. A queue delivery's updated_at is hours before its receipt.
+const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
+('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
+('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
+('acme/widgets', 102, 1, 'completed', 3, 'completed', 'success', 'Slow', '.github/workflows/slow.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:01', '2026-12-10 11:00:00', 'r102', '2026-12-10 11:00:00', now64(3)),
+('acme/widgets', 100, 2, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 11:00:00', '2026-12-10 11:05:15', 'r100b', '2026-12-10 11:05:15', now64(3)),
+('acme/widgets', 200, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'merge_group', 'gh-readonly-queue/main/pr-7-cccccccccccccccccccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', [], '2026-12-10 12:00:00', '2026-12-10 12:00:01', '2026-12-10 12:21:05', 'r200', '2026-12-10 12:21:05', now64(3)),
+('acme/widgets', 300, 1, 'in_progress', 2, 'in_progress', '', 'CI', '.github/workflows/ci.yml', 'pull_request', 'other', 'dddddddddddddddddddddddddddddddddddddddd', [8], '2026-12-10 13:00:00', '2026-12-10 13:00:01', '2026-12-10 13:00:01', 'r300', '2026-12-10 13:00:01', now64(3)),
+('acme/widgets', 400, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'third', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', [9], '2026-12-10 14:00:00', '2026-12-10 14:00:01', '2026-12-10 14:05:05', 'r400', '2026-12-10 14:05:05', now64(3)),
+('acme/widgets', 500, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'fourth', 'ffffffffffffffffffffffffffffffffffffffff', [10], '2026-12-10 15:00:00', '2026-12-10 15:00:01', '2026-12-10 15:00:35', 'r500', '2026-12-10 15:00:35', now64(3)),
+('acme/widgets', 501, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'fourth', 'ffffffffffffffffffffffffffffffffffffffff', [10], '2026-12-10 15:10:00', '2026-12-10 15:10:01', '2026-12-10 15:50:05', 'r501', '2026-12-10 15:50:05', now64(3)),
+('acme/widgets', 600, 1, 'completed', 3, 'completed', 'cancelled', 'CI', '.github/workflows/ci.yml', 'pull_request', 'fifth', '1111111111111111111111111111111111111111', [12], '2026-12-10 16:00:00', '2026-12-10 16:00:01', '2026-12-10 16:00:30', 'r600', '2026-12-10 16:00:30', now64(3)),
+('acme/widgets', 700, 1, 'completed', 3, 'completed', 'cancelled', 'Deploy', '.github/workflows/deploy.yml', 'push', 'main', '2222222222222222222222222222222222222222', [], '2026-12-10 01:00:00', '2026-12-10 01:00:01', '2026-12-10 07:02:00', 'r700', '2026-12-10 07:02:00', now64(3)),
+('acme/widgets', 800, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'late', '3333333333333333333333333333333333333333', [13], '2026-12-11 01:00:00', '2026-12-11 01:00:01', '2026-12-11 01:10:00', 'r800', '2026-12-11 01:10:00', now64(3)),
+('acme/gadgets', 900, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:20:00', 'r900', '2026-12-10 10:20:00', now64(3));
+
+INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, status, conclusion, name, workflow_name, head_branch, head_sha, labels, runner_name, created_at, started_at, completed_at, delivery_id, received_at, written_at, runner_group_name, default_branch, steps, steps_read) VALUES
+('acme/widgets', 100, 1, 1001, 'completed', 4, 'completed', 'success', 'build', 'CI', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04'], 'GitHub Actions 1', '2026-12-10 10:00:10', '2026-12-10 10:01:10', '2026-12-10 10:11:10', 'j1001', '2026-12-10 10:11:10', now64(3), 'GitHub Actions', 'main', [(1, 'Set up job', 'completed', 'success', '2026-12-10 10:01:10', '2026-12-10 10:01:20'), (2, 'compile', 'completed', 'success', '2026-12-10 10:01:20', '2026-12-10 10:10:20'), (3, 'Complete job', 'completed', 'success', '2026-12-10 10:11:00', '2026-12-10 10:11:10')], 1),
+('acme/widgets', 100, 1, 1002, 'completed', 4, 'completed', 'success', 'lint', 'CI', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04'], 'GitHub Actions 3', '2026-12-10 10:00:10', '2026-12-10 10:00:20', '2026-12-10 10:05:00', 'j1002', '2026-12-10 10:05:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 100, 1, 1003, 'completed', 4, 'completed', 'success', 'test', 'CI', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['linux-4cpu'], 'linux-4cpu-runner-x', '2026-12-10 10:11:15', '2026-12-10 10:13:15', '2026-12-10 10:25:15', 'j1003', '2026-12-10 10:25:15', now64(3), 'Default', 'main', [(1, 'run tests', 'completed', 'success', '2026-12-10 10:13:15', '2026-12-10 10:25:15')], 1),
+('acme/widgets', 100, 1, 1004, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04'], 'GitHub Actions 2', '2026-12-10 10:25:20', '2026-12-10 10:25:30', '2026-12-10 10:26:00', 'j1004', '2026-12-10 10:26:00', now64(3), 'GitHub Actions', 'main', [(1, 'check', 'completed', 'success', '2026-12-10 10:25:30', '2026-12-10 10:26:00')], 1),
+('acme/widgets', 101, 1, 1101, 'completed', 4, 'completed', 'success', 'pr-title', 'PR title', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04'], 'GitHub Actions 4', '2026-12-10 10:00:04', '2026-12-10 10:00:10', '2026-12-10 10:00:40', 'j1101', '2026-12-10 10:00:40', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 102, 1, 1201, 'completed', 4, 'completed', 'success', 'slow', 'Slow', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04-16core'], 'ubuntu-24.04-16core-1', '2026-12-10 10:00:01', '2026-12-10 10:00:02', '2026-12-10 11:00:00', 'j1201', '2026-12-10 11:00:00', now64(3), 'proofs', 'main', [], 1),
+('acme/widgets', 100, 2, 1005, 'completed', 4, 'completed', 'success', 'build', 'CI', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04'], 'GitHub Actions 5', '2026-12-10 11:00:05', '2026-12-10 11:00:10', '2026-12-10 11:05:10', 'j1005', '2026-12-10 11:05:10', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 200, 1, 2001, 'completed', 4, 'completed', 'success', 'build', 'CI', 'gh-readonly-queue/main/pr-7-cccccccccccccccccccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', ['ubuntu-24.04'], 'GitHub Actions 6', '2026-12-10 12:00:05', '2026-12-10 12:00:35', '2026-12-10 12:20:35', 'j2001', '2026-12-10 12:20:35', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 200, 1, 2003, 'completed', 4, 'completed', 'success', 'test', 'CI', 'gh-readonly-queue/main/pr-7-cccccccccccccccccccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', ['linux-4cpu'], 'linux-4cpu-runner-y', '2026-12-10 12:00:05', '2026-12-10 12:00:06', '2026-12-10 12:05:06', 'j2003', '2026-12-10 12:05:06', now64(3), 'Default', 'main', [], 1),
+('acme/widgets', 200, 1, 2002, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'gh-readonly-queue/main/pr-7-cccccccccccccccccccccccccccccccccccccccc', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', ['ubuntu-24.04'], 'GitHub Actions 7', '2026-12-10 12:20:40', '2026-12-10 12:20:50', '2026-12-10 12:21:00', 'j2002', '2026-12-10 12:21:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 300, 1, 3001, 'queued', 1, 'queued', '', 'ci-ok', 'CI', 'other', 'dddddddddddddddddddddddddddddddddddddddd', ['ubuntu-24.04'], '', '2026-12-10 13:00:05', NULL, NULL, 'j3001', '2026-12-10 13:00:05', now64(3), '', 'main', [], 1),
+('acme/widgets', 400, 1, 4001, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'third', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', ['ubuntu-24.04'], 'GitHub Actions 8', '2026-12-10 14:00:01', '2026-12-10 14:00:02', '2026-12-10 14:05:00', 'j4001', '2026-12-10 14:05:00', now64(3), '', '', [], 0),
+('acme/widgets', 500, 1, 5001, 'completed', 4, 'completed', 'success', 'pr-title', 'PR title', 'fourth', 'ffffffffffffffffffffffffffffffffffffffff', ['ubuntu-24.04'], 'GitHub Actions 9', '2026-12-10 15:00:05', '2026-12-10 15:00:06', '2026-12-10 15:00:30', 'j5001', '2026-12-10 15:00:30', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 501, 1, 5011, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'fourth', 'ffffffffffffffffffffffffffffffffffffffff', ['ubuntu-24.04'], 'GitHub Actions 10', '2026-12-10 15:10:10', '2026-12-10 15:10:20', '2026-12-10 15:50:00', 'j5011', '2026-12-10 15:50:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 700, 1, 7001, 'completed', 4, 'completed', 'cancelled', 'apply', 'Deploy', 'main', '2222222222222222222222222222222222222222', ['linux-4cpu'], 'linux-4cpu-runner-z', '2026-12-10 01:00:05', '2026-12-10 01:00:10', '2026-12-10 07:00:10', 'j7001', '2026-12-10 07:00:10', now64(3), 'Default', 'main', [], 1),
+('acme/widgets', 700, 1, 7002, 'completed', 4, 'completed', 'cancelled', 'notify', 'Deploy', 'main', '2222222222222222222222222222222222222222', ['ubuntu-24.04'], 'GitHub Actions 11', '2026-12-10 01:00:05', '2026-12-10 01:00:10', '2026-12-10 01:01:10', 'j7002', '2026-12-10 01:01:10', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/widgets', 700, 1, 7003, 'completed', 4, 'completed', 'cancelled', 'later', 'Deploy', 'main', '2222222222222222222222222222222222222222', ['ubuntu-24.04'], '', '2026-12-10 01:00:05', '2026-12-10 01:00:05', '2026-12-10 07:02:00', 'j7003', '2026-12-10 07:02:00', now64(3), '', 'main', [], 1),
+('acme/widgets', 800, 1, 8001, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'late', '3333333333333333333333333333333333333333', ['ubuntu-24.04'], 'GitHub Actions 12', '2026-12-11 01:00:05', '2026-12-11 01:00:10', '2026-12-11 01:09:00', 'j8001', '2026-12-11 01:09:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/gadgets', 900, 1, 9001, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ['ubuntu-24.04'], 'GitHub Actions 13', '2026-12-10 10:00:10', '2026-12-10 10:00:20', '2026-12-10 10:19:00', 'j9001', '2026-12-10 10:19:00', now64(3), 'GitHub Actions', 'main', [], 1);
+
+INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, written_at) VALUES
+('github.q1', 'q1', 'e1', 'acme/widgets', 'pr', 'enqueued', 7, '2026-12-10 11:40:00', '{"action":"enqueued","number":7,"base_ref":"main","updated_at":"2026-12-10T09:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q2', 'q2', 'e2', 'acme/widgets', 'pr', 'dequeued', 7, '2026-12-10 11:50:00', '{"action":"dequeued","number":7,"base_ref":"main","reason":"CI_FAILURE","updated_at":"2026-12-10T09:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q3', 'q3', 'e3', 'acme/widgets', 'pr', 'enqueued', 7, '2026-12-10 11:55:00', '{"action":"enqueued","number":7,"base_ref":"main","updated_at":"2026-12-10T09:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q4', 'q4', 'e4', 'acme/widgets', 'pr', 'dequeued', 7, '2026-12-10 12:21:01.500', '{"action":"dequeued","number":7,"base_ref":"main","reason":"","updated_at":"2026-12-10T09:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q5', 'q5', 'e5', 'acme/widgets', 'pr', 'closed', 7, '2026-12-10 12:21:03', '{"action":"closed","number":7,"base_ref":"main","merged":"true","merged_at":"2026-12-10T12:21:02Z","updated_at":"2026-12-10T12:21:02Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q6', 'q6', 'e6', 'acme/widgets', 'pr', 'enqueued', 9, '2026-12-10 14:30:00', '{"action":"enqueued","number":9,"base_ref":"main","updated_at":"2026-12-10T14:06:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q7', 'q7', 'e7', 'acme/widgets', 'pr', 'dequeued', 9, '2026-12-10 14:40:00', '{"action":"dequeued","number":9,"base_ref":"main","reason":"MERGE","updated_at":"2026-12-10T14:06:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q8', 'q8', 'e8', 'acme/widgets', 'pr', 'closed', 9, '2026-12-10 14:40:02', '{"action":"closed","number":9,"base_ref":"main","merged":"true","merged_at":"2026-12-10T14:40:01Z","updated_at":"2026-12-10T14:40:01Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q9', 'q9', 'e9', 'acme/widgets', 'pr', 'enqueued', 8, '2026-12-10 13:20:00', '{"action":"enqueued","number":8,"base_ref":"main","updated_at":"2026-12-10T13:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q10', 'q10', 'e10', 'acme/widgets', 'pr', 'dequeued', 8, '2026-12-10 13:30:00', '{"action":"dequeued","number":8,"base_ref":"main","reason":"MANUAL","updated_at":"2026-12-10T13:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q11', 'q11', 'e11', 'acme/widgets', 'pr', 'closed', 11, '2026-12-10 18:00:01', '{"action":"closed","number":11,"base_ref":"release","merged":"true","merged_at":"2026-12-10T18:00:00Z","updated_at":"2026-12-10T18:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q12', 'q12', 'e12', 'acme/widgets', 'pr', 'closed', 14, '2026-12-10 19:00:01', '{"action":"closed","number":14,"base_ref":"main","merged":"false","updated_at":"2026-12-10T19:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
+('github.q13', 'q13', 'e13', 'acme/gadgets', 'pr', 'closed', 7, '2026-12-10 12:00:01', '{"action":"closed","number":7,"base_ref":"main","merged":"true","merged_at":"2026-12-10T12:00:00Z","updated_at":"2026-12-10T12:00:00Z"}', 'notifications.github.acme.gadgets.pull_request', now64(3));`
+
+// repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
+const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
+
+// repositoryCIRequired names the fixture's required checks.
+const repositoryCIRequired = repositoryCIDay + ", required = ['ci-ok', 'pr-title']"
+
+// loadRepositoryCIFixture inserts the fixture's rows as the admin login.
+func loadRepositoryCIFixture(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	for _, statement := range strings.Split(repositoryCIFixture, ";\n") {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("load the repository CI fixture: %v", err)
+		}
+	}
+}
+
+// replaceRepositoryCIView makes view again from its statement in the migration with old replaced
+// by new, and makes it as the migration wrote it when the test ends.
+func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
+	t.Helper()
+	text, err := telemetry.SchemaFiles.ReadFile(fmt.Sprintf("schema/%d_repository_ci.up.sql", repositoryCIVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements, err := telemetry.Statements(string(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original string
+	for _, statement := range statements {
+		if strings.Contains(statement, "CREATE OR REPLACE VIEW events."+view+"\n") {
+			original = statement
+		}
+	}
+	if !strings.Contains(original, old) {
+		t.Fatalf("control: events.%s's statement does not hold %q", view, old)
+	}
+	schema := store.Client(telemetrytest.Schema)
+	if err := schema.Exec(t.Context(), strings.Replace(original, old, new, 1)); err != nil {
+		t.Fatalf("control: make events.%s with %q in place of %q: %v", view, new, old, err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := schema.Exec(ctx, original); err != nil {
+			t.Errorf("make events.%s again as the migration writes it: %v", view, err)
+		}
+	})
+}
+
+// ciJobDelivery is GitHub's workflow_job body of job id of run 61 of Acme/Steps at action, with
+// steps, runner group and default branch where the action carries them.
+func ciJobDelivery(t *testing.T, id int, action string) telemetrytest.Publish {
+	t.Helper()
+	job := map[string]any{"id": id, "run_id": 61, "run_attempt": 1, "name": fmt.Sprintf("build-%d", id), "workflow_name": "CI",
+		"head_branch": "work", "head_sha": "abcdefabcdefabcdefabcdefabcdefabcdefabcd", "labels": []string{"ubuntu-24.04"},
+		"created_at": "2026-12-10T10:00:00Z", "status": "queued", "conclusion": nil, "runner_name": nil, "runner_group_name": nil, "steps": []any{}}
+	if action == "completed" {
+		job["status"], job["conclusion"] = "completed", "success"
+		job["runner_name"], job["runner_group_name"] = "GitHub Actions 7", "GitHub Actions"
+		job["started_at"], job["completed_at"] = "2026-12-10T10:00:30Z", "2026-12-10T10:10:30Z"
+		job["steps"] = []map[string]any{
+			{"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1, "started_at": "2026-12-10T10:00:30Z", "completed_at": "2026-12-10T10:00:35Z"},
+			{"name": "Build", "status": "completed", "conclusion": "success", "number": 2, "started_at": "2026-12-10T10:00:35Z", "completed_at": "2026-12-10T10:10:20Z"},
+			{"name": "Deploy", "status": "completed", "conclusion": "skipped", "number": 3, "started_at": nil, "completed_at": nil},
+		}
+	}
+	body, err := json.Marshal(map[string]any{"action": action, "workflow_job": job,
+		"repository": map[string]any{"full_name": "Acme/Steps", "default_branch": "main"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"workflow_job"`),
+		Delivery: fmt.Sprintf("00000000-0000-4000-8000-%012d", id*10+len(action)), Body: body}
+}
+
+// insertBusIn inserts each message of the publishes into events.bus_in, as the reader does.
+func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetrytest.Publish) {
+	t.Helper()
+	var rows strings.Builder
+	for _, publish := range publishes {
+		messages, err := publish.Messages()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range messages {
+			row, err := json.Marshal(map[string]string{"stream": "ENVOY_CI_EVENTS", "subject": message.Subject, "body": string(message.Data)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows.Write(row)
+			rows.WriteByte('\n')
+		}
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+		t.Fatalf("insert into events.bus_in: %v", err)
+	}
+}
+
+// A job's steps, runner group and repository default branch reach events.ci_jobs from its
+// workflow_job delivery through events.bus_in, from the job's newest action: job 72, delivered
+// completed and then queued again, holds its three steps, the skipped one with no times, and
+// events.ci_job_steps gives each step's time. Job 71, delivered before the migration, is a row of
+// steps_read 0 with no step, and events.repository_ci_jobs reads its runner kind not collected.
+// Job 71 is the control: the same deliveries through the view before the migration type nothing of
+// them, so the check of job 72 can fail.
+func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	schema := store.Client(telemetrytest.Schema)
+	if _, err := telemetry.MigrateBefore(t.Context(), schema, repositoryCIVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", repositoryCIVersion, err)
+	}
+	insertBusIn(t, store, ciJobDelivery(t, 71, "queued"), ciJobDelivery(t, 71, "completed"))
+	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
+		t.Fatalf("apply the repository CI migration: %v", err)
+	}
+	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"), ciJobDelivery(t, 72, "queued"))
+	insertBusIn(t, store, telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"workflow_run"`), Delivery: "00000000-0000-4000-8000-000000000611",
+		Body: json.RawMessage(`{"action":"completed","repository":{"full_name":"Acme/Steps","default_branch":"main"},"workflow_run":{"id":61,"run_attempt":1,"name":"CI","path":".github/workflows/ci.yml","event":"push","status":"completed","conclusion":"success","head_branch":"work","head_sha":"abcdefabcdefabcdefabcdefabcdefabcdefabcd","pull_requests":[],"created_at":"2026-12-10T09:59:58Z","run_started_at":"2026-12-10T09:59:59Z","updated_at":"2026-12-10T10:10:40Z"}}`)})
+
+	const jobs = "SELECT job_id, action, steps_read, runner_group_name, default_branch, length(steps), steps[2].number, steps[2].name, steps[2].conclusion, " +
+		"ifNull(toString(steps[2].started_at), 'null'), ifNull(toString(steps[2].completed_at), 'null') FROM events.ci_jobs FINAL WHERE repository = 'acme/steps' ORDER BY job_id"
+	want := "71\tcompleted\t0\t\t\t0\t0\t\t\tnull\tnull\n" +
+		"72\tcompleted\t1\tGitHub Actions\tmain\t3\t2\tBuild\tsuccess\t2026-12-10 10:00:35.000\t2026-12-10 10:10:20.000"
+	if got := store.Query(t, telemetrytest.Admin, jobs); got != want {
+		t.Errorf("events.ci_jobs:\n%s\nwant:\n%s", got, want)
+	} else {
+		t.Log("control: job 71, delivered through the view before the migration, holds no step, runner group or default branch; job 72 holds them")
+	}
+	const steps = "SELECT job_id, number, step, conclusion, ifNull(toString(seconds), 'null') FROM events.ci_job_steps WHERE repository = 'acme/steps' ORDER BY job_id, number"
+	if got, want := store.Query(t, telemetrytest.Admin, steps), "72\t1\tSet up job\tsuccess\t5\n72\t2\tBuild\tsuccess\t585\n72\t3\tDeploy\tskipped\tnull"; got != want {
+		t.Errorf("events.ci_job_steps:\n%s\nwant:\n%s", got, want)
+	}
+	const kinds = "SELECT job_id, runner_kind, ran, job_seconds, runner_minutes FROM events.repository_ci_jobs(repository = 'Acme/Steps', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00') ORDER BY job_id"
+	if got, want := store.Query(t, telemetrytest.Admin, kinds), "71\tnot collected\t1\t600\t10\n72\tGitHub-hosted standard\t1\t600\t10"; got != want {
+		t.Errorf("events.repository_ci_jobs:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The wait of each pull-request head and merge group of the fixture's day, from its first required
+// run's creation to its required runs' last job's end, first attempts only: 1,560 s for head aaaa,
+// whose Slow run and second attempt of CI end later and count for nothing; 1,260 s for merge group
+// bbbb; 300 s for eeee; 3,000 s for ffff, whose CI run starts 600 s after its PR title run; and dddd
+// open. The median and 90th percentile by nearest rank of the three ended pull-request waits are
+// 1,560 and 3,000 s. Each wait's critical path is in parts that add up to it: aaaa's runs build, test
+// and ci-ok of CI, lint off the path, each job's runner wait, steps and the rest of its time, with
+// the 5 s between jobs; eeee's job, whose steps were not collected, is one part; ffff's path starts
+// with the 600 s its CI run was made later. The ranks over the heads at or above the 90th percentile
+// put ffff's ci-ok first. Controls: with no required check the summary reads "no required check";
+// with Slow's job as the required check aaaa waits 3,600 s; and with a path rule that takes every
+// earlier job of the run, lint joins aaaa's path, so its parts are not the ones above.
+func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
+	store := migratedStore(t)
+	store.StopReader(t)
+	loadRepositoryCIFixture(t, store)
+	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+
+	waits := "SELECT kind, substring(head_sha, 1, 4), pull_request, ifNull(toString(wait_seconds), 'open'), is_open, runs FROM events.repository_ci_waits(" + repositoryCIRequired + ") ORDER BY first_run_at"
+	if got, want := query(waits), "pull_request\taaaa\t7\t1560\t0\t2\nmerge_group\tbbbb\t7\t1260\t0\t1\npull_request\tdddd\t8\topen\t1\t1\npull_request\teeee\t9\t300\t0\t1\npull_request\tffff\t10\t3000\t0\t2"; got != want {
+		t.Errorf("events.repository_ci_waits:\n%s\nwant:\n%s", got, want)
+	}
+	summary := "SELECT kind, state, waits, open, median_seconds, p90_seconds, max_seconds, reaches_bar FROM events.repository_ci_wait_summary(" + repositoryCIRequired + ") ORDER BY kind"
+	if got, want := query(summary), "merge_group\tmeasured\t1\t0\t1260\t1260\t1260\t0\npull_request\tmeasured\t3\t1\t1560\t3000\t3000\t1"; got != want {
+		t.Errorf("events.repository_ci_wait_summary:\n%s\nwant:\n%s", got, want)
+	}
+	parts := "SELECT part, path, job, step, seconds FROM events.repository_ci_wait_parts(" + repositoryCIRequired + ") WHERE head_sha LIKE '%s%%' ORDER BY part_index"
+	aaaa := "run queue\t.github/workflows/ci.yml\t\t\t10\nrunner wait\t.github/workflows/ci.yml\tbuild\t\t60\nstep\t.github/workflows/ci.yml\tbuild\tSet up job\t10\nstep\t.github/workflows/ci.yml\tbuild\tcompile\t540\nstep\t.github/workflows/ci.yml\tbuild\tComplete job\t10\n" +
+		"outside steps\t.github/workflows/ci.yml\tbuild\t\t40\nbetween jobs\t.github/workflows/ci.yml\ttest\t\t5\nrunner wait\t.github/workflows/ci.yml\ttest\t\t120\nstep\t.github/workflows/ci.yml\ttest\trun tests\t720\noutside steps\t.github/workflows/ci.yml\ttest\t\t0\n" +
+		"between jobs\t.github/workflows/ci.yml\tci-ok\t\t5\nrunner wait\t.github/workflows/ci.yml\tci-ok\t\t10\nstep\t.github/workflows/ci.yml\tci-ok\tcheck\t30\noutside steps\t.github/workflows/ci.yml\tci-ok\t\t0"
+	for _, head := range []struct{ prefix, want string }{
+		{"aaaa", aaaa},
+		{"eeee", "run queue\t.github/workflows/ci.yml\t\t\t1\nrunner wait\t.github/workflows/ci.yml\tci-ok\t\t1\njob\t.github/workflows/ci.yml\tci-ok\t\t298"},
+		{"ffff", "later run\t\t\t\t600\nrun queue\t.github/workflows/ci.yml\t\t\t10\nrunner wait\t.github/workflows/ci.yml\tci-ok\t\t10\noutside steps\t.github/workflows/ci.yml\tci-ok\t\t2380"},
+	} {
+		if got := query(fmt.Sprintf(parts, head.prefix)); got != head.want {
+			t.Errorf("events.repository_ci_wait_parts of %s:\n%s\nwant:\n%s", head.prefix, got, head.want)
+		}
+	}
+	sums := "SELECT countIf(abs(total - wait) > 0.001), count() FROM (SELECT head_sha, sum(seconds) AS total, any(wait_seconds) AS wait FROM events.repository_ci_wait_parts(" + repositoryCIRequired + ") GROUP BY kind, head_sha)"
+	if got := query(sums); got != "0\t4" {
+		t.Errorf("heads whose parts do not add up to the wait, of all ended heads: %s, want 0 of 4", got)
+	}
+	ranks := "SELECT kind, rank, part, job, round(mean_minutes, 3), heads, heads_with_part FROM events.repository_ci_wait_part_ranks(" + repositoryCIRequired + ") WHERE rank <= 2 ORDER BY kind, rank"
+	if got, want := query(ranks), "merge_group\t1\toutside steps\tbuild\t20\t1\t1\nmerge_group\t2\trunner wait\tbuild\t0.5\t1\t1\npull_request\t1\toutside steps\tci-ok\t39.667\t1\t1\npull_request\t2\tlater run\t\t10\t1\t1"; got != want {
+		t.Errorf("events.repository_ci_wait_part_ranks:\n%s\nwant:\n%s", got, want)
+	}
+
+	none := "SELECT kind, state, ifNull(toString(waits), 'null'), ifNull(toString(p90_seconds), 'null') FROM events.repository_ci_wait_summary(" + repositoryCIDay + ", required = []) ORDER BY kind"
+	if got, want := query(none), "merge_group\tno required check\tnull\tnull\npull_request\tno required check\tnull\tnull"; got != want {
+		t.Errorf("control: with no required check the summary reads:\n%s\nwant:\n%s", got, want)
+	}
+	slow := "SELECT wait_seconds FROM events.repository_ci_waits(" + repositoryCIDay + ", required = ['slow']) WHERE head_sha LIKE 'aaaa%'"
+	if got := query(slow); got != "3600" {
+		t.Errorf("control: with Slow's job required, aaaa waits %s s, want 3600", got)
+	} else {
+		t.Log("control: with Slow's job required, aaaa waits 3600 s, not 1560 s")
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_wait_parts", "if(x.7 <= acc.1,", "if(true,")
+	if got := query(fmt.Sprintf(parts, "aaaa")); got == aaaa || !strings.Contains(got, "\tlint\t") {
+		t.Errorf("control: with every earlier job of the run on the path, aaaa's parts are:\n%s\nwant lint among them", got)
+	} else {
+		t.Log("control: with every earlier job of the run on the path, lint joins aaaa's parts")
+	}
+}
+
+// The merge queue, the work done again, the runner-minutes, the merges and the job times of the
+// fixture's day. Pull request 7 waited 2,462 s from its first entry to its merge, with one removal
+// (CI_FAILURE): its last removal, 0.5 s before its merge, is the merge. Pull request 9 waited 601 s,
+// and 8's removal by hand is the day's other removal. The second attempt of CI is a re-run of 5
+// minutes; runs 600 (no job) and 700 ended cancelled; build, test and ci-ok ran on pull request 7 and
+// again in its merge group, test and ci-ok with a pull-request 90th percentile over 10 minutes; the
+// apply job cancelled at 360 minutes timed out and the notify job did not. Each job's minutes are
+// rounded up and added by runner kind. Two of the three pull requests merged that day merged into
+// main, the default branch, against the day's 11 run attempts. Control: the queue timed by the
+// deliveries' updated_at, which does not move when the queue takes or drops a pull request, gives 7
+// a queue time of 12,062 s.
+func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
+	store := migratedStore(t)
+	store.StopReader(t)
+	loadRepositoryCIFixture(t, store)
+	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
+	for _, check := range []struct{ name, sql, want string }{
+		{"queue times", "SELECT pull_request, first_entered_at, merged_at, queue_seconds, entries, removals FROM events.repository_ci_queue_times(" + repositoryCIDay + ") ORDER BY pull_request",
+			"7\t2026-12-10 11:40:00.000\t2026-12-10 12:21:02.000\t2462\t2\t1\n9\t2026-12-10 14:30:00.000\t2026-12-10 14:40:01.000\t601\t1\t0"},
+		{"queue removals", "SELECT pull_request, removed_at, reason, merged_later FROM events.repository_ci_queue_removals(" + repositoryCIDay + ") ORDER BY removed_at",
+			"7\t2026-12-10 11:50:00.000\tCI_FAILURE\t1\n8\t2026-12-10 13:30:00.000\tMANUAL\t0"},
+		{"rework", "SELECT item, run_id, run_attempt, job_id, name, jobs, runner_minutes, timed_out, over_ten FROM events.repository_ci_rework(" + repositoryCIDay + ") ORDER BY item, run_id, job_id",
+			"cancelled job\t700\t1\t7001\tapply\t1\t360\t1\t0\ncancelled job\t700\t1\t7002\tnotify\t1\t1\t0\t0\ncancelled run\t600\t1\t0\t\t0\t0\t0\t0\ncancelled run\t700\t1\t0\t\t3\t361\t0\t0\n" +
+				"double run\t200\t1\t2001\tbuild\t1\t20\t0\t0\ndouble run\t200\t1\t2002\tci-ok\t1\t1\t0\t1\ndouble run\t200\t1\t2003\ttest\t1\t5\t0\t1\nre-run\t100\t2\t0\t\t1\t5\t0\t0"},
+		{"rework summary", "SELECT item, items, runner_minutes, jobless, timed_out, over_ten FROM events.repository_ci_rework_summary(" + repositoryCIDay + ") ORDER BY item",
+			"cancelled job\t2\t361\t0\t1\t0\ncancelled run\t2\t361\t1\t0\t0\ndouble run\t3\t26\t0\t0\t2\nre-run\t1\t5\t0\t0\t0"},
+		{"runner minutes", "SELECT runner_kind, jobs, runner_minutes FROM events.repository_ci_runner_minutes(" + repositoryCIDay + ") ORDER BY runner_kind",
+			"GitHub-hosted larger\t1\t60\nGitHub-hosted standard\t10\t85\nnot collected\t1\t5\nself-hosted\t3\t377"},
+		{"merges", "SELECT default_branch, merged, merged_into_default, runs, runs_per_merged FROM events.repository_ci_merges(" + repositoryCIDay + ")",
+			"main\t3\t2\t11\t5.5"},
+		{"job times", "SELECT path, name, kind, jobs, median_seconds, p90_seconds, max_seconds, reaches_bar FROM events.repository_ci_job_times(" + repositoryCIDay + ") WHERE name IN ('build', 'apply', 'notify') ORDER BY path, name, kind",
+			".github/workflows/ci.yml\tbuild\tmerge_group\t1\t1200\t1200\t1200\t0\n.github/workflows/ci.yml\tbuild\tpull_request\t2\t300\t600\t600\t0\n.github/workflows/deploy.yml\tapply\tpush\t1\t21600\t21600\t21600\t1"},
+	} {
+		if got := query(check.sql); got != check.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", check.name, got, check.want)
+		}
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_queue_moves", "received_at AS at", "parseDateTime64BestEffort(JSONExtractString(payload, 'updated_at'), 3, 'UTC') AS at")
+	timed := "SELECT queue_seconds FROM events.repository_ci_queue_times(" + repositoryCIDay + ") WHERE pull_request = 7"
+	if got := query(timed); got != "12062" {
+		t.Errorf("control: the queue timed by updated_at gives pull request 7 %s s, want 12062", got)
+	} else {
+		t.Log("control: the queue timed by updated_at gives pull request 7 12062 s, not 2462 s")
+	}
+}
+
+// legion_reader reads the repository CI views only through their public views, which give no row
+// before Dispatch's first snapshot, every row once a public project names the repository, and none
+// once a project not marked public names it too; it is refused each view that has a public one.
+// Control: legion_dispatch_reader reads the same rows of the views with no visibility rule all
+// along.
+func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
+	store := migratedStore(t)
+	store.StopReader(t)
+	loadRepositoryCIFixture(t, store)
+	counts := func(login telemetry.Login, suffix string) string {
+		return store.Query(t, login, fmt.Sprintf("SELECT (SELECT count() FROM events.repository_ci_waits%[1]s(%[2]s)), (SELECT count() FROM events.repository_ci_runs%[1]s(%[3]s)), "+
+			"(SELECT count() FROM events.repository_ci_queue_times%[1]s(%[3]s)), (SELECT count() FROM events.repository_ci_runner_minutes%[1]s(%[3]s)), "+
+			"(SELECT count() FROM events.ci_job_steps%[1]s WHERE repository = 'acme/widgets')", suffix, repositoryCIRequired, repositoryCIDay))
+	}
+	const all = "5\t11\t2\t4\t5"
+	snapshot := func(visibilities ...telemetry.Visibility) {
+		t.Helper()
+		store.AwaitLaterVisibilityWrite(t)
+		if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), visibilities); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stage := range []struct {
+		name, want string
+		before     func()
+	}{
+		{"before Dispatch's first snapshot", "0\t0\t0\t0\t0", func() {}},
+		{"once a public project names the repository", all, func() {
+			snapshot(telemetry.Visibility{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}})
+		}},
+		{"once a project not marked public names it too", "0\t0\t0\t0\t0", func() {
+			snapshot(telemetry.Visibility{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
+				telemetry.Visibility{Project: "PRV", EventID: 2, Visibility: model.ProjectPrivate, Repositories: []string{"acme/widgets"}})
+		}},
+	} {
+		stage.before()
+		if got := counts(telemetrytest.Reader, "_public"); got != stage.want {
+			t.Errorf("%s: legion_reader reads %s rows of the public views, want %s", stage.name, got, stage.want)
+		}
+		if got := counts(telemetrytest.DispatchReader, ""); got != all {
+			t.Errorf("control: %s: legion_dispatch_reader reads %s rows of the views, want %s", stage.name, got, all)
+		}
+	}
+	for _, view := range []string{"repository_ci_waits(" + repositoryCIRequired + ")", "repository_ci_heads(" + repositoryCIRequired + ")",
+		"repository_ci_queue_moves(repository = 'acme/widgets')", "repository_ci_jobs(" + repositoryCIDay + ")", "ci_job_steps"} {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
+		}
+	}
+}

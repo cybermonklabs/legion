@@ -1,0 +1,515 @@
+-- Repository CI (R17): each job's steps, runner group and its repository's default branch, typed
+-- in events.ci_jobs from the workflow_job delivery it already reads; and the views that give R17's
+-- figures for one repository over a window [since, until): its runs and jobs, the wait of each
+-- pull-request head and merge group with the critical path of that wait in parts, the merge queue's
+-- times and removals, the work done again, the runner-minutes and the merges, each with a public
+-- view that keeps a private repository out as events.ci_jobs_public does. REFERENCE.md says what
+-- each column holds and which of R17's figures no source in the store gives yet.
+
+-- A row written before this migration holds no steps, no runner group and no default branch:
+-- steps_read is 0 there, and the views read its steps and runner kind as not collected.
+ALTER TABLE events.ci_jobs
+    ADD COLUMN IF NOT EXISTS runner_group_name String,
+    ADD COLUMN IF NOT EXISTS default_branch String,
+    ADD COLUMN IF NOT EXISTS steps Array(Tuple(number UInt32, name String, status String, conclusion String,
+        started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC')))),
+    ADD COLUMN IF NOT EXISTS steps_read UInt8;
+
+ALTER TABLE events.ci_jobs_mv MODIFY QUERY
+WITH
+    JSONExtractString(body, 'payload') AS github,
+    JSONExtractString(github, 'action') AS job_action
+SELECT
+    lower(JSONExtractString(github, 'repository', 'full_name')) AS repository,
+    JSONExtractUInt(github, 'workflow_job', 'run_id') AS run_id,
+    toUInt32(JSONExtractUInt(github, 'workflow_job', 'run_attempt')) AS run_attempt,
+    JSONExtractUInt(github, 'workflow_job', 'id') AS job_id,
+    job_action AS action,
+    toUInt8(multiIf(job_action = 'queued', 1, job_action = 'waiting', 2, job_action = 'in_progress', 3, job_action = 'completed', 4, 0)) AS action_rank,
+    JSONExtractString(github, 'workflow_job', 'status') AS status,
+    JSONExtractString(github, 'workflow_job', 'conclusion') AS conclusion,
+    JSONExtractString(github, 'workflow_job', 'name') AS name,
+    JSONExtractString(github, 'workflow_job', 'workflow_name') AS workflow_name,
+    JSONExtractString(github, 'workflow_job', 'head_branch') AS head_branch,
+    JSONExtractString(github, 'workflow_job', 'head_sha') AS head_sha,
+    JSONExtract(github, 'workflow_job', 'labels', 'Array(String)') AS labels,
+    JSONExtractString(github, 'workflow_job', 'runner_name') AS runner_name,
+    parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_job', 'created_at'), 3, 'UTC') AS created_at,
+    parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_job', 'started_at'), 3, 'UTC') AS started_at,
+    parseDateTime64BestEffortOrNull(JSONExtractString(github, 'workflow_job', 'completed_at'), 3, 'UTC') AS completed_at,
+    JSONExtractString(body, 'source_event_id') AS delivery_id,
+    fromUnixTimestamp64Milli(JSONExtractInt(body, 'issued_at'), 'UTC') AS received_at,
+    '' AS project_key,
+    written_at,
+    JSONExtractString(github, 'workflow_job', 'runner_group_name') AS runner_group_name,
+    JSONExtractString(github, 'repository', 'default_branch') AS default_branch,
+    arrayMap(step -> CAST((toUInt32(JSONExtractUInt(step, 'number')), JSONExtractString(step, 'name'),
+            JSONExtractString(step, 'status'), JSONExtractString(step, 'conclusion'),
+            parseDateTime64BestEffortOrNull(JSONExtractString(step, 'started_at'), 3, 'UTC'),
+            parseDateTime64BestEffortOrNull(JSONExtractString(step, 'completed_at'), 3, 'UTC'))
+        AS Tuple(number UInt32, name String, status String, conclusion String,
+            started_at Nullable(DateTime64(3, 'UTC')), completed_at Nullable(DateTime64(3, 'UTC')))),
+        JSONExtractArrayRaw(github, 'workflow_job', 'steps')) AS steps,
+    toUInt8(1) AS steps_read
+FROM events.bus
+WHERE stream = 'ENVOY_CI_EVENTS'
+    AND endsWith(subject, '.workflow_job')
+    AND NOT JSONHas(github, 'body_omitted')
+    AND job_id > 0;
+
+-- A view's column list is fixed when it is made, so the public view is made again to carry the
+-- columns above.
+CREATE OR REPLACE VIEW events.ci_jobs_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.ci_jobs
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND repository NOT IN (SELECT repository FROM events.private_repositories);
+
+-- Each step of each job whose delivery was read for its steps, one row per step, from the newest
+-- action of the job.
+CREATE OR REPLACE VIEW events.ci_job_steps
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, run_id, run_attempt, job_id, name AS job, workflow_name, head_sha,
+    step.number AS number, step.name AS step, step.status AS status, step.conclusion AS conclusion,
+    step.started_at AS started_at, step.completed_at AS completed_at,
+    if(step.started_at IS NOT NULL AND step.completed_at IS NOT NULL AND step.completed_at >= step.started_at,
+        dateDiff('millisecond', step.started_at, step.completed_at) / 1000, NULL) AS seconds
+FROM events.ci_jobs FINAL
+ARRAY JOIN steps AS step
+WHERE steps_read = 1;
+
+CREATE OR REPLACE VIEW events.ci_job_steps_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.ci_job_steps
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND repository NOT IN (SELECT repository FROM events.private_repositories);
+
+-- Each run attempt of the repository whose time is in [since, until): a first attempt's creation,
+-- or a later attempt's run_started_at, since GitHub gives every attempt the first one's created_at.
+-- workflow is the run's name, which a workflow's run-name can make differ from run to run, and
+-- path its workflow file. kind is pull_request for a run on a pull request (event pull_request or
+-- pull_request_target), merge_group for a merge-queue run, and the event otherwise. A merge group's
+-- pull request is the one its branch names (gh-readonly-queue/<base>/pr-<N>-<sha>); a pull-request
+-- run's is the first its payload lists, 0 where it lists none (a fork's run).
+CREATE OR REPLACE VIEW events.repository_ci_runs
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, run_id, run_attempt, name AS workflow, path, event,
+    multiIf(event IN ('pull_request', 'pull_request_target'), 'pull_request', event) AS kind,
+    multiIf(event = 'merge_group', toUInt64OrZero(extract(head_branch, '^gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$')),
+        empty(pull_requests), toUInt64(0), pull_requests[1]) AS pull_request,
+    head_branch, head_sha, status, conclusion, created_at, attempt_at, if(status = 'completed', updated_at, NULL) AS completed_at
+FROM (
+    SELECT *, if(run_attempt > 1, ifNull(run_started_at, created_at), created_at) AS attempt_at
+    FROM events.ci_runs FINAL
+    WHERE repository = lower({repository:String})
+        AND attempt_at >= {since:DateTime64(3, 'UTC')} AND attempt_at < {until:DateTime64(3, 'UTC')}
+);
+
+-- Each job of those run attempts, with its run's workflow, path, event, kind, pull request,
+-- creation and status, and INFRA-4858's R3 time. A job ran when a runner took it (runner_name set)
+-- and it completed with both times; a job that got no runner did not run, and GitHub gives it a
+-- start equal to its creation. Its runner wait is its creation to its start, or to its end where it
+-- did not run. Its runner-minutes are its time rounded up to a whole minute, 0 where it did not
+-- run. The store holds no job's ceiling (timeout-minutes), so a cancelled job timed out when it ran
+-- 360 minutes, GitHub's default ceiling. counted is R3's rule: a job that ran and did not end
+-- cancelled, or that timed out. runner_kind is GitHub-hosted standard for runner group "GitHub
+-- Actions", GitHub-hosted larger for runner group "proofs", self-hosted for any other group, none
+-- for a job no runner took, and not collected for a row written before its runner group was read.
+CREATE OR REPLACE VIEW events.repository_ci_jobs
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT j.repository AS repository, j.run_id AS run_id, j.run_attempt AS run_attempt, j.job_id AS job_id,
+    r.workflow AS workflow, r.path AS path, j.name AS name, r.event AS event, r.kind AS kind, r.pull_request AS pull_request,
+    j.head_sha AS head_sha, r.created_at AS run_created_at, r.status AS run_status, j.status AS status, j.conclusion AS conclusion,
+    j.created_at AS queued_at, j.started_at AS started_at, j.completed_at AS completed_at,
+    j.runner_name AS runner_name, j.runner_group_name AS runner_group_name,
+    multiIf(j.runner_name = '', 'none', j.steps_read = 0, 'not collected', j.runner_group_name = 'GitHub Actions', 'GitHub-hosted standard',
+        j.runner_group_name = 'proofs', 'GitHub-hosted larger', 'self-hosted') AS runner_kind,
+    toUInt8(ifNull(j.runner_name != '' AND j.status = 'completed' AND j.completed_at >= j.started_at, false)) AS ran,
+    if(j.created_at IS NULL OR (if(ran, j.started_at, j.completed_at)) IS NULL OR if(ran, j.started_at, j.completed_at) < j.created_at, NULL,
+        dateDiff('millisecond', j.created_at, if(ran, j.started_at, j.completed_at)) / 1000) AS runner_wait_seconds,
+    if(ran, dateDiff('millisecond', j.started_at, j.completed_at) / 1000, NULL) AS job_seconds,
+    toUInt64(if(ran, ceil(dateDiff('millisecond', j.started_at, j.completed_at) / 60000), 0)) AS runner_minutes,
+    toUInt8(ran AND j.conclusion = 'cancelled' AND job_seconds >= 21600) AS timed_out,
+    toUInt8(ran AND (j.conclusion != 'cancelled' OR timed_out)) AS counted,
+    j.steps_read AS steps_read, j.steps AS steps
+FROM (
+    SELECT * FROM events.ci_jobs FINAL
+    WHERE repository = lower({repository:String}) AND run_id IN (
+        SELECT run_id
+        FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+    )
+) AS j
+INNER JOIN events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}) AS r
+    ON r.run_id = j.run_id AND r.run_attempt = j.run_attempt;
+
+-- INFRA-4858's R3 job times: for each workflow file, job name and run kind, the counted jobs (their
+-- count, and the median, 90th percentile and longest of their times, each median and percentile by
+-- nearest rank), and whether the 90th percentile reaches R3's bar of 45 minutes.
+CREATE OR REPLACE VIEW events.repository_ci_job_times
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, path, name, kind, length(times) AS jobs,
+    times[toUInt64(ceil(0.5 * length(times)))] AS median_seconds,
+    times[toUInt64(ceil(0.9 * length(times)))] AS p90_seconds,
+    times[length(times)] AS max_seconds,
+    toUInt8(p90_seconds >= 2700) AS reaches_bar
+FROM (
+    SELECT repository, path, name, kind, arraySort(groupArray(assumeNotNull(job_seconds))) AS times
+    FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+    WHERE counted = 1
+    GROUP BY repository, path, name, kind
+);
+
+-- Each pull-request head and merge group whose first run of a required workflow was made in
+-- [since, until), with the jobs of those runs. required is the checks the default branch requires,
+-- as the caller reads them from the repository's ruleset: the store holds no ruleset. A required
+-- workflow's run is a first attempt on the head with a job whose name is one of them. The head's
+-- runs are read from a day before since to a day after until, so a head at the window's edge keeps
+-- all of its runs. A head is open while one of those runs or jobs has not completed, and its wait
+-- is then null. jobs holds each completed job of those runs: (run_id, job_id, path, name,
+-- queued_at, started_at, completed_at, ran, steps_read, steps), and run_times each run's (run_id,
+-- created_at).
+CREATE OR REPLACE VIEW events.repository_ci_heads
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, kind, head_sha, pull_request, first_run_at, runs, length(jobs) AS job_count,
+    toUInt8(open_runs > 0 OR open_jobs > 0 OR empty(jobs)) AS is_open,
+    if(is_open, NULL, arrayMax(x -> x.7, jobs)) AS last_job_at,
+    if(is_open, NULL, dateDiff('millisecond', first_run_at, assumeNotNull(last_job_at)) / 1000) AS wait_seconds,
+    run_times, jobs
+FROM (
+    SELECT repository, kind, head_sha, max(pull_request) AS pull_request, min(assumeNotNull(run_created_at)) AS first_run_at,
+        uniqExact(run_id) AS runs, uniqExactIf(run_id, run_status != 'completed') AS open_runs,
+        countIf(status != 'completed' OR completed_at IS NULL OR queued_at IS NULL) AS open_jobs,
+        groupArrayIf((run_id, job_id, path, name, assumeNotNull(queued_at), assumeNotNull(ifNull(started_at, queued_at)),
+            assumeNotNull(completed_at), ran, steps_read, steps), status = 'completed' AND completed_at IS NOT NULL AND queued_at IS NOT NULL) AS jobs,
+        groupUniqArray((run_id, assumeNotNull(run_created_at))) AS run_times
+    FROM (
+        SELECT *, max(has({required:Array(String)}, name)) OVER (PARTITION BY run_id) AS required_run
+        FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')} - INTERVAL 1 DAY,
+            until = {until:DateTime64(3, 'UTC')} + INTERVAL 1 DAY)
+        WHERE run_attempt = 1 AND kind IN ('pull_request', 'merge_group') AND run_created_at IS NOT NULL
+    )
+    WHERE required_run
+    GROUP BY repository, kind, head_sha
+    HAVING first_run_at >= {since:DateTime64(3, 'UTC')} AND first_run_at < {until:DateTime64(3, 'UTC')}
+);
+
+-- The wait of each pull-request head and merge group (INFRA-4858's R3): from the creation of the
+-- first run on it of a required workflow to the end of the last job of those runs, first attempts
+-- only.
+CREATE OR REPLACE VIEW events.repository_ci_waits
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, kind, head_sha, pull_request, first_run_at, last_job_at, wait_seconds, is_open, runs, job_count
+FROM events.repository_ci_heads(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
+    required = {required:Array(String)});
+
+-- For pull-request heads and for merge groups: how many waits ended and how many are open, and the
+-- median, 90th percentile and longest of the ended waits by nearest rank, and whether the 90th
+-- percentile reaches R3's bar of 45 minutes. With no required check, each row reads "no required
+-- check" and gives no figure.
+CREATE OR REPLACE VIEW events.repository_ci_wait_summary
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT lower({repository:String}) AS repository, k.kind AS kind,
+    if(empty({required:Array(String)}), 'no required check', 'measured') AS state,
+    if(empty({required:Array(String)}), NULL, toNullable(length(w.waits))) AS waits,
+    if(empty({required:Array(String)}), NULL, toNullable(w.open)) AS open,
+    if(empty(w.waits), NULL, toNullable(w.waits[toUInt64(ceil(0.5 * length(w.waits)))])) AS median_seconds,
+    if(empty(w.waits), NULL, toNullable(w.waits[toUInt64(ceil(0.9 * length(w.waits)))])) AS p90_seconds,
+    if(empty(w.waits), NULL, toNullable(w.waits[length(w.waits)])) AS max_seconds,
+    if(empty(w.waits), NULL, toNullable(toUInt8(p90_seconds >= 2700))) AS reaches_bar
+FROM (SELECT arrayJoin(['pull_request', 'merge_group']) AS kind) AS k
+LEFT JOIN (
+    SELECT kind, arraySort(groupArrayIf(assumeNotNull(wait_seconds), is_open = 0)) AS waits, countIf(is_open = 1) AS open
+    FROM events.repository_ci_heads(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
+        required = {required:Array(String)})
+    GROUP BY kind
+) AS w ON w.kind = k.kind;
+
+-- The critical path of each ended wait, in parts that add up to it. The path ends with the job
+-- that ended last; the job before each job on it is the job of the same run that ended last at or
+-- before that job's queued time. The parts: "later run", from the head's first run's creation to
+-- the creation of the run on the path, where that run was made later; "run queue", from that run's
+-- creation to its first job's queued time on the path; for each job on the path its "runner wait",
+-- then each "step" (its start to its end) and "outside steps" (the rest of the job's time), or
+-- "job" where the job's steps were not collected; and "between jobs", from one job's end to the
+-- next job's queued time. No source in the store gives a build-cluster Job's parts (ci-route's
+-- records), so a step that submits one is one part.
+CREATE OR REPLACE VIEW events.repository_ci_wait_parts
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, kind, head_sha, pull_request, wait_seconds, part_index, item.1 AS part, item.2 AS path, item.3 AS job,
+    item.4 AS step, item.5 AS seconds
+FROM (
+    SELECT repository, kind, head_sha, pull_request, wait_seconds, first_run_at,
+        arrayReverseSort(x -> (x.7, x.2), jobs) AS by_end,
+        by_end[1] AS last,
+        arrayFilter(x -> x.1 = last.1 AND x.2 != last.2, by_end) AS earlier,
+        arrayReverse(arrayFold((acc, x) -> if(x.7 <= acc.1, (x.5, arrayPushBack(acc.2, x)), acc), earlier, (last.5, [last])).2) AS path_jobs,
+        arrayFirst(x -> x.1 = last.1, run_times).2 AS run_at,
+        arrayConcat(
+            if(run_at > first_run_at, [('later run', '', '', '', dateDiff('millisecond', first_run_at, run_at) / 1000)], []),
+            arrayFlatten(arrayMap(i -> arrayConcat(
+                [if(i = 1, ('run queue', path_jobs[i].3, '', '', dateDiff('millisecond', run_at, path_jobs[i].5) / 1000),
+                    ('between jobs', path_jobs[i].3, path_jobs[i].4, '', dateDiff('millisecond', path_jobs[i - 1].7, path_jobs[i].5) / 1000))],
+                [('runner wait', path_jobs[i].3, path_jobs[i].4, '',
+                    dateDiff('millisecond', path_jobs[i].5, if(path_jobs[i].8 = 1, path_jobs[i].6, path_jobs[i].7)) / 1000)],
+                if(path_jobs[i].8 = 0, [],
+                    if(path_jobs[i].9 = 0, [('job', path_jobs[i].3, path_jobs[i].4, '', dateDiff('millisecond', path_jobs[i].6, path_jobs[i].7) / 1000)],
+                        arrayConcat(
+                            arrayMap(s -> ('step', path_jobs[i].3, path_jobs[i].4, s.name,
+                                    dateDiff('millisecond', assumeNotNull(s.started_at), assumeNotNull(s.completed_at)) / 1000),
+                                arrayFilter(s -> s.started_at IS NOT NULL AND s.completed_at IS NOT NULL AND s.completed_at >= s.started_at, path_jobs[i].10)),
+                            [('outside steps', path_jobs[i].3, path_jobs[i].4, '', dateDiff('millisecond', path_jobs[i].6, path_jobs[i].7) / 1000
+                                - arraySum(arrayMap(s -> dateDiff('millisecond', assumeNotNull(s.started_at), assumeNotNull(s.completed_at)) / 1000,
+                                    arrayFilter(s -> s.started_at IS NOT NULL AND s.completed_at IS NOT NULL AND s.completed_at >= s.started_at,
+                                        path_jobs[i].10))))])))),
+                arrayEnumerate(path_jobs)))) AS parts
+    FROM events.repository_ci_heads(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
+        required = {required:Array(String)})
+    WHERE is_open = 0
+)
+ARRAY JOIN parts AS item, arrayEnumerate(parts) AS part_index;
+
+-- The parts of the critical paths ranked, for pull-request heads and for merge groups apart: by
+-- their mean minutes over the heads whose wait is at or above the 90th percentile of the kind's
+-- ended waits, a head without the part counting 0. heads is how many such heads there are, and
+-- heads_with_part how many of them hold the part.
+CREATE OR REPLACE VIEW events.repository_ci_wait_part_ranks
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repository, kind, row_number() OVER (PARTITION BY kind ORDER BY mean_minutes DESC, part, path, job, step) AS rank,
+    part, path, job, step, mean_minutes, heads, heads_with_part
+FROM (
+    SELECT p.repository AS repository, p.kind AS kind, p.part AS part, p.path AS path, p.job AS job, p.step AS step,
+        sum(p.seconds) / 60 / any(t.heads) AS mean_minutes, any(t.heads) AS heads, uniqExact(p.head_sha) AS heads_with_part
+    FROM events.repository_ci_wait_parts(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
+        required = {required:Array(String)}) AS p
+    INNER JOIN (
+        SELECT kind, waits[toUInt64(ceil(0.9 * length(waits)))] AS p90, arrayCount(x -> x >= p90, waits) AS heads
+        FROM (
+            SELECT kind, arraySort(groupArray(assumeNotNull(wait_seconds))) AS waits
+            FROM events.repository_ci_waits(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
+                required = {required:Array(String)})
+            WHERE is_open = 0
+            GROUP BY kind
+        )
+    ) AS t ON t.kind = p.kind
+    WHERE p.wait_seconds >= t.p90
+    GROUP BY p.repository, p.kind, p.part, p.path, p.job, p.step
+);
+
+-- The merge queue's moves of the repository's pull requests, from GitHub's pull_request deliveries:
+-- each entry (enqueued) and removal (dequeued) at the time the listener received it, and each
+-- merge at its merged_at. The pull request's updated_at, which these deliveries also carry, does
+-- not move when the queue takes or drops it, so it does not time them. A removal with reason MERGE,
+-- or one a merge of the same pull request follows within 1 s, is the merge.
+CREATE OR REPLACE VIEW events.repository_ci_queue_moves
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT d.number AS pull_request, d.action AS action, d.at AS at, d.reason AS reason, m.merged_at AS merged_at,
+    toUInt8(ifNull(d.action = 'dequeued' AND (d.reason = 'MERGE' OR (m.merged_at >= d.at AND m.merged_at <= d.at + INTERVAL 1 SECOND)), false)) AS is_merge
+FROM (
+    SELECT number, action, received_at AS at, JSONExtractString(payload, 'reason') AS reason
+    FROM events.github_deliveries FINAL
+    WHERE repository = lower({repository:String}) AND kind = 'pr' AND action IN ('enqueued', 'dequeued')
+) AS d
+LEFT JOIN (
+    SELECT number, toNullable(min(parseDateTime64BestEffort(JSONExtractString(payload, 'merged_at'), 3, 'UTC'))) AS merged_at
+    FROM events.github_deliveries FINAL
+    WHERE repository = lower({repository:String}) AND kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged_at') != ''
+    GROUP BY number
+) AS m ON m.number = d.number;
+
+-- For each pull request merged in [since, until) after an entry into the merge queue: its first
+-- entry, its merge, the time between them, and how many times the queue took it and dropped it
+-- before the merge.
+CREATE OR REPLACE VIEW events.repository_ci_queue_times
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT lower({repository:String}) AS repository, pull_request, min(at) AS first_entered_at, assumeNotNull(any(merge_at)) AS merged_at,
+    dateDiff('millisecond', first_entered_at, merged_at) / 1000 AS queue_seconds,
+    countIf(action = 'enqueued') AS entries, countIf(action = 'dequeued' AND is_merge = 0) AS removals
+FROM (
+    SELECT pull_request, action, at, is_merge, merged_at AS merge_at
+    FROM events.repository_ci_queue_moves(repository = {repository:String})
+    WHERE merged_at >= {since:DateTime64(3, 'UTC')} AND merged_at < {until:DateTime64(3, 'UTC')} AND at <= merged_at
+)
+GROUP BY pull_request
+HAVING entries > 0;
+
+-- Each removal from the merge queue in [since, until) that is no merge, with GitHub's reason.
+CREATE OR REPLACE VIEW events.repository_ci_queue_removals
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT lower({repository:String}) AS repository, pull_request, at AS removed_at, reason, toUInt8(merged_at IS NOT NULL) AS merged_later
+FROM events.repository_ci_queue_moves(repository = {repository:String})
+WHERE action = 'dequeued' AND is_merge = 0 AND at >= {since:DateTime64(3, 'UTC')} AND at < {until:DateTime64(3, 'UTC')};
+
+-- The work done again, one row for each item with its runner-minutes and its jobs: each re-run
+-- attempt (an attempt after the first at the same head), each run attempt that ended cancelled, a
+-- run with no job included (its jobs 0), each job that ran in a pull request's merge group after a
+-- job of the same workflow file and name ran on that pull request (over_ten where that job's 90th
+-- percentile on pull requests in the window is over 10 minutes, which INFRA-4858's R5 forbids), and
+-- each job that ran and ended cancelled, with whether it timed out.
+CREATE OR REPLACE VIEW events.repository_ci_rework
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    jobs AS (
+        SELECT * FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+    ),
+    attempts AS (
+        SELECT r.run_id AS run_id, r.run_attempt AS run_attempt, r.workflow AS workflow, r.path AS path, r.head_sha AS head_sha,
+            r.pull_request AS pull_request, r.status AS status, r.conclusion AS conclusion,
+            toUInt64(ifNull(j.jobs, 0)) AS jobs, toUInt64(ifNull(j.minutes, 0)) AS minutes
+        FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}) AS r
+        LEFT JOIN (SELECT run_id, run_attempt, count() AS jobs, sum(runner_minutes) AS minutes FROM jobs GROUP BY run_id, run_attempt) AS j
+            ON j.run_id = r.run_id AND j.run_attempt = r.run_attempt
+    )
+SELECT lower({repository:String}) AS repository, item, run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request,
+    jobs, runner_minutes, timed_out, over_ten
+FROM (
+    SELECT 're-run' AS item, run_id, run_attempt, toUInt64(0) AS job_id, workflow, path, '' AS name, head_sha, pull_request, jobs,
+        minutes AS runner_minutes, toUInt8(0) AS timed_out, toUInt8(0) AS over_ten
+    FROM attempts
+    WHERE run_attempt > 1
+    UNION ALL
+    SELECT 'cancelled run', run_id, run_attempt, toUInt64(0), workflow, path, '', head_sha, pull_request, jobs, minutes, toUInt8(0), toUInt8(0)
+    FROM attempts
+    WHERE status = 'completed' AND conclusion = 'cancelled'
+    UNION ALL
+    SELECT 'double run', g.run_id, g.run_attempt, g.job_id, g.workflow, g.path, g.name, g.head_sha, g.pull_request, toUInt64(1), g.runner_minutes,
+        toUInt8(0), toUInt8(ifNull(t.p90 > 600, false))
+    FROM (SELECT * FROM jobs WHERE kind = 'merge_group' AND ran = 1 AND pull_request > 0) AS g
+    INNER JOIN (
+        SELECT pull_request, path, name FROM jobs WHERE kind = 'pull_request' AND ran = 1 AND pull_request > 0 GROUP BY pull_request, path, name
+    ) AS p ON p.pull_request = g.pull_request AND p.path = g.path AND p.name = g.name
+    LEFT JOIN (
+        SELECT path, name, toNullable(times[toUInt64(ceil(0.9 * length(times)))]) AS p90
+        FROM (
+            SELECT path, name, arraySort(groupArray(assumeNotNull(job_seconds))) AS times
+            FROM jobs WHERE kind = 'pull_request' AND counted = 1 GROUP BY path, name
+        )
+    ) AS t ON t.path = g.path AND t.name = g.name
+    UNION ALL
+    SELECT 'cancelled job', run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, toUInt64(1), runner_minutes, timed_out, toUInt8(0)
+    FROM jobs
+    WHERE ran = 1 AND conclusion = 'cancelled'
+);
+
+-- The work done again by item: how many, their runner-minutes, the runs among them with no job,
+-- the cancelled jobs that timed out, and the double runs that R5 forbids.
+CREATE OR REPLACE VIEW events.repository_ci_rework_summary
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT lower({repository:String}) AS repository, item, count() AS items, sum(runner_minutes) AS runner_minutes,
+    countIf(item IN ('re-run', 'cancelled run') AND jobs = 0) AS jobless, sum(timed_out) AS timed_out, sum(over_ten) AS over_ten
+FROM events.repository_ci_rework(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+GROUP BY item;
+
+-- The runner-minutes by runner kind: the jobs that ran and their minutes, each job's rounded up to
+-- a whole minute. No source in the store gives a price, so the views give minutes, not dollars.
+CREATE OR REPLACE VIEW events.repository_ci_runner_minutes
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT lower({repository:String}) AS repository, runner_kind, count() AS jobs, sum(runner_minutes) AS runner_minutes
+FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE ran = 1
+GROUP BY runner_kind;
+
+-- The pull requests merged in [since, until), by their base branch, and the run attempts made in the
+-- window for each one merged into the default branch. default_branch is the newest that the
+-- repository's workflow_job deliveries named; where the store read none, it is empty and the
+-- figures of the default branch are null.
+CREATE OR REPLACE VIEW events.repository_ci_merges
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    (SELECT argMax(default_branch, received_at) FROM events.ci_jobs WHERE repository = lower({repository:String}) AND steps_read = 1) AS branch,
+    (SELECT count() FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})) AS run_count
+SELECT lower({repository:String}) AS repository, branch AS default_branch, count() AS merged,
+    if(branch = '', NULL, toNullable(countIf(base_ref = branch))) AS merged_into_default, run_count AS runs,
+    if(ifNull(merged_into_default, 0) = 0, NULL, toNullable(run_count / assumeNotNull(merged_into_default))) AS runs_per_merged
+FROM (
+    SELECT number, any(JSONExtractString(payload, 'base_ref')) AS base_ref,
+        min(parseDateTime64BestEffort(JSONExtractString(payload, 'merged_at'), 3, 'UTC')) AS merged_at
+    FROM events.github_deliveries FINAL
+    WHERE repository = lower({repository:String}) AND kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged_at') != ''
+    GROUP BY number
+)
+WHERE merged_at >= {since:DateTime64(3, 'UTC')} AND merged_at < {until:DateTime64(3, 'UTC')};
+
+-- The rows legion_reader reads of the views above: none before Dispatch's first snapshot, and none
+-- of a repository a project not marked public names, as events.ci_jobs_public keeps them.
+
+CREATE OR REPLACE VIEW events.repository_ci_runs_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_jobs_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_job_times_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_job_times(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_waits_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_waits(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, required = {required:Array(String)})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_wait_summary_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_wait_summary(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, required = {required:Array(String)})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_wait_parts_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_wait_parts(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, required = {required:Array(String)})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_wait_part_ranks_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_wait_part_ranks(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, required = {required:Array(String)})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_queue_times_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_queue_times(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_queue_removals_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_queue_removals(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_rework_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_rework(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_rework_summary_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_rework_summary(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_runner_minutes_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_runner_minutes(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+CREATE OR REPLACE VIEW events.repository_ci_merges_public
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT * FROM events.repository_ci_merges(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
+WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
+    AND lower({repository:String}) NOT IN (SELECT repository FROM events.private_repositories);
+
+GRANT ON CLUSTER events SELECT ON events.ci_job_steps, SELECT ON events.repository_ci_heads, SELECT ON events.repository_ci_job_times, SELECT ON events.repository_ci_jobs, SELECT ON events.repository_ci_merges, SELECT ON events.repository_ci_queue_moves, SELECT ON events.repository_ci_queue_removals, SELECT ON events.repository_ci_queue_times, SELECT ON events.repository_ci_rework, SELECT ON events.repository_ci_rework_summary, SELECT ON events.repository_ci_runner_minutes, SELECT ON events.repository_ci_runs, SELECT ON events.repository_ci_wait_part_ranks, SELECT ON events.repository_ci_wait_parts, SELECT ON events.repository_ci_wait_summary, SELECT ON events.repository_ci_waits TO legion_dispatch_reader;
+
+GRANT ON CLUSTER events SELECT ON events.ci_job_steps_public, SELECT ON events.repository_ci_runs_public, SELECT ON events.repository_ci_jobs_public, SELECT ON events.repository_ci_job_times_public, SELECT ON events.repository_ci_waits_public, SELECT ON events.repository_ci_wait_summary_public, SELECT ON events.repository_ci_wait_parts_public, SELECT ON events.repository_ci_wait_part_ranks_public, SELECT ON events.repository_ci_queue_times_public, SELECT ON events.repository_ci_queue_removals_public, SELECT ON events.repository_ci_rework_public, SELECT ON events.repository_ci_rework_summary_public, SELECT ON events.repository_ci_runner_minutes_public, SELECT ON events.repository_ci_merges_public TO legion_reader, legion_dispatch_reader;

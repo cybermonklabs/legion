@@ -261,17 +261,42 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
 // dispatch_records_public, bus_freshness, and the GitHub use views github_use_hourly,
 // github_refused_hourly, github_quota and github_holds); each project's visibility; the sets of
-// public projects and private repositories those views read; and githubUseEngine, which it reads
-// through github_use_hourly and github_refused_hourly. events.github_rate's malformed count,
-// events.github_rate_malformed, names no project, and legion_reader reads it.
-var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
+// public projects and private repositories those views read; githubUseEngine, which it reads
+// through github_use_hourly and github_refused_hourly; and the step and repository CI views, each
+// of which it reads through its public view, and their inputs. events.github_rate's malformed
+// count, events.github_rate_malformed, names no project, and legion_reader reads it.
+var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
-	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine}
+	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine,
+	"ci_job_steps", "repository_ci_heads", "repository_ci_queue_moves"}, slices.Collect(maps.Keys(repositoryCIViews)))
+
+// repositoryCIViews are the repository CI views of 20261222064550_repository_ci, each with its
+// public view <name>_public, by the arguments a read of either takes: a repository, a window and,
+// for the waits, the required checks.
+var repositoryCIViews = map[string]string{
+	"repository_ci_runs": repositoryCIWindow, "repository_ci_jobs": repositoryCIWindow, "repository_ci_job_times": repositoryCIWindow,
+	"repository_ci_queue_times": repositoryCIWindow, "repository_ci_queue_removals": repositoryCIWindow, "repository_ci_rework": repositoryCIWindow,
+	"repository_ci_rework_summary": repositoryCIWindow, "repository_ci_runner_minutes": repositoryCIWindow, "repository_ci_merges": repositoryCIWindow,
+	"repository_ci_waits": repositoryCIWaits, "repository_ci_wait_summary": repositoryCIWaits, "repository_ci_wait_parts": repositoryCIWaits,
+	"repository_ci_wait_part_ranks": repositoryCIWaits,
+}
+
+const (
+	repositoryCIWindow = "(repository = 'acme/none', since = now64(3, 'UTC') - INTERVAL 7 DAY, until = now64(3, 'UTC'))"
+	repositoryCIWaits  = "(repository = 'acme/none', since = now64(3, 'UTC') - INTERVAL 7 DAY, until = now64(3, 'UTC'), required = ['ci-ok'])"
+)
 
 // viewArguments are the arguments a read of each parameterized view gives it, which no read of one
 // may leave out.
-var viewArguments = map[string]string{githubUseEngine: "(at = now64(9, 'UTC'), first_hour = toStartOfHour(now('UTC')) - INTERVAL 35 DAY)"}
+var viewArguments = func() map[string]string {
+	arguments := map[string]string{githubUseEngine: "(at = now64(9, 'UTC'), first_hour = toStartOfHour(now('UTC')) - INTERVAL 35 DAY)",
+		"repository_ci_heads": repositoryCIWaits, "repository_ci_queue_moves": "(repository = 'acme/none')"}
+	for view, read := range repositoryCIViews {
+		arguments[view], arguments[view+"_public"] = read, read
+	}
+	return arguments
+}()
 
 // The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
 // migrations; legion_reader reads each but readerWithheld, the views among them, and is refused
@@ -290,6 +315,10 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		made = append(made, lane.view)
 	}
 	made = append(made, repositoryViews...)
+	made = append(made, "ci_job_steps_public")
+	for view := range repositoryCIViews {
+		made = append(made, view+"_public")
+	}
 	for _, want := range made {
 		if !slices.Contains(tables, want) {
 			t.Fatalf("the migrations made %v, which lacks events.%s", tables, want)
