@@ -143,7 +143,8 @@ function failure({ code }: Ran): string | false {
 
 /** A job's step {@link withStep} runs, and the waits that read it. */
 interface Step {
-  /** The step's own process's exit, then the end of its group, then what the step printed. */
+  /** The step's own process's exit, then what the step printed, whose pipes close once the group's
+   *  watch has killed what the step left running. */
   readonly end: (what: string) => Promise<Ran>;
   /**
    * `until(what, probe)`, which also fails at once, with the step's output, when the step had ended
@@ -161,9 +162,13 @@ interface Step {
  * `body`'s value, given the job's step that runs `argv` with `env` as {@link exec} runs it, but in a
  * process group of its own that ends with this process however it ends (`spawnWatched`): a step's
  * own process can leave others running, as A4's gated shell runs its first write as its child and
- * then replaces itself with the second. Every way out of `body` ends the group and waits for the
- * step's own process. That wait fails the row only after a body that succeeded: a body that failed
- * at the deadline leaves it none of the deadline, and the row names the first error it met.
+ * then replaces itself with the second. The group's number is the step's pid, which stays the
+ * step's own only until Bun reaps it: after that, an emptied group's number can be a new group's
+ * by the time of a kill. So only a way out of `body` before the step's exit kills the group from
+ * outside (`endGroup`). Every way out closes the watch's pipe, and the watch then kills the group
+ * from inside it, which ends what the step left running after its exit. Every way out waits for
+ * the step's own process. That wait fails the row only after a body that succeeded: a body that
+ * failed at the deadline leaves it none of the deadline, and the row names the first error it met.
  */
 async function withStep<T>(
   argv: readonly string[],
@@ -183,14 +188,17 @@ async function withStep<T>(
   void output.catch((error: unknown) => {
     console.error("the step's output could not be read:", error);
   });
-  let ended = false;
-  void child.exited.then(() => {
-    ended = true;
-  });
+  // Bun sets either as it reaps the step's process.
+  const ended = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  // Bun also closes the pipe at the step's exit, which its documentation does not promise; a second
+  // close does nothing.
+  const closeWatch = (): void => {
+    void child.stdin.end();
+  };
   const end = async (what: string): Promise<Ran> => {
     const code = await settled(what, child.exited);
-    // A process the step left running would hold its output open.
-    endGroup();
+    // A process the step left running holds its output open until the watch kills it.
+    closeWatch();
     const [stdout, stderr] = await settled(`${what}, and its output to close`, output);
     return { code, stdout, stderr };
   };
@@ -200,7 +208,7 @@ async function withStep<T>(
       let read = false;
       return until(what, async () => {
         // Read before the probe, so a fact the step made just before it ended is still found.
-        const endedBefore = ended;
+        const endedBefore = ended();
         const found = await probe();
         // An ended step's output does not change, so it is read once.
         if (found || !endedBefore || read) return found;
@@ -218,13 +226,14 @@ async function withStep<T>(
     succeeded = true;
     return value;
   } finally {
-    endGroup();
-    const stopped = settled("the step's group to end after its stop", child.exited);
+    if (ended()) closeWatch();
+    else endGroup();
+    const exited = settled("the step's process to exit after its stop", child.exited);
     if (succeeded) {
-      await stopped;
+      await exited;
     } else {
-      await stopped.catch((error: unknown) => {
-        console.error("the step's group did not end after its stop:", error);
+      await exited.catch((error: unknown) => {
+        console.error("the step's process did not exit after its stop:", error);
       });
     }
   }
@@ -963,11 +972,14 @@ console.log(JSON.stringify(answers));
 await response.text();
 console.log(JSON.stringify({ status: response.status, forwarded: response.headers.get("Cipher-Proxy-Forwarded"), code: response.headers.get("Cipher-Proxy-Code") }));
 `;
-      // The proxy answers a write it refused itself, and the fetch then exits 0.
-      const unforwarded = (ran: Ran): string | false => {
-        if (ran.code !== 0) return failure(ran);
-        const { forwarded } = JSON.parse(ran.stdout) as { forwarded: string | null };
-        return forwarded !== "true" && `the proxy answered forwarded: ${JSON.stringify(forwarded)}`;
+      /** What the job's fetch printed, one JSON line, once it exited 0. */
+      const answerOf = (ran: Ran): { readonly forwarded: string | null } => {
+        if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
+        try {
+          return JSON.parse(ran.stdout) as { forwarded: string | null };
+        } catch {
+          throw new Error(`the job's fetch printed no JSON answer: ${JSON.stringify(ran)}`);
+        }
       };
       const send = async (
         withPlaceholder: boolean
@@ -977,7 +989,11 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
           env,
           async (step) => {
-            const ran = await step.end("the job's fetch to end");
+            const answer = answerOf(await step.end("the job's fetch to end"));
+            // The proxy answers a write it refused itself, and the fetch then exits 0.
+            const unforwarded = (): string | false =>
+              answer.forwarded !== "true" &&
+              `the proxy answered forwarded: ${JSON.stringify(answer.forwarded)}`;
             const resultPosts = (): string[] =>
               running()
                 .linesSince(mark)
@@ -994,7 +1010,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
                   }
                 )
               : await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
-            return { answer: ran.code === 0 ? JSON.parse(ran.stdout) : ran, access };
+            return { answer, access };
           }
         );
       };
