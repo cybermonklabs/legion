@@ -947,7 +947,9 @@ theorem returnLacking_eq (st : Stepping) :
       · rfl
       · rw [← returnInput_moved]
     · split
-      · split <;> rfl
+      · split
+        · split <;> rfl
+        · rfl
       · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
