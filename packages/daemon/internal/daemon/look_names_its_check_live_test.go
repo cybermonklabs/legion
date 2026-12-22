@@ -26,9 +26,10 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
 	l := newOwnerStepsClientLive(t, proof, 1, config.Project{ProductionCheck: claim.RoleTester})
+	root := l.root
 	// This checkout's `legion`, or the one a Bazel target or a build Job built from it
 	// (buildProofLegion, LEGION_E2E_LEGION_BINARY).
-	binary := buildProofLegion(t, l.root, t.TempDir())
+	binary := buildProofLegion(t, root, t.TempDir())
 	home := t.TempDir()
 	// `legion state` presents the daemon's operator bearer (--operator-token-file), which every
 	// state read needs.
