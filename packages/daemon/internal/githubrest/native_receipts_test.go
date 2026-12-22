@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
+//nolint:paralleltest // SetTransport owns the process-wide HTTP client.
 func TestNativeReceiptGraphQLUsesSharedPricing(t *testing.T) {
-	// Not parallel: SetTransport owns the process-wide HTTP client.
 	for _, row := range []struct {
 		name, suffix, outcome string
 		zero, missing         bool

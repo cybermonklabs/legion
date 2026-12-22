@@ -80,8 +80,9 @@ go_test(
 # select` gives (Java among them), from the root: the typecheck, the Quint tests, the seeded
 # simulation and the exhaustive check of each property, witness and planted fault, within the
 # entry's 5-minute ci limit. Its data are the model's code paths, the manifest and models under
-# tests/models and the models command; exclusive-if-local, so it runs alone, with a 25-minute
-# deadline.
+# tests/models, the models command, and the model tools' install with the helper it sources and
+# the excerpt of the rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows);
+# exclusive-if-local, so it runs alone on a local runner, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_stall_notice_envoy_quint",
@@ -95,11 +96,13 @@ step_test(
     data = [
         ":all_files",
         "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",
@@ -117,8 +120,10 @@ step_test(
 # it: `models run stall-notice-envoy --leg go-tests --depth ci --enforce-limit`, from the root: the
 # four tests MODEL_TESTS names, with the pinned Quint the models command installs, within the
 # entry's 5-minute ci limit. Its data are mergestate_test, which holds the closure of the package
-# the tests compile, the model's other code paths, the manifest and models under tests/models and
-# the models command; exclusive-if-local, so it runs alone, with a 25-minute deadline.
+# the tests compile, the model's other code paths, the manifest and models under tests/models, the
+# models command, and the model tools' install with the helper it sources and the excerpt of the
+# rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows); exclusive-if-local,
+# so it runs alone on a local runner, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_stall_notice_envoy_go_tests",
@@ -132,11 +137,13 @@ step_test(
     data = [
         ":mergestate_test",
         "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",

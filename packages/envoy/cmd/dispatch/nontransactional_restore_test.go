@@ -471,10 +471,9 @@ const heldPastCleanupTimeout = 1500 * time.Millisecond
 // identity on the connection that built and restored, and the process serves.
 // sigterm_cancels_in_flight_restore sends SIGTERM with the restore held: startup's signal context
 // cancels it, the boot fails naming the restore's cancellation, and no version is recorded.
+//
+//nolint:paralleltest // the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which the old one-second restore bound would end the boot, and load from parallel tests could let that exit land past the window.
 func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout(t *testing.T) {
-	// Not parallel: the success arm holds a quiet window (heldPastCleanupTimeout, 1.5 s) in which
-	// the old one-second restore bound would end the boot, and load from parallel tests could let
-	// that exit land past the window.
 	t.Run("success_records_after_release", func(t *testing.T) {
 		pending := pendingRestoreMigration(t)
 		gate, process := startRestoreBoot(t, pending)

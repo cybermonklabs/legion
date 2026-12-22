@@ -1,0 +1,18 @@
+package helperconstant
+
+import "context"
+
+// versionsTable is the table of the versions.
+const versionsTable = "artifact_versions"
+
+// rowCount counts the rows of table.
+func rowCount(ctx context.Context, q querier, table string) (int64, error) {
+	var count int64
+	err := q.QueryRow(ctx, "select count(*) from "+table).Scan(&count)
+	return count, err
+}
+
+// versionCount counts the versions through the helper, which is given no column.
+func versionCount(ctx context.Context, q querier) (int64, error) {
+	return rowCount(ctx, q, versionsTable)
+}
