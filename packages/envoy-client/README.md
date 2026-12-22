@@ -1037,7 +1037,8 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
-`DispatchClient` sends named `POST` and `PATCH` calls under one key, except the read-only `deliveryRank` and `deliveryRankAcross` POSTs.
+`DispatchClient` sends named `POST` and `PATCH` calls and goal starts and stops (`PUT` and `DELETE`) under one key.
+The read-only `deliveryRank` and `deliveryRankAcross` POSTs are exceptions.
 Those routes declare `NoRequestKey` and neither store nor replay their answers.
 Raw `sendRoute` calls also carry no key.
 Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
@@ -1048,8 +1049,8 @@ build's answer of no route.
 So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
 ([Keyed writes](../../docs/site/src/content/docs/dispatch/server/keyed-writes.md#keyed-writes) says with what).
-A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
-`deleteComment` and `deleteMessage` included, and each is sent
+Reads, unkeyed `PUT` and `DELETE` calls (including `deleteComment` and `deleteMessage`), and the
+read-only `deliveryRank` and `deliveryRankAcross` POSTs carry no key. Each is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
@@ -1203,7 +1204,7 @@ A call that writes nothing (the markdown round trip, the related search, a resul
 never leaves "nothing sent", so it keeps its own answers.
 
 The write-state table (`write-outcome.ts`) uses declared answer rows (`dispatch-write-rows.ts`).
-Each keyed POST or PATCH declares the row its callers read and whether it stores anything.
+Each keyed write declares the row its callers read and whether it stores anything.
 The unkeyed `deliveryRank` and `deliveryRankAcross` POSTs bypass that table and return their complete JSON answers.
 The markdown round trip, related-item check and result dry run store nothing.
 A successful keyed answer is usable only when the table settles on it and it matches the row.
@@ -1215,9 +1216,9 @@ An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing.
 A non-storing keyed route instead reports `DispatchAnswerMissingError`.
 A 2xx without the matching key cannot settle a storing write.
 
-Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on its `POST` and `PATCH` routes,
-except read-only computations declared `NoRequestKey`, such as delivery rank.
-The deploy order below says when the client may rely on that.
+Dispatch runs its keyed layer on named writes, including the goal start and stop routes.
+Read-only computations declared `NoRequestKey`, such as delivery rank, bypass that layer.
+The deploy order below says when the client may rely on keyed answers.
 A keyed retry therefore always sends the same key and encoded body again, without probing `/healthz` or keeping
 process or session memory of a server capability. A transport failure, a silence cut, a gateway or
 Dispatch 5xx (but `503 CHECK_STATES_UNSETTLED`, which Dispatch keeps for the key), a 408, a 429 and
@@ -1275,8 +1276,8 @@ Dispatch's own rule reads it) or not JSON, but for a bodiless 204 or 205: every 
 reads as JSON answers JSON (`WriteJSON`), so such a read is a `DispatchGatewayError` too, naming
 the body the same way, and a retry may succeed, since a proxy or a captive portal in the way can
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
-portal's page as no asks at all. Such a 2xx reaches that advice only for a read, a `PUT` or a
-`DELETE`: a keyed write's 2xx, a `POST`'s or a `PATCH`'s, is read by its own table
+portal's page as no asks at all. Such a 2xx reaches that advice only for reads and unkeyed writes:
+a keyed write's 2xx is read by its own table
 (`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
 `Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
 each version a document keeps from the file it was before a Markdown upload made it one, whatever
@@ -1309,11 +1310,11 @@ that may have reached Dispatch ("had no definitive answer when its deadline ende
 throws a transport failure as a `DispatchUnreachableError`, naming the configured URL and the
 failure's class, never the runtime's message, and the advice for a moved URL ("Dispatch at <url>
 is unreachable: …"): a read prints it as it stands, and an unsettled write quotes it whole as its
-failure. A PUT or a DELETE, and `dispatch api`'s write through `sendRoute` (any method but GET, a
-POST or a PATCH among them), carry no key, and each is sent again only where Dispatch ran none of
+failure. Unkeyed `PUT` and `DELETE` calls and `dispatch api` writes through `sendRoute` carry no
+key. Each is sent again only where Dispatch ran none of
 it: after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, each time once the answer's `Retry-After` passes, three sends at most; once more after
-`401 BROKER_TOKEN_NOT_ACTIVE`; and, for a PUT or a DELETE, after an old build's answer of no
+`401 BROKER_TOKEN_NOT_ACTIVE`; and, for an unkeyed PUT or DELETE, after an old build's answer of no
 route. Unlike a GET, none is sent again after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, which
 can follow an earlier commit of the write. Each is unsettled the same way, with one attempt and no
 `key`, when

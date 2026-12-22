@@ -57,7 +57,7 @@ func TestGoalLifecycleSendsOnlyToTheSessionsForEachEvent(t *testing.T) {
 	const issue = "TT-1"
 	seedIssue(t, rig.database, issue, new("session:ordinary-route"))
 	claimIssue(t, rig.database, issue, model.Actor{Kind: "session", ID: "claimant"})
-	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "session", new("moved-to"), new("items_complete"))
+	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "session", new("moved-to"), new("items_closed"))
 	seedDeliveryGoal(t, rig.database, secondGoalID, issue, "session", new("stopped-holder"), new("stopped"))
 	seedDeliveryGoal(t, rig.database, "00000000-0000-4000-8000-000000000003", issue, "session", new("active-holder"), nil)
 	startHolder := map[string]any{"kind": "session", "session_id": "initial-holder"}
@@ -67,7 +67,7 @@ func TestGoalLifecycleSendsOnlyToTheSessionsForEachEvent(t *testing.T) {
 			"holder": startHolder, "objective": map[string]any{"title": "Finish the test issue", "spec": nil, "plan_link": nil},
 		}),
 		goalDeliveryEvent(issue, "goal.moved", firstGoalID, map[string]any{"from": startHolder, "to": moveHolder}),
-		goalDeliveryEvent(issue, "goal.ended", firstGoalID, map[string]any{"end_reason": "items_complete", "open_item_ids": []string{}}),
+		goalDeliveryEvent(issue, "goal.ended", firstGoalID, map[string]any{"end_reason": "items_closed", "open_item_ids": []string{}}),
 		goalDeliveryEvent(issue, "goal.stopped", secondGoalID, map[string]any{
 			"stopped_by": map[string]any{"kind": "user", "id": "alice"}, "open_item_ids": []string{},
 		}),
@@ -102,72 +102,55 @@ func TestGoalLifecycleSendsOnlyToTheSessionsForEachEvent(t *testing.T) {
 	}
 }
 
-func TestGoalMoveToArchitectSendsOnlyToFormerDirectSession(t *testing.T) {
+func TestGoalMovesBetweenSessionAndArchitectReachOnlyTheDirectSession(t *testing.T) {
 	t.Parallel()
-	rig := newRoleRig(t)
-	const issue, role = "TT-1", "legion-tt-tt-1-architect"
-	const formerTopic = "notifications.agent.former-direct"
-	seedIssue(t, rig.database, issue, new("session:ordinary-route"))
-	rig.claim(t, role, "current-architect", session.SessionEntry{SelfSubscribed: true})
-	rig.silent(t, "notifications.role.>")
-	received := subscribe(t, rig.conn, formerTopic)
-	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "architect_role", nil, nil)
-	event := appendEvent(t, rig.database, rig.broker, goalDeliveryEvent(issue, "goal.moved", firstGoalID, map[string]any{
-		"from": map[string]any{"kind": "session", "session_id": "former-direct"},
-		"to":   map[string]any{"kind": "architect_role", "session_id": "current-architect"},
-	}))
-
-	holding(t, rig.deps()).scan(t.Context(), unfenced{})
-
-	requireGoalDestinations(t, rig.database, event, formerTopic)
-	if got := storedCopies(t, rig.client, formerTopic); got != 1 {
-		t.Fatalf("%s stored %d copies, want one", formerTopic, got)
-	}
-	if got := storedCopies(t, rig.client, "notifications.agent.>"); got != 1 {
-		t.Errorf("agent subjects stored %d copies, want only the former holder's copy", got)
-	}
-	if got := storedCopies(t, rig.client, "notifications.dispatch.issue.>"); got != 0 {
-		t.Errorf("issue subjects stored %d copies, want none", got)
-	}
-	envelope, payload := eventPayload(t, received, formerTopic)
-	want := map[string]any{
-		"goal_id": firstGoalID,
-		"issue":   issue,
-		"at":      fixtureTime.Format(time.RFC3339Nano),
-		"from":    map[string]any{"kind": "session", "session_id": "former-direct"},
-		"to":      map[string]any{"kind": "architect_role", "session_id": "current-architect"},
-	}
-	if envelope.SourceEventID != fmt.Sprint(event.ID) || !reflect.DeepEqual(payload, want) {
-		t.Fatalf("event %s carried %v, want event %d with %v", envelope.SourceEventID, payload, event.ID, want)
-	}
-}
-
-func TestGoalMoveFromArchitectSendsOnlyToNewDirectSession(t *testing.T) {
-	t.Parallel()
-	rig := newRoleRig(t)
-	const issue, role = "TT-1", "legion-tt-tt-1-architect"
-	const newSession, newTopic = "new-direct", "notifications.agent.new-direct"
-	seedIssue(t, rig.database, issue, new("session:ordinary-route"))
-	rig.claim(t, role, "former-architect", session.SessionEntry{SelfSubscribed: true})
-	rig.silent(t, "notifications.role.>")
-	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "session", new(newSession), nil)
-	event := appendEvent(t, rig.database, rig.broker, goalDeliveryEvent(issue, "goal.moved", firstGoalID, map[string]any{
-		"from": map[string]any{"kind": "architect_role", "session_id": "former-architect"},
-		"to":   map[string]any{"kind": "session", "session_id": newSession},
-	}))
-	holding(t, rig.deps()).scan(t.Context(), unfenced{})
-
-	requireGoalDestinations(t, rig.database, event, newTopic)
-	for topic, want := range map[string]uint64{
-		newTopic:                         1,
-		"notifications.agent.>":          1,
-		"notifications.role.>":           0,
-		"notifications.dispatch.issue.>": 0,
-		contracts.LegacyDispatchIssueSubject(issue, "goal.moved"): 0,
+	for _, tc := range []struct {
+		name     string
+		intoRole bool
+	}{
+		{name: "to_architect", intoRole: true},
+		{name: "from_architect"},
 	} {
-		if got := storedCopies(t, rig.client, topic); got != want {
-			t.Errorf("%s stored %d copies, want %d", topic, got, want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			const issue, role = "TT-1", "legion-tt-tt-1-architect"
+			const directSession, architect = "direct-session", "architect-session"
+			directTopic := contracts.LegacyAgentSubject(directSession)
+			seedIssue(t, rig.database, issue, new("session:ordinary-route"))
+			rig.claim(t, role, architect, session.SessionEntry{SelfSubscribed: true})
+			rig.silent(t, "notifications.role.>")
+			received := subscribe(t, rig.conn, directTopic)
+
+			direct := map[string]any{"kind": "session", "session_id": directSession}
+			assigned := map[string]any{"kind": "architect_role", "session_id": architect}
+			from, to := assigned, direct
+			kind, holder := "session", new(directSession)
+			if tc.intoRole {
+				from, to = direct, assigned
+				kind, holder = "architect_role", nil
+			}
+			seedDeliveryGoal(t, rig.database, firstGoalID, issue, kind, holder, nil)
+			event := appendEvent(t, rig.database, rig.broker, goalDeliveryEvent(issue, "goal.moved", firstGoalID,
+				map[string]any{"from": from, "to": to}))
+			holding(t, rig.deps()).scan(t.Context(), unfenced{})
+
+			requireGoalDestinations(t, rig.database, event, directTopic)
+			for topic, want := range map[string]uint64{
+				directTopic: 1, "notifications.agent.>": 1, "notifications.role.>": 0,
+				"notifications.dispatch.issue.>": 0, contracts.LegacyDispatchIssueSubject(issue, "goal.moved"): 0,
+			} {
+				if got := storedCopies(t, rig.client, topic); got != want {
+					t.Errorf("%s stored %d copies, want %d", topic, got, want)
+				}
+			}
+			envelope, payload := eventPayload(t, received, directTopic)
+			want := map[string]any{
+				"goal_id": firstGoalID, "issue": issue, "at": fixtureTime.Format(time.RFC3339Nano), "from": from, "to": to,
+			}
+			if envelope.SourceEventID != fmt.Sprint(event.ID) || !reflect.DeepEqual(payload, want) {
+				t.Fatalf("event %s carried %v, want event %d with %v", envelope.SourceEventID, payload, event.ID, want)
+			}
+		})
 	}
 }
 

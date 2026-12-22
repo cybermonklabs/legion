@@ -30,9 +30,9 @@ type goalStopQuery struct {
 }
 
 type goalLocalEndInput struct {
-	SessionID  string `json:"session_id"`
-	Kind       string `json:"kind" enum:"complete,drop"`
-	HostGoalID string `json:"host_goal_id"`
+	SessionID  string `json:"session_id" required:"true"`
+	Kind       string `json:"kind" enum:"complete,drop" required:"true"`
+	HostGoalID string `json:"host_goal_id" required:"true"`
 }
 
 func (s *server) getIssueGoal(w http.ResponseWriter, r *http.Request) {

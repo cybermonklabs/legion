@@ -419,10 +419,10 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
  * Everything else — any other 5xx, a 401, a 408 or 429, `409 KEY_IN_FLIGHT`, a broken body, a 2xx
  * that is no answer of Dispatch's, a page, a 3xx, a refusal before the key claim, an answer naming
  * another key or none, a credential failure, a transport failure after the request went out, a
- * silence cut, the deadline or the caller's stop — ends here. A write of `#send`'s (a PUT, a
- * DELETE or `sendRoute`'s write), which carries no key and is sent again only after an answer that
- * says nothing of it ran (`waitsOut`'s 429s, a dead token, an old build's answer of no route), ends
- * here too where `#send` says it may have taken effect. Dispatch's own 5xx is the reason itself,
+ * silence cut, the deadline or the caller's stop — ends here. An unkeyed write through `#send`
+ * is sent again only after an answer that says nothing of it ran (`waitsOut`'s 429s, a dead token,
+ * an old build's answer of no route). It ends here too where `#send` says it may have taken
+ * effect. Dispatch's own 5xx is the reason itself,
  * since Dispatch sends one when a write fails, which can be after the write committed. This is
  * deliberately no `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
  * `last` (also the `cause`) is what ended it, so a caller still reads a 5xx's code and status
@@ -446,8 +446,8 @@ export class DispatchWriteUnsettledError extends Error {
   constructor(
     readonly last: Error,
     readonly attempts: number,
-    /** The `Idempotency-Key` every attempt of the write carried; undefined for a write of
-     *  `#send`'s (a PUT, a DELETE or `sendRoute`'s write), which carries none. */
+    /** The `Idempotency-Key` every attempt of the write carried; undefined for an unkeyed
+     *  write through `#send`, including `sendRoute`. */
     readonly key: string | undefined,
     /**
      * What the write got, as the message's first clause, where `last` is no refusal that says it:
@@ -1210,7 +1210,7 @@ interface WriteProgress {
   toldRunning: boolean;
 }
 
-/** A POST or PATCH call: its one `Idempotency-Key`, its row (whether it stores anything is the
+/** A keyed write call: its one `Idempotency-Key`, its row (whether it stores anything is the
  *  row's, `rowStores`), the request as a text names it (`requestForText`), and what its attempts
  *  have shown. */
 interface WriteCall {
@@ -1364,12 +1364,12 @@ function refusalError(
  * `503 DATABASE_BUSY` (a bound of the server's own ended a call before the database answered it)
  * or `503 REQUEST_TIMEOUT` (the read deadline) can still come after an earlier statement of a
  * write committed, so only a GET is sent again after it. A read-only POST returns that refusal
- * without a retry. A PUT, a DELETE or `sendRoute`'s write, none of which carries a key, reads it
- * as a write that may have taken effect (`#send`). A `500 COMMIT_OUTCOME_UNKNOWN` is never waited
- * out: the write may have committed. Every other answer is the caller's at once. A POST or PATCH
- * through `#send`, including a read-only POST, is sent again after a 429 alone. Keyed POST/PATCH
- * calls go through `#sendWrite`, which asks again under the same key as its table says
- * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs the
+ * without a retry. An unkeyed write reads it as a write that may have taken effect (`#send`).
+ * A `500 COMMIT_OUTCOME_UNKNOWN` is never waited out: the write may have committed.
+ * Every other answer is the caller's at once. An unkeyed write through `#send` is sent again
+ * after a 429 alone. Keyed writes, including goal PUT and DELETE, go through `#sendWrite`, which
+ * asks again under the same key as its table says (write-outcome.ts, where a 429 is `try-later`
+ * and a 5xx `may-have-run`), so Dispatch runs the
  * write once.
  */
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
@@ -1705,7 +1705,7 @@ const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispa
  * and `deliveryRankAcross`) and a keyed POST whose route stores nothing (`rowStores` of its
  * `WriteCall.row`) are reads. A status that cannot clear answers the same request the same way.
  * One that can (`gatewayClears`) may clear for a read, and for a 2xx, which reaches here only for
- * a read, a PUT or a DELETE, none of which writes twice: a keyed write's 2xx is the write table's,
+ * a read or an unkeyed write: a keyed write's 2xx is the write table's,
  * and `#route` gives every 2xx's body that is not Dispatch's JSON back as it came, or refuses one
  * that holds a credential it presented (`DispatchCredentialEchoError`), so the 2xx of
  * `sendRoute`'s write never reaches here. A write answered so may already have taken effect only
@@ -4289,11 +4289,11 @@ export class DispatchClient {
   }
 
   /**
-   * A write under a key (`POST` or `PATCH`, `WriteCall`), with the status Dispatch answered, for a
-   * route whose status says what it did: its body sent as JSON, and its 2xx read into `row`, the
-   * members the method's callers read (`#writePayload`). The row is required, so a keyed write
-   * that names none does not compile; a read, a PUT or a DELETE goes through `#json`, which takes
-   * none. A POST whose row stores nothing (`rowStores`: a conversion, the related-item check, a
+   * A write under a key (`WriteCall`), with the status Dispatch answered, for a route whose
+   * status says what it did: its body sent as JSON, and its 2xx read into `row`, the members
+   * the method's callers read (`#writePayload`). The row is required, so a keyed write that
+   * names none does not compile; reads and unkeyed writes go through `#json`, which takes
+   * no row. A POST whose row stores nothing (`rowStores`: a conversion, the related-item check, a
    * result's dry run) is sent as every write is, under one key with its retries, never read as a
    * write that may have landed, and its failure is told as a read's. `options.key` is the caller's
    * own `Idempotency-Key`, where it has one intent across calls; `options.via` sends the write
@@ -4948,7 +4948,7 @@ export class DispatchClient {
   }
 
   /**
-   * A write (POST or PATCH): every attempt under the call's one key (`WriteCall`), with its
+   * A keyed write: every attempt under the call's one key (`WriteCall`), with its
    * outcome read from the transition table (`writeStep`, write-outcome.ts) and nothing else. Each
    * presentation, each attempt with its answer's body, each wait the call is stopped in, and the
    * end of the asking is one `WriteEvent`: the answer's (`answerEvent`), the credential's

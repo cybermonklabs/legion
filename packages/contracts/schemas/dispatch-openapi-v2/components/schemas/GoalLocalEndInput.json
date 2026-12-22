@@ -14,5 +14,10 @@
       "type": "string"
     }
   },
+  "required": [
+    "session_id",
+    "kind",
+    "host_goal_id"
+  ],
   "type": "object"
 }

@@ -51,19 +51,24 @@ func (s *server) prepareArchitectGoal(ctx context.Context, tx pgx.Tx, issue stri
 		return nil, nil
 	}
 	architect, err := goalArchitect(ctx, tx, issue)
-	if err != nil || architect == nil {
+	if err != nil || (architect == nil && !regrant) {
 		return nil, err
 	}
 	last, err := readLatestGoal(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
+	if architect == nil && last == nil {
+		return nil, nil
+	}
 	holder := model.GoalHolder{Kind: goalArchitectHolder, SessionID: architect}
 	if !regrant && last != nil && last.EndedAt == nil && last.Holder.Kind == goalSessionHolder {
 		ev, err := s.moveGoal(ctx, tx, last, holder, by)
 		return &ev, err
 	}
-	if last != nil && (!regrant || last.EndedAt == nil) {
+	// A reopen can grant the role before the daemon publishes its next holder. An ordinary
+	// publication cannot revive a goal that a person explicitly stopped.
+	if last != nil && (last.EndedAt == nil || (!regrant && deref(last.EndReason) == goalPersonStopped)) {
 		return nil, nil
 	}
 	at := goalTime(s)
@@ -80,7 +85,8 @@ func (s *server) grantArchitectGoalOnRepeatedSet(ctx context.Context, issue stri
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(
 			(select holder_kind = 'session' from dispatch_goals where issue_key = $1 and ended_at is null),
-			not exists (select 1 from dispatch_goals where issue_key = $1)
+			coalesce((select end_reason <> '`+goalPersonStopped+`' from dispatch_goals where issue_key = $1
+				order by started_at desc, goal_id desc limit 1), true)
 		)
 	`, issue).Scan(&mayNeedGoal); err != nil || !mayNeedGoal {
 		return err

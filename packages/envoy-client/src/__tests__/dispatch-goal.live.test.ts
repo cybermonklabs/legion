@@ -168,7 +168,11 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
           delivery: { consumer: true, epoch: "goal-live" },
         }),
       });
-      expect(response.status, await response.text()).toBe(200);
+      const body = await response.text();
+      expect(response.status, body).toBe(200);
+      expect(JSON.parse(body)).toMatchObject({
+        delivery: { mode: "consumer", subject: deliverSubject(session_id) },
+      });
     };
     const start = (target: string, holder: string, actor = ACTING, token?: string) =>
       runAs(actor, "goal", ["start", "--issue", target, "--session", holder], token);
@@ -266,7 +270,7 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       await register(FOLLOWER, [dispatchIssueSubject(PROJECT, issue, ">")]);
       await register(ARCHITECT, []);
 
-      refused(await start(issue, HOLDER, HOLDER), /person scope/);
+      refused(await start(issue, HOLDER, HOLDER), "OAUTH_SCOPE_REQUIRED");
       const initial = printed<IssueGoal>(await start(issue, HOLDER, ACTING, personToken)).goal;
       if (!initial) throw new Error("The person's start did not return its goal.");
       expect(initial).toMatchObject({
@@ -283,7 +287,10 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       expect(
         await asPerson("GET", `/api/v1/me/replies?issue=${issue}&kind=reply,agent&state=inbox`)
       ).toMatchObject({ total: 0 });
-      refused(await runAs(HOLDER, "goal", ["stop", "--issue", issue]), /person scope/);
+      refused(
+        await runAs(HOLDER, "goal", ["stop", "--issue", issue, "--goal-id", initial.goal_id]),
+        "OAUTH_SCOPE_REQUIRED"
+      );
       refused(await start(other, HOLDER), "GOAL_SESSION_BUSY");
 
       const moved = printed<IssueGoal>(await start(issue, NEXT)).goal;
@@ -463,10 +470,20 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
       );
 
       await upload(target, "plan.md", PLAN);
+      printed(
+        await checkIn(HOLDER, {
+          block_id: "review",
+          revision: 1,
+          state: "done",
+          evidence_url: `dispatch://${target}/spec`,
+        })
+      );
       const { items } = await architectClient.getIssueItems(target);
       if (!Array.isArray(items)) throw new Error("The Legion issue did not return an items array.");
       const ownerItems = items.filter(({ kind }) => kind === "owner");
       expect(ownerItems.map(({ block_id }) => block_id).sort()).toEqual(["review", "ship"]);
+      const openOwnerItems = ownerItems.filter(({ state }) => state === "open");
+      expect(openOwnerItems.map(({ block_id }) => block_id)).toEqual(["ship"]);
       const current = await asPerson<{ last_seq: number }>("GET", `/api/v1/issues/${target}`);
       const closed = await daemonClient.sendRoute(
         "PATCH",
@@ -481,25 +498,61 @@ describe.skipIf(!dispatchStackEnabled)("a goal through the real Dispatch CLI and
         {
           goal_id: reopened.goal_id,
           end_reason: "issue_done",
-          open_item_ids: expect.arrayContaining(ownerItems.map(({ item_id }) => item_id)),
+          open_item_ids: openOwnerItems.map(({ item_id }) => item_id),
         },
         [legacyAgentSubject(HOLDER)]
       );
+      const cleared = await daemonClient.sendRoute(
+        "PUT",
+        `/api/v2/issues/${target}/role-holder-set`,
+        JSON.stringify({ actor: DAEMON_ACTOR, holders: [] })
+      );
+      expect(cleared).toMatchObject({ payload: { holders: [] } });
       await asPerson("PATCH", `/api/v1/issues/${target}`, { status: "in_progress" });
       const grantedAgain = (await holderClient.getIssueGoal(target)).goal;
-      expect(grantedAgain).toMatchObject({
+      if (!grantedAgain)
+        throw new Error("Reopening without a published architect did not grant a goal.");
+      expect(grantedAgain).toMatchObject({ holder: { kind: "architect_role", session_id: null } });
+      expect(grantedAgain.goal_id).not.toBe(reopened.goal_id);
+      const publishedAgain = await daemonClient.sendRoute(
+        "PUT",
+        `/api/v2/issues/${target}/role-holder-set`,
+        JSON.stringify({ actor: DAEMON_ACTOR, holders: [{ role: "architect", session: HOLDER }] })
+      );
+      expect(publishedAgain).toMatchObject({ payload: { holders: expect.any(Array) } });
+      expect((await holderClient.getIssueGoal(target)).goal).toMatchObject({
+        goal_id: grantedAgain.goal_id,
         holder: { kind: "architect_role", session_id: HOLDER },
       });
-      expect(grantedAgain?.goal_id).not.toBe(reopened.goal_id);
+      await until("the reopened goal is recorded without delivery", async () =>
+        (await eventRows(target, "goal.started")).some(
+          ({ payload, settled }) => payload.goal_id === grantedAgain.goal_id && settled
+        )
+      );
+      const starts = await eventRows(target, "goal.started");
+      expect(starts).toHaveLength(3);
+      const regrant = starts.find(({ payload }) => payload.goal_id === grantedAgain.goal_id);
+      expect(regrant).toMatchObject({ notify: false, destinations: [] });
+      expect(delivered.filter(({ event }) => event === regrant?.id)).toEqual([]);
       await upload(other, "plan.md", PLAN);
+      printed(
+        await checkIn(HOLDER, {
+          block_id: "review",
+          revision: 1,
+          state: "done",
+          evidence_url: `dispatch://${other}/spec`,
+        })
+      );
       const otherItems = (await holderClient.getIssueItems(other)).items;
       if (!Array.isArray(otherItems))
         throw new Error("The second issue did not return an items array.");
       expect(otherItems).toHaveLength(2);
+      const openOtherItems = otherItems.filter(({ state }) => state === "open");
+      expect(openOtherItems.map(({ block_id }) => block_id)).toEqual(["ship"]);
       await asPerson("PATCH", `/api/v1/issues/${other}`, { status: "done" });
       await checkDelivery(other, "goal.stopped", [legacyAgentSubject(HOLDER)], {
         goal_id: acting.goal_id,
-        open_item_ids: expect.arrayContaining(otherItems.map(({ item_id }) => item_id)),
+        open_item_ids: openOtherItems.map(({ item_id }) => item_id),
       });
 
       // A real reply to the person's ask proves the same Inbox read can see an issue notification.
