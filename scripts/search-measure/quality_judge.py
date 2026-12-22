@@ -453,7 +453,7 @@ def _gateway_grade(judge, user, gateway_url, key):
         except HTTPError as error:
             status = error.code
             error.close()
-            if not (status == 429 or 500 <= status <= 599):
+            if not 500 <= status <= 599:
                 raise ScoreRefused(f"judge gateway HTTP {status}") from None
             failure = f"judge gateway HTTP {status}"
         except (OSError, http.client.HTTPException) as error:
