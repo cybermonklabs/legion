@@ -153,6 +153,10 @@ type statusRecorder struct {
 	lostAnswer       error
 	lostStatusAnswer error
 	writeBackErr     error
+	// keeps, when set, is the status Dispatch keeps the issue at for every write fenced on a
+	// sequence: it answers the issue as it stands at the write's own sequence, with a
+	// *dispatch.StatusKept built from the write it was sent, as its client reads Dispatch's kept answer.
+	keeps string
 	// keys is each key the fake's keyed layer holds with its first run's answer, and keyedRuns
 	// how many keyed requests ran (SetAcceptanceStatus). statusKeys is the key of every keyed
 	// status write sent (SetStatusAtKeyed), in order, a repeat under a key included.
@@ -186,14 +190,12 @@ type statusRecorder struct {
 	// approved.
 	approvals map[string]dispatch.Approval
 	issues    map[string]dispatch.Issue
-	// artifacts maps an issue key to the documents and files Dispatch lists for it; reviews maps a
-	// document id to its reviews, newest first, as Dispatch lists them, so a case can give a
-	// document a session's approval or Dispatch's own; and versions maps a document id to the
-	// markdown of each of its versions, by number. An issue or a document a case leaves out has
-	// none, and a version it gives no text is Dispatch's 404. None of these reads is logged in reads.
+	// artifacts maps an issue key to the documents and files Dispatch lists for it; and reviews maps
+	// a document id to its reviews, newest first, as Dispatch lists them, so a case can give a
+	// document a session's approval or Dispatch's own. An issue or a document a case leaves out has
+	// none. None of these reads is logged in reads.
 	artifacts map[string][]dispatch.Artifact
 	reviews   map[string][]dispatch.Review
-	versions  map[string]map[int]string
 	// artifactFails names the issues whose artifacts read fails with the error given, as Dispatch's
 	// trouble.
 	artifactFails map[string]error
@@ -211,12 +213,13 @@ type statusRecorder struct {
 	// for some children in a deployment; the listing still carries them unless listFails is set.
 	readFails map[string]error
 	listFails error
-	// plans is each version of a plan document this fake knows, by planVersion(id, version), and
-	// planErr, when set, every such read's answer instead.
+	// plans is each version of a document this fake knows with its blocks, a plan's or any other
+	// document's, by planVersion(id, version), as VersionBlocks and PlanDocument answer it; a version
+	// a case gives none is Dispatch's 404. planErr, when set, is either read's answer instead.
 	plans   map[string]dispatch.DocumentVersion
 	planErr error
 	// reads is every issue and document read, in order: `issue:<key>`, `approval:<id>` and
-	// `plan:<id>@<version>`.
+	// `plan:<id>@<version>`. A read of a version's blocks alone (VersionBlocks) is not logged in it.
 	reads []string
 	// t is the test IssueEvent and ProjectEvent fail, since the fake serves no stored Dispatch event
 	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
@@ -233,10 +236,16 @@ func planVersion(artifactID string, version int) string {
 	return fmt.Sprintf("%s@%d", artifactID, version)
 }
 
-// PlanDocument answers Dispatch's read of one version of a document with its blocks: the version
-// the case gave, or Dispatch's 404 for one it did not.
-func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
-	r.reads = append(r.reads, "plan:"+planVersion(artifactID, version))
+// withVersion gives document's version the blocks, on the issue the fake files document under.
+func (r *statusRecorder) withVersion(document string, version int, blocks ...dispatch.DocumentBlock) {
+	if r.plans == nil {
+		r.plans = map[string]dispatch.DocumentVersion{}
+	}
+	r.plans[planVersion(document, version)] = dispatch.DocumentVersion{ArtifactID: document, IssueKey: r.documents[document], Version: version, Blocks: blocks}
+}
+
+// versionRead answers the version the case gave, or Dispatch's 404 for one it did not.
+func (r *statusRecorder) versionRead(artifactID string, version int) (dispatch.DocumentVersion, error) {
 	if r.planErr != nil {
 		return dispatch.DocumentVersion{}, r.planErr
 	}
@@ -245,6 +254,20 @@ func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, vers
 		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "version not found"}
 	}
 	return document, nil
+}
+
+// VersionBlocks answers Dispatch's read of one version of a document with its blocks
+// (versionRead).
+func (r *statusRecorder) VersionBlocks(_ context.Context, artifactID string, version int) ([]dispatch.DocumentBlock, error) {
+	document, err := r.versionRead(artifactID, version)
+	return document.Blocks, err
+}
+
+// PlanDocument answers Dispatch's read of one version of a document with its blocks and its issue
+// (versionRead), and logs it in reads.
+func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
+	r.reads = append(r.reads, "plan:"+planVersion(artifactID, version))
+	return r.versionRead(artifactID, version)
 }
 
 // ListIssues answers Dispatch's project listing: every issue the fake knows, in key order, as the
@@ -320,6 +343,9 @@ func (r *statusRecorder) SetStatusAt(_ context.Context, reading dispatch.Issue, 
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
 	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
+	}
 	if err := r.changedSince(reading); err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -346,6 +372,9 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 	r.actBefore(reading.Key)
 	if r.writeBackErr != nil {
 		return dispatch.Issue{}, r.writeBackErr
+	}
+	if kept, err := r.kept(reading, status); err != nil {
+		return kept, err
 	}
 	store := func(written dispatch.Issue, err error) (dispatch.Issue, error) {
 		if r.keys == nil {
@@ -375,6 +404,17 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 		return dispatch.Issue{}, r.lostStatusAnswer
 	}
 	return written, err
+}
+
+// kept is Dispatch's kept answer to a write of status fenced on reading, where r.keeps is set: the
+// issue as it stands, at r.keeps and at the write's own sequence, and the *dispatch.StatusKept the
+// client reads from it. It answers no error where r.keeps is not set.
+func (r *statusRecorder) kept(reading dispatch.Issue, status string) (dispatch.Issue, error) {
+	if r.keeps == "" {
+		return dispatch.Issue{}, nil
+	}
+	issue := dispatch.Issue{Key: reading.Key, Status: r.keeps, LastSeq: reading.LastSeq}
+	return issue, &dispatch.StatusKept{Asked: status, Issue: issue}
 }
 
 // SetStatusMarked is this fake's own SetStatusAt too: the marked write is a status write.
@@ -628,19 +668,6 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 		return nil, err
 	}
 	return r.reviews[artifactID], nil
-}
-
-// DocumentVersion answers the markdown the case under test gave the document's version, and
-// Dispatch's 404 for a document this fake does not know or a version it holds no text for.
-func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
-	if _, ok := r.documents[artifactID]; !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
-	}
-	markdown, ok := r.versions[artifactID][version]
-	if !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
-	}
-	return markdown, nil
 }
 
 // WriteHandoff writes a handoff record as Dispatch's keyed layer takes one: the next version of
