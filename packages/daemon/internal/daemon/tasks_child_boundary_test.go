@@ -132,7 +132,7 @@ func TestAnOpenChildHoldsNoAcceptanceOrMergeOfAnExplicitPlan(t *testing.T) {
 	r := newChildBoundaryRig(t)
 	r.giveTasksPlan(tasksPlan{
 		order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer acceptance:owner"},
+		steps: map[string]string{"a": "implementer tester", "b": "implementer tester acceptance:owner"},
 	})
 	r.openGate(phase.Implementing)
 	worker, step := r.nextStep("the plan's prerequisite implementation")
@@ -140,12 +140,22 @@ func TestAnOpenChildHoldsNoAcceptanceOrMergeOfAnExplicitPlan(t *testing.T) {
 		t.Fatalf("the prerequisite starts %s, want a", step.task)
 	}
 	r.implement(worker, step)
+	worker, step = r.nextStep("the prerequisite's test")
+	if step.task != "a" || step.phase != string(phase.Testing) {
+		t.Fatalf("the prerequisite attester starts %s/%s, want a/testing", step.task, step.phase)
+	}
+	r.test(worker, step)
 	worker, step = r.nextStep("the plan's final implementation")
 	if step.task != "b" {
 		t.Fatalf("the dependent starts %s, want b", step.task)
 	}
 	child := r.openChild()
 	r.implement(worker, step)
+	worker, step = r.nextStep("the final task's test")
+	if step.task != "b" || step.phase != string(phase.Testing) {
+		t.Fatalf("the final attester starts %s/%s, want b/testing", step.task, step.phase)
+	}
+	r.test(worker, step)
 	r.waitPhase(phase.Accepting)
 	if got := r.signOff(r.key); got != r.lastStepInto() {
 		t.Fatalf("sign-off with %s open entered %s, want %s", child, got, r.lastStepInto())

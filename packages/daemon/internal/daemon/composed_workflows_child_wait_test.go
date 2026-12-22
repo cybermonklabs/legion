@@ -195,7 +195,7 @@ func composedExplicitChildWait(t *testing.T) {
 	r := newComposedChildWaitRig(t, "explicit")
 	plan := tasksPlan{
 		order: []string{"build", "integrate"}, needs: map[string][]string{"integrate": {"build"}},
-		steps: map[string]string{"build": "implementer tester", "integrate": "implementer:join"},
+		steps: map[string]string{"build": "implementer tester", "integrate": "implementer:join tester:join-test"},
 	}
 	artifact := r.givePlanText(r.planText(plan))
 	r.openGate(phase.Implementing)
@@ -203,7 +203,7 @@ func composedExplicitChildWait(t *testing.T) {
 	child, _ := r.fileDuring(worker, step, "child-wait-explicit-worker.json")
 	plan.order = []string{"build", "independent", "integrate"}
 	plan.needs["integrate"] = []string{"build", "independent"}
-	plan.steps["independent"] = "implementer:extra"
+	plan.steps["independent"] = "implementer:extra tester:extra-test"
 	version := r.nextVersion(artifact, r.planText(plan))
 	if status, body := r.registerPlan(artifact, version); status != http.StatusOK {
 		t.Fatalf("registering the later owner plan with an independent task returned %d %s", status, body)
@@ -214,13 +214,23 @@ func composedExplicitChildWait(t *testing.T) {
 	})
 	r.implement(independent, first)
 	r.implement(worker, step)
-	tester, test := r.nextStep("the unrelated build's testing step while its child is open")
-	if test.task != "build" || test.phase != string(phase.Testing) || r.issueRecord().ChildrenWait != nil {
-		t.Fatalf("the explicit plan did not start build/testing without a child wait: %+v", test)
+	tested := map[string]bool{}
+	for len(tested) < 2 {
+		tester, test := r.nextStep("the testing steps of build and independent while the child is open")
+		if test.phase != string(phase.Testing) || (test.task != "build" && test.task != "independent") || tested[test.task] ||
+			r.issueRecord().ChildrenWait != nil {
+			t.Fatalf("the explicit plan gave %s/%s after %v, want build and independent testing once each without a child wait", test.task, test.phase, tested)
+		}
+		tested[test.task] = true
+		r.test(tester, test)
 	}
-	r.test(tester, test)
 	integrator, integration := r.firstStepOf("integrate")
 	r.implement(integrator, integration)
+	tester, test := r.nextStep("the integration task's testing step")
+	if test.task != "integrate" || test.phase != string(phase.Testing) {
+		t.Fatalf("after the integration's implementation the explicit plan gave %s/%s, want integrate/testing", test.task, test.phase)
+	}
+	r.test(tester, test)
 	for {
 		agent, next := r.nextStep("the integration task's retro or merge")
 		if next.task != "integrate" {
