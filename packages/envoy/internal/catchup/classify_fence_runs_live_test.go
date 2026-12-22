@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -141,13 +140,14 @@ func TestAPartRequestOverALostHeadIsRefusedUnknownAfterItsFence(t *testing.T) {
 	t.Run("stale_head", func(t *testing.T) {
 		r := newRig(t, rigConfig{})
 		stale := &staleHead{}
-		a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: stale.writing, EvidenceStatus: stale.status}})
+		a := r.start("a", 0, replicaConfig{hooks: stale.hooks()})
 		c := r.contextOf(1, rigSession, 0)
 		answer := staleMessage(lostThenRegistered(t, r, c))
 		counted := fenceCounts(t, a.service, "unknown")
 		answerPinnedReads(t, a, stale.read)
 		stale.arm(t, c, 1, answer, staleRecord(t, r, c, answer))
 		collectionPart(c, listenerwire.CatchupVerbFollow, request())
+		stale.tookFence(t, 0, 0)
 		stale.fencedThenReadAgain(t)
 		requireFenceCounts(t, a.service, "unknown", counted, map[string]int64{"refused": 1})
 	})

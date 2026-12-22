@@ -6,13 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,116 +156,127 @@ func onlyReadFences(t *testing.T, r *rig, a *replica, c *contextClient, what str
 	noFenceCopies(t, r, []uint64{fence.Sequence})
 }
 
-// Case (32)'s runs 1, 3, 4 and 5 at the fence: the store seam answers the reader's head read with
-// a head from before a later write of it, and the fence over that head is refused, counted
-// refused under its cause, and stores nothing; read again, the current head's fence is
-// acknowledged and counted, and r.<sid> holds one empty value that expects the head key's subject
-// at the current revision. The first run's head is the registration's from before its
-// confirmation, the fourth's a head that carries lost and the fifth's a retirement, each from
-// before an acknowledged registration. The third run's read answers no message, so its fence
-// expects the head subject to hold nothing, through the guard, which finds the registration's
-// head and sends nothing.
+// beforeConfirmation registers c, which the tail check then confirms with its witness, and answers
+// c's head from before that confirmation, which replaced recorded when the confirmation replaced
+// it. Every record of c's head subject then leaves ENVOY_NOTIFICATIONS, as case (32)'s first two runs
+// ask, and another context's creation record lands after them, so the bucket's last sourced
+// revision, which the tail check reads to prove a head landed, stands past both of c's heads.
+func beforeConfirmation(t *testing.T, r *rig, c *contextClient, replaced *recorder[bus.SubjectMessage]) bus.SubjectMessage {
+	t.Helper()
+	c.registered(alphaTopic)
+	if answer := c.tailCheck(); answer.Result == nil {
+		t.Fatalf("the tail check of the registered context answered %+v, want registered", answer)
+	}
+	h := r.writer.Head(c.sid, c.ctx)
+	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil || h.Value.Registration.Witness == nil {
+		t.Fatalf("the head after the tail check is %+v, want a confirmed registration with its witness", h)
+	}
+	var stale bus.SubjectMessage
+	for _, msg := range slices.Backward(replaced.all()) {
+		value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err == nil && value.Status == listenerwire.CatchupStatusRegistered && value.Registration.ContextRetirementPair == nil {
+			stale = msg
+			break
+		}
+	}
+	if stale.Sequence == 0 {
+		t.Fatal("no head of the registration from before its confirmation was replaced")
+	}
+	(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, h.Revision)}).expireRecords(t, r)
+	other := contextIDOf(t, c.sid, 1)
+	r.writer.Landed(c.sid, other, r.writer.WriteHead(c.sid, other, listenerwire.CatchupContextCreation{Create: true}, 0))
+	return stale
+}
+
+// replacedHooks are stale's hooks with a BucketWriting hook that also records in replaced the
+// message each write of c's head key replaces.
+func replacedHooks(t *testing.T, r *rig, c *contextClient, stale *staleHead, replaced *recorder[bus.SubjectMessage]) catchup.Hooks {
+	t.Helper()
+	headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
+	hooks := stale.hooks()
+	hooks.BucketWriting = func(ctx context.Context, subject string) {
+		if subject == headKey {
+			if msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(ctx, catchuptest.ContextRecordsStream, subject); err == nil {
+				replaced.add(msg)
+			}
+		}
+		stale.writing(ctx, subject)
+	}
+	return hooks
+}
+
+// Case (32)'s runs 1, 3, 4 and 5, read by the tail check: the store seam (staleHead) serves every
+// read of the head key with a head from before a later write of it until the reader writes its
+// fence, and every read after it goes to the leader. The tail check proves a head's landing by its
+// reads, the bucket's last sourced revision past that head, and its read of the head subject's
+// newest record is answered with the head's own record where the stream holds it, so no read of a
+// later record sends it back to the head. Each run asserts first the row that took the fence, with
+// the run's head: run 1's head, the registration from before its confirmation, whose own record has
+// left the stream, by the resolver's fifth row; run 3's read, no message, by the third row, through
+// the guard; run 4's head that carries lost by the second; and run 5's retirement whose own record
+// has left by the sixth. Then the tail check answers registered from the current head, in run 1 by
+// the resolver's first row with the witness's pair; the fence was refused, counted refused under
+// unknown and followed by a read of the head, and stored nothing. A fence over the current head is
+// then acknowledged and counted, and r.<sid> holds one empty value that expects the head key's
+// subject at the current revision.
 func TestTheReadFenceRefusedByANewerHeadReadsAgainAndAnswersRegistered(t *testing.T) {
 	for _, run := range []struct {
-		name string
-		// stale builds the context's state and answers what its head read is answered with.
-		stale func(t *testing.T, r *rig, c *contextClient, replaced *recorder[bus.SubjectMessage]) (bus.SubjectMessage, error)
+		name     string
+		row      int
+		resolver uint64
+		// stale builds the context's state and answers what its head reads are answered with.
+		stale func(t *testing.T, r *rig, c *contextClient, replaced *recorder[bus.SubjectMessage]) func() (bus.SubjectMessage, error)
 	}{
-		{"run1_before_the_confirmation", func(t *testing.T, r *rig, c *contextClient, replaced *recorder[bus.SubjectMessage]) (bus.SubjectMessage, error) {
-			c.registered(alphaTopic)
-			if answer := c.tailCheck(); answer.Result == nil {
-				t.Fatalf("the tail check of the registered context answered %+v, want registered", answer)
-			}
-			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair == nil {
-				t.Fatalf("the head after the tail check is %+v, want a confirmed registration", h)
-			}
-			for _, msg := range slices.Backward(replaced.all()) {
-				value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
-				if err == nil && value.Status == listenerwire.CatchupStatusRegistered && value.Registration.ContextRetirementPair == nil {
-					return msg, nil
-				}
-			}
-			t.Fatal("no head of the registration from before its confirmation was replaced")
-			return bus.SubjectMessage{}, nil
+		{"run1_before_the_confirmation", 4, 5, func(t *testing.T, r *rig, c *contextClient, replaced *recorder[bus.SubjectMessage]) func() (bus.SubjectMessage, error) {
+			return staleMessage(beforeConfirmation(t, r, c, replaced))
 		}},
-		{"run3_no_message", func(t *testing.T, r *rig, c *contextClient, _ *recorder[bus.SubjectMessage]) (bus.SubjectMessage, error) {
+		{"run3_no_message", 3, 0, func(t *testing.T, r *rig, c *contextClient, _ *recorder[bus.SubjectMessage]) func() (bus.SubjectMessage, error) {
 			c.registered(alphaTopic)
-			return bus.SubjectMessage{}, noMessage
+			return staleNone
 		}},
-		{"run4_lost_before_the_registration", func(t *testing.T, r *rig, c *contextClient, _ *recorder[bus.SubjectMessage]) (bus.SubjectMessage, error) {
-			c.registered(alphaTopic)
-			h := r.writer.Head(c.sid, c.ctx)
-			lost := *h.Value
-			lost.Lost = listenerwire.CatchupLostKept
-			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, h.Revision))
-			stale := headMessage(t, r, c)
-			c.registered(alphaTopic)
-			return stale, nil
+		{"run4_lost_before_the_registration", 2, 0, func(t *testing.T, r *rig, c *contextClient, _ *recorder[bus.SubjectMessage]) func() (bus.SubjectMessage, error) {
+			return staleMessage(lostThenRegistered(t, r, c))
 		}},
-		{"run5_retirement_before_the_registration", func(t *testing.T, r *rig, c *contextClient, _ *recorder[bus.SubjectMessage]) (bus.SubjectMessage, error) {
+		{"run5_retirement_before_the_registration", 6, 0, func(t *testing.T, r *rig, c *contextClient, _ *recorder[bus.SubjectMessage]) func() (bus.SubjectMessage, error) {
 			c.registered(alphaTopic)
 			c.retired()
 			stale := headMessage(t, r, c)
+			(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, stale.Sequence)}).expireRecords(t, r)
 			c.registered(alphaTopic)
-			return stale, nil
+			return staleMessage(stale)
 		}},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			c := r.contextOf(1, rigSession, 0)
-			headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
 			replaced := &recorder[bus.SubjectMessage]{}
-			guarded := &recorder[[2]string]{}
-			var stalled atomic.Bool
-			a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{
-				BucketWriting: func(ctx context.Context, subject string) {
-					if subject != headKey {
-						return
-					}
-					if msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(ctx, catchuptest.ContextRecordsStream, subject); err == nil {
-						replaced.add(msg)
-					}
-				},
-				GuardWriting: func(_ context.Context, kind, subject string) { guarded.add([2]string{kind, subject}) },
-				// A leader that answers a head read from before the registration lists no head key.
-				EvidenceStatus: func(_ context.Context, subject string, status bus.StreamStatus) (bus.StreamStatus, error) {
-					if stalled.Load() && subject == headKey {
-						status.Subjects = maps.Clone(status.Subjects)
-						delete(status.Subjects, subject)
-					}
-					return status, nil
-				},
-			}})
-			stale, staleErr := run.stale(t, r, c, replaced)
-			if staleErr == nil && stale.Sequence >= r.writer.Head(c.sid, c.ctx).Revision {
-				t.Fatalf("the stale head at %d is no older than the head at %d", stale.Sequence, r.writer.Head(c.sid, c.ctx).Revision)
+			stale := &staleHead{}
+			a := r.start("a", 0, replicaConfig{hooks: replacedHooks(t, r, c, stale, replaced)})
+			answer := run.stale(t, r, c, replaced)
+			if msg, err := answer(); err == nil && msg.Sequence >= r.writer.Head(c.sid, c.ctx).Revision {
+				t.Fatalf("the stale head at %d is no older than the head at %d", msg.Sequence, r.writer.Head(c.sid, c.ctx).Revision)
 			}
 			before := fenceCounts(t, a.service, "unknown")
-			guardedBefore := len(guarded.all())
 			prior, priorHeld := collectionKey(t, r, fenceKeyOf(t, c.sid))
-			stalled.Store(true)
-			restore := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-				if read.Stream == catchuptest.ContextRecordsStream && read.Subject == headKey && read.Seq == 0 {
-					return stale, staleErr
+			answerPinnedReads(t, a, stale.read)
+			stale.arm(t, c, 1, answer, staleRecord(t, r, c, answer))
+			tail := c.tailCheck()
+			stale.tookFence(t, run.row, run.resolver)
+			registeredTail(t, "the tail check over the stale head", tail)
+			if run.resolver == 5 {
+				witness := r.writer.Head(c.sid, c.ctx).Value.Registration.Witness
+				if got := stale.classAfterFence(t); got.class.Row != 8 || got.class.Resolution.Row != 1 || witness == nil || got.class.Pair != witness.ContextRetirementPair {
+					t.Errorf("the class after the fence is row %d, the resolver's row %d, with the pair %+v, want row 8 by the resolver's first row with the witness's pair %+v", got.class.Row, got.class.Resolution.Row, got.class.Pair, witness)
 				}
-				return leader()
-			})
-			fenced, err := catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "unknown")
-			restore()
-			stalled.Store(false)
-			if !catchup.ReadFenceRefusedForTest(err) || fenced != stale.Sequence {
-				t.Fatalf("the fence over the head at %d answered %v at %d, want a refusal by the newer head", stale.Sequence, err, fenced)
 			}
+			stale.fencedThenReadAgain(t)
 			requireFenceCounts(t, a.service, "unknown", before, map[string]int64{"refused": 1})
 			if msg, held := collectionKey(t, r, fenceKeyOf(t, c.sid)); held != priorHeld || msg.Sequence != prior.Sequence {
 				t.Fatalf("the refused fence stored %+v, want the key as it was before it: %+v", msg, prior)
 			}
-			if staleErr != nil && !slices.Contains(guarded.all()[guardedBefore:], [2]string{"read-fence", headKey}) {
-				t.Errorf("the fence over a head read as no message made the guarded writes %v, want a read-fence write on %s", guarded.all()[guardedBefore:], headKey)
-			}
 
 			current := r.writer.Head(c.sid, c.ctx).Revision
-			fenced, err = catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "unknown")
+			fenced, err := catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "unknown")
 			if err != nil || fenced != current {
 				t.Fatalf("the fence over the head read again answered %v at %d, want an acknowledgement at %d", err, fenced, current)
 			}
@@ -277,28 +286,34 @@ func TestTheReadFenceRefusedByANewerHeadReadsAgainAndAnswersRegistered(t *testin
 	}
 }
 
-// Case (32)'s second run at the fence: the replica's pinned proxy holds back the fence's publish,
-// so no acknowledgement comes within the attempt's wait, and the fence answers unavailable with its
-// retry and counts unanswered under its cause; once the publish goes, a fence is acknowledged.
+// Case (32)'s second run: run 1's head, the registration's from before its confirmation whose own
+// record has left the stream, takes the tail check's read fence by the resolver's fifth row, and the
+// replica's pinned proxy holds back the fence's publish, so no acknowledgement comes within the
+// attempt's wait: the tail check answers unavailable with its retry and the fence counts unanswered
+// under unknown. Once the publish goes, a fence over the current head is acknowledged.
 func TestAnUnansweredReadFenceAnswersUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
-	c.registered(alphaTopic)
-	before := fenceCounts(t, a.service, "stored_read")
-	held := a.pinned.Withhold("$KV."+native.ContextRecordsBucket+"."+fenceKeyOf(t, c.sid), "")
-	_, err := catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "stored_read")
-	refusal, ok := catchup.RefusalOf(err)
-	if !ok || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil {
-		t.Fatalf("the fence whose publish went unanswered answered %v, want unavailable with its retry", err)
+	replaced := &recorder[bus.SubjectMessage]{}
+	stale := &staleHead{}
+	a := r.start("a", 0, replicaConfig{hooks: replacedHooks(t, r, c, stale, replaced)})
+	answer := staleMessage(beforeConfirmation(t, r, c, replaced))
+	before := fenceCounts(t, a.service, "unknown")
+	held := a.pinned.Withhold(fenceSubject(t, c.sid), "")
+	answerPinnedReads(t, a, stale.read)
+	stale.arm(t, c, 1, answer, staleRecord(t, r, c, answer))
+	tail := c.tailCheck()
+	stale.tookFence(t, 4, 5)
+	if tail.Result != nil || tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalUnavailable || tail.Refusal.RetryAfterMs == nil {
+		t.Fatalf("the tail check whose fence went unanswered answered %+v, want unavailable with its retry", tail)
 	}
-	requireFenceCounts(t, a.service, "stored_read", before, map[string]int64{"unanswered": 1})
+	requireFenceCounts(t, a.service, "unknown", before, map[string]int64{"unanswered": 1})
 	held.Release()
 	current := r.writer.Head(c.sid, c.ctx).Revision
-	if _, err := catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "stored_read"); err != nil {
+	if _, err := catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "unknown"); err != nil {
 		t.Fatalf("the fence once its publish goes answered %v, want an acknowledgement", err)
 	}
-	requireFenceCounts(t, a.service, "stored_read", before, map[string]int64{"unanswered": 1, "acknowledged": 1})
+	requireFenceCounts(t, a.service, "unknown", before, map[string]int64{"unanswered": 1, "acknowledged": 1})
 	requireFenceOver(t, r, c, current)
 }
 

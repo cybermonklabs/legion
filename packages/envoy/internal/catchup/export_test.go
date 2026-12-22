@@ -71,6 +71,9 @@ type Hooks struct {
 	// EvidenceRecordReads is told of each read of a head subject's records that an evidence read
 	// makes, with the subject and the sequence it reads from.
 	EvidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// Classified is told of each class a reader decides from a head it read, with the head's
+	// revision.
+	Classified func(ctx context.Context, sid, cid string, revision uint64, class Class)
 	// ClaimReading answers each reading a claim's check takes after its scan, in the place of the
 	// leader's STREAM.INFO of stream filtered on subject, which read takes.
 	ClaimReading func(ctx context.Context, stream, subject string, read func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
@@ -135,6 +138,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		evidenceFirstRecord: h.EvidenceFirstRecord,
 		evidenceSourceFirst: h.EvidenceSourceFirst,
 		evidenceRecordReads: h.EvidenceRecordReads,
+		classified:          h.Classified,
 		claimReading:        h.ClaimReading,
 		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,

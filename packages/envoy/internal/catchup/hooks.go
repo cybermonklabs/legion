@@ -101,6 +101,9 @@ type hooks struct {
 	// makes (headRecords.next), with the subject and the sequence it reads from, so a test counts
 	// what a classification reads.
 	evidenceRecordReads func(ctx context.Context, subject string, from uint64)
+	// classified is told of each class a reader decides from a head it read (classifyHead), with
+	// the head's revision, so a test reads the row a reader acted on.
+	classified func(ctx context.Context, sid, cid string, revision uint64, class Class)
 	// claimReading answers each reading a claim's check takes after its scan (settleClaim) in the
 	// place of the leader's STREAM.INFO of stream filtered on subject, which read takes, so a test
 	// lands a message around the reading or answers it as a server that holds an older part of
@@ -237,6 +240,12 @@ func (h hooks) noticeDue(ctx context.Context, subject string) {
 func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
+	}
+}
+
+func (h hooks) classifiedAs(ctx context.Context, c classification) {
+	if h.classified != nil {
+		h.classified(ctx, c.head.sid, c.head.cid, c.head.revision, c.class)
 	}
 }
 

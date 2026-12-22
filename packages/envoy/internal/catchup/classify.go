@@ -156,11 +156,13 @@ func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at
 	if read.stale {
 		return classification{}, true, nil
 	}
-	return classification{
+	c := classification{
 		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
 		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),
 		failure: read.failure, epoch: read.epoch,
-	}, false, nil
+	}
+	s.hooks.classifiedAs(ctx, c)
+	return c, false, nil
 }
 
 // binding is what c's challenge binds: the request subject's ckey, the bucket's generation, the
