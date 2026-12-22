@@ -77,6 +77,11 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 	return reviewStagePlan{Self: self, Mount: stageMountPoint(t), Path: strings.Join(path, ":")}
 }
 
+// customReviewStageRoles are review roles a deployment defines, beside the built-in reviewer: the
+// stage starts each as the reviewer starts, told the same recorded commits, and the test holds each
+// to what the reviewer gets.
+var customReviewStageRoles = []string{"security-reviewer", "critic"}
+
 // A reviewer starts in the issue workspace (LEGION_WORKSPACE), as every role of the pod does, and
 // sees its benign project setting (.omp/config.yml). It starts though it is the first role on the
 // volume and no shim has yet made the TMPDIR on the volume that every role is told. The reviewer
@@ -85,8 +90,11 @@ func newReviewStagePlan(t *testing.T) reviewStagePlan {
 // Successful preparation logs the verified head and base, while a refused preparation logs no
 // success. A retired review clone an earlier build kept on the volume stays there, and no role,
 // the reviewer included, sees it or writes through its cover to the volume. The implementer's
-// checkout does not move.
+// checkout does not move. Each review role the deployment defines (customReviewStageRoles) starts
+// as the reviewer does: its role-init prepares the recorded commits it is told, whatever its slot's
+// name, and it reads the head through the issue workspace with the Git role-init tells it.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	plan := newReviewStagePlan(t)
 	encoded, err := json.Marshal(plan)
@@ -137,6 +145,18 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
 		}
 	}
+	mergeBaseLogs := 0
+	for line := range strings.Lines(string(output)) {
+		if value, ok := strings.CutPrefix(line, "review preparation: merge-base took "); ok {
+			if _, err := time.ParseDuration(strings.TrimSpace(value)); err != nil {
+				t.Errorf("invalid merge-base duration %q: %v", value, err)
+			}
+			mergeBaseLogs++
+		}
+	}
+	if mergeBaseLogs < 2 {
+		t.Errorf("the two reviewer starts logged %d merge-base durations, want at least two\n%s", mergeBaseLogs, output)
+	}
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
@@ -155,12 +175,30 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 			}
 		}
 	}
+	for _, role := range customReviewStageRoles {
+		for _, want := range []struct{ key, value, why string }{
+			{"stage " + role + " status", "0", "the review role starts, as the reviewer does"},
+			{"agent-" + role + " pwd", report["stage workspace"], "the review role starts in the issue workspace, as the reviewer does"},
+			{"agent-" + role + " workspace", report["stage workspace"], "the review role is told the issue workspace"},
+			{"agent-" + role + " file", `"base\nfirst\n"`, "the review role's role-init prepared the recorded commits and told it their Git, as the reviewer's does"},
+			{"agent-" + role + " reviews", "0", "the review role sees no retired review clone"},
+			{"agent-" + role + " planted", "written", "what the review role writes there lands on its own cover"},
+			{"stage " + role + "-planted", "absent", "what the review role writes there never reaches the volume"},
+		} {
+			if got, ok := report[want.key]; !ok || got != want.value || got == "" {
+				t.Errorf("%s = %q, want %q: %s\n%s", want.key, got, want.value, want.why, output)
+			}
+		}
+	}
 }
 
 // TestReviewStageHelper is the issue pod's roles container: a roles directory, a fixed root and a
 // home on a memory filesystem of its own, and an issue volume whose shared clone holds the
-// issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
-// twice, the branch moving between them, then the tester's, and reports what it can see.
+// issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init,
+// then each custom review role's at the same head, then the reviewer's again with the branch moved,
+// then the tester's, and reports what it can see.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewStageHelper(t *testing.T) {
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
@@ -230,7 +268,7 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 			return nil, err
 		}
 	}
-	for _, role := range []string{"reviewer", "tester", "implementer"} {
+	for _, role := range slices.Concat([]string{"reviewer", "tester", "implementer"}, customReviewStageRoles) {
 		for _, name := range []string{RoleLauncherDir, RoleGHDir, RoleStateDir, filepath.Join(RolePrivateDir, "g1")} {
 			if err := os.MkdirAll(filepath.Join(rolesDir, role, name), 0o755); err != nil {
 				return nil, err
@@ -372,6 +410,13 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := generation("reviewer", "agent-reviewer", s.located.Dir, s.first); err != nil {
 		return err
 	}
+	// Each review role the deployment defines, told the same recorded commits the runtime tells
+	// the reviewer, under a slot named for that role rather than the reviewer.
+	for _, role := range customReviewStageRoles {
+		if err := generation(role, "agent-"+role, s.located.Dir, s.first); err != nil {
+			return err
+		}
+	}
 	second, err := s.commit("base\nfirst\nsecond\n", "second")
 	if err != nil {
 		return err
@@ -414,6 +459,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 // in, the workspace it is told, the nearest project configuration directory (.omp) at or above
 // that start directory, the pinned file the reviewer reads through that workspace, how many
 // entries the reviews directory shows it, and whether it could write there.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewAgentHelper(t *testing.T) {
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
@@ -466,6 +513,7 @@ func nearestProjectConfig(dir string) string {
 // start the shim. Each row reads the role's processes before role-init exits, not after the
 // launcher's cleanup, and requires the setup error to remain the last stderr line.
 func TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns(t *testing.T) {
+	t.Parallel()
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
@@ -580,8 +628,9 @@ const leftoverDrainBound = "500ms"
 // TestReviewLeftoverStageHelper is a row's stage of
 // TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns: the review stage's
 // layout, one generation whose setup the probe fails, and role-init's output and exit status.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestReviewLeftoverStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewLeftoverStageEnv)
 	if encoded == "" {
 		return
@@ -753,6 +802,11 @@ func setupGitProbe() {
 		first, err := os.OpenFile(filepath.Join(plan.Dir, setupFirstFetchFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		switch {
 		case errors.Is(err, fs.ErrExist):
+			// A retry after the first fetch: the failing cases refuse every fetch.
+			if plan.Fetch != fetchPasses {
+				fmt.Fprintln(os.Stderr, setupProbeFailure)
+				os.Exit(1)
+			}
 		case err != nil:
 			refuse("record the setup's first fetch", err)
 		default:

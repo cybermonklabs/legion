@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Build and check the normal receiver image before testing an actual-listener image control.
+# //packages/envoy:intake_receiver_image_{arm64,amd64} run it from the checkout; the listener is in
+# their runfiles (intake_receiver_image_check), where rules_go puts a go_binary at <name>_/<name>.
 set -euo pipefail
-usage='usage: test-intake-receiver-image.sh IMAGE_PREFIX LISTENER --file DOCKERFILE'
-image_prefix=${1:?$usage}
-listener=${2:?$usage}
-test "${3:-}" = --file
-dockerfile=${4:?$usage}
-test "$#" -eq 4
+usage='usage: test-intake-receiver-image.sh --file DOCKERFILE CONTEXT'
+test "$#" -eq 3 || { echo "$usage" >&2; exit 2; }
+test "$1" = --file || { echo "$usage" >&2; exit 2; }
+dockerfile=$2
+context=$3
+listener=${TEST_SRCDIR:?Bazel must provide the runfiles directory}/_main/packages/envoy/cmd/listener/listener_/listener
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide the test output directory}
 checker=.github/scripts/check-intake-receiver-image.sh
 scratch=$(mktemp -d "${TMPDIR:-${TEST_TMPDIR:?}}/intake-image-control.XXXXXXXX")
-image="$image_prefix-${scratch##*/}"
+image="legion-intake-receiver:${scratch##*/}"
 cleanup() {
   local status=$? cidfile container control_image
   for cidfile in "$scratch/mutation.cid" "$scratch/control.cid"; do
@@ -31,8 +33,10 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$out/normal" "$out/control"
-test -f "$listener"
-test -x "$listener"
+test -f "$listener" && test -x "$listener" || {
+  echo "test-intake-receiver-image.sh: no executable listener at $listener; the target's deps must hold //packages/envoy/cmd/listener" >&2
+  exit 1
+}
 printf 'target: //packages/envoy/cmd/listener:listener\npath: %s\n' "$listener" > "$out/listener.txt"
 sha256sum "$listener" > "$out/listener.sha256"
 
@@ -47,7 +51,7 @@ check_image() {
 }
 
 # The unique tag belongs to this invocation. Never replace or remove a caller's existing tag.
-docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" .
+docker buildx build --load --provenance=false --tag "$image" --file "$dockerfile" "$context"
 check_image "$image" "$out/normal"
 test "$checker_status" -eq 0
 

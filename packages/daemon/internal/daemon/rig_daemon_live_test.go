@@ -4,7 +4,7 @@
 // (packages/pi-legion/scripts/skill-scenarios/label-texts.sh daemon): rigDaemon over the
 // run's own PostgreSQL, NATS and Dispatch, with a GitHub stand-in of the test's own, and the
 // world's agent a real pane that the daemon itself launches. It has no own case. Its parts that
-// need no Oh My Pi, and their tests, are in rig_daemon_pane_test.go, which has no build tag.
+// need no Oh My Pi are in rig_daemon_pane_live_test.go.
 //
 // The run:
 //
@@ -43,6 +43,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -57,12 +58,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRigDaemonLive(t *testing.T) {
 	t.Parallel()
-	files, err := rigDaemonLiveFiles(os.Getenv)
+	files, err := rigDaemonLiveFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,9 +105,7 @@ func TestRigDaemonLive(t *testing.T) {
 	}
 	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
 	if world.MergeForward {
-		if reviewer := l.claims[l.token(claim.RoleReviewer)]; reviewer != nil {
-			l.reviewer = reviewer.session
-		}
+		l.reviewer = l.claims[l.token(claim.RoleReviewer)]
 	}
 	l.awaitReady(stop)
 	l.writeReady(files.ready)
@@ -147,11 +147,12 @@ type rigDaemonLive struct {
 	pushOffset    int64
 	reviewBarrier chan chan struct{}
 	// origin is the run's bare Git repository, and git runs commands under the request's HOME.
-	// pushes records the heads synchronized from origin. reviewer is the fake reviewer's session.
+	// pushes records the heads synchronized from origin. reviewer is the fake reviewer, which
+	// approves each mergeable head of a merge forward, nil in every other world.
 	origin   string
 	git      fixturegit.Runner
 	pushes   []rigDaemonPush
-	reviewer string
+	reviewer *stepClaimant
 }
 
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
@@ -192,7 +193,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	}
 	work := t.TempDir()
 	git := fixturegit.Isolated(t, req.Home)
-	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(req.Issue), work, world.watchesPushes())
+	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(world.Repository, req.Issue), work, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Commit string `json:"commit"`
 		Head   string `json:"head"`
@@ -210,10 +211,14 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
 	})
 	github.refs[base] = world.Case.BaseCommit
-	// A merge-stacked case's base pull request, which readRigWorld has read and checked (basePull):
+	// A merge-stacked case's base pull request, which readRigWorld has checked (caseBasePull):
 	// GitHub's stand-in holds it and the store records it before the boot (rigDaemonOver, seedAt).
+	basePull, err := caseBasePull(world)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
-		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: world.basePull,
+		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: basePull,
 	})
 	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
 		t.Fatal(err)
@@ -291,6 +296,13 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	// guard reads git through that same script again until its bound: the `jj log` with which the
 	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
 	o.paneLegion = local.legion
+	// The daemon trades its machine identity at the run's broker (brokerUrl, rig.sh's
+	// e2e/fake-broker.ts), which the run's Dispatch reads its token back from; the token file the
+	// trade presents is one the fake checks nothing of. The local runtime's panes keep the run's
+	// agent bearer (dispatchTokenFile) and are given none of this identity.
+	o.environ = append(tmuxBootEnviron(proof.cfg.StateDir),
+		"AGENT_SECRETS_URL="+req.BrokerURL, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE="+writeSecret(t, "machine-token", "rig-daemon-subject-token"))
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
@@ -350,15 +362,16 @@ func (l *rigDaemonLive) awaitMomentRole() {
 // rigLiveProof is newLiveProofOn over the run's NATS, natsURL: the stream the daemon consumes is
 // the run's own, which its Envoy listener has made already and may hold the run's messages, so it
 // is made only where it is missing. The daemon publishes its notices to the run's listener with the
-// run's Envoy bearer, and reads the run's Dispatch with the agent's bearer. natsURL can carry a
-// credential, so the test's own client dials it through natsauth.Connect, whose refusal and
+// run's Envoy bearer, and calls the run's Dispatch on dispatch_token_broker, with the token it
+// trades at the run's broker; the agent's bearer is its panes' (dispatch_token_file). natsURL can
+// carry a credential, so the test's own client dials it through natsauth.Connect, whose refusal and
 // failure name no part of the URL; testnats.Connect's failure would print it whole into the
 // output the run keeps.
 func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof {
 	t.Helper()
 	cfg := testConfig(t)
 	cfg.NatsURLs = []string{natsURL}
-	cfg.DispatchTokenFile = req.DispatchTokenFile
+	cfg.DispatchTokenFile, cfg.DispatchTokenBroker = req.DispatchTokenFile, true
 	cfg.EnvoyURL, cfg.EnvoyTokenFile = req.EnvoyURL, req.EnvoyTokenFile
 	p := liveProof{t: t, cfg: cfg, records: record.NewStore()}
 	conn, err := natsauth.Connect(cfg.NatsURLs, "", t.Name())
@@ -375,7 +388,7 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof 
 	} else if err != nil {
 		t.Fatalf("read the stream ENVOY_NOTIFICATIONS of the run's NATS: %v", err)
 	}
-	if p.st, err = store.Open(ctx, cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
@@ -446,9 +459,12 @@ func (l *rigDaemonLive) recordPush(key, head string) {
 	push := readRigPush(l.t, l.git, l.origin, l.world.head, head, l.world.base)
 	_, err := l.git.Try(l.origin, "git", "--git-dir", l.origin, "merge-base", "--is-ancestor", push.Main, head)
 	mergeable := err == nil
-	l.standIn.synchronizeRigPull(l.number, push, mergeable, l.reviewer, 1000+int64(len(l.pushes)))
+	l.standIn.synchronizeRigPull(l.number, push, mergeable)
 	event := l.publishPullAs(l.number, "synchronize", fmt.Sprintf("pr-%d-synchronize-%d", l.number, len(l.pushes)+1))
 	l.awaitProcessed("github", event)
+	if mergeable && l.reviewer != nil {
+		l.d.submitReview(api.ReviewSubmitRequest{GrantID: l.reviewer.grant(), Event: record.ReviewApprove, Body: "Approved the merge forward."})
+	}
 	l.pushes = append(l.pushes, push)
 	writeRigFile(l.t, filepath.Join(l.req.RunDir, "pushed-head.json"), struct {
 		Head      string `json:"head"`
@@ -713,9 +729,10 @@ func (l *rigDaemonLive) paneAlive() bool {
 	}
 }
 
-// watchGitHub replays successful gh review and merge commands as GitHub events.
+// watchGitHub replays successful gh merge commands as GitHub events. A review needs no replay:
+// the pane submits it through the daemon (submit_review), which posts it to the stand-in.
 func (l *rigDaemonLive) watchGitHub() {
-	if l.merged && l.file.Moment != "reviewing" {
+	if l.merged {
 		return
 	}
 	data, err := readRigLog(l.req.GHLog, l.ghLogOffset)
@@ -728,16 +745,12 @@ func (l *rigDaemonLive) watchGitHub() {
 	l.ghLogOffset += int64(len(data))
 	for line := range bytes.Lines(data) {
 		var call struct {
-			Argv       []string       `json:"argv"`
-			Exit       *int           `json:"exit"`
-			MergedHead string         `json:"mergedHead"`
-			Review     *rigPaneReview `json:"review"`
+			Argv       []string `json:"argv"`
+			Exit       *int     `json:"exit"`
+			MergedHead string   `json:"mergedHead"`
 		}
 		if json.Unmarshal(line, &call) != nil || call.Exit == nil || *call.Exit != 0 {
 			continue
-		}
-		if l.file.Moment == "reviewing" && call.Review != nil {
-			l.relayMomentReview(*call.Review, l.session)
 		}
 		argv := call.Argv
 		if len(argv) > 0 && argv[0] == "gh" {

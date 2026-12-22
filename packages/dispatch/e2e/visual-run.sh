@@ -26,7 +26,7 @@
 # other write a row's page tries is stopped and fails that row by name (e2e/visual-guard.ts).
 #
 # WHY THE SEED RUNS ON THE HOST AND THE SHOTS IN THE CONTAINER. `e2e/psql.ts` spawns the `psql`
-# binary, and both `resetDatabase()` (e2e/seed.ts) and the delivery fixtures
+# binary, and both `resetDatabase()` (e2e/reset.ts) and the delivery fixtures
 # (e2e/delivery-seed.ts) reach it; the pinned Playwright image carries no `psql`. The stack this
 # script starts below also binds 127.0.0.1, and a page in a bridge-networked container would
 # reach it over some other address and so be no secure context - a different configuration of
@@ -65,6 +65,24 @@ package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
 
+# Bazel's web directory can be outside the checkout mount. Resolve its runfile link on the host
+# and mount the real directory at the same path, so the browser process can read the same dist.
+dist_mount=$root
+dist_mode=
+if [ -n "${DISPATCH_E2E_WEB_DIST:-}" ]; then
+  case "$DISPATCH_E2E_WEB_DIST" in
+    /*) dist_path=$DISPATCH_E2E_WEB_DIST ;;
+    *) dist_path="$root/packages/envoy/$DISPATCH_E2E_WEB_DIST" ;;
+  esac
+  dist_mount=$(realpath -e -- "$dist_path") || {
+    echo "visual-run: cannot resolve web dist $dist_path" >&2
+    exit 1
+  }
+  [ -d "$dist_mount" ] || { echo "visual-run: web dist is not a directory: $dist_mount" >&2; exit 1; }
+  export DISPATCH_E2E_WEB_DIST="$dist_mount"
+  dist_mode=:ro
+fi
+
 # WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
 # outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
 # writes the corpus into stack 0's database alone (e2e/harness-ports.ts), and the container's
@@ -90,12 +108,15 @@ exports_fifo="${TMPDIR:-/tmp}/dispatch-visual-exports.$$"
 # servers are that process's own children (e2e/harness-up.ts), so they are gone only once it is,
 # and a stack left behind would hold its ports and its data directory against the next run.
 harness=""
+# The directory of the library the container's Chromium preloads (below), made by this run.
+netlink_dir=""
 cleanup() {
   if [ -n "$harness" ]; then
     kill "$harness" 2>/dev/null || true
     wait "$harness" 2>/dev/null || true
   fi
   rm -f "$exports_fifo" "$seed_json"
+  if [ -n "$netlink_dir" ]; then rm -rf "$netlink_dir"; fi
 }
 trap cleanup EXIT
 # A signal exits, and the exit runs the trap above. A cleanup bound to INT or TERM directly
@@ -144,6 +165,18 @@ done
 
 bun e2e/visual-seed.ts "$seed_json"
 
+# The library every Chromium of the suite preloads so no change of the host's network fails its
+# requests (e2e/chromium-network.ts): the container runs on the host's network, so its Chromium
+# needs it as much as any, and the image has no C compiler to build it. So it is built here, on
+# the host, into a directory this run makes for this user alone (mktemp -d, mode 0700), mounted
+# read-only at the same path, and named to the run inside by DISPATCH_E2E_CHROMIUM_NETLINK, which
+# the prefix sweep below forwards; the run inside uses a named library as given, and neither
+# builds nor removes it. The container runs as this uid, so it can read the directory.
+unset DISPATCH_E2E_CHROMIUM_NETLINK_OWNED
+netlink_dir=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-e2e-chromium-netlink-XXXXXX")
+cc -shared -fPIC -O2 -o "$netlink_dir/chromium-netlink.so" e2e/chromium-netlink.c
+export DISPATCH_E2E_CHROMIUM_NETLINK="$netlink_dir/chromium-netlink.so"
+
 # Every harness variable the container needs. `-e NAME` with no value forwards the host's, and
 # forwards nothing when the host has none, so a listener added to e2e/harness-ports.ts later
 # under a `DISPATCH_E2E_` name is carried by the prefix sweep without an edit here; one added
@@ -172,7 +205,7 @@ if [ "${GITHUB_ACTIONS:-}" = true ]; then
 fi
 
 # `$forward` is a list of flags and must split into words, which is what the disable is for.
-# The limits are docs/testing.md's rule for a container a test starts ("In a script, `docker
+# The limits are docs/testing/containers-a-test-starts.md's rule for a container a test starts ("In a script, `docker
 # run` takes `--cpus` and `--memory` before the image"), sized to this work: one worker per
 # project and one project at a time, so one Chromium drawing one page, with the test process
 # beside it. `--ipc=host` is Playwright's own recommendation for Chromium, whose shared memory
@@ -184,7 +217,9 @@ status=0
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
   -v "$root:$root" \
+  -v "$dist_mount:$dist_mount$dist_mode" \
   -v "$seed_json:$seed_in_container:ro" \
+  -v "$netlink_dir:$netlink_dir:ro" \
   -w "$root/packages/dispatch" \
   -e HOME=/tmp \
   $forward \

@@ -1,12 +1,15 @@
 # shellcheck shell=bash disable=SC2154 # the variables named below are the caller's to set
 # clients.sh — the client processes smoke-role-takeover.sh drives its rows with, and what each
 # one sent: a recording proxy and a process per client (start_proxy, client_fifo, client_ready,
-# start_omp, start_claude), one command answered on a client's stdout (send), the readers of
-# that client's proxy log — the claims it made (claim_status, claim_holder, first_claim_status,
-# first_claim_holder, made_claim, claim_count), the registrations it sent (instance_id,
-# registered_at, first_registered_at), the requests of either kind (claim_writes), its
-# deregistration (delete_answer) and its hand-backs (release_status, release_instance, released)
-# — and the two ways a row makes a holder answer for its claim (renew_omp, renew_claude).
+# start_omp, start_claude, which is launch_claude then claude_started), one command answered on a
+# client's stdout (send), the readers of that client's proxy log — the claims it made
+# (claim_status, claim_holder, first_claim_status, first_claim_holder, made_claim, claim_count),
+# the registrations it sent (instance_id, registered_at, registered_done_at, registered_taken_at,
+# first_registered_at), the requests of either kind (claim_writes), its deregistration
+# (delete_answer) and its hand-backs (release_status, release_instance, released) — and the ways a
+# row makes a holder answer for its claim (renew_omp, renew_claude, start_claude_held_off, which
+# renews through a second server's boot, and tick_omp and tick_omp_stop, which keep an Oh My Pi
+# holder registering on its own timer through a call).
 #
 # smoke-role-takeover.sh sources it, as it sources local-stack.sh and listener-api.sh beside it:
 # what that smoke knows about the stack is in the first file, what it knows about the listener's
@@ -83,7 +86,7 @@ start_omp() {
   start_proxy "$label"
   mkdir -p "${home}/cwd"
   jq -n --arg url "${proxy_url[$label]}" --arg nats "$nats_url" \
-    '{envoy: {url: $url, natsUrls: [$nats]}, dispatch: {enabled: false}, askgate: {enabled: false}}' \
+    '{envoy: {url: $url, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"${home}/envoy.json"
   client_fifo "$label"
   (cd -- "${repo_root}/packages/pi-envoy" &&
@@ -103,6 +106,13 @@ start_omp() {
 # server under it. Two labels given one STATE_DIR are two `claude` processes of one user, which
 # share one plugin data directory, as they do on a real machine.
 start_claude() {
+  launch_claude "$@"
+  claude_started "$1"
+}
+
+# launch_claude LABEL SESSION STATE_DIR HEARTBEAT_MS: start_claude up to its process, without the
+# wait for its ready line, for a row that acts while the channel server boots.
+launch_claude() {
   local label="$1" session="$2" state="$3" heartbeat="$4" config="${work}/${1}-claude-config"
   start_proxy "$label"
   mkdir -p "$config" "$state"
@@ -118,8 +128,51 @@ start_claude() {
     <"${work}/${label}.stdin" >"${client_out[$label]}" 2>"${work}/logs/${label}.err" &
   client_pid["$label"]=$!
   scenario_pids+=($!)
-  wait_for 120 client_ready "$label" ||
+}
+
+# claude_started LABEL [SECONDS]: the client's ready line, which it writes once its channel server
+# is up and the server's identity is admitted, within SECONDS (120 unless given). A client that
+# exits without one is refused at once.
+claude_started() {
+  local label="$1" seconds="${2:-120}"
+  up_or_gone() {
+    client_ready "$label" || ! kill -0 "${client_pid[$label]}" 2>/dev/null
+  }
+  { wait_for "$seconds" up_or_gone && client_ready "$label"; } ||
     refuse "the ${label} Claude Code channel server did not start: $(tail -n 10 "${work}/logs/${label}.err") $(tail -n 10 "${work}/logs/${label}-channel.err" 2>/dev/null)"
+}
+
+# start_claude_held_off LABEL SESSION STATE_DIR HEARTBEAT_MS HOLDER: start_claude for a second
+# `claude` of SESSION that shares HOLDER's plugin data directory, whose record of SESSION names the
+# role HOLDER's channel server holds. The new server claims that role back under SESSION, naming
+# SESSION, as it boots (`restoreRole` in packages/claude-envoy/src/envoy-channel-server.ts), before
+# its ready line, so the moment of that claim is the boot's to decide. HOLDER answers for its claim
+# from before LABEL starts until LABEL is up, that first claim answered: its client repeats
+# renew_claude's registration a quarter second after each one is answered, on timers of its own
+# (`repeat` in claude-client.ts), so the renewals go on whatever the boot costs and whenever this
+# script stalls; only a stall of the holder's own client or server, or of the listener, can let the
+# claim land past the window now. One renewal before the boot left the claim a whole boot after
+# it, and a boot under load can take longer than the live window: 12 s against 10 s in run
+# 49836644360, where the claim was granted (dispatch://INFRA-7852). Renewals this script sent one
+# by one left a gap whenever the script itself stalled: one of 10.8 s on a loaded dev box. The
+# repeat ends, its last registration answered, before the row reads anything, and the ready line
+# is awaited inside the same 120 s as start_claude's.
+start_claude_held_off() {
+  local label="$1" session="$2" holder="$5" deadline=$((SECONDS + 120))
+  send "$holder" "$(jq -nc --arg t "notifications.team.smoke-takeover-${run_id}" \
+    '{op:"repeat",name:"envoy_subscribe",args:{topics:[$t]},everyMs:250}')"
+  launch_claude "$1" "$2" "$3" "$4"
+  claimed_or_ended() {
+    made_claim "$label" "$session" "$session" || client_ready "$label" ||
+      ! kill -0 "${client_pid[$label]}" 2>/dev/null
+  }
+  wait_for "$((deadline > SECONDS ? deadline - SECONDS : 0))" claimed_or_ended || true
+  # Readiness is decided inside the one deadline, with nothing between, and only then does the
+  # holder stop and this wait for its last registration to be answered, so the drain cannot turn a
+  # startup that ran out into one that came up.
+  claude_started "$label" "$((deadline > SECONDS ? deadline - SECONDS : 0))"
+  send "$holder" '{"op":"repeat-stop"}'
+  send "$holder" '{"op":"repeat-wait"}'
 }
 
 reply=""
@@ -191,6 +244,29 @@ registered_at() {
   local at
   at="$(jq -r --arg sid "$2" \
     'select(.path == "/v1/interests/subscribe" and .request.session_id == $sid) | .at' \
+    "${proxy_log[$1]}" 2>/dev/null | tail -n 1)"
+  printf '%s' "${at:-0}"
+}
+
+# registered_done_at LABEL SESSION: when the listener's answer to that client's last registration
+# of SESSION reached the proxy, 0 for never. `at` is when a request reached the proxy, so of two
+# clients' registrations in flight together the one sent later can be applied first; a
+# registration sent after another's answer came back was applied after it.
+registered_done_at() {
+  local at
+  at="$(jq -r --arg sid "$2" \
+    'select(.path == "/v1/interests/subscribe" and .request.session_id == $sid) | .at + .ms' \
+    "${proxy_log[$1]}" 2>/dev/null | tail -n 1)"
+  printf '%s' "${at:-0}"
+}
+
+# registered_taken_at LABEL SESSION: when that client's last registration of SESSION the listener
+# took (200) reached the proxy, 0 for never. A 503 renews nothing, so a row that needs the client
+# to have answered for its claims reads this one.
+registered_taken_at() {
+  local at
+  at="$(jq -r --arg sid "$2" \
+    'select(.path == "/v1/interests/subscribe" and .request.session_id == $sid and .status == 200) | .at' \
     "${proxy_log[$1]}" 2>/dev/null | tail -n 1)"
   printf '%s' "${at:-0}"
 }
@@ -280,6 +356,28 @@ renew_omp() {
   send "$label" '{"op":"heartbeat"}'
   wait_for "$listener_wait_timeout" registered_again ||
     refuse "the ${label} client did not re-register ${session} within ${listener_wait_timeout}s"
+}
+
+# tick_omp LABEL SESSION: that Oh My Pi process's heartbeat pass on a timer of its own, every
+# quarter second ({"op":"heartbeats"}), returning once the listener has taken (200) a
+# registration of SESSION sent after the timer was armed. Until tick_omp_stop the holder answers
+# for its claim on that timer, so a claim or a call that needs it live finds it live however long
+# this script takes to reach it: renew_omp right before such a call still left this script's own
+# next step between.
+tick_omp() {
+  local label="$1" session="$2" armed
+  armed="$(date +%s%3N)"
+  send "$label" '{"op":"heartbeats","everyMs":250}'
+  ticked() {
+    [[ "$(registered_taken_at "$label" "$session")" -gt "$armed" ]]
+  }
+  wait_for "$listener_wait_timeout" ticked ||
+    refuse "the ${label} client did not re-register ${session} on its own timer within ${listener_wait_timeout}s"
+}
+
+# tick_omp_stop LABEL: tick_omp's timer cleared; a pass already under way runs on.
+tick_omp_stop() {
+  send "$1" '{"op":"heartbeats-stop"}'
 }
 
 # renew_claude LABEL: one registration from that channel server, answered once it has landed. The

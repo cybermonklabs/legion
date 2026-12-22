@@ -22,15 +22,13 @@ const (
 	AskAnswerPart   = "answer"
 )
 
-const (
-	askOptionJoin = " — "
-	askAnswerJoin = " - "
-)
+// askOptionJoin is what stands between an option's label and its description in the option's part.
+const askOptionJoin = " — "
 
 // AskParts is the parts of the ask in order: its question, then each option in the ask's row
 // order, then its current answer, which it has only while the ask holds one. A part's text is the
 // ask row's own text: the question, an option as "<label> — <description>" or its label alone,
-// and the answer as askAnswerText renders it.
+// and the answer as its one line (model.AskAnswer.Line).
 //
 // A part's identity hash, which the ids align on (itemblocks.Align), is salted with the part's
 // type: itemblocks.matchKey matches on the hash alone, so an option whose text is the question's
@@ -69,12 +67,12 @@ func askPart(partType, partText string) itemblocks.Block {
 	return itemblocks.Block{Type: partType, Text: partText, Hash: itemblocks.Hash(partType + "\n" + partText)}
 }
 
-// askAnswerPart is the ask's answer part: its text is the answer alone (askAnswerText), where its
-// identity hash is salted with the answerer too, so an answer another person gives is a part of
-// its own and no part records a maker who did not make it. The maker the part row keeps is
-// askPartMakers'.
+// askAnswerPart is the ask's answer part: its text is the answer alone, as one line
+// (model.AskAnswer.Line), where its identity hash is salted with the answerer too, so an answer
+// another person gives is a part of its own and no part records a maker who did not make it. The
+// maker the part row keeps is askPartMakers'.
 func askAnswerPart(answer model.AskAnswer) itemblocks.Block {
-	part := askPart(AskAnswerPart, askAnswerText(answer))
+	part := askPart(AskAnswerPart, answer.Line())
 	part.Hash = itemblocks.Hash(AskAnswerPart + "\n" + answer.User + "\n" + part.Text)
 	return part
 }
@@ -84,25 +82,6 @@ func askOptionText(option model.AskOption) string {
 		return option.Label
 	}
 	return option.Label + askOptionJoin + option.Description
-}
-
-// askAnswerText is an answer's part text, the one line an ask.answered event's summary renders it
-// as (outbox.askAnswerText): the labels it selected, ", " between them, then " - " and the text
-// it was given, with either half alone when the other is empty.
-func askAnswerText(answer model.AskAnswer) string {
-	selected := strings.Join(answer.Selected, ", ")
-	written := ""
-	if answer.Text != nil {
-		written = *answer.Text
-	}
-	switch {
-	case written == "":
-		return selected
-	case selected == "":
-		return written
-	default:
-		return selected + askAnswerJoin + written
-	}
 }
 
 // askPartMakers is the maker each part records in ask_blocks.made_by, in AskParts' order: null
@@ -390,11 +369,12 @@ type AskIDs struct {
 	Answer   string
 }
 
-// AskPartIDs is the part ids of each of asks, in the order they were given, read in one
-// statement over the part rows PlanAskParts plans and ItemIndexing.Queue writes. A reader shows
-// them beside each option and the answer, so a reference to either can be written:
-// `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's revision with `@v<N>`. The same
-// ask may be given twice - two event payloads of one ask - and each is matched on its own.
+// QueueAskPartIDs queues in b the read of the part ids of each of asks, in the order they were
+// given, in one statement over the part rows PlanAskParts plans and ItemIndexing.Queue writes, and
+// reads its rows into ids once the batch is closed. A reader shows them beside each option and the
+// answer, so a reference to either can be written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned
+// to the ask's revision with `@v<N>`. The same ask may be given twice - two event payloads of one
+// ask - and each is matched on its own.
 //
 // A part is matched to the option or the answer it stands for by what identifies it: its type
 // and the identity hash of its own text (AskParts, which salts an answer's with its answerer),
@@ -406,28 +386,8 @@ type AskIDs struct {
 // ask with no state row, which no build with the part index has written, carries no id and
 // revision 0, so a read of an ask never depends on the index being current.
 //
-// It is the sequential half of the one read: QueueAskPartIDs queues the same statement, reads it
-// with the same scan and matches the parts the same way, for a caller that reads the ids beside
-// its other reads (api.queueAskDetails, for the issue read's batch and every list of asks), so
-// the two paths cannot drift.
-func AskPartIDs(ctx context.Context, q store.Queryer, asks []*model.Ask) ([]AskIDs, error) {
-	if len(asks) == 0 {
-		return nil, nil
-	}
-	stored, err := askPartRows(ctx, q, askRowIDs(asks))
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]AskIDs, len(asks))
-	askPartIDsOf(asks, stored, ids)
-	return ids, nil
-}
-
-// QueueAskPartIDs is the batched half: it queues AskPartIDs' statement in b and reads its rows
-// into ids, one entry per ask in the order they were given, for a caller that reads the part ids
-// beside its other reads instead of spending a round trip on it (api.queueAskDetails). ids holds
-// one entry per ask and is filled once the batch is closed; no ask queues nothing and leaves ids
-// as it is, so a caller need not ask whether it has any.
+// ids holds one entry per ask; no ask queues nothing and leaves ids as it is, so a caller need not
+// ask whether it has any.
 func QueueAskPartIDs(b *pgx.Batch, asks []*model.Ask, ids []AskIDs) {
 	if len(asks) == 0 {
 		return
@@ -454,7 +414,7 @@ func askRowIDs(asks []*model.Ask) []string {
 }
 
 // askPartIDsOf fills ids with the part ids of each ask from the parts stored for it, matching
-// them as AskPartIDs describes: an ask with no stored parts carries no id and revision 0, and
+// them as QueueAskPartIDs describes: an ask with no stored parts carries no id and revision 0, and
 // every ask carries one entry per option whatever the index holds.
 func askPartIDsOf(asks []*model.Ask, stored map[string]storedAskParts, ids []AskIDs) {
 	for index, ask := range asks {
@@ -472,7 +432,7 @@ func askPartIDsOf(asks []*model.Ask, stored map[string]storedAskParts, ids []Ask
 	}
 }
 
-// storedAskParts is one ask's indexed parts as askPartRows reads them: the revision its parts
+// storedAskParts is one ask's indexed parts as scanAskPartRows reads them: the revision its parts
 // have reached, and the id, the type and the identity hash of the text of each current part, in
 // position order (AskParts' order: the question, then the options, then the answer the ask holds
 // now).
@@ -503,8 +463,8 @@ func (stored storedAskParts) idsOf(parts []itemblocks.Block) []string {
 
 // askPartRowsStatement reads the indexed parts of each ask, one row per ask with a state row,
 // with the parts of each as arrays in position order, as a comment's blocks are read; an ask
-// whose state row holds no part yet reads as an empty list. One statement for the whole list,
-// run by both halves of the read (AskPartIDs, QueueAskPartIDs).
+// whose state row holds no part yet reads as an empty list. One statement for the whole list
+// (QueueAskPartIDs).
 const askPartRowsStatement = `
 		select s.ask_id::text, s.revision,
 		       coalesce(array_agg(b.block_id order by b.position) filter (where b.block_id is not null), '{}') as ids,
@@ -516,20 +476,8 @@ const askPartRowsStatement = `
 		group by s.ask_id, s.revision
 	`
 
-// askPartRows runs askPartRowsStatement on q, keyed by ask id; an ask with no state row, which
-// no build with the part index has written, is absent.
-func askPartRows(ctx context.Context, q store.Queryer, askIDs []string) (map[string]storedAskParts, error) {
-	rows, err := q.Query(ctx, askPartRowsStatement, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("read ask parts: %w", err)
-	}
-	defer rows.Close()
-	return scanAskPartRows(rows, len(askIDs))
-}
-
-// scanAskPartRows reads the rows askPartRowsStatement returns, keyed by ask id. A batch can hand
-// it rows that already hold an error - one the sequential Query would have returned itself - and
-// that error is wrapped here as askPartRows wraps its Query's.
+// scanAskPartRows reads the rows askPartRowsStatement returns, keyed by ask id. The batch hands it
+// rows that can already hold the statement's own error, which it wraps as it wraps a scan's.
 func scanAskPartRows(rows pgx.Rows, expected int) (map[string]storedAskParts, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read ask parts: %w", err)

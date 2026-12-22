@@ -29,6 +29,10 @@ const messages = Array.from({length: 101}, (_, i) => "Commit " + i + "\\n\\nDisp
 const seed = {"acme/widgets": {
   installation_id: 1, contents: "read", actions: "read", pull_requests: "read",
   commit_pulls: {[sha]: [7]},
+  check_runs: {[sha]: [
+    {app_id: null, check_suite_id: 1, conclusion: null, id: 1, name: "no-app", status: "queued"},
+    {check_suite_id: 2, conclusion: null, id: 2, name: "actions", status: "queued"}
+  ]},
   pulls: {
     7: {head_sha: sha, head_repo: "acme/widgets", head_ref: "work/neutral", base_ref: "main",
       state: "closed", merged: true, title: "A change", body: "Dispatch: PROOF-1",
@@ -103,7 +107,11 @@ assert.equal(after.paths["/healthz"], 1);
 assert.ok(Object.keys(after.paths).every((path) => !path.startsWith("/__fixture/")));
 await putFixture("/__fixture/requests", {});
 assert.deepEqual((await get("/__fixture/requests")).paths, {});
-console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters");
+// The badge's browser rows take what they cover from these two answers.
+const checkRuns = (await get("/repos/acme/widgets/commits/" + sha + "/check-runs")).check_runs;
+assert.deepEqual(checkRuns.map((run) => [run.name, run.app]),
+  [["no-app", null], ["actions", {id: 15368, slug: "github-actions"}]]);
+console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters, check-run Apps");
 process.exit(0);`,
       ],
       bound: "short",
@@ -113,6 +121,81 @@ process.exit(0);`,
     console.log(run.stdout);
     expect(run.code, run.stderr).toBe(0);
     expect(run.stdout).toContain("PASS complete pull, commit-pulls, paginated messages");
+  },
+  rowLimit("short")
+);
+
+// The results read's commit-pulls answer names each pull request's base repository, the repository
+// read says whether it is a fork, and a commit GitHub no longer holds answers 422 on both commit
+// routes, which still count it: what tells Dispatch's held answers apart from the ones that keep
+// their span.
+test(
+  "a pull request names its base repository, a fork says so, and a gone commit answers 422",
+  async () => {
+    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+    const run = await runBounded({
+      argv: [
+        process.execPath,
+        "--eval",
+        `import { strict as assert } from "node:assert";
+let origin = "";
+const log = console.log;
+console.log = (line) => {
+  const match = /fake github listener on (127\\.0\\.0\\.1:\\d+)/.exec(String(line));
+  if (match) origin = "http://" + match[1];
+  log(line);
+};
+// Static import would boot the side-effectful listener before its ready-line capture is installed.
+await import(${JSON.stringify(module)});
+assert.ok(origin, "fake GitHub did not report its address");
+const sha = "7".repeat(40);
+const gone = "9".repeat(40);
+// The gone commit is also a bare commit the repository held, so the 422 comes from gone_commits.
+const seed = {
+  "acme/widgets": {
+    installation_id: 1, contents: "read", pull_requests: "read",
+    commit_pulls: {[sha]: [5, 6]},
+    commits: [gone],
+    gone_commits: [gone],
+    pulls: {
+      5: {head_sha: "5".repeat(40), state: "open", title: "Its own repository's"},
+      6: {head_sha: "6".repeat(40), state: "open", title: "Another repository's", base_repo: "upstream/widgets"}
+    }
+  },
+  "acme/forked": {installation_id: 1, contents: "read", pull_requests: "read", fork: true}
+};
+assert.equal((await fetch(origin + "/__fixture/repos", {
+  method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(seed)
+})).status, 200);
+// The repository read answers only a credential, so it is read as the App's installation reads it.
+const get = async (path, init) => {
+  const response = await fetch(origin + path, init);
+  assert.equal(response.status, 200, path);
+  return response.json();
+};
+const installation = {headers: {Authorization: "Bearer ghs_fake_1"}};
+const pulls = await get("/repos/acme/widgets/commits/" + sha + "/pulls");
+assert.deepEqual(pulls.map((pull) => [pull.number, pull.base.repo.full_name]),
+  [[5, "acme/widgets"], [6, "upstream/widgets"]]);
+assert.equal((await get("/repos/acme/forked", installation)).fork, true);
+assert.equal((await get("/repos/acme/widgets", installation)).fork, false);
+for (const path of ["/commits/" + gone + "/pulls", "/commits/" + gone]) {
+  const response = await fetch(origin + "/repos/acme/widgets" + path);
+  assert.equal(response.status, 422, path);
+  assert.deepEqual(await response.json(), {message: "No commit found for SHA: " + gone}, path);
+}
+const counters = await get("/__fixture/requests");
+assert.equal(counters.routes.commit_pulls["acme/widgets@" + gone].requests, 1);
+console.log("PASS base repositories, a fork, and a gone commit's 422 on both commit routes, counted");
+process.exit(0);`,
+      ],
+      bound: "short",
+      env: withoutHarnessPort("fakeGithub"),
+      from: import.meta.url,
+    });
+    console.log(run.stdout);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("PASS base repositories, a fork, and a gone commit's 422");
   },
   rowLimit("short")
 );

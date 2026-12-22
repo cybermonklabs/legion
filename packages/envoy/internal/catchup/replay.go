@@ -20,7 +20,7 @@ import (
 // it is answered the read's result: the identity and tail it captured with the service's time, its
 // last frame, and bound_ended when the read reached the read bound D first. A subject that names no
 // operator identity is refused bad_request; a replica with no free reader, and a read that fails,
-// answer unavailable. A request with no reply subject has no one to answer, and is not taken.
+// answer unavailable.
 func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupReplayRequest) (listenerwire.CatchupReplayAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupReplayAnswer, bool) {
 		return listenerwire.CatchupReplayAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -28,9 +28,6 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	operator, ok := replayOperator(req.Subject())
 	if !ok {
 		return refuse(badRequest())
-	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupReplayAnswer{}, false
 	}
 	select {
 	case s.readers <- struct{}{}:
@@ -41,9 +38,11 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	defer func() { <-s.readers }()
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
+	var opened []*bus.Reader
 	readCtx, cancel := context.WithTimeout(ctx, s.settings.ReadBound)
-	result, err := s.replay(readCtx, request, operator)
+	result, err := s.replay(readCtx, request, operator, &opened)
 	cancel()
+	s.closeReaders(ctx, opened)
 	if err != nil {
 		s.logger.Warn("catch-up answered a replay unavailable: its read failed", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 		return refuse(unavailableRefusal())
@@ -59,9 +58,11 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 
 // replay captures ENVOY_MAILBOXES' identity and tail with the service's time (captureTail) and
 // sends each item of the context's own mailbox after request's after_seq up to that tail as a
-// replay frame of operator on the context's live subject (sendFrames): the own-mailbox read from
-// after_seq that the replay is, under the replay's request id.
-func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplayRequest, operator string) (listenerwire.CatchupFramesResult, error) {
+// replay frame of operator on the context's live subject: the own-mailbox read from after_seq that
+// the replay is, under the replay's request id, whose frames and identity recapture are
+// sendUnderIdentity's, as a catch-up read's are. Each attempt's reader goes to opened, for the
+// caller to delete once the replay has returned, so no delete waits within its bound.
+func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplayRequest, operator string, opened *[]*bus.Reader) (listenerwire.CatchupFramesResult, error) {
 	live, err := native.SessionLiveSubject(request.SessionID, request.ContextID)
 	if err != nil {
 		return listenerwire.CatchupFramesResult{}, err
@@ -70,34 +71,39 @@ func (s *Service) replay(ctx context.Context, request listenerwire.CatchupReplay
 	if err != nil {
 		return listenerwire.CatchupFramesResult{}, err
 	}
-	taken, err := s.captureTail(ctx)
-	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
-	}
 	after := request.AfterSeq
-	sent, err := s.sendFrames(ctx, framing{
-		request: listenerwire.CatchupQueuedRequest{
-			SessionID: request.SessionID,
-			ContextID: request.ContextID,
-			Request:   &listenerwire.CatchupCatchupRequest{RequestID: request.RequestID, MailboxSeq: &after},
-		},
-		filter:   mailbox,
-		live:     live,
-		replay:   operator,
-		identity: taken.identity,
-		start:    after,
-		tail:     taken.tail,
-	})
-	if err != nil {
-		return listenerwire.CatchupFramesResult{}, err
+	for {
+		taken, err := s.captureTail(ctx, s.store)
+		if err != nil {
+			return listenerwire.CatchupFramesResult{}, err
+		}
+		sent, again, err := s.sendUnderIdentity(ctx, framing{
+			request: listenerwire.CatchupQueuedRequest{
+				SessionID: request.SessionID,
+				ContextID: request.ContextID,
+				Request:   &listenerwire.CatchupCatchupRequest{RequestID: request.RequestID, MailboxSeq: &after},
+			},
+			filter:   mailbox,
+			live:     live,
+			replay:   operator,
+			identity: taken.identity,
+			start:    after,
+			tail:     taken.tail,
+		}, opened)
+		if again {
+			continue
+		}
+		if err != nil {
+			return listenerwire.CatchupFramesResult{}, err
+		}
+		return listenerwire.CatchupFramesResult{
+			MailboxStreamID: taken.identity,
+			TailSeq:         taken.tail,
+			TailAt:          taken.at,
+			LastFrameSeq:    sent.last,
+			BoundEnded:      sent.boundEnded,
+		}, nil
 	}
-	return listenerwire.CatchupFramesResult{
-		MailboxStreamID: taken.identity,
-		TailSeq:         taken.tail,
-		TailAt:          taken.at,
-		LastFrameSeq:    sent.last,
-		BoundEnded:      sent.boundEnded,
-	}, nil
 }
 
 // replayOperator is the operator identity a replay subject names,

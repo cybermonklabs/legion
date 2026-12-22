@@ -174,6 +174,25 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 	}
 }
 
+// TestAPassUsesItsLoggerForBothLines: a process can attach its identity to the start and end
+// lines without changing the default logger shared by other processes.
+func TestAPassUsesItsLoggerForBothLines(t *testing.T) {
+	run := newConsumer(t, 1)
+	recorder := &logtest.Recorder{}
+	run.deps.Logger = slog.New(recorder).With("process", "first")
+	run.pass(t)
+	records := recorder.Records()
+	passLines(t, "the named process", records, false)
+	for _, record := range records {
+		if record.Message != passStartedLine && record.Message != passEndLine {
+			continue
+		}
+		if got := lineAttrs(record)["process"]; got.Kind() != slog.KindString || got.String() != "first" {
+			t.Errorf("%s has process %v, want first", record.Message, got)
+		}
+	}
+}
+
 // TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead: a page whose read of a feed fails after it
 // read the cursors (readPages, passPage) ends its pass with an end line that says failed true and
 // reports the events cursor the page read, with no event and no age, and the loop's Warn line

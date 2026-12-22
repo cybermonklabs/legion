@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `renderInbound` takes `{ skipNothing: true }`, for a session told every frame Envoy delivers to
+  it: an event Dispatch marks quiet, one published before `quiet` with `notify: false`, the
+  session's own Dispatch event, and a follower change or a subscription removal that names another
+  session are each rendered as any other Dispatch event; a frame that is no envelope shows its
+  topic and its text; and a Dispatch frame whose event cannot be read shows its topic, summary and
+  payload text. Without the option `renderInbound` renders as before.
+time: 2026-12-14T17:25:00Z
+custom:
+  Issue: VLX-4413

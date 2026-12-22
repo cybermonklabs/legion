@@ -1,0 +1,43 @@
+{
+  "name": "@legion/design",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./checks": "./checks/index.ts",
+    "./theme.css": "./src/theme.css",
+    "./ui": "./src/ui/index.ts"
+  },
+  "scripts": {
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test --timeout 60000",
+    "consumer": "vite --config consumer/vite.config.ts"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@tailwindcss/node": "^4.3.3",
+    "@tailwindcss/oxide": "^4.3.3",
+    "postcss": "8.5.15",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5.3.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.0",
+    "@happy-dom/global-registrator": "^20.14.0",
+    "@playwright/test": "^1.64.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/react": "^16.3.3",
+    "@types/bun": "1.4.2",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^4.3.4",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "vite": "^5"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  }
+}

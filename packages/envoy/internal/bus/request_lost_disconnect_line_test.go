@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -13,18 +12,18 @@ import (
 )
 
 // heldDisconnectLine is a slog handler whose write of the client's first `envoy nats disconnected`
-// line takes hold, as a write that waits on its sink (a file under write-back, a full pipe) does.
-// Every other record returns at once.
+// line waits until release is closed, as a write that waits on its sink (a file under write-back,
+// a full pipe) does. Every other record returns at once.
 type heldDisconnectLine struct {
-	hold time.Duration
-	once sync.Once
+	release chan struct{}
+	once    sync.Once
 }
 
 func (h *heldDisconnectLine) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *heldDisconnectLine) Handle(_ context.Context, record slog.Record) error {
 	if record.Message == "envoy nats disconnected" {
-		h.once.Do(func() { time.Sleep(h.hold) })
+		h.once.Do(func() { <-h.release })
 	}
 	return nil
 }
@@ -33,35 +32,28 @@ func (h *heldDisconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h *heldDisconnectLine) WithGroup(string) slog.Handler { return h }
 
-// disconnectLineHold is how long the row's disconnect line takes to write: past the client's
-// ReconnectWait (1 s), after which nats.go dials the server again, so the reconnect comes while
-// the line is still being written.
-const disconnectLineHold = 2 * time.Second
-
 // A KV read waited for through BoundedOn, lost with its connection, fails with
-// ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
-// client's `envoy nats disconnected` line takes disconnectLineHold to write. nats.go runs a
-// connection's callbacks one after another on one goroutine, so a line written there would hold
-// the reconnect's report, and the connection watch the read waits under, until the write ended.
-// DisconnectedErrCB hands its line to the connection's writer (callbackLines) and returns, so the
-// reconnect is reported while the line is still held.
-func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.T) {
-	// Not parallel: the read must fail within 500 ms of the reconnect it times.
+// ErrRequestLostWithConnection at the drop, before any reconnect (relay.RequireLost),
+// while the client's `envoy nats disconnected` line is held in its logger's handler until the row
+// ends. The loss is reported from nats.go's status listener, not from a callback (connWatch,
+// lifeOf), so the read fails at the drop whatever the callbacks do. The held line is for the
+// callbacks: nats.go runs a connection's callbacks one after another on one goroutine, so a
+// disconnect callback that wrote its line there, not through the connection's writer
+// (callbackLines), would hold the reconnect's callback until the row's end. So the row then
+// requires the callbacks to run behind the held line (requireCallbacksPastAHeldLine).
+func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
+	t.Parallel()
 	const (
 		bucket = "envoy_read_lost_under_held_disconnect_line"
 		key    = "ses_read_lost_under_held_disconnect_line"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
-	client, err := Connect([]string{relay.URL()}, WithLogger(slog.New(&heldDisconnectLine{hold: disconnectLineHold})))
-	if err != nil {
-		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
-	}
-	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(RequestTimeout))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
+	h := &heldDisconnectLine{release: make(chan struct{})}
+	client, js := lostRelayedJetStream(t, relay, WithLogger(slog.New(h)))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
+	// and the client's Close, and no write the row held outlives it.
+	t.Cleanup(func() { close(h.release) })
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
@@ -70,8 +62,9 @@ func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.
 		t.Fatalf("write the key the row reads: %v", err)
 	}
 
-	requireLostWithTheConnection(t, relay, client.Connection(), "a KV read whose disconnect line is held", func(ctx context.Context) error {
+	relay.RequireLost(t, client.Conn, "a KV read whose disconnect line is held", ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 		return err
 	})
+	requireCallbacksPastAHeldLine(t, relay, client)
 }

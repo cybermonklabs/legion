@@ -3,6 +3,8 @@ package workflow
 import (
 	"fmt"
 	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A lasting key reserves the role's first name. The next key gets a numbered claim,
@@ -68,7 +70,7 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 				if !collides {
 					mustTake(t, "the other runtime's acceptance twin", result)
 					after := planStandingOf(t, pool, engine, root.Key, root.Generation)
-					if got := after.plan.Steps["a"][1].RunsAsAgent(); got != claim.Agent(tc.role+"-2") {
+					if _, got := record.PlaceAgents(after.plan.Steps["a"][1], true, claim.Role(tc.role)); got != claim.Agent(tc.role+"-2") {
 						t.Fatalf("the second key's effective slot = %s, want %s-2", got, tc.role)
 					}
 					return
@@ -97,14 +99,14 @@ func TestAssignedSlotChecksExcludeTheOwner(t *testing.T) {
 	engine.cfg.Deployment.PodVolumes = []string{"gh-acceptance"}
 	engine.cfg.Deployment.GHDirBesideFiles = true
 	root := stepRoot(t, pool, phase.Admitted)
-	given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build and accept.", "implementer", "acceptance:owner"))
+	given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build and accept.", "implementer", "reviewer", "acceptance:owner"))
 	given.Plan.Roles = []plan.PlanRole{{Name: "acceptance-gh", Type: plan.TypeTesting, Prompt: "Check."}}
 	if refused := plan.Refusals(given.Plan, engine.cfg.Deployment); len(refused) != 0 {
 		t.Fatalf("the pure API check invents an acceptance slot: %+v", refused)
 	}
 	mustTake(t, "the owner has no acceptance slot", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given))
 	stored := planStandingOf(t, pool, engine, root.Key, root.Generation)
-	if step := stored.plan.Steps["a"][1]; step.AgentName() != "" || step.AgentKey != "owner" {
+	if step := stored.plan.Steps["a"][2]; step.AgentName() != "" || step.AgentKey != "owner" {
 		t.Fatalf("the owner's stored step = %+v, want no named claim", step)
 	}
 }
@@ -122,7 +124,7 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			give := func(version int) intake.PlanGiven {
 				return ownersPlan(t, root.Key, root.Generation, version,
-					givenTask(t, "Build and accept.", "implementer", "acceptance:owner"))
+					givenTask(t, "Build and accept.", "implementer", "reviewer", "acceptance:owner"))
 			}
 			mustTake(t, "version 1", apply(planID(root.Key, root.Generation, 1), give(1)))
 			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = ''
@@ -130,8 +132,15 @@ func TestAssignedSlotChecksIncludeLegacyStepsWithNoStoredName(t *testing.T) {
 				t.Fatalf("leave the legacy implementer with no stored name: %v", err)
 			}
 			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
-			if step := before.plan.Steps["a"][0]; step.AgentName() != "" || step.PlanAgent().Owner() || step.RunsAsAgent() != "implementer" {
-				t.Fatalf("the legacy step = %+v, want an unnamed non-owner running as implementer", step)
+			if step := before.plan.Steps["a"][0]; step.AgentName() != "" || step.PlanAgent().Owner() {
+				t.Fatalf("the legacy step = %+v, want an unnamed non-owner", step)
+			}
+			token, err := record.StepRunClaim("LEGION", root.Key, claim.RoleImplementer, before.plan.Steps["a"][0], true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slot, _ := token.Slot(); slot != "implementer" {
+				t.Fatalf("the legacy step runs in slot %s, want implementer", slot)
 			}
 			engine.cfg.Deployment.PodVolumes = []string{"gh-other"}
 			if collides {
@@ -179,7 +188,7 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	if got, err := starts[0].ClaimOf("legion", root.Key); err != nil || got != wantClaim {
 		t.Fatalf("the workflow's prober start runs on %s, %v, want %s", got, err, wantClaim)
 	}
-	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,9 +203,22 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 // Each case gives a real plan to a newly constructed engine rather than inspecting config fields.
 func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 	t.Parallel()
+	roles := plan.BuiltinRoles()
+	roles["reviewer-gh"] = plan.RoleDef{Name: "reviewer-gh", Type: plan.TypeTesting, Backend: "omp"}
+	besideReviewer := plan.Deployment{Roles: roles, GHDirBesideFiles: true}
+	logicalRoles := plan.BuiltinRoles()
+	logicalRoles["tester-7-gh"] = plan.RoleDef{Name: "tester-7-gh", Type: plan.TypeTesting, Backend: "omp"}
 	for _, tc := range []struct {
 		name, role, model, refusal string
 		deployment                 plan.Deployment
+		steps                      []string
+		heldName                   claim.Agent
+		heldKey                    string
+		claimRole                  claim.Role
+		refuse                     bool
+		keep                       bool
+		wantNames                  []claim.Agent
+		wantClaim                  claim.Agent
 	}{
 		{name: "a configured model stays listed", role: "prober", model: "m-one",
 			deployment: plan.Deployment{Models: []string{"m-one"}, ModelsShown: []string{"m-one"}}},
@@ -208,31 +230,127 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 			deployment: plan.Deployment{PodSlots: true}},
 		{name: "tmux keeps the shared role grammar", role: "probe-",
 			deployment: plan.Deployment{GHDirBesideFiles: true}},
+		{name: "a fresh cross-role key cannot hide the reviewer directory", role: "reviewer",
+			steps:      []string{"implementer:k", "reviewer:k", "reviewer-gh"},
+			deployment: besideReviewer, refuse: true},
+		{name: "a noncolliding cross-role key leaves unused configured pairs alone", role: "tester",
+			steps: []string{"implementer:k", "tester:k", "reviewer-gh"}, deployment: besideReviewer,
+			wantNames: []claim.Agent{"implementer", "implementer", "reviewer-gh"}, wantClaim: "tester"},
+		{name: "a numbered reviewer does not use the canonical reviewer slot", role: "reviewer",
+			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
+			heldName: "reviewer", heldKey: "j", keep: true,
+			wantNames: []claim.Agent{"implementer", "reviewer-2", "reviewer-gh"}, wantClaim: "reviewer-2"},
+		{name: "a retained numbered name need not spell its current role", role: "reviewer",
+			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
+			heldName: "tester-7", heldKey: "k", keep: true,
+			wantNames: []claim.Agent{"implementer", "tester-7", "reviewer-gh"}, wantClaim: "tester-7"},
+		{name: "a retained claim owns the name before the current first step", role: "reviewer",
+			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
+			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
+		{name: "a retained claim of the current role keeps its differently spelled name", role: "reviewer",
+			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
+			heldName: "tester-7", heldKey: "k", claimRole: claim.RoleReviewer,
+			wantNames: []claim.Agent{"implementer", "tester-7", "reviewer-gh"}, wantClaim: "tester-7"},
+		{name: "another canonical identity is reserved even when the claim holds this role", role: "reviewer",
+			steps: []string{"implementer", "reviewer:k", "reviewer-gh"}, deployment: besideReviewer,
+			heldName: "tester", heldKey: "k", claimRole: claim.RoleReviewer, refuse: true},
+		{name: "a materialized retained name still has its volume checked", role: "reviewer",
+			steps:      []string{"implementer", "reviewer:k"},
+			deployment: plan.Deployment{Roles: roles, PodSlots: true, PodVolumes: []string{"gh-tester-7"}},
+			heldName:   "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
+		{name: "a dropped claim role materializes no retained logical slot", role: "reviewer",
+			steps:      []string{"implementer", "reviewer:k"},
+			deployment: plan.Deployment{Roles: roles, PodSlots: true, PodVolumes: []string{"gh-tester-7"}},
+			heldName:   "tester-7", heldKey: "k", claimRole: "retired",
+			wantNames: []claim.Agent{"implementer", "tester-7"}, wantClaim: "reviewer"},
+		{name: "a materialized retained name still has its GitHub directory checked", role: "reviewer",
+			steps:      []string{"implementer", "reviewer:k"},
+			deployment: plan.Deployment{Roles: logicalRoles, GHDirBesideFiles: true},
+			heldName:   "tester-7", heldKey: "k", claimRole: claim.RoleTester, refuse: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			cfg := returnEngine().cfg
 			cfg.Deployment = tc.deployment
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			root := stepRoot(t, pool, phase.Admitted)
-			given := ownersPlan(t, root.Key, root.Generation, 1,
-				givenTask(t, "Build and check.", "implementer", tc.role))
-			given.Plan.Roles = []plan.PlanRole{{Name: tc.role, Type: plan.TypeTesting, Model: tc.model, Prompt: "Check."}}
-			result := applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given)
-			if tc.refusal == "" {
+			if tc.heldName != "" {
+				if _, err := pool.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation)
+					values ($1, $2, $3, $4)`, root.Key, string(tc.heldName), tc.heldKey, int64(root.Generation)); err != nil {
+					t.Fatalf("record the key's retained name: %v", err)
+				}
+			}
+			if tc.claimRole != "" {
+				project, err := claim.ProjectToken(root.Project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err := claim.AgentToken(project, root.Key, tc.heldName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation,
+					session, session_file, session_agent, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+					values ($1, $2, $3, $4, $5, $6, 'earlier-key-session', '', $7, 'working', 0, 0, 0, 0)`,
+					string(token), project, root.Tree, root.Key, string(tc.claimRole), int64(root.Generation), "key:"+tc.heldKey); err != nil {
+					t.Fatalf("record the retained claim's owner and session agent: %v", err)
+				}
+			}
+			words := tc.steps
+			if words == nil {
+				words = []string{"implementer", tc.role}
+			}
+			given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build and check.", words...))
+			if tc.steps == nil {
+				given.Plan.Roles = []plan.PlanRole{{Name: tc.role, Type: plan.TypeTesting, Model: tc.model, Prompt: "Check."}}
+			} else if refused := plan.Refusals(given.Plan, engine.cfg.Deployment); len(refused) != 0 {
+				t.Fatalf("the pure check sees no assigned slots, got %+v", refused)
+			}
+			apply := applyFacts(t, pool, engine)
+			if tc.keep {
+				mustTake(t, "the original assigned names", apply(planID(root.Key, root.Generation, 1), given))
+				given.Plan.Version = 2
+			}
+			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			id := planID(root.Key, root.Generation, given.Plan.Version)
+			result := apply(id, given)
+			if tc.refusal == "" && !tc.refuse {
 				mustTake(t, "the configured plan", result)
+				if tc.wantNames != nil {
+					stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+					if got := storedAgentNames(t, stored, "a"); !slices.Equal(got, tc.wantNames) {
+						t.Fatalf("the stored names = %q, want %q", got, tc.wantNames)
+					}
+				}
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 				reportsAtEntry(t, pool, engine, "impl-pass", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 				if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning ||
 					task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {
 					t.Fatalf("the configured role never started after implementation: %+v", task)
 				}
+				if tc.wantClaim != "" {
+					want, err := claim.AgentToken("legion", root.Key, tc.wantClaim)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if run := entryOf(t, pool, root.Key, claim.Role(tc.role)); run.Claim != want {
+						t.Fatalf("the started %s run holds %s, want %s", tc.role, run.Claim, want)
+					}
+				}
 				return
 			}
 			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" ||
-				!strings.Contains(result.Refusal.Message, tc.refusal) {
+				(tc.refusal != "" && !strings.Contains(result.Refusal.Message, tc.refusal)) {
 				t.Fatalf("the plan give = %+v, want PLAN_REFUSED naming %q", result, tc.refusal)
+			}
+			if tc.steps != nil {
+				if !result.Unspent || processed(t, pool, id) {
+					t.Fatalf("the refused plan is spent or marked applied: %+v", result)
+				}
+				if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after, before) {
+					t.Fatalf("the refused plan changed the record:\n before %+v\n after  %+v", before, after)
+				}
 			}
 		})
 	}

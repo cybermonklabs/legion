@@ -4,10 +4,11 @@ package catchuptest
 
 import (
 	"cmp"
+	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -200,22 +202,46 @@ func (w *Writer) Records(sid, ctx string) []HeadRecord {
 	}
 }
 
-// sourcedRevision is the revision of the bucket's stream a Nats-Stream-Source header names, and
-// false for a message no source of the bucket stored.
+// sourcedRevision is the revision of the bucket's stream a Nats-Stream-Source header names
+// (contextstate.ReadSourceOrigin), and false for a message no source of the bucket stored. The
+// rig's source reads the bucket in its own account, under no external API prefix.
 func sourcedRevision(header map[string][]string) (uint64, bool) {
 	values := header["Nats-Stream-Source"]
 	if len(values) == 0 {
 		return 0, false
 	}
-	fields := strings.Split(values[0], " ")
-	if len(fields) < 2 {
-		return 0, false
+	origin, ok := contextstate.ReadSourceOrigin(values[0], ContextRecordsStream, "")
+	return origin.Revision, ok
+}
+
+// AwaitLanded waits under ctx until the record of revision of session sid's context cid's head key
+// has landed on its head subject, as Landed does, and answers why it has not where ctx ends or a read
+// fails, rather than failing the test: a hook of the service, which runs on the service's goroutine
+// and must not fail the test there, reads through it.
+func (w *Writer) AwaitLanded(ctx context.Context, sid, cid string, revision uint64) error {
+	subject, err := native.ContextSubject(sid, cid)
+	if err != nil {
+		return err
 	}
-	if stream, _, _ := strings.Cut(fields[0], ":C="); stream != ContextRecordsStream {
-		return 0, false
+	client := w.client()
+	for from := uint64(1); ; {
+		msg, err := client.NextBySubject(ctx, bus.Stream, subject, from)
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("the head record of revision %d of %s did not land: %w", revision, subject, ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
+		case err != nil:
+			return fmt.Errorf("read %s from %d: %w", subject, from, err)
+		default:
+			from = msg.Sequence + 1
+			if landed, ok := sourcedRevision(msg.Header); ok && landed == revision {
+				return nil
+			}
+		}
 	}
-	revision, err := strconv.ParseUint(fields[1], 10, 64)
-	return revision, err == nil
 }
 
 // Landed waits until the record of revision of session sid's context ctx's head key has landed on
@@ -267,7 +293,7 @@ func (w *Writer) WriteHead(sid, ctx string, value any, revision uint64) uint64 {
 }
 
 // Registration is a registration a Writer commits as the catch-up service does: of a context of
-// scope, read-only and projects, accepting topics, with the pair it keeps.
+// scope, read-only and projects, accepting topics, with the watermark triple it keeps.
 type Registration struct {
 	SessionID, ContextID string
 	Scope                string
@@ -283,9 +309,10 @@ type Registration struct {
 
 // Register commits r in envoy_context_records as the catch-up service commits a first registration
 // or one again: each topic text and authority part whose key holds none, a creation record where the
-// head key holds nothing, the registration's commit on the head's revision, and once its record has
-// landed its confirmation with that position and r's registration_stream. It returns the
-// registration's position, its cut, once the confirmation has landed too.
+// head key holds nothing, the registration's commit on the head's revision, both its identities
+// under the bucket's identity now with no revision and no witness, and once its record has landed
+// its confirmation with that position and r's registration_stream. It returns the registration's
+// position, its cut, once the confirmation has landed too.
 func (w *Writer) Register(r Registration) uint64 {
 	w.t.Helper()
 	digests := make([]string, 0, len(r.Topics))
@@ -334,14 +361,15 @@ func (w *Writer) Register(r Registration) uint64 {
 	slices.Sort(touched)
 	touches := make([]listenerwire.CatchupHeadTouch, 0, len(touched))
 	for _, digest := range touched {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(digests, digest), B: slices.Contains(before, digest)})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: slices.Contains(digests, digest)}, B: slices.Contains(before, digest)})
 	}
+	identity := listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}
 	value := listenerwire.CatchupContextHead{
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: statusBefore,
-		Registration: listenerwire.CatchupHeadRegistration{ID: change, Accepted: digests, Watermark: r.Watermark, Transfer: r.Transfer},
+		Registration: listenerwire.CatchupHeadRegistration{ID: change, Identity: identity, Accepted: digests, Watermark: r.Watermark, Transfer: r.Transfer},
 		Follows:      digests,
-		Change:       listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
+		Change:       listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touches},
 		Parts:        uint64(len(parts)),
 	}
 	committed := w.WriteHead(r.SessionID, r.ContextID, value, head.Revision)
@@ -360,7 +388,7 @@ func (w *Writer) Confirm(sid, ctx string, value listenerwire.CatchupContextHead,
 
 func (w *Writer) confirm(sid, ctx string, value listenerwire.CatchupContextHead, revision, cut uint64, stream string) uint64 {
 	w.t.Helper()
-	value.Registration.Seq, value.Registration.Stream = &cut, stream
+	value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: stream}
 	w.Landed(sid, ctx, w.WriteHead(sid, ctx, value, revision))
 	return cut
 }

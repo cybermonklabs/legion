@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // noReaderDecline is a decline of rootIssue's pod pod that no path can read, read at at through
@@ -132,7 +133,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	}
 
 	errRolledBack := errors.New("the caller's transaction fails after the decline")
-	err = Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, st.Pool(), "the caller's transaction", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseLeftPodClose))
 		if err != nil || !told {
 			return fmt.Errorf("the read of pod-b in the caller's transaction = %t, %w", told, err)

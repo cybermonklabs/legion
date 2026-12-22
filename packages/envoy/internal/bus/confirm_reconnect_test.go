@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -256,7 +257,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
 		}
-		return conn.Flush()
+		return conn.FlushWithContext(testnats.Context(t))
 	}
 
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
@@ -327,8 +328,8 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 		got, err := pending.Wait()
 		return got, time.Now().Before(pending.deadline), err
 	}
-	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Stream: "ENVOY_NOTIFICATIONS", Sequence: 7, Duplicate: true}) {
-		t.Fatalf("a duplicate forward's wait = %+v (%v), want stream ENVOY_NOTIFICATIONS, sequence 7 and Duplicate", got, err)
+	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
+		t.Fatalf("a duplicate forward's wait = %+v (%v), want sequence 7 and Duplicate", got, err)
 	}
 	got, beforeDeadline, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":0,"duplicate":true}`)
 	if !errors.Is(err, ErrForwardNotStored) || !errors.Is(err, ErrDuplicateWithoutSequence) || got != (StoredAck{}) {
@@ -338,7 +339,7 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("the wait for a duplicate with no sequence ended at its %s window's deadline, want it to end on that answer", window)
 	}
 	got, _, err = forward(t, `{"stream":"","seq":7,"duplicate":true}`+"\n"+`{"seq":0,"duplicate":true}`+"\n"+`{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`)
-	if err != nil || got != (StoredAck{Stream: "ENVOY_NOTIFICATIONS", Sequence: 7, Duplicate: true}) {
-		t.Fatalf("a duplicate forward's wait behind a reply that names no stream = %+v (%v), want stream ENVOY_NOTIFICATIONS, the stream's sequence 7 and Duplicate", got, err)
+	if err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
+		t.Fatalf("a duplicate forward's wait behind a reply that names no stream = %+v (%v), want the stream's sequence 7 and Duplicate", got, err)
 	}
 }

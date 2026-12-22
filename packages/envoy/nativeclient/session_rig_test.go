@@ -578,7 +578,7 @@ func (r *sessionRig) answerTail(p published, tail uint64) {
 	r.t.Helper()
 	answerOn(r, p, listenerwire.CatchupTailAnswer{
 		RequestID: r.tailRequest(p),
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: tail, TailAt: r.clock.Now()},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: tail, TailAt: r.clock.Now(), Registration: tailRegistration(streamA, r.clock.Now())},
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 }
 

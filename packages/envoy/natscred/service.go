@@ -14,17 +14,29 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// ServiceUser is the CONNECT user a service presents beside its platform identity token as the
-// password, which is how the auth service tells a service's credential from a session's. It asks
-// for the service's account's entry of BROKER_NATS_SERVICES of any kind but stepdown, and never
-// for a stepdown entry (StepDownUser).
+// ServiceUser selects an account's default BROKER_NATS_SERVICES entry when the client presents
+// its platform identity token as the CONNECT password.
 const ServiceUser = "service"
 
-// StepDownUser is the CONNECT user a client presents beside its platform identity token to ask for
-// its account's stepdown entry of BROKER_NATS_SERVICES, whose grant is natsgrant.StepDown
-// (StepDown). One account may hold a stepdown entry and an entry of another kind, and the user
-// names which: StepDownUser the stepdown entry, ServiceUser the other.
+// StepDownUser selects an account's stepdown entry and its natsgrant.StepDown grant, separately
+// from the default entry.
 const StepDownUser = "stepdown"
+
+// CatchupStoreUser and CatchupAnswerUser are the CONNECT users of the catch-up service's two
+// kinds, its storage and its answering identity: each selects its own entry of catch-up's
+// ServiceAccount and that kind's grant, so one token admits a connection as either kind and as no
+// other.
+const (
+	CatchupStoreUser  = "catchup-store"
+	CatchupAnswerUser = "catchup-answer"
+)
+
+// ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside
+// its NATS user JWT as the password, the issuer-signed credential BROKER_NATS_CLICKHOUSE_ISSUER
+// admits, a bearer as every service's platform token is: a hub in config mode drops a user JWT a
+// client sends in its CONNECT's own field (nats-server server/client.go, processConnect), and the
+// password reaches the auth service.
+const ClickHouseUser = "clickhouse"
 
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a
@@ -64,7 +76,7 @@ type TokenReader interface {
 // at expiry. Once it has reconnected, the Keeper waits for that reconnect to present a token
 // before it reads the next expiry.
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
+	return ServiceAs(reader, ServiceUser)
 }
 
 // StepDown is the credential of the leader step-down service: Service's, its option and its
@@ -72,12 +84,12 @@ func Service(reader TokenReader) (nats.Option, Keeper) {
 // service answers the account's stepdown entry of BROKER_NATS_SERVICES, with natsgrant.StepDown,
 // and never another entry the account holds.
 func StepDown(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, StepDownUser)
+	return ServiceAs(reader, StepDownUser)
 }
 
-// serviceCredentialOf is the option and the Keeper of a service's credential that presents user
-// and the token reader answers.
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
+// ServiceAs is the option and the Keeper of a service's credential that presents user and the
+// token reader answers at each CONNECT, as Service presents ServiceUser.
+func ServiceAs(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
@@ -120,7 +132,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	defer stop()
 	for {
 		presented := c.token()
-		expiry, err := expiryOf(presented)
+		expiry, err := Expiry(presented)
 		wait := servicePoll
 		if err == nil {
 			wait = time.Until(expiry.Add(-ServiceRenewBefore))
@@ -158,7 +170,7 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	cutoff := expiry.Add(-serviceProbeCutoff)
 	for time.Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
+			if later, err := Expiry(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}

@@ -20,8 +20,10 @@ go_test(
         "cancellation_linux_test.go",
         "runs_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":runs"],
     deps = [
+        "//packages/envoy/testwait",
         "//tools/quality/internal/textout",
     ] + select({
         "@rules_go//go/platform:android": [

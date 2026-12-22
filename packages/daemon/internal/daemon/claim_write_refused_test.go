@@ -26,8 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func refusedWriteNotices(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
@@ -42,12 +44,12 @@ func refusedWriteNotices(t *testing.T, pool *store.Pool, kind record.OutboxKind)
 
 func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
+// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
 // on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
 // lock go, and then takes it itself, which it is granted only once that apply's transaction has
 // ended. What the outbox holds after it is what the telling wrote.
@@ -133,7 +135,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			// A controller notice is published only to a registered controller session that holds
 			// the controller's role live (the outbox's controllerHolds), as in
 			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -207,7 +209,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			var logged bytes.Buffer
 			topic := &pubsubStandin{}
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic)}
+				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}

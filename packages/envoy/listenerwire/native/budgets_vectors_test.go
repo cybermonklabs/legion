@@ -5,6 +5,7 @@ package native_test
 import (
 	"encoding/base64"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -135,9 +136,10 @@ func headersOf(pairs [][2]string) native.Headers {
 }
 
 // TestCopyHeaderBound holds the rebuilt copy header to its stated bound: the largest fan-out copy
-// header block at context caps of 1, 8 and 64, Nats-TTL: 72h included, is exactly
-// FanoutCopyHeaderMaxBytes of its cap, the formula FanoutCopyHeaderBaseBytes + 26 + 65·cap − 1,
-// whatever the source's own header block held; the largest role copy header is exactly
+// header block at context caps of 1, 8 and 64, Nats-TTL: 72h included, with the
+// Envoy-Mailbox-Predecessor line at its longest that fan-out writes beside the builder's lines, is
+// exactly FanoutCopyHeaderMaxBytes of its cap, the formula FanoutCopyHeaderBaseBytes + 26 +
+// 65·cap − 1, whatever the source's own header block held; the largest role copy header is exactly
 // RoleCopyHeaderMaxBytes; a block one byte over, one that copies the source's block and one of a
 // larger cap each fail the size case; every stage budget and stored-read page holds the
 // committed values, every header block under JetStream's header limit; and each budget takes the
@@ -192,6 +194,11 @@ func TestCopyHeaderBound(t *testing.T) {
 			if len(vector.Input.SessionContexts) != contextCap {
 				t.Errorf("the largest copy header names %d contexts, want its cap %d", len(vector.Input.SessionContexts), contextCap)
 			}
+			longest, err := native.FormatMailboxPredecessor(native.MailboxPredecessor{Seq: math.MaxUint64, UnixMs: native.MailboxPredecessorTimeMaxMs})
+			if err != nil {
+				t.Fatalf("the longest predecessor: %v", err)
+			}
+			size = encodedSize(t, append(slices.Clone(headers), native.HeaderField{Name: native.HeaderMailboxPredecessor, Value: longest}))
 			formula := native.FanoutCopyHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*contextCap - 1 + len("\r\n")
 			bound, err := native.FanoutCopyHeaderMaxBytes(contextCap)
 			if err != nil || size != formula || bound != formula {

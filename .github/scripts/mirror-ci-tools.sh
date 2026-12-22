@@ -30,7 +30,7 @@
 # .github/scripts/ci-tools.sh for a `pull,push` token with GITHUB_ACTOR:GITHUB_TOKEN, through
 # the one token request this repository makes (`ci_tools_ghcr_token`), which an install makes
 # with that helper's own defaults for an anonymous `pull`.
-# ci.yaml's ci-images job holds `packages: write` and sets both variables, and a run with either
+# The ci-images job of .github/workflows/image-publish.yaml holds `packages: write` and sets both variables, and a run with either
 # of them empty is refused before it reads anything.
 #
 # WHAT THIS SCRIPT DECIDES, AND WHAT IT READS FROM THE HELPER BESIDE IT.
@@ -38,9 +38,10 @@
 # two must agree on the row, the digest and the address, and this script holds no second copy of
 # any of that: it reads the rows with `ci_tools_rows`, each row's second source with
 # `ci_tools_source_name` and their fields with `ci_tools_field`, fetches the asset with
-# `ci_tools_curl`, holds the bytes to the row with `ci_tools_verify`, names the package with
-# `ci_tools_registry`, addresses that package with `ci_tools_registry_url` and the row's blob in
-# it with `ci_tools_blob_url`, and mints its token with `ci_tools_ghcr_token`.
+# `ci_tools_curl`, takes a member out of it with `ci_tools_extract`, holds the bytes to the row
+# with `ci_tools_verify`, names the package with `ci_tools_registry`, addresses that package with
+# `ci_tools_registry_url` and the row's blob in it with `ci_tools_blob_url`, and mints its token
+# with `ci_tools_ghcr_token`.
 # What is this script's own is what no install does: the state of the copy — `held`, `filled` or
 # `cold` — the blob and manifest pushes, the read-back, and the refusal of a blob the package
 # held and no longer holds.
@@ -62,8 +63,9 @@
 #      That is the one case that stays green, because the asset is down, the blob is absent, and
 #      nothing can be done.
 #      Each install keeps the single source it has today until a later run fills the copy.
-#      Where the row names a `mirror_member`, that member is taken out of the archive, and those
-#      are the bytes.
+#      Where the row names a `mirror_member`, that member is taken out of the archive, a `.zip`
+#      or a `.whl` by python3's zipfile and anything else by `tar -xzO`, as every install reads
+#      it, and those are the bytes.
 #   3. It holds those bytes to the row's `digest` with `ci_tools_verify`, the check every
 #      install of the copy runs on what it fetched.
 #      A mismatch is refused there, naming the row and both digests, and here, naming the URL
@@ -71,15 +73,18 @@
 #   4. It pushes the layer blob, then the config blob, then the manifest at the row's tag, each
 #      with the status the registry API gives it.
 #      Any other status is refused, naming the row, the request and the status.
-#   5. It reads the blob back.
-#      Anything but 200 is refused, naming the row: an asset that answered and a fill that then
-#      did not land is a defect, not an outage.
+#   5. It reads the blob back, up to six times with waits of 1, 2, 4, 8 and 16 seconds between
+#      them, until it answers 200: a registry can answer 404 for a blob it has just written, for
+#      a moment.
+#      Anything but 200 after that is refused, naming the row: an asset that answered and a fill
+#      that then did not land is a defect, not an outage.
 #
 # An `npm` row needs no copy of ours, and this run prints one line per such row and reads
 # nothing for it.
 #
-# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one line per npm row,
-# and one summary line at the end that counts each.
+# It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one `wait` line before
+# a `filled` one for each read-back that has to wait, one line per npm row, and one summary line
+# at the end that counts each.
 #
 # THE THREE SEAMS, each read with a default, so a CI job sets none of them. They are
 # .github/scripts/ci-tools.sh's own names, so one reader learns one set:
@@ -97,8 +102,9 @@
 # HTTP origin through those seams, so no case of it reaches the network.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
-# CI runs it in ci.yaml's ci-images job, after that job's image copy, under the login that job
-# already holds for the package. Its tests run in ci.yaml's test job.
+# CI runs it in the ci-images job of .github/workflows/image-publish.yaml, after that job's image
+# copy, under the login that job already holds for the package. Its tests are the Bazel test
+# //.github/scripts:mirror_ci_tools_test.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -124,7 +130,7 @@ MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
 
 if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
-  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package ci.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
+  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package image-publish.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
   exit 1
 fi
 
@@ -163,7 +169,7 @@ origin_host=${origin_host%%/*}
 origin="$origin_scheme://$origin_host"
 
 # The push token: the helper's one token request, asked for `pull,push` with the credential
-# ci.yaml's ci-images job holds, where an install asks the same request for an anonymous
+# image-publish.yaml's ci-images job holds, where an install asks the same request for an anonymous
 # `pull`. The empty first argument takes the helper's own per-attempt bound.
 # Every request below carries this token, because the same run writes to the package it reads,
 # and each reads it on standard input from printf, a shell builtin, so it is in no process's
@@ -389,8 +395,8 @@ for name in $rows; do
   bytes="$asset"
   if [ -n "$member" ]; then
     bytes="$work/$name.member"
-    if ! tar -xzOf "$asset" "$member" > "$bytes"; then
-      error "$name: $from answered, and its archive holds no member $member, which is the part of it this row pins. Nothing is pushed."
+    if ! report=$(ci_tools_extract "$asset" "$member" "$bytes" "$from"); then
+      error "$name: $from answered, and $report. That member is the part of the archive this row pins, so nothing is pushed."
       exit 1
     fi
   fi
@@ -406,11 +412,20 @@ for name in $rows; do
   push_blob "$name" "$bytes" "$digest" "layer of the copy"
   push_copy "$name" "$digest" "$size" "$media" "$title" "$tag"
 
-  # The one read that says the fill landed. The asset answered, so an absent blob here is a
-  # defect of this run and never an outage.
-  blob_status=$(registry_head "$blob_url")
+  # The one read that says the fill landed. A registry can answer 404 for a blob it has just
+  # written, for a moment, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+  # seconds between them. The asset answered, so a blob still absent after them is a defect of
+  # this run and never an outage.
+  for wait in 1 2 4 8 16 0; do
+    blob_status=$(registry_head "$blob_url")
+    if [ "$blob_status" = 200 ] || [ "$wait" = 0 ]; then
+      break
+    fi
+    echo "wait $name: a HEAD of $blob_url answered $blob_status; reading it again in ${wait}s"
+    sleep "$wait"
+  done
   if [ "$blob_status" != 200 ]; then
-    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
+    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status, the last of six reads with waits of 1, 2, 4, 8 and 16 seconds between them. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
     exit 1
   fi
   echo "filled $name sha256:$digest ($tag)"

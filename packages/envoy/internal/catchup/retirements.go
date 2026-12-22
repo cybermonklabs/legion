@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -20,9 +19,6 @@ import (
 // made again as a store's read is while it fails (awaitStore). The consumption runs until Stop
 // stops it.
 func (s *Service) consumeRetirements(ctx context.Context) error {
-	if _, err := s.records(); err != nil {
-		return err
-	}
 	return s.awaitStore(ctx, storeRead{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
 		consumption, err := s.store.Consume(ctx, bus.Stream, topology.CatchupRetirementsDurable, s.ownerRetirementDelivery)
 		if err != nil {
@@ -38,8 +34,7 @@ func (s *Service) consumeRetirements(ctx context.Context) error {
 func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Delivery) bus.Outcome {
 	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupOwnerRetirementRequest](delivery.Message.Data)
 	if err != nil {
-		records, _ := s.records()
-		records.undecodableRetirements.Inc()
+		s.undecodableRetirements.Inc()
 		s.logger.Error("catch-up terminates an undecodable owner retirement", "sequence", delivery.Message.Sequence, "error", err)
 		return bus.Poison("invalid owner retirement")
 	}
@@ -71,19 +66,31 @@ func ownerRetirementChange(request listenerwire.CatchupOwnerRetirementRequest) s
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
+// ownerRetirement commits an owner's retirement of the context request names, on the head revision
+// it names, while that revision holds a registration: one that carries lost too, whose retirement
+// keeps lost and confirms nothing, since no reader confirms a lost head's registration. The request
+// is void on a head revision above the named one, a later write, or on the named one holding no
+// registration. A read below it, "no message" included, is retried: a stale copy answers an older
+// head, and "no message" proves no absence. Each turn of its loop is an attempt on the pinned
+// connection standing at the turn's start, while the delivery's pull and acknowledgement stay on
+// the storage client.
 func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.CatchupOwnerRetirementRequest) error {
 	change := ownerRetirementChange(request)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		h, err := s.readHead(ctx, request.SessionID, request.ContextID)
+		conn, err := s.pinned()
+		if err != nil {
+			return err
+		}
+		h, err := s.readHead(ctx, conn, request.SessionID, request.ContextID)
 		if err != nil {
 			return err
 		}
 		if h.change() == change && h.value.Retirement != nil &&
 			h.value.Retirement.Term == request.Term && h.value.Retirement.Revision == request.Revision {
-			landed, err := s.awaitLanding(ctx, h)
+			landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
 			if err != nil {
 				return err
 			}
@@ -92,18 +99,21 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			}
 			return nil
 		}
-		if h.revision != request.Revision || !h.registered() {
+		switch {
+		case h.revision < request.Revision:
+			return fmt.Errorf("the head key of %s.%s reads revision %d, below the revision %d the request names", request.SessionID, request.ContextID, h.revision, request.Revision)
+		case h.revision > request.Revision || h.value == nil || h.value.Status != listenerwire.CatchupStatusRegistered:
 			return nil
 		}
-		landed, err := s.awaitLanding(ctx, h)
+		landed, err := s.awaitLanding(ctx, conn, h, landingRetirement)
 		if err != nil {
 			return err
 		}
 		if landed.stale {
 			continue
 		}
-		if !h.confirmed() {
-			confirmed, err := s.confirm(ctx, h, landed)
+		if h.registered() && !h.confirmed() {
+			confirmed, err := s.confirm(ctx, conn, h, landed)
 			if errors.Is(err, errHeadMoved) {
 				continue
 			}
@@ -111,13 +121,13 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 				return err
 			}
 			h = confirmed
-			if _, err := s.awaitLanding(ctx, h); err != nil {
+			if _, err := s.awaitLanding(ctx, conn, h, landingRetirement); err != nil {
 				return err
 			}
 		}
-		value := *h.value
+		value := h.kept()
 		value.StatusBefore, value.Status = value.Status, listenerwire.CatchupStatusRetired
-		value.Change = listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
+		value.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: landed.origin}, Kind: listenerwire.CatchupChangeRetirement, Topics: []listenerwire.CatchupHeadTouch{}}
 		value.Collect = nil
 		value.Retirement = &listenerwire.CatchupHeadRetirement{Term: request.Term, Revision: request.Revision}
 		_, subject, err := headSubjects(h.sid, h.cid)
@@ -125,7 +135,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return err
 		}
 		s.hooks.recordWrites(ctx, subject)
-		revision, err := s.writeHead(ctx, h, value, softlimit.Settling, nil, 0)
+		revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
 		if errors.Is(err, errHeadMoved) || errors.Is(err, bus.ErrUnacknowledged) {
 			continue
 		}
@@ -133,7 +143,7 @@ func (s *Service) ownerRetirement(ctx context.Context, request listenerwire.Catc
 			return fmt.Errorf("commit owner retirement: %w", err)
 		}
 		h.value, h.revision = &value, revision
-		landed, err = s.awaitLanding(ctx, h)
+		landed, err = s.awaitLanding(ctx, conn, h, landingRetirement)
 		if err != nil {
 			return err
 		}

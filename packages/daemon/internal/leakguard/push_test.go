@@ -24,10 +24,11 @@ import (
 // that names something private in one of those places, and the last one names nothing anywhere
 // and is passed.
 func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
+	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
 	// The fixture's own git runs under an environment that reaches no repository, remote,
-	// credential or configuration but the test's (docs/testing.md).
+	// credential or configuration but the test's (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
@@ -160,6 +161,7 @@ func TestAPushsRecordsAreReadFromItsCommits(t *testing.T) {
 // git and the engine wrote for a real push, and the message's third line holds the engine to
 // counting a record's lines from 0.
 func TestPushRefusalShowsMatch(t *testing.T) {
+	t.Parallel()
 	const (
 		host  = leakguardtest.RulesHost
 		class = leakguardtest.RulesHostClass
@@ -287,6 +289,7 @@ func TestPushRefusalShowsMatch(t *testing.T) {
 // word rule's match in the path's own text. The fixture's path-scoped allowlist still clears its
 // one vendored file, and not the same line in the file beside it.
 func TestAPushReadsItsPathsAsPaths(t *testing.T) {
+	t.Parallel()
 	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	const line = "var " + leakguardtest.Word + " = require('./lantern')"
 	home, root := t.TempDir(), t.TempDir()
@@ -362,6 +365,7 @@ func TestAPushReadsItsPathsAsPaths(t *testing.T) {
 // path-scoped allowlist anchored on such a path clears that file's added lines, as it clears the
 // added lines of a file whose path holds none.
 func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
+	t.Parallel()
 	const (
 		host  = leakguardtest.RulesHost
 		class = leakguardtest.RulesHostClass
@@ -431,6 +435,7 @@ func TestAPushNamesAFileWhosePathHoldsASpaceByItsPath(t *testing.T) {
 // A push the destination already holds everything of adds no commit and so has no record but its
 // ref name, which is what a push of an existing commit to a new name is.
 func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
+	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -467,6 +472,7 @@ func TestAPushThatAddsNoCommitReadsNoCommit(t *testing.T) {
 // commits. One of those main commits has an author a rule refuses. The control is a commit of
 // the push's own with that author: the report names it and nothing of main's.
 func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
+	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -529,6 +535,7 @@ func TestAPushOverTheDestinationsMainReadsOnlyItsOwnCommits(t *testing.T) {
 //
 // They are read whatever encoding the push sets for git show's output (outputEncodings).
 func TestARootCommitsAddedLinesAreRead(t *testing.T) {
+	t.Parallel()
 	for _, setting := range outputEncodings {
 		t.Run(setting.name, func(t *testing.T) {
 			home, root := t.TempDir(), t.TempDir()
@@ -566,6 +573,7 @@ func TestARootCommitsAddedLinesAreRead(t *testing.T) {
 //
 // It is read whatever encoding the push sets for git show's output (outputEncodings).
 func TestAMergesOwnResolutionIsRead(t *testing.T) {
+	t.Parallel()
 	for _, setting := range outputEncodings {
 		t.Run(setting.name, func(t *testing.T) {
 			home, root := t.TempDir(), t.TempDir()
@@ -634,6 +642,7 @@ var outputEncodings = []struct {
 // line the rules refuse, but the destination advertises main. A commit that adds the same line
 // on top of the merge is not held there, so it is read and refused.
 func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
+	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -709,11 +718,11 @@ func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	t.Helper()
 	var commits []string
 	ctx := bound(t)
-	not, objects, err := guard.advertised(ctx, req.Dir, req.URL)
+	read, err := guard.readPush(ctx, req, PushName(req.Remote), "")
 	if err != nil {
-		t.Fatalf("the destination's refs: %v", err)
+		t.Fatalf("what the push adds: %v", err)
 	}
-	err = guard.pushRecords(ctx, req, not, objects, parentHistory{}, func(record Record) error {
+	err = guard.pushRecords(ctx, req, read, func(record Record) error {
 		if commit, ok := strings.CutSuffix(record.Label, " author"); ok {
 			commits = append(commits, strings.TrimPrefix(commit, "commit "))
 		}
@@ -748,6 +757,7 @@ func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 // of the commits the destination does not hold. The rows read through readCommits, which runs no
 // shared check.
 func TestPushListsNoRefOfTheClone(t *testing.T) {
+	t.Parallel()
 	git := realGit(t)
 	home, root := t.TempDir(), t.TempDir()
 	repo, destination := filepath.Join(root, "repo"), filepath.Join(root, "destination.git")
@@ -1062,6 +1072,7 @@ func refsReached(t *testing.T, path string) []string {
 // The refusal names the configured remote or, for a push by URL, the destination URL with its
 // userinfo redacted. The test checks the underlying error before report redaction.
 func TestAPushPastAShallowBoundaryIsRefusedNamingTheFetch(t *testing.T) {
+	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, seed, clone := filepath.Join(root, "remote.git"), filepath.Join(root, "seed"), filepath.Join(root, "clone")
 	fixture := fixturegit.Isolated(t, home)
@@ -1219,6 +1230,7 @@ func commitFiles(t *testing.T, fixture fixturegit.Runner, repo string, files map
 // a pre-push hook reads what the push would move, and refuses a line of another shape rather than
 // guessing at it.
 func TestParseUpdates(t *testing.T) {
+	t.Parallel()
 	lines := "refs/heads/main abc refs/heads/main def\n\nrefs/heads/work 123 refs/heads/work " + noSHA + "\n"
 	updates, err := ParseUpdates(strings.NewReader(lines))
 	if err != nil {
@@ -1245,6 +1257,7 @@ func TestParseUpdates(t *testing.T) {
 // the reason alone. A standard error past gitErrorBytes is cut to its end, which holds git's
 // `fatal:` line, after the count of the bytes left out. Each stand-in is the one git first on PATH.
 func TestAFailedGitReadQuotesItsCappedStandardErrorAlone(t *testing.T) {
+	t.Parallel()
 	failingGit := func(t *testing.T, script string) *Guard {
 		t.Helper()
 		dir := t.TempDir()

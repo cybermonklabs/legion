@@ -11,10 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // idleIssueToken is the one claim of the running root the idle-release tests below release.
@@ -46,16 +46,16 @@ func releaseRows(view pods.IdleView) IdleReleaseMark {
 	}}
 }
 
-// holdTheFactLock takes treelifecycle.Serialize in a transaction of st's own and answers the
-// function that commits it.
+// holdTheFactLock takes the project barrier exclusive in a transaction of st's own and answers
+// the function that commits it.
 func holdTheFactLock(t *testing.T, st *Store) func() {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := st.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := st.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+	if err := takeExclusiveForTest(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	var once sync.Once
@@ -75,7 +75,7 @@ func releaseWrites(t *testing.T, st *Store) (rows, marks int) {
 }
 
 // A release whose decision writes no rows reads its view and ends while another transaction holds
-// the fact lock: it never waits for treelifecycle.Serialize, decide runs once, and nothing is
+// the fact lock: it never waits for the project barrier, decide runs once, and nothing is
 // written.
 func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	t.Parallel()
@@ -204,7 +204,7 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	st := idleReleaseStore(t)
 	var readOnly, isolation string
 	first := true
-	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, _ pods.StepStanding, _ []pods.IdleClaim) error {
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, _ uint64, _ pods.StepStanding, _ []pods.IdleClaim) error {
 		if !first {
 			return nil
 		}

@@ -32,46 +32,28 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorkers is the claims of the open steps' workers as workflow.OpenWorkers and
-// record.WorkerClaim name them for the phases these tests use, read from the issue in tx: the
-// implementer's own claim while the issue implements, and nobody otherwise.
-func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	var stands string
-	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {
-		return nil, err
-	}
-	if phase.Phase(stands) != phase.Implementing {
-		return nil, nil
-	}
-	worker, err := claim.NewToken("legion", issue, claim.RoleImplementer)
-	if err != nil {
-		return nil, err
-	}
-	return []claim.Token{worker}, nil
-}
-
-// openWorkers is the claims of the open steps' workers as workflow.OpenWorkers and
-// record.WorkerClaim name them, read from the issue in tx, which the store cannot import: at step
-// the claim of the role of the running step (pods.StepRoleSQL, the plan rows of the issue's run),
-// elsewhere the claim of the role phase.RoleFor names, and none for the architect's phases.
+// openWorkers reads each open run's actual claim, so a keyed or numbered agent is not replaced by
+// the token of the role it currently runs.
 func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	var stands, stepRole string
-	if err := tx.QueryRow(ctx, `select i.phase, `+pods.StepRoleSQL("i.key", "i.generation")+` from issues i where i.key = $1`,
-		issue).Scan(&stands, &stepRole); err != nil {
+	records := record.NewStore()
+	read, err := records.Issue(ctx, tx, issue)
+	if err != nil || read == nil {
 		return nil, err
 	}
-	role := phase.RoleFor(phase.Phase(stands))
-	if phase.Phase(stands) == phase.Step {
-		role = claim.Role(stepRole)
-	}
-	if role == "" || role == claim.RoleArchitect {
-		return nil, nil
-	}
-	worker, err := claim.NewToken("legion", issue, role)
+	runs, err := records.OpenRuns(ctx, tx, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	return []claim.Token{worker}, nil
+	var workers []claim.Token
+	for _, step := range read.Running {
+		if !read.TakesWork(step) {
+			continue
+		}
+		if run, found := record.RunOfStep(runs, issue, step); found && !slices.Contains(workers, run.Claim) {
+			workers = append(workers, run.Claim)
+		}
+	}
+	return workers, nil
 }
 
 // getsBackstop stands in for the daemon's rule of whether an open step's worker gets a backstop
@@ -243,7 +225,7 @@ func TestACancelWhileThePausedProjectHoldsItRecordsTheStopsAndQueuesNoResume(t *
 			if tc.woken {
 				records := podRecords(t, st)
 				inTx(t, st, func(tx pgx.Tx) error {
-					if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+					if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 						t.Fatalf("take the held wake = %t, %v", taken, err)
 					}
 					return nil
@@ -308,7 +290,6 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	const checker = claim.Role("checker")
 	ctx := context.Background()
 	st := migratedStore(t)
-	openRunningTree(t, st)
 	records := record.NewStore()
 	inTx(t, st, func(tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -321,11 +302,18 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		return records.MoveTask(ctx, tx, rootIssue, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		id := storedTaskID(t, tx, records, rootIssue, 1, "a")
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+			return err
+		}
+		_, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: "legion-legion-legion-208-checker", StartedAt: pausedAt,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "a", Step: 2, Kind: record.PlaceStep, Agent: "legion-legion-legion-208-checker", Generation: 1, StartedAt: &pausedAt}
+			}})
+		return err
 	})
-	if _, err := st.Pool().Exec(ctx, `update issues set phase = 'step' where key = $1`, rootIssue); err != nil {
-		t.Fatalf("move %s to step: %v", rootIssue, err)
-	}
+	openRunningTreeAt(t, st, phase.Step)
 	servingReleasedClaim(t, st, claim.RoleImplementer)
 	servingReleasedClaim(t, st, checker)
 	markRelease(t, st, 18, 20, 22, 0, claim.RoleImplementer, checker)
@@ -365,9 +353,9 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 // A paused cancel asks the rule of whether the open phase's worker gets a backstop
 // (ReleaseCancelPause.GetsBackstop) at the run that role's start serves (stopReleasedForPause,
 // IssueRun.StartOf). For a tree root's architect that is the tree's run, which a next change of the
-// root leaves behind the root's own generation. The workflow's rule names no architect as a worker
-// of an open step (workflow.OpenWorkers), so each row gives the store a rule that names its role's
-// own claim as that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
+// root leaves behind the root's own generation. The workflow's OpenStepsOf names no architect as
+// a worker of an open step, so each row gives the store a rule that names its role's own claim as
+// that worker (ReleaseCancelPause.OpenWorkers), and a backstop rule that answers
 // whether the claim serves the run it is asked at: the store reads the rules it is given, and
 // restates none. The control is the implementer, whose start serves the root's own generation.
 func TestAPausedCancelArmsTheBackstopOfAWorkerServingTheRunItsStartServes(t *testing.T) {
@@ -486,7 +474,7 @@ func TestACancelWhileThePausedProjectRetellsTheStartOfTheWakeItKeeps(t *testing.
 	pause, _ := pauseLegion(t, st, pausedAt)
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v", taken, err)
 		}
 		return nil
@@ -744,7 +732,7 @@ func TestTheStuckAndStrandedReadsMeasureTheStuckClockAndPassOverAPausedProject(t
 	}
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, releasedToken, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the implementer's held wake = %t, %v", taken, err)
 		}
 		return nil

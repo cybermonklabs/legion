@@ -62,6 +62,8 @@ type Reader struct {
 	name      string
 	delivered uint64
 	next      uint64
+	// failed is the failure of the Next that ended the reader, nil while the reader reads.
+	failed error
 }
 
 // OpenReader opens an ordered read of stream from sequence start on (0 or 1 for the stream's first
@@ -69,8 +71,11 @@ type Reader struct {
 // memory storage, one replica and an inactivity limit (WithReaderIdle), named with a prefix
 // (WithReaderName) and a unique suffix. It sends nothing but the consumer's create, which ctx
 // bounds; one carrying no deadline is bounded by the client's request wait (jetStreamWait). A
-// stream that does not exist is ErrNoStream. A filter a read cannot filter on is ErrInvalidSubject,
-// refused before anything is sent.
+// stream that does not exist is ErrNoStream. A filter a read cannot filter on is
+// ErrInvalidSubject, refused before anything is sent.
+//
+// On a client made with WithoutReconnect, a call of the reader's made once the client's connection
+// is down sends nothing and answers ErrConnectionEnded, as every call of such a client does.
 func (c *Client) OpenReader(ctx context.Context, stream, filter string, start uint64, options ...ReaderOption) (*Reader, error) {
 	opts := readerOpts{idle: defaultReaderIdle, prefix: defaultReaderPrefix}
 	for _, option := range options {
@@ -115,6 +120,9 @@ func (r *Reader) open(ctx context.Context) error {
 		config.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
 		config.OptStartSeq = r.next
 	}
+	if err := r.client.connectionReady(ctx, r.js.Conn()); err != nil {
+		return err
+	}
 	consumer, err := r.js.CreateConsumer(ctx, r.stream, config)
 	if err != nil {
 		return jetStreamAnswer(err)
@@ -137,43 +145,76 @@ func (r *Reader) open(ctx context.Context) error {
 // A no-responder before any delivery, or on the empty pull's pending-count read, is retried on the
 // same consumer after pullRetryWait: its request route may not be available yet. No other failure,
 // or failed pull that already took a delivery, is retried. ctx bounds the whole call; one carrying
-// no deadline is bounded by the client's request wait (jetStreamWait).
+// no deadline is bounded by the client's request wait (jetStreamWait). On a client made with
+// WithoutReconnect, a pull or a pending-count read that the connection's close ends answers
+// ErrConnectionEnded too.
+//
+// A Next that fails, but for its refusal of a max of 0 or less, ends the reader: its pull may have
+// taken messages from the consumer that it does not answer, which the reader's cursor has passed,
+// so every later Next reads nothing and answers that failure again. The caller closes the reader
+// and opens another from the sequence after the last message it was answered.
 func (r *Reader) Next(ctx context.Context, max int) ([]SubjectMessage, uint64, error) {
+	if answer := r.client.readerReads.Load(); answer != nil {
+		return (*answer)(ReaderRead{Stream: r.stream, Filter: r.filter, Start: r.next, Max: max}, func() ([]SubjectMessage, uint64, error) {
+			return r.nextBatch(ctx, max)
+		})
+	}
+	return r.nextBatch(ctx, max)
+}
+
+func (r *Reader) nextBatch(ctx context.Context, max int) ([]SubjectMessage, uint64, error) {
+	from := r.next
 	named := func(err error) error {
-		return fmt.Errorf("bus: read stream %s under %s from %d: %w", r.stream, r.filter, r.next, err)
+		return fmt.Errorf("bus: read stream %s under %s from %d: %w", r.stream, r.filter, from, err)
 	}
 	if max <= 0 {
 		return nil, 0, named(fmt.Errorf("a read of %d messages", max))
 	}
+	if r.failed != nil {
+		return nil, 0, named(fmt.Errorf("an earlier read failed and ended the reader: %w", r.failed))
+	}
 	ctx, cancel := r.client.requestBound(ctx)
 	defer cancel()
+	messages, pending, err := r.read(ctx, max)
+	if err != nil {
+		r.failed = err
+		return nil, 0, named(err)
+	}
+	return messages, pending, nil
+}
+
+// read is nextBatch's pulls within ctx, its restart after a lost delivery and its read of the
+// pending count after an empty pull.
+func (r *Reader) read(ctx context.Context, max int) ([]SubjectMessage, uint64, error) {
 	for restarted := false; ; restarted = true {
 		messages, pending, lost, err := r.pull(ctx, max)
 		if err != nil {
-			return nil, 0, named(err)
+			return nil, 0, err
 		}
 		if lost {
 			if err := r.restart(ctx); err != nil {
-				return nil, 0, named(err)
+				return nil, 0, err
 			}
 			if len(messages) == 0 && !restarted {
 				continue
 			}
-			pending = r.consumer.CachedInfo().NumPending
-			return messages, pending, nil
+			return messages, r.consumer.CachedInfo().NumPending, nil
 		}
 		if len(messages) == 0 {
 			for {
+				if err := r.client.connectionReady(ctx, r.js.Conn()); err != nil {
+					return nil, 0, err
+				}
 				info, err := r.consumer.Info(ctx)
 				if err == nil {
 					pending = info.NumPending
 					break
 				}
 				if !errors.Is(err, nats.ErrNoResponders) {
-					return nil, 0, named(jetStreamAnswer(err))
+					return nil, 0, r.client.readConnectionError(jetStreamAnswer(err))
 				}
 				if err := r.client.ownClock().Sleep(ctx, pullRetryWait); err != nil {
-					return nil, 0, named(err)
+					return nil, 0, err
 				}
 			}
 		}
@@ -203,9 +244,12 @@ func (r *Reader) pull(ctx context.Context, max int) ([]SubjectMessage, uint64, b
 // the messages already collected, so pull can distinguish an unanswered request from a partial
 // delivery and never retry past it.
 func (r *Reader) pullOnce(ctx context.Context, max int) ([]SubjectMessage, uint64, bool, error) {
+	if err := r.client.connectionReady(ctx, r.js.Conn()); err != nil {
+		return nil, 0, false, err
+	}
 	batch, err := r.consumer.FetchNoWait(max)
 	if err != nil {
-		return nil, 0, false, Reconnecting(err)
+		return nil, 0, false, r.client.readConnectionError(err)
 	}
 	var (
 		messages []SubjectMessage
@@ -220,7 +264,7 @@ func (r *Reader) pullOnce(ctx context.Context, max int) ([]SubjectMessage, uint6
 		case next, ok := <-delivered:
 			if !ok {
 				if err := batch.Error(); err != nil {
-					return messages, pending, false, Reconnecting(err)
+					return messages, pending, false, r.client.readConnectionError(err)
 				}
 				return messages, pending, false, nil
 			}
@@ -253,9 +297,12 @@ func (r *Reader) restart(ctx context.Context) error {
 	return r.open(ctx)
 }
 
-// Close deletes the reader's consumer. A consumer the server already removed, at its inactivity
-// limit, counts as deleted. ctx bounds the delete; one carrying no deadline is bounded by the
-// client's request wait (jetStreamWait).
+// Close deletes the reader's consumer through the client's connection now, so a consumer the stream
+// still holds is deleted after the client dialled a connection in place of the closed one the
+// reader was opened on. A consumer the server already removed, at its inactivity limit, counts as
+// deleted. A client made with WithoutReconnect has only the connection the reader was opened on,
+// and a Close made once it is down answers ErrConnectionEnded. ctx bounds the delete; one carrying
+// no deadline is bounded by the client's request wait (jetStreamWait).
 func (r *Reader) Close(ctx context.Context) error {
 	if err := r.deleteConsumer(ctx); err != nil {
 		return fmt.Errorf("bus: close the reader %s of stream %s: %w", r.name, r.stream, err)
@@ -263,10 +310,23 @@ func (r *Reader) Close(ctx context.Context) error {
 	return nil
 }
 
-// deleteConsumer deletes the reader's consumer, and counts one the server no longer holds as
-// deleted.
+// deleteConsumer deletes the reader's consumer through the client's connection now (Close), and
+// counts one the server no longer holds as deleted.
 func (r *Reader) deleteConsumer(ctx context.Context) error {
-	err := r.js.DeleteConsumer(ctx, r.stream, r.name)
+	conn, err := r.client.liveConnection()
+	if err != nil {
+		return err
+	}
+	if err := r.client.connectionReady(ctx, conn); err != nil {
+		return err
+	}
+	js := r.js
+	if conn != js.Conn() {
+		if js, err = jetstream.New(conn, jetstream.WithDefaultTimeout(r.client.jetStreamWait())); err != nil {
+			return err
+		}
+	}
+	err = js.DeleteConsumer(ctx, r.stream, r.name)
 	if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		return jetStreamAnswer(err)
 	}

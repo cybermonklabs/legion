@@ -14,9 +14,9 @@ import (
 )
 
 // The reading and writing every record codec of this package shares: the twin of RecordReader in
-// packages/contracts' src/envoy-native-records.ts. A record is one JSON object; a field outside
-// the ones its record names, a missing field and a value past its bound are refused, and each
-// name is matched exactly, where encoding/json would match one in any case.
+// packages/contracts' src/envoy-native-record-reader.ts. A record is one JSON object; a field
+// outside the ones its record names, a missing field and a value past its bound are refused, and
+// each name is matched exactly, where encoding/json would match one in any case.
 
 // recordReader reads one record's fields. The first refusal of the record or of any object nested
 // in it is kept in *err, which they share, so that a decoder reads every field in one pass and
@@ -27,7 +27,7 @@ type recordReader struct {
 	err    *error
 }
 
-// readRecord reads raw as one JSON object of text checkJSONText takes, of at most maxBytes bytes
+// readRecord reads raw as one JSON object of text CheckJSONText takes, of at most maxBytes bytes
 // when maxBytes is above 0.
 func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 	r := &recordReader{what: what, err: new(error)}
@@ -35,7 +35,7 @@ func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 		r.fail("an encoding of %d bytes, past %d", len(raw), maxBytes)
 		return r
 	}
-	if err := checkJSONText(raw); err != nil {
+	if err := CheckJSONText(raw); err != nil {
 		r.fail("%v", err)
 		return r
 	}
@@ -73,12 +73,18 @@ func (r *recordReader) fail(format string, args ...any) {
 	}
 }
 
-// keys refuses a field outside required and optional, and a missing required one.
+// keys refuses a field outside required and optional, naming the least in byte order so that a
+// record's refusal is the same on every read, and a missing required one.
 func (r *recordReader) keys(required []string, optional ...string) {
+	var unknown string
+	found := false
 	for key := range r.fields {
-		if !slices.Contains(required, key) && !slices.Contains(optional, key) {
-			r.fail("unknown field %s", key)
+		if !slices.Contains(required, key) && !slices.Contains(optional, key) && (!found || key < unknown) {
+			unknown, found = key, true
 		}
+	}
+	if found {
+		r.fail("unknown field %s", unknown)
 	}
 	for _, key := range required {
 		if _, ok := r.fields[key]; !ok {
@@ -98,7 +104,7 @@ func (r *recordReader) decode(key string, v any, what string) bool {
 	if r.failed() != nil {
 		return false
 	}
-	if isJSONNull(r.fields[key]) || json.Unmarshal(r.fields[key], v) != nil {
+	if IsJSONNull(r.fields[key]) || json.Unmarshal(r.fields[key], v) != nil {
 		r.fail("%s is not %s", key, what)
 		return false
 	}
@@ -162,12 +168,12 @@ func (r *recordReader) session(key string) string {
 	return r.matching(key, ValidNativeSessionID, "a session id of the native path")
 }
 
-// integer reads a whole number from 0 to max (wholeNumber).
+// integer reads a whole number from 0 to max (WholeNumber).
 func (r *recordReader) integer(key string, max uint64) uint64 {
 	if r.failed() != nil {
 		return 0
 	}
-	value, ok := wholeNumber(r.fields[key], max)
+	value, ok := WholeNumber(r.fields[key], max)
 	if !ok {
 		r.fail("%s is not a whole number from 0 to %d", key, max)
 	}

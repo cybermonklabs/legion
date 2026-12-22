@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
@@ -198,9 +199,9 @@ func TestASignalOverItsLimitTakesNoSlotBack(t *testing.T) {
 	}
 }
 
-// A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link.
-// That release changes the line, so no issue starts until the daemon has a current decision.
-// With that decision, a tick starts the P0 issue but not the P1 issue. The signal deadline's
+// A tick under a signal rule gives back a slot held by an issue waiting on a Dispatch link. The
+// decision read before that release still ranks the two queued roots, so the same tick starts the
+// P0 issue but not the P1 issue, as does a tick with a current decision. The signal deadline's
 // pass then starts the P1 issue.
 func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) {
 	t.Parallel()
@@ -214,7 +215,7 @@ func TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes(t *testing.T) 
 	admission := signalAdmission(t, 3, signalsRule(), map[string]record.Priority{ranked: record.P1, urgent: record.P0}, killsSnapshot(1, 2))
 	tickThrough(t, pool, admission, "tick-releases-slot")
 	if got, want := slotWord(t, pool, waiter)+"; "+openedWord(t, pool, ranked, urgent),
-		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are []"; got != want {
+		"ACME-280 holds no slot; the trees open of [ACME-282 ACME-283] are [ACME-283]"; got != want {
 		t.Errorf("after the release changed the line: %s\nwant %s", got, want)
 	}
 	tickThrough(t, pool, admission, "tick-with-current-rank")
@@ -301,7 +302,7 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 		return signals.Snapshot{}, false, unread
 	})
-	_, err := intake.ApplyFact(context.Background(), pool, "pause", "project-resumed", intake.ProjectResumed{},
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "pause", "project-resumed", intake.ProjectResumed{},
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if !errors.Is(err, unread) || !strings.Contains(err.Error(), "read the signals") {
 		t.Errorf("the resume's pass ended with %v, want the reader's error, wrapped with what the pass was reading", err)

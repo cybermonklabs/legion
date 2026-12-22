@@ -45,42 +45,13 @@ func newSenderLimit(perMinute, burst int, now func() time.Time) *senderLimit {
 }
 
 // parseSenderLimit reads the limit from bus.SenderMessagesPerMinuteEnvVar and
-// bus.SenderMessageBurstEnvVar, nil when the operator set none. Each value is trimmed and a blank
-// one is unset, as bus.ParseStreamMaxBytes reads its own. An unset rate, or 0, is no limit. The
-// rate is a whole number from 0 to bus.MaxSenderMessagesPerMinute, and the burst a whole number
-// of 1 or more, which unset equals the rate.
-//
-// Anything else is refused naming the variable and the value, and the listener does not start: an
-// operator who wrote a value meant a limit, so a listener that started with none in its place
-// would serve what nobody asked for. A burst with no rate, or with a rate of 0, is refused for the
-// same reason, since it would limit nothing.
+// bus.SenderMessageBurstEnvVar (bus.ParseSenderLimit), nil when the operator set none. A refused
+// value stops the listener's start: an operator who wrote a value meant a limit, so a listener that
+// started with none in its place would serve what nobody asked for.
 func parseSenderLimit(lookup func(string) string) (*senderLimit, error) {
-	rawRate := strings.TrimSpace(lookup(bus.SenderMessagesPerMinuteEnvVar))
-	rawBurst := strings.TrimSpace(lookup(bus.SenderMessageBurstEnvVar))
-	perMinute := 0
-	if rawRate != "" {
-		parsed, err := strconv.Atoi(rawRate)
-		if err != nil || parsed < 0 || parsed > bus.MaxSenderMessagesPerMinute {
-			return nil, fmt.Errorf("invalid %s %q: want a whole number of messages a minute from 0 to %d, or unset for no limit",
-				bus.SenderMessagesPerMinuteEnvVar, rawRate, bus.MaxSenderMessagesPerMinute)
-		}
-		perMinute = parsed
-	}
-	if perMinute == 0 {
-		if rawBurst != "" {
-			return nil, fmt.Errorf("%s is %q, but %s sets no limit: set a rate, or unset the burst",
-				bus.SenderMessageBurstEnvVar, rawBurst, bus.SenderMessagesPerMinuteEnvVar)
-		}
-		return nil, nil
-	}
-	burst := perMinute
-	if rawBurst != "" {
-		parsed, err := strconv.Atoi(rawBurst)
-		if err != nil || parsed < 1 {
-			return nil, fmt.Errorf("invalid %s %q: want a whole number of messages at once from 1 up, or unset for the rate",
-				bus.SenderMessageBurstEnvVar, rawBurst)
-		}
-		burst = parsed
+	perMinute, burst, err := bus.ParseSenderLimit(lookup)
+	if err != nil || perMinute == 0 {
+		return nil, err
 	}
 	return newSenderLimit(perMinute, burst, time.Now), nil
 }
@@ -168,8 +139,9 @@ func (l *senderLimit) admit(w http.ResponseWriter, r *http.Request, record *requ
 // cancels it, forgive included, since a repeat verdict after a send that may have stored the
 // message may name that send's own copy, and a keep that stored nothing after such a send leaves
 // that copy where it is. A message the route may have stored is a publish the stream did not
-// acknowledge, a duplicate verdict that answers the bus's resend after a closed connection
-// (published), and a role forward that failed with no refusal (sendToRole).
+// acknowledge, a duplicate verdict that answers a resend of its own (the bus's after a lost
+// connection, or publishPastInProcess's after an unanswered send) (published), and a role forward
+// that failed with no refusal (sendToRole).
 //
 // settle, which the route defers right after the take (senderLimit.admit), gives the take back
 // unless the message cost one (counted), so a path that marks nothing costs nothing: a refusal

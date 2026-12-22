@@ -1,11 +1,13 @@
 /** @stack real
  * The Inbox page on a phone (`PhoneInboxBar`, `PhoneReadingView`): how much of the screen the
  * list and an opened item give to their words, what holds still, and how the page's one bar and
- * an item's one strip reach every control by touch and by key. Each row but the last runs at a
- * phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`); the
- * last is a `@firefox` row that sets a short phone's screen itself.
+ * an item's one strip reach every control by touch and by key. Every row but one runs at a
+ * phone's whole screen in `iphone`, not at desktop width (`@phone-only`), the rows `webkit-iphone`
+ * names by title run there too, and the `@webkit` row runs in `webkit` at that screen as well; the
+ * one other is a `@firefox` row that sets a short phone's screen itself.
  */
 import { CONTROL } from "../web/src/components/control-names";
+import { setLiveSessions } from "./agents";
 import {
   createAsk,
   createIssue,
@@ -14,12 +16,15 @@ import {
   resolveAsk,
   withOpenedAsk,
 } from "./api";
+import { holdFirstRequest } from "./editor";
 import { control } from "./filters";
+import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
   headControls,
+  inboxPane,
   inboxRow,
   paneScroller,
   readingView,
@@ -272,13 +277,17 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     await expect(inboxSearchBox(page)).toHaveCount(0);
     await expect(search).toBeFocused();
 
-    // Inbox options holds the bar's fields and controls under it.
+    // Inbox options holds the bar's fields and controls under it, and the Done control.
     const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
     await options.click();
     for (const name of ["Filter", "View"]) {
       await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
     }
-    await expect(page.getByRole("link", { exact: true, name: "Answered by you" })).toBeVisible();
+    await expect(
+      page
+        .getByRole("dialog", { name: "Inbox options" })
+        .getByRole("button", { exact: true, name: "Done" })
+    ).toHaveAttribute("aria-pressed", "false");
     await options.click();
     await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
   } finally {
@@ -846,6 +855,91 @@ test("on a phone a marked question another session withdraws takes the selection
     await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", seed.longId);
     await expect(moreControl(page), "the bar's going drew no strip with its More").toBeVisible();
     await expectStillOnBody(page, offsets, before, "the selection bar went with the withdrawn row");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The bar stands over the opened item as in the row above, and here the reader's own Reply on the
+// opened thread is out, its POST committed and its response held, when their Shift+Tab puts the
+// focus on the bar's More. The withdrawal takes the bar away while that Reply's press is still
+// live, but no change of the marks of the reader's made the bar go (`useInboxSelection`'s
+// `barByReader`), so its going is no act of theirs and the focus stays on the body with nothing
+// scrolled, as `components/focus-place.ts` answers every such loss.
+// @webkit: the selection bar's going takes the focused More away, the focus fixup WebKit makes
+// with no `focusout` (e2e/README.md, `webkit`).
+// SLOW(>=2s): a question and a thread seeded, the question marked and the thread opened, a Reply
+// committed with its response held, then a withdrawal.
+test("on a phone a marked question another session withdraws while the reader's Reply on the opened thread is held takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only @webkit", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const question = await createAsk(issue.key, { question: "Ship the canary today?" }, session);
+  const thread = replyRowId(
+    await seedCommentThread(issue.key, "Who holds the pager?", "I do, until six.")
+  );
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/", 2);
+    const bar = page.getByRole("toolbar", { name: "Selected rows" });
+    await inboxRow(page, question.id).getByRole("checkbox").check();
+    await expect(bar).toContainText("1 selected");
+    await selectRow(page, thread);
+    await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", thread);
+    await expect(bar, "SETUP: the selection bar stands over the opened thread").toHaveCount(1);
+    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
+
+    const pane = inboxPane(page);
+    await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");
+    const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+    await send.focus();
+    const post = await holdFirstRequest(page, new RegExp(`/api/v1/issues/${issue.key}/comments$`), {
+      method: "POST",
+    });
+    await page.keyboard.press("Enter");
+    const held = await post.held;
+    const committed = await held.fetch();
+    try {
+      expect(committed.ok(), "SETUP: the server committed the held Reply").toBe(true);
+      await expect(send, "SETUP: the Reply is out").toHaveText("Sending…");
+      const more = bar.getByRole("button", { exact: true, name: "More" });
+      // Each read follows a key press whose focus move the browser makes before the press
+      // resolves, and the line after the loop reads the focus again and fails with its holder.
+      for (let pressed = 0; pressed < 80 && !(await holdsFocus(more)); pressed += 1) {
+        await page.keyboard.press("Shift+Tab");
+      }
+      expect(
+        await holdsFocus(more),
+        `SETUP: Shift+Tab reaches the bar's More; the focus is on ${await describeFocus(page)}`
+      ).toBe(true);
+      const offsets = await scrollOffsets(page);
+      const before = await offsets();
+
+      await resolveAsk(
+        question.id,
+        { kind: "retracted", reason: "Answered on another issue." },
+        session
+      );
+      await expect(inboxRow(page, question.id)).toHaveCount(0);
+      await expect(bar, "SETUP: the withdrawal took the selection bar away").toHaveCount(0);
+      await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", thread);
+      await expect(
+        moreControl(page),
+        "SETUP: the bar's going drew no strip with its More"
+      ).toBeVisible();
+      await expect(send, "SETUP: the Reply is still out as the bar goes").toHaveText("Sending…");
+      await frameAndTask(page);
+      await expectStillOnBody(
+        page,
+        offsets,
+        before,
+        "another session's withdrawal took the selection bar while the reader's Reply was held"
+      );
+    } finally {
+      await held.fulfill({ response: committed });
+    }
   } finally {
     await alice.close();
   }

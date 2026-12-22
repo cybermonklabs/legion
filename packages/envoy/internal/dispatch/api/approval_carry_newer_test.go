@@ -116,9 +116,9 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 // element must write the version. The newer build then writes the version, with the attribute its
 // editor keeps on the block, and carries his approval to it: the two differ in the block's
 // server-owned attributes alone.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReadsIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema
-	// manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 	logged := captureLog(t)
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
 	registerTwoBuilds(t, database)
@@ -172,9 +172,9 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	}
 	useNewerAskManifest(t)
 	// The newer build's room arms the owed settlement as it loads, which the browser below makes it
-	// do, and the browser writes only once its token step has answered, a round trip to the
-	// document's lock after the load: the window is wide enough that the settlement it arms runs
-	// after the browser's write, and so reads the attribute from the room.
+	// do, and the browser writes once the answer to its token has come, just after the load: the
+	// window is wide enough that the settlement it arms runs after the browser's write, and so reads
+	// the attribute from the room.
 	newer, service := newerBuildDocuments(t, database, 2*time.Second)
 	// The newer build's editor keeps the attribute on the live block, as the approved version
 	// shows it.

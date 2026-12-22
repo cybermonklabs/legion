@@ -7,29 +7,32 @@ import "regexp"
 
 // The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
 // sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
-	SessionMailboxPrefix  = "notifications.envoy.mailbox.session."
-	RoleMailboxPrefix     = "notifications.envoy.mailbox.role."
-	MailboxFencePrefix    = "notifications.envoy.mailbox.fence."
-	SessionLivePrefix     = "envoy.live.session."
-	AuthorityRecordPrefix = "notifications.envoy.authority.repository."
-	AuthorityPassSubject  = "notifications.envoy.authority.pass"
-	ContextPrefix         = "notifications.envoy.context."
-	ContextSyncToken      = "sync"
-	ContextSyncSubject    = "notifications.envoy.context.sync"
-	RetirePrefix          = "notifications.envoy.retire."
-	CopyFencePrefix       = "notifications.envoy.fanout.owner."
-	DeadLetterPrefix      = "notifications.envoy.deadletter."
-	CatchupPrefix         = "envoy.catchup.v1."
-	SessionInboxPrefix    = "_INBOX_envoy.session."
-	DaemonInboxPrefix     = "_INBOX_envoy.daemon."
-	AgentInputCutSubject  = "notifications.envoy.agentinput.cut"
-	PresenceBucket        = "envoy_presence"
-	PositionsBucket       = "envoy_session_positions"
-	TransfersBucket       = "envoy_transfers"
-	ContextRecordsBucket  = "envoy_context_records"
+	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
+	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
+	MailboxFencePrefix       = "notifications.envoy.mailbox.fence."
+	SessionLivePrefix        = "envoy.live.session."
+	AuthorityRecordPrefix    = "notifications.envoy.authority.repository."
+	AuthorityPassSubject     = "notifications.envoy.authority.pass"
+	CatchupVisibilitySubject = "notifications.envoy.catchup.visibility"
+	CatchupWitnessSubject    = "notifications.envoy.catchup.witness"
+	ContextPrefix            = "notifications.envoy.context."
+	ContextSyncToken         = "sync"
+	ContextSyncSubject       = "notifications.envoy.context.sync"
+	RetirePrefix             = "notifications.envoy.retire."
+	CopyFencePrefix          = "notifications.envoy.fanout.owner."
+	DeadLetterPrefix         = "notifications.envoy.deadletter."
+	CatchupPrefix            = "envoy.catchup.v1."
+	SessionInboxPrefix       = "_INBOX_envoy.session."
+	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
+	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
+	PresenceBucket           = "envoy_presence"
+	PositionsBucket          = "envoy_session_positions"
+	TransfersBucket          = "envoy_transfers"
+	ContextRecordsBucket     = "envoy_context_records"
 )
 
 // kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct
@@ -64,7 +67,7 @@ const (
 
 // sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
 // holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
-var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
+var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
@@ -72,7 +75,7 @@ var sessionIDPattern = regexp.MustCompile("^[-/_=A-Za-z0-9]+$")
 // ENVOY_CATCHUP_VERB_MAX_BYTES and ENVOY_CATCHUP_VERB_PATTERN.
 const CatchupVerbMaxBytes = 15
 
-var catchupVerbPattern = regexp.MustCompile("^[a-z][a-z0-9_-]{0,14}$")
+var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
 
 // RoleCatchupVerb is the verb of the ordered role catch-up, whose request goes on the session
 // service subject of the context that sends it (RoleCatchupSubject). Generated from
@@ -130,6 +133,9 @@ const (
 	AgentInputRefusalMalformed                = "malformed"
 )
 
+// agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
+var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRefusalOtherSession, AgentInputRefusalProjectMismatch, AgentInputRefusalUnsupportedVersionOrKind, AgentInputRefusalMalformed}
+
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"
@@ -144,4 +150,4 @@ const (
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
-var projectKeyPattern = regexp.MustCompile("^[A-Z][A-Z0-9]{1,9}$")
+var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)

@@ -1,0 +1,399 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// The intake journals each GitHub event of a window repository in merge_window_events (source
+// github) as route takes its envelope, with GitHub's own time and identity where the payload
+// carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
+// draft change, label change and change of base branch at pull_request.updated_at; a queue entry
+// and exit at the createdAt of the pull request's newest timeline event of that move, read from
+// GitHub as the envelope arrives, and none where that read fails; an approval and a request for
+// changes, each at its review's submitted_at under its review id; a dismissal under its review id
+// at the time Dispatch recorded it, since the payload carries no time of the dismissal; a push to
+// the default branch as number 0 under its sha at the payload's pushed_at; and a checks
+// settlement's run of a required check at the open pull request's current head under its run id at
+// the run's completed_at, which the listener's CI record holds, or at the time recorded where the
+// bucket holds no record of the head. An edit that keeps the base, a review that only comments, a
+// push of another branch, a run of a check the repository does not require, a run with no
+// conclusion, the bot's and the window's own check by either name, a run at an older head and a
+// run of a closed pull request write none.
+// Each event delivered again writes no second row, and the same event of a repository outside the
+// window writes none. It fails at the intake before the journal, which writes no row at all, where
+// a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
+// the time recorded.
+func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	natsClient := intakeTestClient(t)
+	listener, records := openJournalCIStore(t, ctx)
+	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
+	// GitHub resolves no other pull request.
+	timelines := map[float64][][2]string{
+		7: {{"AddedToMergeQueueEvent", "2026-01-01T00:05:00Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:06:00Z"}, {"AddedToMergeQueueEvent", "2026-01-01T00:07:30Z"}},
+		8: {{"AddedToMergeQueueEvent", "2026-01-01T00:07:45Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:08:30Z"}},
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return
+		}
+		typename := map[any]string{"ADDED_TO_MERGE_QUEUE_EVENT": "AddedToMergeQueueEvent", "REMOVED_FROM_MERGE_QUEUE_EVENT": "RemovedFromMergeQueueEvent"}[variables["type"]]
+		timeline, held := timelines[variables["number"].(float64)]
+		if !held || typename == "" || variables["owner"] != "acme" || variables["repo"] != "widgets" {
+			mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}},
+				"errors": []any{map[string]any{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}}})
+			return
+		}
+		nodes := []any{}
+		for i := len(timeline) - 1; i >= 0; i-- {
+			if timeline[i][0] == typename {
+				nodes = append(nodes, map[string]any{"__typename": typename, "createdAt": timeline[i][1]})
+				break
+			}
+		}
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": map[string]any{"nodes": nodes}}}}})
+	})
+	in := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	in.windowRepos, in.windowCI = []string{"acme/widgets"}, records
+	route := func(t *testing.T, fields map[string]any) {
+		t.Helper()
+		payload, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := in.route(ctx, nil, &contracts.Envelope{Payload: string(payload)}); err != nil {
+			t.Fatalf("route %s: %v", payload, err)
+		}
+	}
+	pr := func(number int, action, head, base, state, updatedAt string) map[string]any {
+		return map[string]any{"kind": "pr", "action": action, "repo": "acme/widgets", "number": strconv.Itoa(number),
+			"head_sha": head, "head_ref": fmt.Sprintf("feature-%d", number), "base_ref": base, "state": state, "draft": "false",
+			"stack_read": "true", "updated_at": updatedAt}
+	}
+	review := func(number int, action, state, id, head, submittedAt string) map[string]any {
+		return map[string]any{"kind": "review", "action": action, "repo": "acme/widgets", "number": strconv.Itoa(number),
+			"author": "alice", "review_id": id, "state": state, "commit_id": head, "head_sha": head, "submitted_at": submittedAt}
+	}
+	push := func(ref, after string) map[string]any {
+		return map[string]any{"kind": "push", "repo": "acme/widgets", "ref": ref, "before": "base", "after": after, "pushed_at": "2026-01-01T00:16:30Z"}
+	}
+	settlement := func(number int, head string, runs ...cistore.CheckRunRef) map[string]any {
+		return map[string]any{"kind": "checks", "repo": "acme/widgets", "number": strconv.Itoa(number), "sha": head,
+			"check_runs": runs, "generation": 1}
+	}
+	run := func(number int, head, name string, id uint64, status, conclusion, completedAt string) contracts.CIObservation {
+		return contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head, CheckName: name,
+			CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id), Status: status, Conclusion: conclusion,
+			ObservedAt: completedAt}
+	}
+	headC, headD, headE, headF, headG := sha("c"), sha("d"), sha("e"), sha("f"), sha("9")
+	for _, tc := range []struct {
+		name  string
+		setup []map[string]any
+		runs  []contracts.CIObservation
+		event map[string]any
+		want  []string
+	}{
+		{name: "a pull request opened", event: pr(1, "opened", "head-1", "main", "open", "2026-01-01T00:01:00Z"),
+			want: []string{"acme/widgets #1 push head=head-1 github:head-1 at=2026-01-01T00:01:00Z"}},
+		{name: "a push to a pull request", event: pr(2, "synchronize", "head-2", "main", "open", "2026-01-01T00:02:00Z"),
+			want: []string{"acme/widgets #2 push head=head-2 github:head-2 at=2026-01-01T00:02:00Z"}},
+		{name: "a close", event: pr(3, "closed", "head-3", "main", "closed", "2026-01-01T00:03:00Z"),
+			want: []string{"acme/widgets #3 closed head=head-3 github: at=2026-01-01T00:03:00Z"}},
+		{name: "a reopen", event: pr(4, "reopened", "head-4", "main", "open", "2026-01-01T00:04:00Z"),
+			want: []string{"acme/widgets #4 reopened head=head-4 github: at=2026-01-01T00:04:00Z"}},
+		{name: "a return to draft", event: pr(5, "converted_to_draft", "head-5", "main", "open", "2026-01-01T00:05:00Z"),
+			want: []string{"acme/widgets #5 convert_to_draft head=head-5 github: at=2026-01-01T00:05:00Z"}},
+		{name: "ready for review", event: pr(6, "ready_for_review", "head-6", "main", "open", "2026-01-01T00:06:00Z"),
+			want: []string{"acme/widgets #6 ready_for_review head=head-6 github: at=2026-01-01T00:06:00Z"}},
+		{name: "a queue entry", event: pr(7, "enqueued", "head-7", "main", "open", "2026-01-01T00:07:00Z"),
+			want: []string{"acme/widgets #7 added_to_merge_queue head=head-7 github: at=2026-01-01T00:07:30Z"}},
+		{name: "a queue exit", event: pr(8, "dequeued", "head-8", "main", "open", "2026-01-01T00:08:00Z"),
+			want: []string{"acme/widgets #8 removed_from_merge_queue head=head-8 github: at=2026-01-01T00:08:30Z"}},
+		{name: "a queue entry whose timeline GitHub does not answer", event: pr(24, "enqueued", "head-24", "main", "open", "2026-01-01T00:55:00Z")},
+		{name: "a label added", event: pr(9, "labeled", "head-9", "main", "open", "2026-01-01T00:09:00Z"),
+			want: []string{"acme/widgets #9 labeled head=head-9 github: at=2026-01-01T00:09:00Z"}},
+		{name: "a label removed", event: pr(10, "unlabeled", "head-10", "main", "open", "2026-01-01T00:10:00Z"),
+			want: []string{"acme/widgets #10 unlabeled head=head-10 github: at=2026-01-01T00:10:00Z"}},
+		{name: "a change of base branch",
+			setup: []map[string]any{pr(11, "opened", "head-11", "main", "open", "2026-01-01T00:11:00Z")},
+			event: pr(11, "edited", "head-11", "release/1", "open", "2026-01-01T00:12:00Z"),
+			want: []string{
+				"acme/widgets #11 push head=head-11 github:head-11 at=2026-01-01T00:11:00Z",
+				"acme/widgets #11 base_ref_changed head=head-11 github: at=2026-01-01T00:12:00Z",
+			}},
+		{name: "an edit that keeps the base",
+			setup: []map[string]any{pr(12, "opened", "head-12", "main", "open", "2026-01-01T00:12:00Z")},
+			event: pr(12, "edited", "head-12", "main", "open", "2026-01-01T00:13:00Z"),
+			want:  []string{"acme/widgets #12 push head=head-12 github:head-12 at=2026-01-01T00:12:00Z"}},
+		{name: "an approval", event: review(13, "submitted", "approved", "1301", "head-13", "2026-01-01T00:13:30Z"),
+			want: []string{"acme/widgets #13 approved head=head-13 github:1301 at=2026-01-01T00:13:30Z"}},
+		{name: "a review that asks for changes", event: review(14, "submitted", "changes_requested", "1401", "head-14", "2026-01-01T00:14:00Z"),
+			want: []string{"acme/widgets #14 changes_requested head=head-14 github:1401 at=2026-01-01T00:14:00Z"}},
+		{name: "a review that only comments", event: review(16, "submitted", "commented", "1601", "head-16", "2026-01-01T00:14:30Z")},
+		{name: "a dismissal", event: review(15, "dismissed", "dismissed", "1501", "head-15", "2026-01-01T00:05:00Z"),
+			want: []string{"acme/widgets #15 review_dismissed head=head-15 github:1501 at=recorded"}},
+		{name: "a push of another branch", event: push("refs/heads/feature", "feature-2")},
+		{name: "a push to the default branch", event: push("refs/heads/main", "main-2"),
+			want: []string{"acme/widgets #0 main_push head=main-2 github:main-2 at=2026-01-01T00:16:30Z"}},
+		{name: "a settlement at the current head",
+			setup: []map[string]any{pr(20, "opened", headC, "main", "open", "2026-01-01T00:19:00Z")},
+			runs: []contracts.CIObservation{
+				run(20, headC, "ci-ok", 901, "completed", "success", "2026-01-01T00:20:00Z"),
+				run(20, headC, "lint", 902, "completed", "failure", "2026-01-01T00:21:00Z"),
+				run(20, headC, "docs", 903, "completed", "success", "2026-01-01T00:22:00Z"),
+				run(20, headC, "e2e", 907, "in_progress", "", "2026-01-01T00:18:00Z"),
+				run(20, headC, "merge-bot", 904, "completed", "success", "2026-01-01T00:23:00Z"),
+				run(20, headC, "merge-window", 905, "completed", "success", "2026-01-01T00:24:00Z"),
+				run(20, headC, "Legion merge order", 906, "completed", "success", "2026-01-01T00:25:00Z"),
+			},
+			event: settlement(20, headC,
+				cistore.CheckRunRef{Name: "Legion merge order", ID: 906, Conclusion: "success"},
+				cistore.CheckRunRef{Name: "ci-ok", ID: 901, Conclusion: "success"},
+				cistore.CheckRunRef{Name: "docs", ID: 903, Conclusion: "success"},
+				cistore.CheckRunRef{Name: "e2e", ID: 907},
+				cistore.CheckRunRef{Name: "lint", ID: 902, Conclusion: "failure"},
+				cistore.CheckRunRef{Name: "merge-bot", ID: 904, Conclusion: "success"},
+				cistore.CheckRunRef{Name: "merge-window", ID: 905, Conclusion: "success"}),
+			want: []string{
+				"acme/widgets #20 push head=" + headC + " github:" + headC + " at=2026-01-01T00:19:00Z",
+				"acme/widgets #20 check_run head=" + headC + " github:901 at=2026-01-01T00:20:00Z",
+				"acme/widgets #20 check_run head=" + headC + " github:902 at=2026-01-01T00:21:00Z",
+			}},
+		{name: "a settlement at an older head",
+			setup: []map[string]any{
+				pr(21, "opened", headD, "main", "open", "2026-01-01T00:30:00Z"),
+				pr(21, "synchronize", headE, "main", "open", "2026-01-01T00:31:00Z"),
+			},
+			runs:  []contracts.CIObservation{run(21, headD, "ci-ok", 911, "completed", "success", "2026-01-01T00:32:00Z")},
+			event: settlement(21, headD, cistore.CheckRunRef{Name: "ci-ok", ID: 911, Conclusion: "success"}),
+			want: []string{
+				"acme/widgets #21 push head=" + headD + " github:" + headD + " at=2026-01-01T00:30:00Z",
+				"acme/widgets #21 push head=" + headE + " github:" + headE + " at=2026-01-01T00:31:00Z",
+			}},
+		{name: "a settlement of a closed pull request",
+			setup: []map[string]any{
+				pr(22, "opened", headF, "main", "open", "2026-01-01T00:40:00Z"),
+				pr(22, "closed", headF, "main", "closed", "2026-01-01T00:41:00Z"),
+			},
+			runs:  []contracts.CIObservation{run(22, headF, "ci-ok", 921, "completed", "success", "2026-01-01T00:42:00Z")},
+			event: settlement(22, headF, cistore.CheckRunRef{Name: "ci-ok", ID: 921, Conclusion: "success"}),
+			want: []string{
+				"acme/widgets #22 push head=" + headF + " github:" + headF + " at=2026-01-01T00:40:00Z",
+				"acme/widgets #22 closed head=" + headF + " github: at=2026-01-01T00:41:00Z",
+			}},
+		{name: "a settlement whose record the bucket does not hold",
+			setup: []map[string]any{pr(23, "opened", headG, "main", "open", "2026-01-01T00:50:00Z")},
+			event: settlement(23, headG, cistore.CheckRunRef{Name: "ci-ok", ID: 931, Conclusion: "success"}),
+			want: []string{
+				"acme/widgets #23 push head=" + headG + " github:" + headG + " at=2026-01-01T00:50:00Z",
+				"acme/widgets #23 check_run head=" + headG + " github:931 at=recorded",
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			since := journalLastID(t, ctx, pool)
+			for _, fields := range tc.setup {
+				route(t, fields)
+			}
+			for _, observation := range tc.runs {
+				if err := listener.Record(ctx, observation); err != nil {
+					t.Fatalf("record run %d: %v", observation.CheckRunID, err)
+				}
+			}
+			want := strings.Join(tc.want, "\n")
+			route(t, tc.event)
+			if got := journalRowsSince(t, ctx, pool, since); got != want {
+				t.Fatalf("the journal after %s:\n%s\nwant\n%s", tc.name, got, want)
+			}
+			route(t, tc.event)
+			if got := journalRowsSince(t, ctx, pool, since); got != want {
+				t.Fatalf("the journal after %s delivered again:\n%s\nwant\n%s", tc.name, got, want)
+			}
+			other := maps.Clone(tc.event)
+			other["repo"] = "other/repo"
+			route(t, other)
+			if got := journalRowsSince(t, ctx, pool, since); got != want {
+				t.Fatalf("the journal after %s of a repository outside the window:\n%s\nwant\n%s", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const completedAt = "2026-01-01T00:18:00Z"
+	head := sha("e")
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, required_check_apps, read_at)
+		values ($1, 'main', 'base', '{lint}', '{"lint":[15368]}', now())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	seedApprovedSeven(t, ctx, pool, head)
+	listener, records := openJournalCIStore(t, ctx)
+	record := func(run contracts.CIObservation) {
+		t.Helper()
+		if err := listener.Record(ctx, run); err != nil {
+			t.Fatalf("record run %d: %v", run.CheckRunID, err)
+		}
+	}
+	journal := func() {
+		t.Helper()
+		st, found, err := records.Head(ctx, "acme", "widgets", "7", head)
+		if err != nil || !found {
+			t.Fatalf("read the listener record: found=%t, err=%v", found, err)
+		}
+		s := cistore.SummaryOf(st)
+		if len(s.CheckRuns) != 1 || s.CheckRuns[0].ID != 200 || len(s.CheckRunsByApp) != 2 {
+			t.Fatalf("want run 200 as the primary and both runs by App: %+v", s)
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
+		if err := RecordWindowEvents(ctx, pool, nil, records, []string{repo}, p, fields, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actions := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
+		CheckRunID: 100, AppID: "15368", Status: "in_progress", ObservedAt: "2026-01-01T00:16:00Z"}
+	other := actions
+	other.CheckRunID, other.AppID, other.Status, other.Conclusion, other.ObservedAt = 200, "5341240", "completed", "failure", "2026-01-01T00:17:00Z"
+	record(actions)
+	record(other)
+	since := journalLastID(t, ctx, pool)
+	journal()
+	want := "acme/widgets #7 check_run head=" + head + " github:200 at=2026-01-01T00:17:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("before the pinned run completes:\n%s\nwant\n%s", got, want)
+	}
+	actions.Status, actions.Conclusion, actions.ObservedAt = "completed", "success", completedAt
+	record(actions)
+	journal()
+	journal()
+	want += "\nacme/widgets #7 check_run head=" + head + " github:100 at=" + completedAt
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("after the pinned run completes and the settlement is replayed:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A journal write that fails changes neither of route's answers, as a failed window write does:
+// an approval whose payload names no review id is answered not handled with no error, and the
+// intake's log names the journal's failure once, at ERROR, with the review and the missing id. It
+// fails at the intake before the journal, which logs no such line.
+func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
+	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice","head_sha":"h1","submitted_at":"2026-01-01T00:00:00Z"}`}); err != nil || handled {
+		t.Fatalf("route of an approval the journal cannot record = %t, %v; want not handled and no error", handled, err)
+	}
+	var logged []map[string]any
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: journal the merge window's GitHub events" {
+			logged = append(logged, record)
+		}
+	}
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the journal's failed write, want one error naming the review and its missing review id", logged)
+	}
+	if got := journalRowsSince(t, ctx, pool, 0); got != "" {
+		t.Fatalf("the journal after an approval with no review id:\n%s\nwant no row", got)
+	}
+}
+
+// openJournalCIStore opens the listener's CI store (cistore.Open) on a fixture's connection of the
+// test's NATS account, which makes envoy_ci_state, and a reader of that bucket (cistore.OpenReader)
+// as the process gives its intake one.
+func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cistore.Reader) {
+	t.Helper()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	if err != nil {
+		t.Fatalf("open the listener's CI store: %v", err)
+	}
+	t.Cleanup(listener.StopWatch)
+	if err := listener.WaitForCacheReady(testnats.Context(t)); err != nil {
+		t.Fatalf("the listener's CI cache is not ready: %v", err)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := cistore.OpenReader(conn, js)
+	if err != nil {
+		t.Fatalf("open a reader of the CI record bucket: %v", err)
+	}
+	return listener, records
+}
+
+// journalLastID is the greatest id of merge_window_events, 0 where it holds no row.
+func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from merge_window_events`).Scan(&id); err != nil {
+		t.Fatalf("read the journal's last id: %v", err)
+	}
+	return id
+}
+
+// journalRowsSince is each row of merge_window_events after the id since, oldest first, one line
+// each: its repository, number, kind, head, source and source_id, and its event_at, "recorded"
+// where that is the time the row was written (recorded_at).
+func journalRowsSince(t *testing.T, ctx context.Context, pool *store.Pool, since int64) string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select repo || ' #' || number || ' ' || kind || ' head=' || head || ' ' || source || ':' || source_id || ' at='
+			|| case when event_at = recorded_at then 'recorded'
+				else to_char(event_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end
+		from merge_window_events where id > $1 order by id`, since)
+	if err != nil {
+		t.Fatalf("read the journal: %v", err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("read the journal: %v", err)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the journal: %v", err)
+	}
+	return strings.Join(lines, "\n")
+}

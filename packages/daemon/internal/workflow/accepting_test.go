@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const acceptingCheck = "ci"
@@ -22,7 +24,7 @@ const acceptingCheck = "ci"
 // and approved at head.
 func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Accepting)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 		CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "implement-1"})
@@ -31,8 +33,8 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // R2: the reviewer's approval moves the issue to its task's next step, accepting in the default
-// steps this issue walks, and starts no worker, though accepting is a phase phase.RoleFor answers
-// the architect for. The board already reads needs_review, so no status is written; the
+// steps this issue walks, and starts no worker: accepting is the owner's acceptance, the step
+// the architect works (record.PlaceRole). The board already reads needs_review, so no status is written; the
 // architect that owns the issue is already live, so no worker is started, no architect phases row
 // is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
 // goes to the architect as before, and beside it the one owner-step that tells the owner its
@@ -40,13 +42,13 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1, Summary: "looks right"})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 
 	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 
 	assertPhase(t, pool, phase.Accepting)
 	var status string
@@ -81,9 +83,9 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 	for _, at := range []phase.Phase{phase.Reviewing, phase.Merging} {
 		t.Run(string(at), func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}, at)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			result, err := intake.ApplyFact(context.Background(), pool, "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
 				t.Fatalf("sign-off in %s = %+v, %v; want 409 SIGNOFF_OUTSIDE_ACCEPTING", at, result.Refusal, err)
 			}
@@ -133,13 +135,14 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 }
 
 // The architect accepts with sign_off: its handoff_complete in accepting is refused and records
-// nothing, before the phase gate that phase.RoleFor(accepting) would let it through.
+// nothing, before the phase gate that the architect's own acceptance step would let it through.
 func TestTheArchitectsCompletionInAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: "architect-claim", Summary: "accepted", Commit: "head"},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "architect-complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleArchitect, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleArchitect), Summary: "accepted", Commit: "head"},
+		completion(pool, engine, "architect-complete"), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "ACCEPTANCE_IS_SIGN_OFF" {
 		t.Fatalf("the architect's completion = %+v, %v; want 409 ACCEPTANCE_IS_SIGN_OFF", result.Refusal, err)
 	}
@@ -196,8 +199,8 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-208/"+string(tc.role)] != 1 {
 				t.Fatalf("starts = %v, want the %s once and nobody else", started, tc.role)
 			}
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 1 || rounds != 0 {
-				t.Fatalf("implementer pass = %d, rounds = %d; want the send-back counted as one pass and no review round", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 1 {
+				t.Fatalf("implementer pass = %d, want the send-back counted as one pass", pass)
 			}
 			var rows int
 			if err := pool.QueryRow(context.Background(), "select count(*) from phases where issue = 'LEGION-208' and role = 'architect'").Scan(&rows); err != nil || rows != 0 {
@@ -213,7 +216,7 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
-	result, err := intake.ApplyFact(context.Background(), pool, "api", "planner-backward",
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "planner-backward",
 		intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RolePlanner, To: phase.Planning, Reason: "replan"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 		t.Fatalf("the planner's move = %+v, %v; want BACKWARD_REFUSED", result.Refusal, err)
@@ -225,12 +228,11 @@ func TestAPlannersBackwardMoveFromAcceptingIsRefused(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-// R2: a backward move asked while the issue stands at admitted is refused whoever asks for it,
-// the architect included, and moves, starts and counts nothing. Admitted is the architect's own
-// phase (phase.RoleFor), so the guard's reading of which role runs the phase (backwardRefusal)
-// would let the architect's move through, but that reading is never reached there: admitted is
-// no phase of the working line (phase.Order), so no backward row serves a move out of it, and
-// the refusal names that missing row for both roles.
+// A backward move asked while the issue stands at admitted is refused whoever asks for it, the
+// architect included, and moves, starts and counts nothing. Admitted is no phase of the working
+// line (phase.Order), so no backward row serves a move out of it. Inside backwardRefusal, the
+// missing-row check refuses both roles before the requester/role check. The architect case
+// keeps the issue's owner covered alongside the planner.
 func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, requester := range []claim.Role{claim.RoleArchitect, claim.RolePlanner} {
@@ -243,7 +245,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 			if requester == claim.RoleArchitect {
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", phase.Planning, "replan")
 			}
-			result, err := intake.ApplyFact(context.Background(), pool, "api", string(requester)+"-backward", move, engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", string(requester)+"-backward", move, engine, admissionStub{})
 			if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 				t.Fatalf("the %s's move = %+v, %v; want BACKWARD_REFUSED", requester, result.Refusal, err)
 			}
@@ -267,8 +269,8 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(from), func(t *testing.T) {
 			pool := migratedPool(t)
-			role := phase.RoleFor(from)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: from, Generation: 1, Status: "retro", Rank: "U"})
+			role := recordtest.LineRole(from)
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: from, Generation: 1, Status: "retro", Rank: "U"}, from)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
 				intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: phase.Accepting, Reason: "the architect should look again"})
@@ -291,7 +293,7 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 // given.
 func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at phase.Phase, status string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: at, Generation: 1, Status: status, Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: at, Generation: 1, Status: status, Rank: "U"}, at)
 }
 
 // A sign-off of an issue with nothing beneath it is taken whatever the rest of the tree does: a
@@ -330,7 +332,7 @@ func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 func TestSignOffOnAChildIsAcceptedWhileItsRootRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedAcceptingChild(t, pool, "LEGION-209", "LEGION-208", phase.Accepting, "needs_review")
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1", Summary: "reviewed",
 		Decision: &record.ReviewDecision{State: "approved", Head: "head"}})

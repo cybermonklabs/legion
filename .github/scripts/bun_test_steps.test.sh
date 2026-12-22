@@ -7,7 +7,7 @@
 # rule under test is the module CI runs.
 #
 # Run from anywhere: .github/scripts/bun_test_steps.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:bun_test_steps_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -19,16 +19,13 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line the check prints, built at run time so that this file's text
-# holds no path followed by a colon and a line number, which ci_citations.py refuses under .github.
-colon=':'
-
 action="$script_dir/../actions/bun-test-reports-upload/action.yml"
 fixture() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/actions/bun-test-reports-upload"
   ln -s "$check_script" "$root/.github/scripts/check-workflow-files.sh"
-  cp "$action" "$root/.github/actions/bun-test-reports-upload/action.yml"
+  cp "$action" "$root/.github/actions/bun-test-reports-upload/action.yml" &&
+    chmod u+w "$root/.github/actions/bun-test-reports-upload/action.yml" || return 1
   cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: CI
 on: pull_request
@@ -163,9 +160,9 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses a bare bun run test" \
-  "$(contains "$out" "^::error file=.github/workflows/ci-job-a.yaml,line=8::.github/workflows/ci-job-a.yaml${colon}8: step 1 ('Test the package') of job package runs \`bun run test\` other than under .github/scripts/bun_test_run.py")"
+  "$(contains "$out" "^::error file=.github/workflows/ci-job-a.yaml,line=8::.github/workflows/ci-job-a.yaml:8: step 1 ('Test the package') of job package runs \`bun run test\` other than under .github/scripts/bun_test_run.py")"
 check "refuses bun run test:web on its line of a block, and not the build beside it" \
-  "$(contains "$out" "line=$(line_of "$file" 'bun run test:web')::.github/workflows/ci-job-a.yaml${colon}$(line_of "$file" 'bun run test:web'): step 2 ('Test two lanes') of job package runs \`bun run test:web\`")"
+  "$(contains "$out" "line=$(line_of "$file" 'bun run test:web')::.github/workflows/ci-job-a.yaml:$(line_of "$file" 'bun run test:web'): step 2 ('Test two lanes') of job package runs \`bun run test:web\`")"
 check "refuses one behind an assignment" \
   "$(contains "$out" "line=$(line_of "$file" 'TMPDIR=/tmp')::.*step 3 ('Test with a temp directory') of job package runs \`bun test\`")"
 check "refuses one the pool starts bare" \
@@ -260,7 +257,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses a job with no upload step, naming its last bun test run" \
-  "$(contains "$out" "line=4::.github/workflows/ci-job-a.yaml${colon}4: job no-upload runs bun test (its last such run is step 1 ('Test'), line 8) and has no step after it that uses ./.github/actions/bun-test-reports-upload, so the reports its runs write are not kept")"
+  "$(contains "$out" "line=4::.github/workflows/ci-job-a.yaml:4: job no-upload runs bun test (its last such run is step 1 ('Test'), line 8) and has no step after it that uses ./.github/actions/bun-test-reports-upload, so the reports its runs write are not kept")"
 check "refuses a job whose upload comes before its last bun test run" \
   "$(contains "$out" "line=9::.*job upload-before runs bun test (its last such run is step 3 ('Test two'), line $(line_of "$file" 'bun_test_run.py two')) and has no step after it that uses ./.github/actions/bun-test-reports-upload (its step 2 does, before that run ends)")"
 check "refuses an upload step of another name, the name the reader finds a job by" \

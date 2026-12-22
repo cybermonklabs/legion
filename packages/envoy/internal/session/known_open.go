@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -27,14 +28,7 @@ import (
 // the error and a nil *KnownSessions, which answers and writes nothing. ctx bounds the first
 // attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
-	opts := knownSessionsOpts{
-		replicas:   1,
-		now:        time.Now,
-		retryFirst: knownBucketRetryFirst,
-		retryMax:   knownBucketRetryMax,
-		openWait:   knownBucketOpenWait,
-		serveWait:  knownBucketServeWait,
-	}
+	opts := knownSessionsDefaults()
 	for _, o := range options {
 		o(&opts)
 	}
@@ -59,6 +53,20 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	}
 	go s.sweepUntilStopped()
 	return s, nil
+}
+
+// knownSessionsDefaults is the options a store opened with no option of its own takes: one
+// replica, the wall clock, and the production waits, among them knownBucketServeWait as the wait
+// its bucket handle gives each call (openKnownBucket).
+func knownSessionsDefaults() knownSessionsOpts {
+	return knownSessionsOpts{
+		replicas:   1,
+		now:        time.Now,
+		retryFirst: knownBucketRetryFirst,
+		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
+		serveWait:  knownBucketServeWait,
+	}
 }
 
 // knownGrantWait reads the shared wait. A permission error not recorded there, for example a
@@ -93,22 +101,38 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // bus.ErrBucketMissing; the first attempt and the background repair's alike.
 //
 // The first read waits at most openWait (knownBucketOpenWait unless a test or a test build set
-// another, WithKnownSessionOpenWait) and learns of a grant refusal immediately on a bus client's
-// connection. Only a bucket the server says it does not hold goes through bus.EnsureKeyValue,
-// which reports a missing bucket (or creates it for a test fixture).
+// another, WithKnownSessionOpenWait) or until ctx ends (bus.Bounded): nats.go's request takes no
+// context, and the background repair holds repairMu until this read ends. It learns of a grant
+// refusal immediately on a bus client's connection. Only a bucket the server says it does not hold
+// goes through bus.EnsureKeyValue, which reports a missing bucket (or creates it for a test
+// fixture).
 //
 // The handle it returns waits serveWait (knownBucketServeWait, the wait the listener's other
-// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
-// and watches do not give up on a cluster that is merely slow. The caller's context and loss of the
-// connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
-// shorter wait is for the attempt a start waits on, not the work that follows.
+// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait) for each
+// call whose context names no deadline, so a write does not give up on a cluster that is merely
+// slow: its legacy handle through the JetStream context's MaxWait, and its jetstream handle, which
+// a write under its caller's context goes through, through that handle's default timeout
+// (bus.OpenKeyValueWaiting), where such a call would otherwise wait the client's request wait. The
+// watcher's Rewatch opens the bucket again with the same waits (startWatch). The caller's context
+// and loss of the connection the write went out on also bound a write (RecordWithin,
+// bus.BoundedOn). The open's shorter wait is for the attempt a start waits on, not the work that
+// follows. Two of the open's errors name the request that failed: a lookup that failed for any
+// reason but a missing bucket ("look up the known-session bucket"), and the open of the serving
+// handle ("open the known-session bucket's serving handle"), which the store's "bucket is not
+// open" WARN carries; the errors they wrap stay matchable (errors.Is), a refused grant's among
+// them. What bus.EnsureKeyValue answers for a missing bucket carries no prefix of its own: the
+// server's "bucket not found", and any error of the create or the re-read it makes on a fixture's
+// connection. Nor does a JetStream context this function cannot build.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
 	_, err = bus.ProbeCopiedBucket(ctx, opening, bus.KnownSessionBucket, func() (nats.KeyValue, error) {
-		return opening.KeyValue(bus.KnownSessionBucket)
+		kv, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
+			return opening.KeyValue(bus.KnownSessionBucket)
+		})
+		return kv, err
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
@@ -120,11 +144,15 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 			return bus.KeyValue{}, err
 		}
 	} else if err != nil {
-		return bus.KeyValue{}, err
+		return bus.KeyValue{}, fmt.Errorf("look up the known-session bucket: %w", err)
 	}
-	serving, err := conn.JetStream(nats.MaxWait(serveWait))
+	serving, err := bus.JetStreamOn(conn, nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
-	return bus.OpenKeyValue(ctx, conn, serving, bus.KnownSessionBucket)
+	kv, err := bus.OpenKeyValueWaiting(ctx, conn, serving, bus.KnownSessionBucket, serveWait)
+	if err != nil {
+		return bus.KeyValue{}, fmt.Errorf("open the known-session bucket's serving handle: %w", err)
+	}
+	return kv, nil
 }

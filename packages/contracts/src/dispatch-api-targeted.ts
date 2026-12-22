@@ -5,6 +5,7 @@ import {
   CommentMentionSchema,
 } from "./dispatch-api-comments";
 import { DELIVERY_CAPABILITIES } from "./dispatch-api-constants";
+import { InboundActorSchema } from "./dispatch-api-core";
 import { DispatchEventSchema } from "./dispatch-api-events";
 import { MessageEventPayloadSchema } from "./dispatch-api-messages";
 
@@ -20,7 +21,7 @@ export const DispatchTargetedResourceIDSchema = z.uuid();
 export const DispatchTargetedMessagePayloadSchema = MessageEventPayloadSchema.extend({
   id: DispatchTargetedResourceIDSchema,
   issue_key: z.string().nullable(),
-  author: z.object({ kind: z.string(), id: z.string() }),
+  author: InboundActorSchema,
   body: z.string(),
   target: z.string(),
   in_reply_to: z.string().nullable(),
@@ -35,7 +36,7 @@ export const DispatchTargetedCommentPayloadSchema = CommentEventPayloadSchema.ex
   id: DispatchTargetedResourceIDSchema,
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullable(),
-  author: z.object({ kind: z.string(), id: z.string() }),
+  author: InboundActorSchema,
   body: z.string(),
   reply_to: z.string().nullable(),
   ask_id: z.string().nullable(),

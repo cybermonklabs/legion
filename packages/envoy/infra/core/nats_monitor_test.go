@@ -53,19 +53,14 @@ func startFromScript(t *testing.T, script, configPath string, serverArgs []strin
 	return addr
 }
 
-// outsideAddress is an IPv4 address of this machine other than loopback: where another host, or
-// another container of a task, reaches a listener bound to every address.
-func outsideAddress(t *testing.T) net.IP {
-	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
-			return n.IP
-		}
-	}
-	require.FailNow(t, "this machine has no IPv4 address but loopback, so no test can tell a loopback listener from one on every address")
-	return nil
+// outsideAddress is an address of this machine other than 127.0.0.1, the one address a
+// loopback-only listener binds: a listener bound to every address answers there and the 127.0.0.1
+// listener does not, as one answers another host or another container of a task and the other
+// does not. It is 127.0.0.2, which Linux routes to the loopback interface with the rest of
+// 127.0.0.0/8, so a run with no interface but loopback, as in Bazel's sandbox, still tells the two
+// binds apart.
+func outsideAddress() net.IP {
+	return net.IPv4(127, 0, 0, 2)
 }
 
 // monitorHealthz reports whether GET /healthz at host:port answers 200.
@@ -94,8 +89,9 @@ var monitorArgs = []string{"--http_port", "-1"}
 // The control, TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore, runs the same
 // arguments without privateProjects: the listener is on every address, as before, so the outside
 // address reaches it. It shows this test's outside read can succeed.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
-	// Not parallel: natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := privateOnly().StartScript(nil, monitorArgs, configPath)
 	require.NoError(t, err)
@@ -106,22 +102,23 @@ func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 	ok, err := monitorHealthz(net.IPv4(127, 0, 0, 1), addr.Port)
 	require.NoError(t, err)
 	require.True(t, ok, "the task's health check reads monitoring on loopback")
-	outside := outsideAddress(t)
+	outside := outsideAddress()
 	_, err = monitorHealthz(outside, addr.Port)
-	require.Error(t, err, "monitoring answered at %s, outside loopback", outside)
+	require.Error(t, err, "monitoring answered at %s, outside 127.0.0.1", outside)
 }
 
 // TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore is the control above, and R9's
 // row for the start script: without privateProjects the configuration sets no monitoring host,
 // so the listener is on every address, as before.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T) {
-	// Not parallel: natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := withCallout().StartScript(nil, monitorArgs, configPath)
 	require.NoError(t, err)
 	require.NotContains(t, script, "http:")
 	addr := startFromScript(t, script, configPath, monitorArgs)
-	ok, err := monitorHealthz(outsideAddress(t), addr.Port)
+	ok, err := monitorHealthz(outsideAddress(), addr.Port)
 	require.NoError(t, err)
 	require.True(t, ok, "monitoring on every address answers at the outside address")
 }

@@ -2,8 +2,8 @@
 
 // The stored write of one message under a publication id to a stream the caller names
 // (store_message.go), against the in-process nats-server v2.15.1 packages/envoy/go.mod links. The
-// catch-up service stores its queued requests and its dead-letter notices this way, and
-// Verification checks of that service rely on it, so the file sits behind the natslive tag, and the
+// catch-up service stores its queued requests this way, and Verification checks of that service
+// rely on it, so the file sits behind the natslive tag, and the
 // envoy-go CI job runs the tests that tag adds to this package, their names read off the source by
 // .github/scripts/go-tagged-tests.sh (.github/workflows/ci-job-envoy-go.yaml, "Test the
 // container-backed NATS matrix (natslive)").
@@ -27,8 +27,8 @@ import (
 )
 
 // Store stores an envelope on ENVOY_NOTIFICATIONS on its subject under the publication id it is
-// given, as its Nats-Msg-Id, and answers the stream and the sequence; the same id stored again is
-// answered Duplicate, naming the first copy; an empty id is refused before anything is sent.
+// given, as its Nats-Msg-Id, and answers the sequence; the same id stored again is answered
+// Duplicate, naming the first copy; an empty id is refused before anything is sent.
 func TestStoreStoresAnEnvelopeOnTheNotificationStreamUnderItsID(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.agent.ses_a"
@@ -52,8 +52,8 @@ func TestStoreStoresAnEnvelopeOnTheNotificationStreamUnderItsID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Store: %v", err)
 	}
-	if ack.Stream != Stream || ack.Sequence == 0 || ack.Duplicate {
-		t.Fatalf("Store = %+v, want a new copy on %s", ack, Stream)
+	if ack.Sequence == 0 || ack.Duplicate {
+		t.Fatalf("Store = %+v, want a new copy", ack)
 	}
 	stored, err := client.MessageAt(ctx, Stream, ack.Sequence)
 	if err != nil {
@@ -112,8 +112,8 @@ func TestStoreIsStreamRefusedForAnEnvelopePastTheStreamsMaxMessageSize(t *testin
 }
 
 // StoreMessage stores a message under its publication id, with the caller's other headers, on the
-// stream it names, and answers that stream and the sequence; the same id sent again stores nothing
-// and is answered Duplicate, naming the first copy's sequence, which MessageAt reads back.
+// stream it names, and answers the sequence; the same id sent again stores nothing and is answered
+// Duplicate, naming the first copy's sequence, which MessageAt reads back.
 func TestStoreMessageStoresUnderItsIDAndNamesTheFirstCopyOfADuplicate(t *testing.T) {
 	t.Parallel()
 	const stream = "STORE_REQUESTS"
@@ -126,8 +126,8 @@ func TestStoreMessageStoresUnderItsIDAndNamesTheFirstCopyOfADuplicate(t *testing
 	if err != nil {
 		t.Fatalf("StoreMessage: %v", err)
 	}
-	if ack.Stream != stream || ack.Sequence == 0 || ack.Duplicate || ack.Resent {
-		t.Fatalf("StoreMessage = %+v, want a new copy on %s", ack, stream)
+	if ack.Sequence == 0 || ack.Duplicate || ack.Resent {
+		t.Fatalf("StoreMessage = %+v, want a new copy", ack)
 	}
 	if !slices.Equal(msg.Header["Envoy-Record"], []string{"request"}) || len(msg.Header) != 1 {
 		t.Errorf("the caller's header after the write = %v, want it as it came", msg.Header)
@@ -145,7 +145,7 @@ func TestStoreMessageStoresUnderItsIDAndNamesTheFirstCopyOfADuplicate(t *testing
 	if err != nil {
 		t.Fatalf("StoreMessage under the same id: %v", err)
 	}
-	if !again.Duplicate || again.Sequence != ack.Sequence || again.Stream != stream {
+	if !again.Duplicate || again.Sequence != ack.Sequence {
 		t.Fatalf("StoreMessage under the same id = %+v, want a duplicate naming the first copy at %d", again, ack.Sequence)
 	}
 	if message, err := client.MessageAt(ctx, stream, ack.Sequence+1); !errors.Is(err, ErrNoMessage) {
@@ -230,6 +230,40 @@ func TestStoreMessageIsStreamRefusedForASubjectThatHoldsItsOneMessage(t *testing
 	}
 }
 
+// A store on a subject that holds its one message, of a stream that discards a new message per
+// subject (MaxMsgsPerSubject 1, DiscardNewPerSubject), as ENVOY_CATCHUP_REQUESTS holds a context's
+// request, is ErrSubjectHeld beside ErrStreamRefused and the stream's own answer, and stores
+// nothing; a store the stream refuses for another reason, a subject another stream captures, is no
+// ErrSubjectHeld.
+func TestAPerSubjectRefusalIsErrSubjectHeld(t *testing.T) {
+	t.Parallel()
+	const stream = "STORE_HELD"
+	const subject = "catchup.request.ses_held"
+	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{
+		Name: stream, Subjects: []string{"catchup.>"}, Storage: jetstream.MemoryStorage,
+		MaxMsgsPerSubject: 1, Discard: jetstream.DiscardNew, DiscardNewPerSubject: true,
+	})
+	ctx := testwait.Context(t)
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "STORE_HELD_ELSEWHERE", Subjects: []string{"elsewhere.>"}, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("create stream STORE_HELD_ELSEWHERE: %v", err)
+	}
+	first, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("first")}, "held-1")
+	if err != nil {
+		t.Fatalf("the first request on %s: %v", subject, err)
+	}
+	_, err = client.StoreMessage(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("second")}, "held-2")
+	var refusal *jetstream.APIError
+	if !errors.Is(err, ErrSubjectHeld) || !errors.Is(err, ErrStreamRefused) || !errors.As(err, &refusal) || errors.Is(err, ErrUnacknowledged) {
+		t.Errorf("a second request on a subject that holds one = %v, want ErrSubjectHeld beside ErrStreamRefused and the stream's own answer", err)
+	}
+	if _, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: "elsewhere.request.ses_held", Data: []byte("elsewhere")}, "held-3"); !errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrSubjectHeld) {
+		t.Errorf("a write naming a stream that does not capture its subject = %v, want ErrStreamRefused and no ErrSubjectHeld", err)
+	}
+	if message, err := client.LastBySubject(ctx, stream, subject); err != nil || message.Sequence != first.Sequence {
+		t.Errorf("%s holds %+v (%v), want the first request at %d alone", subject, message, err, first.Sequence)
+	}
+}
+
 // A stored write the stream stored but whose acknowledgement never reaches the client
 // (testnats.Server.FreezeReplies) is ErrUnacknowledged once its context ends, and it was sent once:
 // the stream holds one copy. Sent again under the same id once the answers flow, it is answered
@@ -278,8 +312,8 @@ func TestStoredWritesNameNoStreamResponderAndStoreOnceAfterAStreamCapturesTheSub
 	}{
 		{"StoreMessage", func(ctx context.Context, client *Client, stream string, msg SubjectWrite) (uint64, error) {
 			ack, err := client.StoreMessage(ctx, stream, msg, "req-1")
-			if err == nil && (ack.Stream != stream || ack.Duplicate || ack.Resent) {
-				return 0, errors.New("the first stored copy was answered as a duplicate, a resend or another stream")
+			if err == nil && (ack.Duplicate || ack.Resent) {
+				return 0, errors.New("the first stored copy was answered as a duplicate or a resend")
 			}
 			return ack.Sequence, err
 		}},

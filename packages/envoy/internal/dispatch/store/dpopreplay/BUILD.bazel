@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dpopreplay",
+    srcs = ["dpop_proofs.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "dpopreplay_test",
+    srcs = [
+        "dpop_proofs_test.go",
+        "main_test.go",
+    ],
+    embed = [":dpopreplay"],
+    race = "on",  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's proof-spend wait to
+# proofSpendTimeout in this source.
+# keep
+exports_files(
+    ["dpop_proofs.go"],
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

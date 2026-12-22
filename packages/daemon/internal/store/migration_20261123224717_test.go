@@ -3,19 +3,33 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // membersOwedVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
+
+// beforeSeedVersions are the migrations above this one that the test applies before its seed, out
+// of version order: the issue priority (20261124060500), the P0 bound (20261125181828), the
+// observed step role, the done-by-checks columns, the step wait, the claim's launch failure times
+// and the repository of the merge a next change follows (issues.next_change_follows_repo,
+// migration_20261206031656_test.go). The seed names none of their columns: it writes each issue's
+// columns as the release before wrote them, the tree lifecycles, the slots and the gates as that
+// release writes them. So their back-fills run over the store before the seed and meet none of its
+// rows.
+var beforeSeedVersions = []int{20261124060500, 20261125181828, observedStepRoleVersion, doneByChecksVersion, stepWaitVersion,
+	claimLaunchFailureTimesVersion, nextChangeFollowsRepoVersion}
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -38,8 +52,21 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// The issues are written as the release before writes them, naming each column it writes: this
-	// release's PutIssue names columns, and reads tables, that migrations above this one add.
+	// Each of beforeSeedVersions is applied here, before the seed, and Migrate, which decides each
+	// migration on its own row, then applies this one and every later one not yet applied, and
+	// passes over those; none of them reads or writes this one's column, nor this one theirs.
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if !slices.Contains(beforeSeedVersions, migration.Version) {
+			continue
+		}
+		if _, err := store.apply(ctx, migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
 	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
@@ -63,22 +90,30 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	}
-	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+	// Each issue is written as the release before wrote it, its phase among its columns: this
+	// release's write of an issue (record.Postgres.PutStanding, recordtest.SeedAt) names the
+	// issue's own state (issues.issue_state) and its seed writes runs of the step-run row
+	// (20261207052831), neither of which this schema holds.
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
-			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status,
-				rank, handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15)`,
+			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
+				handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)`,
 				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
 				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}
+		// The lifecycles too are written as the release before wrote them: this release's
+		// treelifecycle takes the project barrier, whose functions a migration above this one adds.
 		for _, key := range []string{"LEGION-2", "LEGION-3", "LEGION-31", "LEGION-4", "LEGION-6"} {
-			if _, err := treelifecycle.Open(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, $3)`,
+				"legion", key, string(treelifecycle.AuthorityWorkflow)); err != nil {
 				return err
 			}
 		}
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", "LEGION-4", treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := tx.Exec(ctx, `update tree_lifecycles set cleanup_started = true, updated_at = now() where project = $1 and tree = $2`,
+			"legion", "LEGION-4"); err != nil {
 			return err
 		}
 		for _, key := range []string{"LEGION-2", "LEGION-6"} {

@@ -306,6 +306,7 @@ func writingGitHub(t *testing.T, hold bool) (fetches *atomic.Int64, release func
 			"user":     map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": handlerFinishedMerged,
 			"merge_commit_sha": fmt.Sprintf("abc%d", number), "additions": 10, "deletions": 2, "body": "",
+			"head": map[string]any{"ref": "topic", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
@@ -376,12 +377,20 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	// issue.deployed event to write once its row is written. Without them the row would read zero
 	// events whatever happened, and measure nothing.
 	seedDeployRun(t, ctx, pool, 9777, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
-	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatalf("record the deploy of run 9777: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
 		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("%040x", handlerFinishedNumber)); err != nil {
 		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
+	}
+	// The pull request was read whole when it was opened, which credited it to deployedIssue. The
+	// merge's envelope below names no head repository, so its head write is incomplete and keeps
+	// that issue, and the merge's completion stores the head row's issue (storeCompletedPullRequest): the
+	// issue the deploy's event is written on.
+	deployed := deployedIssue
+	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {
+		t.Fatalf("store acme/widgets#%d as opened: %v", handlerFinishedNumber, err)
 	}
 
 	_, uri := testnats.Start(t)

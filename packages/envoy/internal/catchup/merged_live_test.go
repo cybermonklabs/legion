@@ -3,20 +3,28 @@
 package catchup_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -261,6 +269,74 @@ func TestAFloorUnderTheCurrentIdentityExcludesHandledCopies(t *testing.T) {
 	}
 }
 
+// The view takes each other context's floor from the copy's mailbox subject, whatever the session's
+// context enumeration holds: a sibling mailbox whose context has no head key keeps the floor its
+// position names under the current identity, so its copies at and below that mailbox_seq are
+// excluded and its copy above it is in N's view, and the read enumerates no head key of the session.
+func TestASiblingFloorComesFromTheCopysMailboxSubject(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	unheld := newContext()
+	below := v.direct(unheld)
+	at := v.direct(unheld)
+	above := v.direct(unheld)
+	v.r.writer.Position(rigSession, unheld, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: at})
+	enumerated := sessionEnumerations(t, v.a, rigSession)
+	if got, want := v.catchUp(0).handled, []uint64{above}; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want %v: the copies %d and %d of a context with no head key are at or below the mailbox_seq %d its position names",
+			got, want, below, at, at)
+	}
+	if enumerated() {
+		t.Errorf("the merged read enumerated the head keys of session %s, want each floor taken from its copy's mailbox subject", rigSession)
+	}
+}
+
+// A floor whose position key the read does not find is 0: every data copy of a sibling with no
+// position key is in N's view, the copies the sibling's own read already handled among them, which
+// reach N's library again as duplicates. The sibling sees a project N does not, so its id, which
+// hashes its scope, is its own and its own read passes the check of its authority parts.
+func TestAFloorWhosePositionKeyIsNotFoundIsZero(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	projects := []string{catchuptest.CopyProject, otherProject}
+	sibling := catchuptest.ContextID(t, rigSession, projects...)
+	registration := v.registration(sibling)
+	registration.Projects = projects
+	v.r.writer.ContextRecord(registration)
+	handled := []uint64{v.direct(sibling), v.direct(sibling)}
+	if got := v.r.client(1, sibling).catchUpMerged(v.identity, 0).handled; !slices.Equal(got, handled) {
+		t.Fatalf("the sibling's own read handled %v, want its copies %v", got, handled)
+	}
+	want := append(slices.Clone(handled), v.direct(sibling))
+	if got := v.catchUp(0).handled; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want every copy %v of a sibling with no position key, the copies %v its own read handled included", got, want, handled)
+	}
+}
+
+// sessionEnumerations watches both of a's connections, from the call on, for a request that
+// enumerates session sid's head keys by their filter: a STREAM.INFO listing it or a message get
+// reading by it. It reports whether one was sent. The proxies record subjects alone and the filter
+// is in the request's body, so a Withhold reads it, and lets each request it matches cross at once.
+func sessionEnumerations(t *testing.T, a *replica, sid string) func() bool {
+	t.Helper()
+	filter := `"$KV.` + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + `.*"`
+	var seen atomic.Bool
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	for _, proxy := range []*testnats.Proxy{a.proxy, a.pinned} {
+		for _, api := range []string{"$JS.API.STREAM.INFO.", "$JS.API.STREAM.MSG.GET."} {
+			held := proxy.Withhold(api+catchuptest.ContextRecordsStream, filter)
+			go func() {
+				select {
+				case <-held.Held():
+					seen.Store(true)
+				case <-done:
+				}
+				held.Release()
+			}()
+		}
+	}
+	return seen.Load
+}
+
 // N's scope decides every copy of another mailbox: a direct copy of the session, a copy of an
 // accepted topic from before N's cut and a copy stamped for N are each excluded when N's scope does
 // not see their origin project, and in the view when it does.
@@ -279,30 +355,33 @@ func TestACopyOutsideTheScopeIsExcluded(t *testing.T) {
 	}
 }
 
-// The shared ScopePermits vectors, packages/contracts/fixtures/envoy-native/scope-permits.json,
-// which the contracts' predicate and its TypeScript twin are held to, run through catch-up's own
-// call: the one scope decision the merged view, the stored read and the oldest-owed age each make
-// (catchup.ScopePermits). It agrees with every vector: named, person and consented scopes with
-// listed projects and with none, a public scope with a public, a private and an unknown visibility,
-// and the none, results, approve-only and read-only cases, each of which permits nothing, project-
-// less mail included.
-func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
+// scopeVector is a row of the shared ScopePermits vectors,
+// packages/contracts/fixtures/envoy-native/scope-permits.json, which the contracts' predicate and
+// its TypeScript twin are held to: a token's scope, read_only, approve_only and projects, a copy's
+// origin project, subject and visibility, and whether the token permits the copy.
+type scopeVector struct {
+	Name             string   `json:"name"`
+	Scope            string   `json:"scope"`
+	ReadOnly         bool     `json:"read_only"`
+	ApproveOnly      bool     `json:"approve_only"`
+	Projects         []string `json:"projects"`
+	OriginProject    string   `json:"origin_project"`
+	OriginSubject    string   `json:"origin_subject"`
+	OriginVisibility string   `json:"origin_visibility"`
+	Permitted        bool     `json:"permitted"`
+	// visibility is OriginVisibility as the predicate takes it.
+	visibility native.ProjectVisibility
+}
+
+// sharedScopeVectors is every row of the shared ScopePermits vectors.
+func sharedScopeVectors(t *testing.T) []scopeVector {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "envoy-native", "scope-permits.json"))
 	if err != nil {
 		t.Fatalf("read the shared scope predicate vectors: %v", err)
 	}
 	var vectors struct {
-		Copies []struct {
-			Name             string   `json:"name"`
-			Scope            string   `json:"scope"`
-			ReadOnly         bool     `json:"read_only"`
-			ApproveOnly      bool     `json:"approve_only"`
-			Projects         []string `json:"projects"`
-			OriginProject    string   `json:"origin_project"`
-			OriginSubject    string   `json:"origin_subject"`
-			OriginVisibility string   `json:"origin_visibility"`
-			Permitted        bool     `json:"permitted"`
-		} `json:"copies"`
+		Copies []scopeVector `json:"copies"`
 	}
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatalf("decode the shared scope predicate vectors: %v", err)
@@ -317,14 +396,26 @@ func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
 		"private": native.ProjectVisibilityPrivate,
 		"unknown": native.ProjectVisibilityUnknown,
 	}
-	// Each case the check names that permits nothing has a vector of project-less mail.
-	nothing := map[string]bool{"none": false, "results": false, "approve_only": false, "read_only": false}
-	for _, vector := range vectors.Copies {
+	for i, vector := range vectors.Copies {
 		visibility, ok := visibilities[vector.OriginVisibility]
 		if !ok {
 			t.Fatalf("the vector %q names the visibility %q, which is none of public, private and unknown", vector.Name, vector.OriginVisibility)
 		}
-		if got := catchup.ScopePermits(vector.Scope, vector.ReadOnly, vector.ApproveOnly, vector.Projects, vector.OriginProject, vector.OriginSubject, visibility); got != vector.Permitted {
+		vectors.Copies[i].visibility = visibility
+	}
+	return vectors.Copies
+}
+
+// The shared ScopePermits vectors run through catch-up's own call: the one scope decision the
+// merged view, the stored read and the oldest-owed age each make (catchup.ScopePermits). It agrees
+// with every vector: named, person and consented scopes with listed projects and with none, a
+// public scope with a public, a private and an unknown visibility, and the none, results,
+// approve-only and read-only cases, each of which permits nothing, project-less mail included.
+func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
+	// Each case the check names that permits nothing has a vector of project-less mail.
+	nothing := map[string]bool{"none": false, "results": false, "approve_only": false, "read_only": false}
+	for _, vector := range sharedScopeVectors(t) {
+		if got := catchup.ScopePermits(vector.Scope, vector.ReadOnly, vector.ApproveOnly, vector.Projects, vector.OriginProject, vector.OriginSubject, vector.visibility); got != vector.Permitted {
 			t.Errorf("catch-up's scope decision of the vector %q permits %t, want %t", vector.Name, got, vector.Permitted)
 		}
 		if vector.OriginProject != "" || vector.Permitted {
@@ -346,115 +437,326 @@ func TestCatchupScopeDecisionsAgreeWithTheSharedVectors(t *testing.T) {
 	}
 }
 
-// The projects of the visibility cases: A, which N's public scope lists, and C, D, E, F and G, which
-// it does not.
+// The shared ScopePermits vectors run through a merged read. Each token a vector names is a context
+// of the rig's session, of that scope, read_only and projects, and each vector's copy, of its
+// origin project and subject and stamped for that context, waits in a sibling mailbox whose context
+// holds no record, so no floor, cut or follow decides it: the context's merged view holds the copy
+// exactly when the vector permits it. A project's visibility is the one the newest pass record
+// names, so the vectors run in three rounds: with no pass record, every project's visibility
+// unknown; then with a pass naming the projects of the public vectors public; then with one naming
+// those of the private vectors private. A copy of no project has no visibility the view reads, and
+// runs in the first round. A vector of an approve-only token reaches no merged read: no context
+// holds the flag, which its id does not hash and catch-up reads as false for every context. Nor does
+// one of an empty scope, which a registration refuses.
+func TestTheMergedViewAgreesWithEverySharedScopeVector(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	identity, source := r.writer.MailboxIdentity(), r.writer.NotificationsIdentity()
+	js, err := jetstream.New(r.cluster.Connect(t, 0, r.cluster.Writer), testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open the writer's JetStream: %v", err)
+	}
+	sibling := newContext()
+	// copyOf stores in the sibling's mailbox a copy of vector's origin subject stamped for ctx, with
+	// the header fan-out writes less its mailbox fence, as catchuptest.Writer.SessionCopy stores one,
+	// but with the vector's origin project, which SessionCopy reads from the subject alone and a
+	// GitHub copy takes from its repository's authority.
+	copyOf := func(vector scopeVector, ctx string) uint64 {
+		t.Helper()
+		mailbox, err := native.SessionMailboxSubject(rigSession, sibling)
+		if err != nil {
+			t.Fatalf("the sibling's mailbox: %v", err)
+		}
+		headers, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
+			SourceSubject: vector.OriginSubject, SourceStreamID: source, SourceSeq: 1,
+			Sender: "ses_catchup_sender", PublicationID: native.MsgIDPublicationID(id.New()),
+			OriginProject: vector.OriginProject, MailboxSubject: mailbox, MailboxStreamID: identity,
+			SessionContexts: []string{sibling, ctx}, ContextCap: catchuptest.ContextCap,
+		})
+		if err != nil {
+			t.Fatalf("the header of the copy of the vector %q: %v", vector.Name, err)
+		}
+		header := natsgo.Header(headers.Map())
+		header.Del(native.HeaderNatsExpectedLastSubjectSequence)
+		header.Del(native.HeaderNatsExpectedLastSubjectSequenceSubject)
+		ack, err := js.PublishMsg(testwait.Context(t), &natsgo.Msg{Subject: mailbox, Header: header})
+		if err != nil {
+			t.Fatalf("store the copy of the vector %q: %v", vector.Name, err)
+		}
+		return ack.Sequence
+	}
+	type scopeContext struct {
+		id string
+		c  *client
+	}
+	type vectorCopy struct {
+		vector scopeVector
+		ctx    *scopeContext
+		seq    uint64
+	}
+	contexts := map[string]*scopeContext{}
+	rounds := map[native.ProjectVisibility][]vectorCopy{}
+	for _, vector := range sharedScopeVectors(t) {
+		switch {
+		case vector.ApproveOnly:
+			continue
+		case vector.Scope == "":
+			if _, err := listenerwire.EncodeCatchupAuthorityParts(rigSession, vector.Scope, vector.ReadOnly, vector.Projects); err == nil {
+				t.Fatalf("the vector %q names an empty scope, which a context's authority now holds: run it through the merged view", vector.Name)
+			}
+			continue
+		}
+		projects := slices.Sorted(slices.Values(vector.Projects))
+		key := fmt.Sprintf("%q %t %q", vector.Scope, vector.ReadOnly, projects)
+		sc := contexts[key]
+		if sc == nil {
+			cid, err := native.ContextID(rigSession, vector.Scope, vector.ReadOnly, projects)
+			if err != nil {
+				t.Fatalf("the context of the vector %q: %v", vector.Name, err)
+			}
+			r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+				SessionID:       rigSession,
+				ContextID:       cid,
+				Kind:            listenerwire.CatchupContextRegistration,
+				Change:          newChangeID(),
+				Scope:           vector.Scope,
+				ReadOnly:        vector.ReadOnly,
+				Projects:        projects,
+				Topics:          []string{},
+				MailboxStreamID: identity,
+				TailSeq:         r.writer.MailboxTail(),
+				TailAt:          time.Now(),
+			})
+			sc = &scopeContext{id: cid, c: r.client(1, cid)}
+			contexts[key] = sc
+		}
+		round := native.ProjectVisibilityUnknown
+		if vector.OriginProject != "" {
+			round = vector.visibility
+		}
+		rounds[round] = append(rounds[round], vectorCopy{vector: vector, ctx: sc, seq: copyOf(vector, sc.id)})
+	}
+	for _, round := range []native.ProjectVisibility{native.ProjectVisibilityUnknown, native.ProjectVisibilityPublic, native.ProjectVisibilityPrivate} {
+		if round != native.ProjectVisibilityUnknown {
+			var lines []listenerwire.CatchupPassProject
+			for _, vc := range rounds[round] {
+				if !slices.ContainsFunc(lines, func(line listenerwire.CatchupPassProject) bool { return line.Project == vc.vector.OriginProject }) {
+					lines = append(lines, passLine(vc.vector.OriginProject, listenerwire.CatchupPassSucceeded, round))
+				}
+			}
+			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: lines})
+		}
+		views := map[*scopeContext][]uint64{}
+		for _, vc := range rounds[round] {
+			handled, read := views[vc.ctx]
+			if !read {
+				r.idle(vc.ctx.id)
+				handled = vc.ctx.c.catchUpMerged(identity, 0).handled
+				views[vc.ctx] = handled
+			}
+			if in := slices.Contains(handled, vc.seq); in != vc.vector.Permitted {
+				t.Errorf("with %s visibilities, the merged view of the context of the vector %q holds its copy %d: %t, want %t (the view handled %v)",
+					cmp.Or(string(round), "unknown"), vc.vector.Name, vc.seq, in, vc.vector.Permitted, handled)
+			}
+		}
+	}
+}
+
+// The projects of the visibility cases: A, which N's public scope lists, and C, D, E, F, G and H,
+// which it does not.
 const (
-	visibilityListed  = "PROJA"
-	visibilityFresh   = "PROJC"
-	visibilityPrivate = "PROJD"
-	visibilityUnread  = "PROJE"
-	visibilityStale   = "PROJF"
-	visibilityFailed  = "PROJG"
+	visibilityListed       = "PROJA"
+	visibilityFresh        = "PROJC"
+	visibilityPrivate      = "PROJD"
+	visibilityUnread       = "PROJE"
+	visibilityStale        = "PROJF"
+	visibilityFailed       = "PROJG"
+	visibilityCipherFailed = "PROJH"
 )
 
-// A public-scope context N listing project A sees, in a sibling mailbox of its session, the direct
-// copies of A and of the public projects whose visibility is fresh, and the project-less copy. Each
-// other project's visibility is the one the newest pass record that names it as read names, fresh
-// when that record was stored at most the window before the newest message of ENVOY_NOTIFICATIONS,
-// both the stream's own stored times; the replica's window is set to what the test-written records
-// hold, since only waiting moves a stored time. The newest pass names C public, stored exactly the
-// window before the newest message; D private; E as read with no visibility, as when the writer's
-// read of E's project record failed; and F failed, naming as F's last success an earlier pass, which
-// names F public and was stored a second more than the window before the newest message. N's view
-// holds the A, C and project-less copies, and none of the D, E and F copies. In a second run C's
-// pass record is the newest message of ENVOY_NOTIFICATIONS, and the read runs 61 seconds of the
-// service's clock after it, past the window and the 60 seconds alike: the C copy stays in the view.
-func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
+// visibilityCase is a rig whose public-scope context N lists project A alone and whose sibling
+// context x holds the direct copies of the session a test stores (direct).
+type visibilityCase struct {
+	t        *testing.T
+	r        *rig
+	identity string
+	n, x     string
+}
+
+func newVisibilityCase(t *testing.T) *visibilityCase {
+	t.Helper()
 	r := newRig(t, rigConfig{})
-	identity := r.writer.MailboxIdentity()
-	n, x := r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx, newContext()
+	v := &visibilityCase{t: t, r: r, identity: r.writer.MailboxIdentity(), x: newContext()}
+	v.n = r.contextClient(1, rigSession, native.ProjectScopePublic, visibilityListed).ctx
 	r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID:       rigSession,
-		ContextID:       n,
+		ContextID:       v.n,
 		Kind:            listenerwire.CatchupContextRegistration,
 		Change:          newChangeID(),
 		Scope:           native.ProjectScopePublic,
 		Projects:        []string{visibilityListed},
 		Topics:          []string{},
-		MailboxStreamID: identity,
+		MailboxStreamID: v.identity,
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),
 	})
-	direct := func(project string) uint64 {
-		return r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: x, OriginSubject: contracts.AgentSubject(project, rigSession)})
-	}
-	listed := direct(visibilityListed)
-	fresh := direct(visibilityFresh)
-	private := direct(visibilityPrivate)
-	unread := direct(visibilityUnread)
-	stale := direct(visibilityStale)
-	projectless := direct(contracts.NoProject)
+	return v
+}
 
-	read := func(project string, visibility native.ProjectVisibility) listenerwire.CatchupPassProject {
-		return listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded, Visibility: visibility}
+// direct stores in x's mailbox a direct copy of the session in project, and returns its sequence.
+func (v *visibilityCase) direct(project string) uint64 {
+	v.t.Helper()
+	return v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: v.x, OriginSubject: contracts.AgentSubject(project, rigSession)})
+}
+
+// storedAt is the time ENVOY_NOTIFICATIONS stored its message seq.
+func (v *visibilityCase) storedAt(seq uint64) time.Time {
+	v.t.Helper()
+	stream, err := v.r.js.Stream(testwait.Context(v.t), bus.Stream)
+	if err != nil {
+		v.t.Fatalf("read %s: %v", bus.Stream, err)
 	}
-	storedAt := func(seq uint64) time.Time {
-		t.Helper()
-		stream, err := r.js.Stream(testwait.Context(t), bus.Stream)
-		if err != nil {
-			t.Fatalf("read %s: %v", bus.Stream, err)
-		}
-		msg, err := stream.GetMsg(testwait.Context(t), seq)
-		if err != nil {
-			t.Fatalf("read the message at %d of %s: %v", seq, bus.Stream, err)
-		}
-		return msg.Time
+	msg, err := stream.GetMsg(testwait.Context(v.t), seq)
+	if err != nil {
+		v.t.Fatalf("read the message at %d of %s: %v", seq, bus.Stream, err)
 	}
-	earlier := r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
-		read(visibilityFresh, native.ProjectVisibilityPublic),
-		read(visibilityPrivate, native.ProjectVisibilityPrivate),
-		read(visibilityUnread, native.ProjectVisibilityUnknown),
-		read(visibilityStale, native.ProjectVisibilityPublic),
+	return msg.Time
+}
+
+// passLine is a pass record's line for project whose read had outcome and named visibility.
+func passLine(project string, outcome listenerwire.CatchupPassOutcome, visibility native.ProjectVisibility) listenerwire.CatchupPassProject {
+	return listenerwire.CatchupPassProject{Project: project, Outcome: outcome, Visibility: visibility}
+}
+
+// A public-scope context N listing project A sees, in a sibling mailbox of its session, the direct
+// copies of A and of the public projects whose visibility is fresh, and the project-less copy. A
+// project's visibility is the one the newest pass record's line for it names, fresh when that
+// record was stored at most the window before the newest message of ENVOY_NOTIFICATIONS, both the
+// stream's own stored times; the replica's window is set to what the test-written records hold,
+// since only waiting moves a stored time. In the first run the newest pass, stored exactly the
+// window before the newest message, names C read and public, D read and private, and E read with no
+// visibility, as when the writer's Dispatch read of E's visibility fails, and names neither G nor
+// H: N's view holds the A, C and project-less copies, and none of the D, E, G and H copies. In a
+// second run the newest pass names F read and public and is stored more than the window before the
+// newest message: the F copy is not in the view. In a third run C's pass record is the newest
+// message of ENVOY_NOTIFICATIONS, and the read runs 61 seconds of the service's clock after it,
+// past the window and the 60 seconds alike: the C copy stays in the view.
+func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
+	v := newVisibilityCase(t)
+	listed := v.direct(visibilityListed)
+	fresh := v.direct(visibilityFresh)
+	private := v.direct(visibilityPrivate)
+	unread := v.direct(visibilityUnread)
+	stale := v.direct(visibilityStale)
+	failed := v.direct(visibilityFailed)
+	cipherFailed := v.direct(visibilityCipherFailed)
+	projectless := v.direct(contracts.NoProject)
+
+	newestPass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(visibilityPrivate, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
+		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown),
 	}})
-	testwait.Span(t, time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: F's last success must be stored a second before the newest pass")
-	newestPass := r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
-		read(visibilityFresh, native.ProjectVisibilityPublic),
-		read(visibilityPrivate, native.ProjectVisibilityPrivate),
-		read(visibilityUnread, native.ProjectVisibilityUnknown),
-		{Project: visibilityStale, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier},
-	}})
-	newest := storedAt(r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`)))
-	window := newest.Sub(storedAt(newestPass))
+	newest := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`)))
+	window := newest.Sub(v.storedAt(newestPass))
 	if window <= 0 {
 		t.Fatalf("the newest message was stored %s after the newest pass, want a later time, which the window is", window)
 	}
-	if staleBy := newest.Sub(storedAt(earlier)); staleBy <= window {
-		t.Fatalf("F's last success was stored %s before the newest message, want more than the window %s", staleBy, window)
-	}
 
 	clock := &testClock{}
-	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{VisibilityFreshness: window}, now: clock.now})
-	c := r.client(1, n)
+	v.r.start("a", 0, replicaConfig{hooks: catchup.Hooks{VisibilityFreshness: window}, now: clock.now})
+	c := v.r.client(1, v.n)
 	want := []uint64{listed, fresh, projectless}
-	r.idle(n)
-	if got := c.catchUpMerged(identity, 0).handled; !slices.Equal(got, want) {
-		t.Errorf("N's merged view handled %v, want the copies of A, of fresh public C and of no project %v; not the copies of private D %d, of E with no visibility %d nor of stale F %d",
-			got, want, private, unread, stale)
+	v.r.idle(v.n)
+	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want the copies of A, of fresh public C and of no project %v; not the copies of private D %d, of E with no visibility %d, of unnamed G %d nor of unnamed H %d",
+			got, want, private, unread, failed, cipherFailed)
 	}
 
-	again := r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{read(visibilityFresh, native.ProjectVisibilityPublic)}})
-	clock.set(storedAt(again).Add(61 * time.Second))
-	r.idle(n)
-	if got := c.catchUpMerged(identity, 0).handled; !slices.Equal(got, want) {
+	stalePass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+	}})
+	testwait.Span(t, window+time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: F's pass must be stored more than the window before the newest message")
+	if staleBy := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":2}`))).Sub(v.storedAt(stalePass)); staleBy <= window {
+		t.Fatalf("F's pass was stored %s before the newest message, want more than the window %s", staleBy, window)
+	}
+	v.r.idle(v.n)
+	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, []uint64{listed, projectless}) {
+		t.Errorf("with F's pass stored more than the window before the newest message, N's merged view handled %v, want the copies of A and of no project %v, not the copy of F %d", got, []uint64{listed, projectless}, stale)
+	}
+
+	again := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+	}})
+	clock.set(v.storedAt(again).Add(61 * time.Second))
+	v.r.idle(v.n)
+	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, want) {
 		t.Errorf("with C's pass record the newest message and the read 61 seconds of the service's clock after it, N's merged view handled %v, want still %v", got, want)
 	}
 }
 
-// A failed visibility read leaves the project's visibility unknown, whatever an older pass record
-// names: the newest pass names G's read failed, with an earlier pass as G's last success, which names
-// G public and was stored well within the 60 seconds before the newest message. A public-scope
-// context N that does not list G sees no copy of G. In a second run a newer pass names G public, and
-// the same copy enters N's view.
+// At the default freshness, with no test window, the newest pass record decides a project's
+// visibility only while it was stored at most 60 seconds before the newest message of
+// ENVOY_NOTIFICATIONS, both the stream's own stored times. The newest pass names F read and public:
+// with the newest message stored more than 60 seconds after it, and at most 61, F's copy is not in
+// N's view, and with the newest stored at most 60 seconds after it, the copy is in the view. Only
+// waiting moves a stored time, so the test waits once, beside the package's other tests: from just
+// under 60 seconds after the pass it writes a message every tenth of a second until one lands more
+// than 60 seconds after it; it reads N's view with that message the newest, then deletes it, so the
+// message before it is the newest the stream holds, and reads again. The replica starts once the
+// messages are written, so nothing it writes lands among them.
+func TestOriginVisibilityAtTheDefaultFreshnessHoldsFor60SecondsAndNot61(t *testing.T) {
+	t.Parallel()
+	v := newVisibilityCase(t)
+	listed := v.direct(visibilityListed)
+	stale := v.direct(visibilityStale)
+	pass := v.storedAt(v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+	}}))
+	testwait.Span(t, time.Until(pass.Add(59500*time.Millisecond)), "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: the newest messages come just under and just over 60 seconds after F's pass")
+	var late uint64
+	var freshAge, lateAge time.Duration
+	for late == 0 {
+		seq := v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`))
+		switch age := v.storedAt(seq).Sub(pass); {
+		case age <= 60*time.Second:
+			freshAge = age
+			testwait.Span(t, 100*time.Millisecond, "the next message's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves")
+		case age <= 61*time.Second:
+			late, lateAge = seq, age
+		default:
+			t.Fatalf("the message %d was stored %s after F's pass, past 61 seconds, and none came more than 60 seconds after it before", seq, age)
+		}
+	}
+	if freshAge < 59*time.Second {
+		t.Fatalf("the last message stored at most 60 seconds after F's pass came %s after it (0s for none), want at least 59 seconds", freshAge)
+	}
+	t.Logf("F's pass was stored %s before the last message stored at most 60 seconds after it, and %s before the next", freshAge, lateAge)
+	v.r.start("a", 0, replicaConfig{})
+	c := v.r.client(1, v.n)
+	v.r.idle(v.n)
+	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, []uint64{listed}) {
+		t.Errorf("with F's pass stored %s before the newest message, N's merged view handled %v, want the copy of A %d alone, not the copy of F %d", lateAge, got, listed, stale)
+	}
+	stream, err := v.r.js.Stream(testwait.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	if err := stream.DeleteMsg(testwait.Context(t), late); err != nil {
+		t.Fatalf("delete the message %d of %s: %v", late, bus.Stream, err)
+	}
+	v.r.idle(v.n)
+	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, []uint64{listed, stale}) {
+		t.Errorf("with F's pass stored %s before the newest message, N's merged view handled %v, want the copies of A and F %v", freshAge, got, []uint64{listed, stale})
+	}
+}
+
+// A pass record's line that names no visibility leaves the project's visibility unknown, whatever an
+// older pass record names: the newest pass names G's read failed, with no visibility for G, and an
+// earlier pass as G's last success, which names G public and was stored well within the 60 seconds
+// before the newest message. G stays hidden because its newest line names no visibility: a
+// public-scope context N that does not list G sees no copy of G. In a second run a newer pass names
+// G public, and the same copy enters N's view.
 func TestAFailedVisibilityReadTakesNoOlderPassRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	identity := r.writer.MailboxIdentity()
@@ -495,6 +797,75 @@ func TestAFailedVisibilityReadTakesNoOlderPassRecord(t *testing.T) {
 	r.idle(n)
 	if got := c.catchUpMerged(identity, 0).handled; !slices.Equal(got, []uint64{listed, failed}) {
 		t.Errorf("with a newer pass naming G public, N's merged view handled %v, want the copies of A and G %v", got, []uint64{listed, failed})
+	}
+}
+
+// A failed Cipher read of a project keeps the visibility that the same pass record's line gives it,
+// a separate read of Dispatch, and only the newest pass record decides, at the default 60 seconds
+// of freshness. The earlier pass names C, E and G read and public, and H read and private; ten
+// seconds later the newest pass names E read with no visibility, G's Cipher read failed with G
+// private and H's Cipher read failed with H public, and no line for C; ten seconds later still comes
+// the newest message, so both passes are fresh. A public-scope context N that lists A alone sees, in
+// a sibling mailbox of its session, the copies of A and of H alone, in stream order: an older pass
+// never stands in for the newest one, for a line with no visibility, a failed Cipher read or a
+// project the newest names no line for.
+func TestAFailedCipherReadKeepsThePassRecordsVisibility(t *testing.T) {
+	v := newVisibilityCase(t)
+	listed := v.direct(visibilityListed)
+	fresh := v.direct(visibilityFresh)
+	unread := v.direct(visibilityUnread)
+	failed := v.direct(visibilityFailed)
+	cipherFailed := v.direct(visibilityCipherFailed)
+	earlier := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(visibilityFailed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(visibilityCipherFailed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
+	}})
+	testwait.Span(t, 10*time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: the newest pass comes ten seconds after the earlier one")
+	newestPass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown),
+		{Project: visibilityFailed, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier, Visibility: native.ProjectVisibilityPrivate},
+		{Project: visibilityCipherFailed, Outcome: listenerwire.CatchupPassFailed, LastSucceededSeq: &earlier, Visibility: native.ProjectVisibilityPublic},
+	}})
+	testwait.Span(t, 10*time.Second, "the newest message comes ten seconds after the newest pass")
+	newest := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`)))
+	for what, seq := range map[string]uint64{"the earlier pass": earlier, "the newest pass": newestPass} {
+		if age := newest.Sub(v.storedAt(seq)); age <= 0 || age >= 60*time.Second {
+			t.Fatalf("%s was stored %s before the newest message, want within the 60 seconds of freshness", what, age)
+		}
+	}
+
+	v.r.start("a", 0, replicaConfig{})
+	c := v.r.client(1, v.n)
+	v.r.idle(v.n)
+	want := []uint64{listed, cipherFailed}
+	if got := c.catchUpMerged(v.identity, 0).handled; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want the copies of A and of H %v, not the copies of unnamed C %d, of E with no visibility %d nor of private G %d: the newest pass decides, whatever its Cipher reads gave",
+			got, want, fresh, unread, failed)
+	}
+}
+
+// A context_unknown marker in N's own mailbox reaches N's merged read as its frame: stored, as
+// fan-out stores one into every mailbox of the session, between two of N's own copies, naming a
+// sibling context O and a loss identity, its frame comes between theirs in mailbox order, names O in
+// Envoy-Gap-Context and carries the loss identity in Envoy-Gap-Loss.
+func TestAContextUnknownMarkerFrameCarriesItsContextAndLoss(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	other, loss := newContext(), strings.Repeat("ab", 32)
+	first := v.own()
+	marker := v.r.writer.ContextUnknownMarker(rigSession, v.n, other, loss)
+	second := v.own()
+	_, frames := v.read(0)
+	seqs := make([]uint64, 0, len(frames))
+	for _, f := range frames {
+		seqs = append(seqs, f.Sequence)
+	}
+	if !slices.Equal(seqs, []uint64{first, marker, second}) {
+		t.Fatalf("N's merged read sent the frames %v, want its copy %d, the marker %d and its copy %d in that order", seqs, first, marker, second)
+	}
+	if gap := frames[1].Item.Gap; frames[1].Item.Type != native.ItemTypeGap || gap == nil || gap.Kind != native.GapKindContextUnknown || gap.Context != other || gap.Loss != loss {
+		t.Errorf("the marker's frame carries %+v, want a %s gap naming the context %s and the loss %s", frames[1].Item, native.GapKindContextUnknown, other, loss)
 	}
 }
 
@@ -591,12 +962,15 @@ func TestAPreCutCopyUnderThePreviousIdentityComparesThroughItsRestore(t *testing
 	}
 }
 
-// N's cut counts in the ENVOY_NOTIFICATIONS identity its registration_stream names, found by
-// walking the recorded restores back from the stream's identity now. After a restore gives the
-// stream a new identity, a sibling copy of N's accepted topic below the cut under the identity N
-// registered under stays in N's view, and one under the new identity, below the cut by number, is
-// excluded: no recorded restore leads from it back to N's identity. Once N registers again under a
-// registration_stream of an identity no restore on that walk names, neither copy is before the cut.
+// N's cut counts in the ENVOY_NOTIFICATIONS identity its resolved pair names, found by walking the
+// recorded restores back from the stream's identity now. After a restore gives the stream a new
+// identity, a sibling copy of N's accepted topic below the cut under the identity N registered under
+// stays in N's view, and one under the new identity, below the cut by number, is excluded: no
+// recorded restore leads from it back to N's identity. Once N registers again with a
+// registration_stream of an identity no restore on that walk names, the resolver takes the
+// registration's own record, retained under the identity now, so the cut is that record's pair and
+// both copies, each below it along the walk, are in the view: the descriptor's registration_stream
+// does not decide the cut.
 func TestTheCutCountsInTheIdentityItsRegistrationStreamNames(t *testing.T) {
 	v := newViewCase(t, replicaConfig{}, alphaTopic)
 	landed := v.r.writer.NotificationsIdentity()
@@ -618,19 +992,20 @@ func TestTheCutCountsInTheIdentityItsRegistrationStreamNames(t *testing.T) {
 	again := v.registration(v.n, alphaTopic)
 	again.RegistrationStream = unnamed
 	v.r.writer.ContextRecord(again)
-	if got := v.catchUp(0).handled; len(got) != 0 {
-		t.Errorf("under a registration_stream no recorded identity has, N's merged view handled %v, want neither the copy %d nor the copy %d before its cut", got, underLanded, underNew)
+	if got, want := v.catchUp(0).handled, []uint64{underLanded, underNew}; !slices.Equal(got, want) {
+		t.Errorf("with a registration_stream no recorded identity has, N's merged view handled %v, want both copies %v before the cut of the registration's own record", got, want)
 	}
 }
 
-// A merged read whose view needs ENVOY_NOTIFICATIONS' chain of restores and cannot take it is
-// answered unavailable with its retry, with no copy admitted or passed over: here the stream holds a
-// recovery record while its identity is one native.ValidStreamID refuses, so the chain's decoder
-// refuses it. Direct mail needs no chain, so a view of direct mail alone reads as before.
+// A merged read whose registration cannot be resolved, because ENVOY_NOTIFICATIONS' chain of restores
+// cannot be read, is answered unavailable with its retry, with no copy admitted or passed over: here
+// the stream holds a recovery record while its identity is one native.ValidStreamID refuses, so the
+// chain's decoder refuses it. Direct mail needs no chain for its own admission, but the read
+// resolves the registration in force first, so a view of direct mail alone is refused the same way.
 func TestARefusedRecoveryChainAnswersAPreCutReadUnavailable(t *testing.T) {
 	v := newViewCase(t, replicaConfig{}, alphaTopic)
 	landed := v.r.writer.NotificationsIdentity()
-	direct := v.direct(v.x)
+	v.direct(v.x)
 	v.r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
 		RecoveryID:       "notifications-restore",
 		PreviousStreamID: landed,
@@ -638,11 +1013,12 @@ func TestARefusedRecoveryChainAnswersAPreCutReadUnavailable(t *testing.T) {
 		RestoredThrough:  v.cut,
 	})
 	v.r.writer.SetNotificationsIdentity(strings.Repeat("i", native.StreamIDMaxBytes+1))
-	if got := v.catchUp(0).handled; !slices.Equal(got, []uint64{direct}) {
-		t.Fatalf("with the chain refused, N's merged view of direct mail alone handled %v, want %v", got, []uint64{direct})
+	refusal := v.refusal(v.n, v.c)
+	if refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		t.Errorf("a merged read of direct mail alone with the chain refused was refused %+v, want unavailable with its retry", *refusal)
 	}
 	v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: alphaTopic, SourceStreamID: landed, SourceSeq: v.cut - 1})
-	refusal := v.refusal(v.n, v.c)
+	refusal = v.refusal(v.n, v.c)
 	if refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 		t.Errorf("a merged read whose pre-cut candidate needs the refused chain was refused %+v, want unavailable with its retry", *refusal)
 	}
@@ -662,6 +1038,36 @@ func TestDirectMailIsInTheView(t *testing.T) {
 	}
 	if got := v.catchUp(0); !slices.Equal(got.handled, want) {
 		t.Errorf("N's merged view handled %v, want the direct mail of every mailbox of the session %v", got.handled, want)
+	}
+}
+
+// Direct mail is the session's agent subject in a form contracts.TopicForms gives it: under a
+// project key or NoProject, or in the old form. A copy of notifications.agent.<token>.<sid> whose
+// token is neither, from after N's cut and stamped for X alone, is no direct mail and is not in
+// N's view, while the copies under a project and under NoProject are.
+func TestAnAgentSubjectUnderATokenThatIsNoProjectIsNoDirectMail(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	notProject := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: contracts.AgentTopicPrefix + "lowercase." + rigSession, SourceSeq: v.cut + 1})
+	want := []uint64{
+		v.direct(v.x),
+		v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: contracts.AgentSubject(contracts.NoProject, rigSession), SourceSeq: v.cut + 1}),
+	}
+	if got := v.catchUp(0); !slices.Equal(got.handled, want) {
+		t.Errorf("N's merged view handled %v, want the direct mail under a project and under NoProject %v, not the copy under a token that is no project %d", got.handled, want, notProject)
+	}
+}
+
+// A copy of another mailbox from before N's cut, stamped for X alone, matches a topic N's
+// registration accepted in either of the topic's forms (contracts.TopicForms): N accepted one
+// issue's topic in the old form and another's in the form naming its project, and the copy of each
+// in its other form is in N's view, while the copy of a third issue is not.
+func TestATopicCopyBeforeTheCutMatchesItsAcceptedTopicInEitherForm(t *testing.T) {
+	v := newViewCase(t, replicaConfig{}, "notifications.dispatch.issue.INFRA-12.>", "notifications.dispatch.issue.INFRA.INFRA-13.>")
+	ofOldForm := v.topic(v.x, "notifications.dispatch.issue.INFRA.INFRA-12.comment.created", v.cut-1)
+	ofProjectForm := v.topic(v.x, "notifications.dispatch.issue.INFRA-13.comment.created", v.cut-1)
+	unaccepted := v.topic(v.x, "notifications.dispatch.issue.INFRA.INFRA-14.comment.created", v.cut-1)
+	if got, want := v.catchUp(0).handled, []uint64{ofOldForm, ofProjectForm}; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want the copy of each accepted topic in its other form %v, not the copy of an issue N did not accept %d", got, want, unaccepted)
 	}
 }
 
@@ -782,6 +1188,26 @@ func TestWritesBetweenTwoPagesAppearInTheNextRead(t *testing.T) {
 	}
 }
 
+// After N's activation point its reads name mailbox_seq, so they read N's own mailbox alone, even
+// while a sibling mailbox of the session holds an unread copy N's merged view admits.
+func TestAnOwnMailboxReadAfterActivationReturnsNoCopyOfAnotherMailbox(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	activation := v.r.writer.RegistrationMarker(rigSession, v.n, v.cut)
+	handled := v.own()
+	eligible := v.direct(v.x)
+	outstanding := v.own()
+	v.r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: v.r.writer.RegistrationStream(), ReadSeq: activation})
+	// The merged read first proves the sibling's copy is in N's view, so its absence below comes
+	// from the own-mailbox read and not from the view.
+	if viewed := v.catchUp(handled).handled; !slices.Contains(viewed, eligible) {
+		t.Fatalf("N's merged read from %d handled %v, want the sibling's copy %d in it", handled, viewed, eligible)
+	}
+	v.r.idle(v.n)
+	if got := v.c.catchUp(handled).handled; !slices.Equal(got, []uint64{outstanding}) {
+		t.Errorf("N's own-mailbox read from mailbox_seq %d after its activation handled %v, want its own copy %d alone, not the sibling's copy %d", handled, got, outstanding, eligible)
+	}
+}
+
 // A copy of the daemon's agent-input family in another mailbox of the session is in N's view as
 // direct mail of its own session; a family copy addressed to another session is in no view, stamped
 // for N or not, and so is a family copy in another session's mailbox.
@@ -887,5 +1313,66 @@ func TestAMergedReadTakesTheRecordInForce(t *testing.T) {
 	v.r.writer.ContextRecord(owner(v.n, v.cut, v.cut))
 	if got := v.catchUp(0); !slices.Equal(got.handled, []uint64{accepted}) {
 		t.Errorf("under an owner's retirement that names an older record than the one before it, N's merged view handled %v, want the view of its registration %v", got.handled, []uint64{accepted})
+	}
+}
+
+// resolvedCut builds (24d)'s state with N's registration accepting alphaTopic, whose text the bucket
+// holds, and a sibling context's mailbox holding two copies of alphaTopic stamped for the sibling
+// alone: one of the source new37, before the resolved pair new40, and one of a source past it. It
+// returns the state and the new37 copy's sequence.
+func resolvedCut(t *testing.T, r *rig) (resolutionState, uint64) {
+	t.Helper()
+	state := testWrittenResolution(t, r, "24d")
+	c := state.c
+	digest := topicDigests(t, []string{alphaTopic})[0]
+	text, err := listenerwire.EncodeCatchupTopicText(alphaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.ContextTopicKey(c.sid, c.ctx, digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.writer.WriteKey(key, text, 0)
+	h := r.writer.Head(c.sid, c.ctx)
+	v := *h.Value
+	v.Registration.Accepted, v.Follows = []string{digest}, []string{digest}
+	r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
+	sibling := newContext()
+	before := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: sibling, OriginSubject: alphaTopic, SourceSeq: 37})
+	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: sibling, OriginSubject: alphaTopic, SourceSeq: 41})
+	return state, before
+}
+
+// The merged view's cut is the resolved pair after a restore ((24d) with a topic copy): N's merged
+// read, the first reader after the restore, resolves new40, writes it as the witness, and returns
+// the sibling's copy of the source new37 alone, which the descriptor's old35 would exclude, and not
+// the copy past new40. Once every record through it has expired and a later sync has landed, which
+// proves the head landed by reads alone, a fresh replica's merged read resolves new40 from the
+// witness and returns the same copy.
+func TestTheMergedViewCutIsTheResolvedPairAfterARestore(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	state, before := resolvedCut(t, r)
+	c := state.c
+	identity := r.writer.MailboxIdentity()
+	a := r.start("a", 0, replicaConfig{})
+	n := r.client(1, c.ctx)
+	r.idle(c.ctx)
+	if got := n.catchUpMerged(identity, 0).handled; !slices.Equal(got, []uint64{before}) {
+		t.Errorf("the first merged read after the restore handled %v, want the copy of new37 %d alone", got, before)
+	}
+	if w := r.writer.Head(c.sid, c.ctx).Value.Registration.Witness; w == nil || w.Seq != 40 || w.Stream != r.writer.RegistrationStream() {
+		t.Fatalf("the first merged read left the witness %+v, want new40 under %s", w, r.writer.RegistrationStream())
+	}
+	state.expireThrough = r.streamInfo(bus.Stream).State.LastSeq
+	state.expireRecords(t, r)
+	landSync(t, r)
+	if err := a.service.Stop(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.start("b", 2, replicaConfig{})
+	r.idle(c.ctx)
+	if got := n.catchUpMerged(identity, 0).handled; !slices.Equal(got, []uint64{before}) {
+		t.Errorf("the fresh replica's merged read handled %v, want the copy of new37 %d alone", got, before)
 	}
 }

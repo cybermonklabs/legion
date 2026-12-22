@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,6 +52,15 @@ func captureLog(t *testing.T) *logBuffer {
 	return logged
 }
 
+// serverLog is a buffer and the logger that writes to it as the deployment's own logger writes:
+// a text handler, the one cmd/dispatch installs. A test hands the logger to the server it reads
+// the lines of (testServerOptions.logger, Deps.Logger), so the buffer holds that server's lines
+// and no other test's, and the test runs beside the others.
+func serverLog() (*logBuffer, *slog.Logger) {
+	logged := &logBuffer{}
+	return logged, slog.New(slog.NewTextHandler(logged, nil))
+}
+
 // accessLines are the access-log lines a buffer holds, in order.
 func accessLines(t *testing.T, logged *logBuffer) []string {
 	t.Helper()
@@ -61,16 +71,16 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 // client wrote it and the answer, and no request after it writes a second line for the same
 // request.
 func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	seedTestProject(t, database)
-	logged := captureLog(t)
 
 	response := dispatchRequest(t, handler, http.MethodGet, "http://B.Example.Test:8443/api/v1/issues?project=ACCESS", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	line := oneAccessLogLine(t, logged)
+	line := oneAccessLogLine(t, logged, 0)
 	for _, want := range []string{
 		`level=INFO`,
 		`method=GET`,
@@ -92,10 +102,10 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 // A bearer's write is named by the session it acts as, never by the token it sent, and the line
 // holds neither the token nor the body the caller wrote.
 func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	seedTestProject(t, database)
-	logged := captureLog(t)
 
 	body, err := json.Marshal(map[string]any{
 		"project": "ACCESS",
@@ -113,7 +123,7 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	line := oneAccessLogLine(t, logged)
+	line := oneAccessLogLine(t, logged, 0)
 	for _, want := range []string{`method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("access-log line %q does not carry %q", line, want)
@@ -129,9 +139,9 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 // A request no credential authenticates is logged with its refusal, its Host and no caller, so a
 // flood of refused requests is visible too, at the address it was sent to.
 func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler := newTestHandler(t)
-	logged := captureLog(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
 
 	request := httptest.NewRequest(http.MethodGet, "http://old.example.test/api/v1/issues", nil)
 	request.Header.Set("Authorization", "Bearer not-a-token")
@@ -140,7 +150,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/v1/issues with an unknown bearer = %d, want 401", response.Code)
 	}
-	line := oneAccessLogLine(t, logged)
+	line := oneAccessLogLine(t, logged, 0)
 	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("access-log line %q does not carry %q", line, want)
@@ -151,9 +161,11 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	}
 }
 
-func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
+// oneAccessLogLine is the one access-log line logged holds past its first before lines (a count
+// accessLines read before the request was sent), failing the test on none or more than one.
+func oneAccessLogLine(t *testing.T, logged *logBuffer, before int) string {
 	t.Helper()
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
 		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -161,8 +173,9 @@ func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
 }
 
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
@@ -235,7 +248,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			}
 			send := func(t *testing.T, body *bytes.Buffer, contentType, key string) (*httptest.ResponseRecorder, string) {
 				t.Helper()
-				logged := captureLog(t)
+				before := len(accessLines(t, logged))
 				r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body.Bytes()))
 				r.Header.Set("Content-Type", contentType)
 				r.Header.Set("X-Dispatch-User", "alice")
@@ -254,7 +267,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				if _, found := response.Result().Header[storedFilePickerUpload]; found {
 					t.Error("response carries private upload metadata")
 				}
-				return response, oneAccessLogLine(t, logged)
+				return response, oneAccessLogLine(t, logged, before)
 			}
 			var unmarked *bytes.Buffer
 			var unmarkedType string
@@ -342,12 +355,13 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 }
 
 func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	live := true
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	logged, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
 	const agentPath = "/api/v1/agents/s1/messages"
@@ -369,7 +383,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 		{"issue message", "/api/v1/issues/" + issue + "/messages", "issue-1", "live-view", "", http.StatusCreated, false, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logged := captureLog(t)
+			before := len(accessLines(t, logged))
 			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				r.Header.Set("User-Agent", "Mozilla/5.0")
 				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-ask.js")
@@ -386,7 +400,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 			if response.Code != row.wantStatus {
 				t.Fatalf("send: status=%d, want %d: %s", response.Code, row.wantStatus, response.Body)
 			}
-			line := oneAccessLogLine(t, logged)
+			line := oneAccessLogLine(t, logged, before)
 			if strings.Contains(line, body) || strings.Contains(line, unknownSource) {
 				t.Errorf("access-log line carries request text: %s", line)
 			}
@@ -567,8 +581,9 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 // both, which dismisses none, and 3 for the list's filters through a mark over three threads. A
 // dismissal refused for naming both threads and filters (400) and one nobody signed in sent (401)
 // name none of the Inbox fields. No line carries a thread id, a mark sent or a text the seed wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	named := []string{inboxDismissReplyPrefix + seed.first, inboxDismissReplyPrefix + seed.second}
@@ -627,8 +642,9 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 // and one it restores 1, only one it restores 0, and only a read mark no field; PATCH
 // /api/v2/me/marks/{kind}/{id} dismissing its one thread 1; and the filter form dismissing two
 // threads 2. No line carries a thread id, a mark sent or a text the seed wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	var marks []string
@@ -716,8 +732,9 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 // the Inbox. The write's line is the drive's last line of a request that is no read: a drive's
 // seeding writes come before its write, and its Inbox reads are reads. No line carries an id or a
 // text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	f := newOwnDismissFixture(t)
 	type ownWriteRow struct {
 		name  string
@@ -859,8 +876,9 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 // cursor=. A state the route refuses (400), a read nobody signed in sent (401) and a read by a
 // person-scope agent token (200, caller_kind=token) name none of the Inbox fields. No line
 // carries the cursor, its thread id or a text the seed wrote.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "PAGE", "A page of dismissed threads", "A spec")
 	// One dismissed thread more than a Dismissed page holds, so the first page answers the
@@ -949,8 +967,9 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 // the project document - names inbox_gated=2 and inbox_quoted=1. Each count is held against the
 // rows the route answered, and an empty Inbox names 0 for both on each route. No line carries an
 // id or a text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	logged := captureLog(t)
 	const asksRoute, repliesRoute = "/api/v1/inbox", "/api/v1/me/replies"
@@ -1061,8 +1080,9 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 // line, as a dismiss that dismisses none does. PATCH /api/v2/me/marks naming the Agent row the
 // person had already dismissed, and the single-item route that dismisses that row again, each
 // answer 200 and change nothing, and each line names inbox_dismissed=0, not no field.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
 	agentRow := inboxDismissAgentPrefix + seed.agent
@@ -1108,8 +1128,9 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 // answer's own backend (oneConnectionHandler). Once the restore commits, the answer dismisses the
 // thread the restore put back, and the restore's own line names inbox_dismissed=0. No line carries
 // an id or a text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const project = "RSTR"
 	for _, row := range []struct {
 		name, method, route string
@@ -1192,8 +1213,9 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 // at its own moment, later than the reply's: it answers that it changed the thread, and its line
 // names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
 // so it is later than the reply's moment. No line carries an id or a text the test seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
 		name, method, route string
 		// draw reads, before the reply starts, what the Dismiss of the Agent row root names
@@ -1273,8 +1295,9 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 // naming the Agent row alone, waits at that root. Once the test lets go, the first names
 // inbox_dismissed=2 and the second inbox_dismissed=0. No line carries an id or a text the test
 // seeded.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	seed := seedHeldInboxRead(t)
 	first := dismissBody(t, seed.database, "alice", []string{
 		inboxDismissReplyPrefix + seed.document, inboxDismissAgentPrefix + seed.agent,
@@ -1362,40 +1385,41 @@ func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, lock
 	}
 }
 
-// A socket that outlives its request resolves its caller again on every heartbeat, and that
+// A socket that outlives its request resolves its caller again at every credential check, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays
 // open until ten of those resolutions have returned, so the line is written after them. The
-// heartbeats are the server's own, at the production interval, on the server's clock: a fake the
-// handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
+// checks are the server's own, at the production interval (CredentialCheck), on the server's
+// clock: a fake the handler moves through ten of them (driveHeartbeats), each only once the socket
+// has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
-	logged := captureLog(t)
+	logged, logger := serverLog()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake, logger: logger})
 	served := directServer(deps)
-	heartbeat := deps.StreamHeartbeat
+	check := deps.CredentialCheck
 	var resolved atomic.Int32
 	stillResolves := func(r *http.Request) error {
 		defer resolved.Add(1)
 		return served.callerStillResolves(r)
 	}
-	socket := accesslog.Handler("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
+	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, nil, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
-		// The socket arms its next heartbeat as each one fires, before it resolves its caller
-		// again, so the eleventh seen armed proves the tenth fired; its resolution is waited for
-		// on its own.
-		driveHeartbeats(t, fake, opened.Add(heartbeat), 10, heartbeat, 1)
-		testwait.Until(t, "ten heartbeats to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
+		// The socket arms its next check as each one fires, before it resolves its caller again,
+		// so the eleventh seen armed proves the tenth fired; its resolution is waited for on its
+		// own.
+		driveHeartbeats(t, fake, opened.Add(check), 10, check, 1)
+		testwait.Until(t, "ten checks to resolve the socket's caller again (the resolutions returned)", func() (int32, bool) {
 			if r.Context().Err() != nil {
-				t.Fatalf("the socket closed after %d heartbeat resolutions: %v", resolved.Load(), context.Cause(r.Context()))
+				t.Fatalf("the socket closed after %d check resolutions: %v", resolved.Load(), context.Cause(r.Context()))
 			}
 			n := resolved.Load()
 			return n, n >= 10
 		})
-	}))
+	}), nil, logger)
 	request := httptest.NewRequest(http.MethodGet, "/ws/live", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	socket.ServeHTTP(httptest.NewRecorder(), request)
@@ -1417,7 +1441,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 // that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
 // count the statements their reads ran.
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const late = 40 * time.Millisecond
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -1430,11 +1454,12 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	// The listener client's window and the roster read's timeout run on the wall clock, and the row
 	// needs neither to end it: both are set past the run, out of reach on any machine.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun})
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastTheRun, logger: logger})
 	served.rosters.ttl, served.rosters.silenceTTL, served.rosters.timeout = 0, 0, pastTheRun
 	key := routedIssueKey(t, handler, "role:sre")
 	seedTestProject(t, database)
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	routed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST", nil, "alice")
 	if routed.Code != http.StatusOK {
@@ -1450,7 +1475,7 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues?project=ACCESS = %d: %s", unrouted.Code, unrouted.Body.String())
 	}
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -1549,8 +1574,9 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 // (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
 // the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
 // reaches each shape.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, refused: degradedQuery}
 	// The query's embedding runs under searchEmbedTimeout on the server's clock (embedQuery),
@@ -1597,7 +1623,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// it runs under a budget of the wall clock (searchFallbackAllowance), which a loaded machine
 		// must not end before the fallback answers: the row sets it past the run.
 		served.searchFallbackBudget = pastTheRun
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdMeaningStatements(t, database)
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
@@ -1617,7 +1643,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// The warning this row reads is logged only while the fallback's budget has not ended
 		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
 		served.searchFallbackBudget = pastTheRun
-		endSearchStatementsAt(t, bound)
+		endSearchStatementsAt(t, served, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
 		testcleanup.Add(t, func() { searchKeywordScan = settings })
@@ -1643,7 +1669,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// ended when it failed, however late the search reads the failure.
 		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 		w := newHedgeWorld(t, hedge)
-		endSearchStatementsAt(t, bound)
+		endSearchStatementsAt(t, w.served, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
 		testcleanup.Add(t, func() { searchKeywordScan = settings })
@@ -1738,7 +1764,7 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	})
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the keyword table's reach to come to the cut "+cut.String()+" (the reach last read)", func() (string, bool) {
-		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the keyword table: %v", err)
 		}
 		reach, reached, err := database.TextVersionsReach(ctx)
@@ -1763,10 +1789,11 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 // rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
 // clock (embedQuery), which this row holds, so the bound never ends it.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const degradedQuery = "lighthouse keeper"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{}}, refused: degradedQuery}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held(), logger: logger})
 	issue := createInteractionIssue(t, handler, "CUTSHAPE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -1774,7 +1801,6 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	awaitSafeHorizon(t, served)
 	cut := databaseCut(t, database)
 	awaitTextVersionsPast(t, database, cut)
-	logged := captureLog(t)
 
 	at := func(query url.Values) url.Values {
 		query.Set(asOfParameter, cut.String())
@@ -1790,6 +1816,12 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 			at(url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}), false, "keyword"},
 		{"keywords because no embedder answered, at a cut", "/api/v1/search",
 			at(url.Values{"q": {degradedQuery}}), false, "keyword-degraded"},
+		{"comments alone at a cut", "/api/v1/search/results",
+			at(url.Values{"q": {degradedQuery}, "kind": {"comment"}}), false, "keyword"},
+		{"documents alone at a cut", "/api/v1/search",
+			at(url.Values{"q": {degradedQuery}, "kind": {"document"}}), false, "keyword"},
+		{"documents and comments alone at a cut", "/api/v1/search/results",
+			at(url.Values{"q": {degradedQuery}, "kind": {"document", "comment"}}), true, "keyword"},
 		{"meaning at a cut", "/api/v1/search",
 			at(url.Values{"q": {"lighthouse"}}), false, "meaning-as-of"},
 		{"meaning at a cut over one project", "/api/v1/search",
@@ -1830,8 +1862,9 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 // another process that no test clock reaches; it bounds statements over the row's few rows and
 // decides no verdict.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	createInteractionIssue(t, handler, "MOVE", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	awaitBackgroundWrites(t, served)
 	awaitSafeHorizon(t, served)
@@ -1841,7 +1874,6 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		return cut, cut.Time().After(earlier.Time())
 	})
 	awaitTextVersionsPast(t, database, later)
-	logged := captureLog(t)
 	base := func() url.Values { return url.Values{"q": {"lighthouse"}} }
 	_, baseKey := sendSearch(t, handler, logged, "/api/v1/search", base(), false)
 	if _, again := sendSearch(t, handler, logged, "/api/v1/search", base(), false); again != baseKey {
@@ -1911,8 +1943,9 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 // The key is made when a server is registered and never written: two servers registered in one
 // test answer the same search under two keys, each server holds a key of 32 bytes, and no line
 // either server wrote, from its registration to its answer, holds either key in hex.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	logged := captureLog(t)
 	first, _, _, firstServer := newRegisteredTestServer(t, testServerOptions{})
 	second, _, _, secondServer := newRegisteredTestServer(t, testServerOptions{})
@@ -1944,13 +1977,14 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 // shape either, and the going line carries neither field. The search finds the issue, so a
 // statement ran and would have been noted.
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const goingRoute = "/api/v1/going/requests"
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	logged, logger := serverLog()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "GOING", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 	found := 0
-	accesslog.HandlerFunc(goingRoute, func(w http.ResponseWriter, r *http.Request) {
+	accesslog.HandlerFuncOn(goingRoute, func(w http.ResponseWriter, r *http.Request) {
 		hits, err := served.goingSearch(searchorigin.ForAnswerRun(r), "GOING", model.Actor{}, model.BrowserActor("alice"))(r.Context(), "lighthouse")
 		if err != nil {
 			t.Errorf("the answerer's search: %v", err)
@@ -1960,11 +1994,11 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 				found++
 			}
 		}
-	}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
+	}, nil, logger).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
 	if found == 0 {
 		t.Fatalf("the answerer's search did not find %s, so no statement ran", issue.Key)
 	}
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
 		t.Fatalf("the going request wrote %d request lines, want one:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -1978,14 +2012,14 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 // A read served without a cut, including either identity read, logs no cut. The 403 from
 // refuseLimitedToken and the two 400s from asOfGate also log no cut.
 func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newAsOfRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newAsOfRigLoggingTo(t, logger)
 	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
 	rig.settle(t)
 	cut := rig.cut(t)
 	awaitDatabasePast(t, rig.database, cut.Time())
 	token := rig.cutCaller(t, cut)
-	logged := captureLog(t)
 
 	target := "/api/v1/issues/" + issue.Key
 	const agents = "/api/v1/agents"

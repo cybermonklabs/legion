@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -33,8 +35,8 @@ import (
 // carries checkoutMarkerFile, the provision that added it stopped somewhere from its `jj workspace
 // add` to its checkout's end, and no role has started in it: a role starts only once its provision
 // returns. So it is taken away under the store lock (resetUnfinishedWorkspace, step
-// workspace-reset), its directory renamed aside, and provisioned again from nothing, as a workspace
-// that was never there: its bookmark, creation record, marker and checkout (createWorkspace). Once
+// workspace-reset), its directory renamed aside, and provisioning starts over from the branch
+// and bookmark state it would read for a new workspace (createWorkspace). Once
 // the store lock is let go, and before the checkout writes the new tree, the directory renamed aside
 // is deleted (step workspace-delete), as Remove deletes its own, so the provisions and removals of
 // the repository's other issues do not wait for a delete whose time follows what a cut-short
@@ -529,14 +531,78 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	return located, nil
 }
 
+// TaskLocation is the working copy of the task whose branch is branch beside issue, the working
+// copy Location names for its issue (taskLocation): what the removal of the working copy of a task
+// a later version of the plan removed hands Remove (the daemon's removeTaskCopy). It reads no
+// file. issue must be a working copy Location names, and branch a task's own branch of its issue:
+// a branch of another issue is refused, and so is the issue's own, whose working copy is issue
+// itself, which only its issue's removal takes.
+func TaskLocation(issue Workspace, branch string) (Workspace, error) {
+	if !located(issue) {
+		return Workspace{}, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
+	}
+	task, err := taskLocation(issue, branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if !task.TaskCopy {
+		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is no task's", branch, issue.Dir)
+	}
+	return task, nil
+}
+
+// TaskCopies is the working copy of each task of issue's plan that the directory of workspaces
+// holds beside issue's own working copy (taskLocation), in name order: each directory whose name is
+// the issue's, a dot and a task's part of a branch (claim.BranchTask, as workspaceName reads it),
+// and each such name with removingSuffix, the aside a Remove cut short left, which the next Remove
+// of that working copy clears first. A task's working copy and its aside are one working copy. Only
+// that one directory is read: no entry is followed, so a link or a file that bears a task's name is
+// no working copy, and neither jj nor the record is asked, so a working copy is found whichever
+// generation of the issue made it and whatever the plan holds now. A directory of workspaces that
+// is not there holds none. issue must be the working copy Location names for its issue's key, on
+// that issue's own branch; any other is refused, since a name read off anything else would answer
+// no working copy for a reason that is not that there is none.
+func TaskCopies(issue Workspace) ([]Workspace, error) {
+	if !located(issue) {
+		return nil, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
+	}
+	if key, part, ok := claim.BranchTask(issue.Bookmark); !ok || part != "" || strings.ToLower(key) != filepath.Base(issue.Dir) {
+		return nil, fmt.Errorf("the workspace %s is on %q, which is not the own branch of its issue", issue.Dir, issue.Bookmark)
+	}
+	beside := filepath.Dir(issue.Dir)
+	entries, err := os.ReadDir(beside)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the working copies beside %s: %w", issue.Dir, err)
+	}
+	prefix := filepath.Base(issue.Dir) + "."
+	var copies []Workspace
+	for _, entry := range entries {
+		name := strings.TrimSuffix(entry.Name(), removingSuffix)
+		part, ok := strings.CutPrefix(name, prefix)
+		if !ok || !entry.IsDir() {
+			continue
+		}
+		task, err := taskLocation(issue, issue.Bookmark+"."+part)
+		if err != nil || task.Dir != filepath.Join(beside, name) || slices.ContainsFunc(copies, func(w Workspace) bool { return w.Dir == task.Dir }) {
+			continue
+		}
+		copies = append(copies, task)
+	}
+	return copies, nil
+}
+
 // ProvisionTask makes the working copy of the task whose branch is branch, beside its issue's own
 // working copy issueWorkspace (TaskDir), and returns it: a jj workspace of the clone the issue's is
 // a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
 // start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
 // branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
-// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
-// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
-// the issue's provisioning wrote, and brings that one branch.
+// rather than started anywhere else. A role calls it in its own turn, by `legion working-copy`
+// (cmd/legion's newWorkingCopyCommand), holding no credential of provisioning's: the fetch goes
+// through the clone's own origin and its credential helper, which the issue's provisioning wrote,
+// and brings that one branch.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as

@@ -49,6 +49,17 @@ func registrationStreamOf(identity string) string {
 	return stream
 }
 
+// tailRegistration is the registration in force a tail result names: positionAt's registration,
+// with a watermark on stream at at. The machine reads none of it, but the codec refuses a tail
+// result without one.
+func tailRegistration(stream string, at time.Time) listenerwire.CatchupTailRegistration {
+	return listenerwire.CatchupTailRegistration{
+		Change:                "0f0e0d0c0b0a09080706050403020100",
+		ContextRetirementPair: native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream},
+		Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: stream, ContextWatermark: native.ContextWatermark{At: at}},
+	}
+}
+
 type rig struct {
 	t                       *testing.T
 	m                       *nativeclient.Machine
@@ -372,7 +383,7 @@ func (r *rig) tailRestored(id, stream string, tail uint64, through *uint64) []na
 	r.t.Helper()
 	return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: id,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: tail, TailAt: r.now, Registration: tailRegistration(stream, r.now)},
 	}, RestoredThrough: through})
 }
 

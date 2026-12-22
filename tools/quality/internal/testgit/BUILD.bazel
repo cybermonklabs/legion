@@ -5,10 +5,12 @@ go_library(
     srcs = ["testgit.go"],
     importpath = "github.com/sjawhar/legion/tools/quality/internal/testgit",
     visibility = ["//tools/quality:__subpackages__"],
+    deps = ["//packages/envoy/testwait"],
 )
 
 go_test(
     name = "testgit_test",
     srcs = ["testgit_test.go"],
+    deadline = 900,  # keep
     deps = [":testgit"],
 )

@@ -17,8 +17,9 @@ import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   awaitReady,
-  buildGoBinaries,
+  checkoutBinaries,
   ENVOY_MODULE,
+  prebuiltStackBin,
   type ReadyBudget,
   stopProcess,
 } from "./envoy-stack";
@@ -124,12 +125,12 @@ const RESULT_PRINCIPAL = `workflow-results:${REPOSITORY}/${WORKFLOW}`;
 
 /** The check of the probe spec that names the job go-checks, and the one that names lint. */
 export const PROBE_CHECK = "probe-passes";
-export const OTHER_JOBS_CHECK = "second-probe-passes";
+const OTHER_JOBS_CHECK = "second-probe-passes";
 
 /** The line each broker logs once at start, naming the thumbprint of its pod's DPoP key. */
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-/** The message of the line Dispatch writes for each request it served (cmd/dispatch's README,
- *  "Access log"). */
+/** The message of Dispatch's request log line (`Message` in
+ *  `packages/envoy/internal/dispatch/accesslog/accesslog.go`). */
 const ACCESS_LINE = 'msg="dispatch: request"';
 
 /** The probe spec: one statement and its two program checks, each of another job. */
@@ -286,6 +287,11 @@ export interface CIResultsStack {
   /** Ends every result grant of the check run `checkRunId` in the brokers' database at once, in
    *  one committed update, and answers how many it ended. */
   endResultGrants(checkRunId: number): Promise<number>;
+  /** The end the brokers' store records for each result grant of the check run `checkRunId`, in
+   *  milliseconds since the epoch. A broker serves a grant while that end is after its database's
+   *  `now()` (oauthstore's ResultGrants), the clock of the machine the stack runs on, and its sweep
+   *  deletes the row once the end has passed, so read it while the grant is live. */
+  resultGrantEnds(checkRunId: number): Promise<number[]>;
   /** The key thumbprint each results token the brokers' store holds for the check run
    *  `checkRunId` is bound to: one entry per access-token session whose run is that one. */
   resultTokenBindings(checkRunId: number): Promise<string[]>;
@@ -309,12 +315,12 @@ export interface CIResultsStackOptions {
 /**
  * Reserves the directory one stack works in, as dispatch-stack.ts's `useDispatchStackDirectory`
  * does: call it once, at a test file's module scope, and hand the path to
- * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, and its
- * `afterAll` hands it to a removal it does not wait for, for the reason `useEnvoyStackDirectory`
- * states.
+ * {@link startCIResultsStack}. The directory holds the four binaries the stack builds, when no
+ * LEGION_ENVOY_STACK_BIN gives them, and its `afterAll` waits for its removal, for the reason
+ * `useEnvoyStackDirectory` states.
  */
 export function useCIResultsStackDirectory(): string {
-  return temporaryDirectory("ci-results-stack", { removeInBackground: true });
+  return temporaryDirectory("ci-results-stack");
 }
 
 // The broker migrates a database of its own as it boots, after a cold build of four commands.
@@ -376,9 +382,11 @@ function spawnLogged(
   }
 }
 
-/** Builds `./cmd/cipher` as `<bin>/agent-secrets`, the name a job's step runs it by, and answers
- *  its path. */
+/** `./cmd/cipher` built from this checkout as `agent-secrets`, the name a job's step runs it by:
+ *  the one in the directory LEGION_ENVOY_STACK_BIN names, else one built into `bin` here. */
 async function buildAgentSecrets(bin: string): Promise<string> {
+  const prebuilt = prebuiltStackBin(["agent-secrets"]);
+  if (prebuilt !== undefined) return path.join(prebuilt, "agent-secrets");
   const binary = path.join(bin, "agent-secrets");
   const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {
     cwd: ENVOY_MODULE,
@@ -463,14 +471,13 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     await admin.close();
   };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
+    const bin = await checkoutBinaries({
+      bin: path.join(work, "bin"),
       packages: ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./cmd/dev-proxy-stands"],
       stack: "CI results",
       binaries: "./cmd/cipherd, ./cmd/dev-oidc-issuer, ./cmd/dev-proxy-stands and ./cmd/cipher",
     });
-    const agentSecrets = await buildAgentSecrets(bin);
+    const agentSecrets = await buildAgentSecrets(path.join(work, "bin"));
     const stands = path.join(bin, "dev-proxy-stands");
 
     // The cluster's issuer: Dispatch's own token at the brokers, rewritten before it lapses, and
@@ -764,6 +771,11 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         const ended =
           await store`update result_grants set expires_at = now() - interval '1 second' where extra->'ci'->>'check_run_id' = ${String(checkRunId)}`;
         return ended.count;
+      },
+      async resultGrantEnds(checkRunId: number): Promise<number[]> {
+        const rows: { end_ms: number }[] =
+          await store`select (extract(epoch from expires_at) * 1000)::float8 as end_ms from result_grants where extra->'ci'->>'check_run_id' = ${String(checkRunId)}`;
+        return rows.map((row) => row.end_ms);
       },
       async resultTokenBindings(checkRunId: number): Promise<string[]> {
         const rows: { jkt: string | null }[] =

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -11,10 +12,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -22,18 +25,14 @@ import (
 const (
 	// NATSURLsSetting is the store account's NATS servers, which both connections dial.
 	NATSURLsSetting = "ENVOY_CATCHUP_NATS_URLS"
-	// AnswerCredentialsFileSetting names the file holding the answering identity's user nkey seed:
-	// the connection the endpoints take requests on, which publishes their answers alone.
-	AnswerCredentialsFileSetting = "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE"
-	// StoreCredentialsFileSetting names the file holding the storage identity's user nkey seed: the
-	// connection that reads and writes the stores and publishes the frames, which takes no request.
-	StoreCredentialsFileSetting = "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE"
+	// NATSTokenFileSetting names the file holding the projected ServiceAccount token every
+	// connection presents, read afresh at each CONNECT: as natscred.CatchupStoreUser for the
+	// storage and pinned connections, and as natscred.CatchupAnswerUser for the answering one.
+	NATSTokenFileSetting = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
 	// HealthPortSetting is the port /healthz, /readyz and /metrics are served on.
 	HealthPortSetting = "ENVOY_CATCHUP_HEALTH_PORT"
 	// ContextCapSetting is how many contexts one session may hold at once.
 	ContextCapSetting = "ENVOY_CATCHUP_CONTEXT_CAP"
-	// ClockSkewSetting is S, the bound on each replica's clock against the NATS servers'.
-	ClockSkewSetting = "ENVOY_CATCHUP_CLOCK_SKEW"
 	// ReadBoundSetting is D, the longest the reads of one request run.
 	ReadBoundSetting = "ENVOY_CATCHUP_READ_BOUND"
 	// MaxQueueAgeSetting is Q, the oldest a queued request may be when a replica takes it and still
@@ -47,17 +46,12 @@ const (
 	PageBytesSetting = "ENVOY_CATCHUP_PAGE_BYTES"
 	// DrainLimitSetting is how long a stop may take.
 	DrainLimitSetting = "ENVOY_CATCHUP_DRAIN_LIMIT"
-	// NotificationsSoftLimitSetting is S of ENVOY_NOTIFICATIONS, at which the ordinary writes of
-	// envoy_context_records stop.
-	NotificationsSoftLimitSetting = "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT"
-	// ReadingAgeSetting is τ, the oldest reading of ENVOY_NOTIFICATIONS' stored bytes an ordinary
-	// write is admitted under.
-	ReadingAgeSetting = "ENVOY_CATCHUP_READING_AGE"
-	// WriterBytesSetting is B_w, the most unreflected bytes the replica's ordinary writes hold.
-	WriterBytesSetting = "ENVOY_CATCHUP_WRITER_BYTES"
 	// LandingWaitSetting is landing_wait, the longest a write waits for the record of a head value
 	// to land in ENVOY_NOTIFICATIONS.
 	LandingWaitSetting = "ENVOY_CATCHUP_LANDING_WAIT"
+	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
+	// native removal step the start check reads (dispatchHealthStep).
+	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
 )
 
 // The defaults and bounds of the table's rows. Settings writes each row's default and rule from
@@ -66,8 +60,6 @@ const (
 	defaultHealthPort = 8080
 	// minContextCap is the parent design's "at least two simultaneous contexts".
 	minContextCap      = 2
-	defaultClockSkew   = 5 * time.Minute
-	minClockSkew       = 0
 	defaultReadBound   = 5 * time.Minute
 	minReadBound       = time.Second
 	defaultMaxQueueAge = 5 * time.Minute
@@ -83,7 +75,6 @@ const (
 	// answerMinute is the minute after a request's reads end in which its replica publishes its
 	// answer or gives it up, the last term of the bound Q + 2S + D + answerMinute on an answer's age.
 	answerMinute       = time.Minute
-	minReadingAge      = time.Nanosecond
 	defaultLandingWait = 10 * time.Second
 	minLandingWait     = time.Millisecond
 )
@@ -95,25 +86,20 @@ func Settings() []serviceboot.Setting {
 	duration := func(minimum time.Duration) string {
 		return fmt.Sprintf("Go duration such as 30s, at least %s", minimum)
 	}
-	bytesRule := "positive whole number of bytes"
 	return []serviceboot.Setting{
 		{Name: NATSURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account, which both connections dial"},
-		{Name: AnswerCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the answering identity, which takes the endpoints' requests and publishes only their answers"},
-		{Name: StoreCredentialsFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a user nkey seed", Required: "always", Description: "the storage identity, which reads and writes the stores and publishes the frames"},
+		{Name: NATSTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding the projected ServiceAccount token", Required: "always", Description: "the token every connection presents, as the storage or the answering identity's CONNECT user"},
 		{Name: HealthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
-		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number, at least %d", minContextCap), Required: "always", Description: "the most contexts one session holds at once"},
-		{Name: ClockSkewSetting, Type: "duration", Default: defaultClockSkew.String(), RuleText: duration(minClockSkew), Description: "S, the bound on each replica's clock against the NATS servers'"},
+		{Name: ContextCapSetting, Type: "integer", Default: "none", RuleText: fmt.Sprintf("whole number from %d to %d", minContextCap, native.SessionContextsMaxIDs), Required: "always", Description: "the most contexts one session holds at once"},
 		{Name: ReadBoundSetting, Type: "duration", Default: defaultReadBound.String(), RuleText: duration(minReadBound), Description: "D, the longest the reads of one request run before it answers and the library asks again"},
 		{Name: MaxQueueAgeSetting, Type: "duration", Default: defaultMaxQueueAge.String(), RuleText: duration(minMaxQueueAge), Description: "Q, the oldest a queued request may be when a replica takes it and still runs it"},
-		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, ClockSkewSetting, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
+		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, contracts.ClockSkewBound, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: duration(minDrainLimit), Description: "how long a stop may take to answer the requests in flight"},
 		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit; above %d only beside a burst", bus.MaxSenderMessagesPerMinute, senderbudget.MaxBurst), Description: "the messages each sending session sends a minute"},
 		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
-		{Name: NotificationsSoftLimitSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "S of ENVOY_NOTIFICATIONS, at which the ordinary writes of envoy_context_records stop"},
-		{Name: ReadingAgeSetting, Type: "duration", Default: "none", RuleText: "Go duration such as 2s, above 0", Required: "always", Description: "τ, the oldest reading of ENVOY_NOTIFICATIONS' stored bytes an ordinary write is admitted under"},
-		{Name: WriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w, the most unreflected bytes the replica's ordinary writes of ENVOY_NOTIFICATIONS hold"},
 		{Name: LandingWaitSetting, Type: "duration", Default: defaultLandingWait.String(), RuleText: duration(minLandingWait), Description: "landing_wait, the longest a write waits for a head value's record to land in ENVOY_NOTIFICATIONS before it answers unavailable"},
+		{Name: DispatchHealthURLSetting, Type: "URL", Default: "unset, which the start check reads as the step off", RuleText: "http or https URL with a host and no user", Description: "the /healthz of the stack's Dispatch, whose native_removal.step the start check reads before the replica serves"},
 	}
 }
 
@@ -122,17 +108,14 @@ func Settings() []serviceboot.Setting {
 type Values struct {
 	// NATSURLs are the store account's servers, each as nats.go dials it.
 	NATSURLs []string
-	// AnswerCredentialsFile and StoreCredentialsFile name the files holding the two identities'
-	// user nkey seeds.
-	AnswerCredentialsFile string
-	StoreCredentialsFile  string
+	// NATSTokenFile names the file holding the projected token every connection presents.
+	NATSTokenFile string
 	// HealthPort is the port of /healthz, /readyz and /metrics.
 	HealthPort uint16
-	// ContextCap is the most contexts one session holds at once, at least 2.
+	// ContextCap must fit the native mailbox's shared context-header bound.
 	ContextCap int
-	// ClockSkew is S, ReadBound D, MaxQueueAge Q and ResponseThreshold R, with
-	// Q + 2S + D + 1 minute below R.
-	ClockSkew         time.Duration
+	// ReadBound is D, MaxQueueAge Q and ResponseThreshold R, with Q + 2S + D + 1 minute below R,
+	// where S is contracts.ClockSkewBound.
 	ReadBound         time.Duration
 	MaxQueueAge       time.Duration
 	ResponseThreshold time.Duration
@@ -146,14 +129,11 @@ type Values struct {
 	// SenderMessageBurst its burst: 0 with no rate, the rate where the setting is unset.
 	SenderMessagesPerMinute int
 	SenderMessageBurst      int
-	// NotificationsSoftLimit is S of ENVOY_NOTIFICATIONS, NotificationsReadingAge τ and
-	// NotificationsWriterBytes B_w, the bounds of the replica's admission of the writes of
-	// envoy_context_records (softlimit.Settings).
-	NotificationsSoftLimit   uint64
-	NotificationsReadingAge  time.Duration
-	NotificationsWriterBytes uint64
 	// LandingWait is landing_wait.
 	LandingWait time.Duration
+	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
+	// unset, which the start check reads as the step off.
+	DispatchHealthURL string
 }
 
 // ReadSettings takes the program's settings from environ, the process environment as os.Environ
@@ -175,7 +155,6 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	v := Values{
 		HealthPort:        defaultHealthPort,
-		ClockSkew:         defaultClockSkew,
 		ReadBound:         defaultReadBound,
 		MaxQueueAge:       defaultMaxQueueAge,
 		ResponseThreshold: defaultResponseThreshold,
@@ -186,19 +165,14 @@ func ReadSettings(environ []string) (Values, error) {
 	if v.NATSURLs, err = readNATSURLs(set); err != nil {
 		return Values{}, err
 	}
-	for _, file := range []struct {
-		name string
-		into *string
-	}{{AnswerCredentialsFileSetting, &v.AnswerCredentialsFile}, {StoreCredentialsFileSetting, &v.StoreCredentialsFile}} {
-		path, ok := set[file.name]
-		if !ok {
-			return Values{}, fmt.Errorf("%s is required: name the file holding the identity's user nkey seed", file.name)
-		}
-		if err := checkSeedFile(file.name, path); err != nil {
-			return Values{}, err
-		}
-		*file.into = path
+	path, ok := set[NATSTokenFileSetting]
+	if !ok {
+		return Values{}, fmt.Errorf("%s is required: name the file holding the projected ServiceAccount token", NATSTokenFileSetting)
 	}
+	if err := checkTokenFile(path); err != nil {
+		return Values{}, err
+	}
+	v.NATSTokenFile = path
 	if raw, ok := set[HealthPortSetting]; ok {
 		if v.HealthPort, err = serviceboot.ParsePort(HealthPortSetting, raw); err != nil {
 			return Values{}, err
@@ -206,17 +180,16 @@ func ReadSettings(environ []string) (Values, error) {
 	}
 	raw, ok := set[ContextCapSetting]
 	if !ok {
-		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, at least %d", ContextCapSetting, minContextCap)
+		return Values{}, fmt.Errorf("%s is required: the most contexts one session holds at once, from %d to %d", ContextCapSetting, minContextCap, native.SessionContextsMaxIDs)
 	}
-	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap {
-		return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least %d", ContextCapSetting, raw, minContextCap)
+	if v.ContextCap, err = readWhole(raw); err != nil || v.ContextCap < minContextCap || v.ContextCap > native.SessionContextsMaxIDs {
+		return Values{}, fmt.Errorf("invalid %s %q: want a whole number from %d to %d", ContextCapSetting, raw, minContextCap, native.SessionContextsMaxIDs)
 	}
 	for _, d := range []struct {
 		name    string
 		minimum time.Duration
 		into    *time.Duration
 	}{
-		{ClockSkewSetting, minClockSkew, &v.ClockSkew},
 		{ReadBoundSetting, minReadBound, &v.ReadBound},
 		{MaxQueueAgeSetting, minMaxQueueAge, &v.MaxQueueAge},
 		{ResponseThresholdSetting, minResponseThreshold, &v.ResponseThreshold},
@@ -236,32 +209,13 @@ func ReadSettings(environ []string) (Values, error) {
 		}
 		v.PageBytes = int64(pageBytes)
 	}
-	if v.SenderMessagesPerMinute, v.SenderMessageBurst, err = readSenderLimit(set); err != nil {
+	if v.SenderMessagesPerMinute, v.SenderMessageBurst, err = bus.ParseSenderLimit(func(name string) string { return set[name] }); err != nil {
 		return Values{}, err
 	}
-	for _, b := range []struct {
-		name, what string
-		into       *uint64
-	}{
-		{NotificationsSoftLimitSetting, "S of ENVOY_NOTIFICATIONS in bytes", &v.NotificationsSoftLimit},
-		{WriterBytesSetting, "B_w in bytes", &v.NotificationsWriterBytes},
-	} {
-		raw, ok := set[b.name]
-		if !ok {
-			return Values{}, fmt.Errorf("%s is required: %s", b.name, b.what)
+	if raw, ok := set[DispatchHealthURLSetting]; ok {
+		if v.DispatchHealthURL, err = readDispatchHealthURL(raw); err != nil {
+			return Values{}, err
 		}
-		n, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || n == 0 || strings.ContainsFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) {
-			return Values{}, fmt.Errorf("invalid %s %q: want a positive whole number of bytes", b.name, raw)
-		}
-		*b.into = n
-	}
-	raw, ok = set[ReadingAgeSetting]
-	if !ok {
-		return Values{}, fmt.Errorf("%s is required: τ, a Go duration above 0", ReadingAgeSetting)
-	}
-	if v.NotificationsReadingAge, err = serviceboot.ParseDuration(ReadingAgeSetting, raw, minReadingAge); err != nil {
-		return Values{}, err
 	}
 	if err := v.check(); err != nil {
 		return Values{}, err
@@ -270,20 +224,21 @@ func ReadSettings(environ []string) (Values, error) {
 }
 
 // check holds v to the rules of Settings that need no file read or network dial: the rows'
-// bounds, and Q + 2S + D + 1 minute below R. ReadSettings runs it on what it read, and New on the
-// Values it is given, so a Values written by hand is held to the table's rules too.
+// bounds, Q + 2S + D + 1 minute below R, and each sum the program forms of the durations inside
+// time.Duration. ReadSettings runs it on what it read, and New on the Values it is given, so a
+// Values written by hand is held to the table's rules too.
 func (v Values) check() error {
 	switch {
 	case len(v.NATSURLs) == 0:
 		return fmt.Errorf("%s names no server", NATSURLsSetting)
-	case v.AnswerCredentialsFile == "":
-		return fmt.Errorf("%s is required", AnswerCredentialsFileSetting)
-	case v.StoreCredentialsFile == "":
-		return fmt.Errorf("%s is required", StoreCredentialsFileSetting)
+	case v.NATSTokenFile == "":
+		return fmt.Errorf("%s is required", NATSTokenFileSetting)
 	case v.HealthPort == 0:
 		return fmt.Errorf("invalid %s 0: want a port from 1 to 65535", HealthPortSetting)
 	case v.ContextCap < minContextCap:
 		return fmt.Errorf("invalid %s %d: want at least %d", ContextCapSetting, v.ContextCap, minContextCap)
+	case v.ContextCap > native.SessionContextsMaxIDs:
+		return fmt.Errorf("invalid %s %d: want at most %d", ContextCapSetting, v.ContextCap, native.SessionContextsMaxIDs)
 	case v.PageBytes < 0:
 		return fmt.Errorf("invalid %s %d: want a positive whole number of bytes", PageBytesSetting, v.PageBytes)
 	case v.SenderMessagesPerMinute < 0 || v.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute:
@@ -292,24 +247,23 @@ func (v Values) check() error {
 		return fmt.Errorf("%s is %d, but %s sets no limit", bus.SenderMessageBurstEnvVar, v.SenderMessageBurst, bus.SenderMessagesPerMinuteEnvVar)
 	case v.SenderMessagesPerMinute > 0 && v.SenderMessageBurst < 1:
 		return fmt.Errorf("invalid %s %d: want at least 1", bus.SenderMessageBurstEnvVar, v.SenderMessageBurst)
-	case v.NotificationsSoftLimit == 0:
-		return fmt.Errorf("%s is required: S of ENVOY_NOTIFICATIONS in bytes", NotificationsSoftLimitSetting)
-	case v.NotificationsWriterBytes == 0:
-		return fmt.Errorf("%s is required: B_w in bytes", WriterBytesSetting)
 	}
 	if err := senderbudget.CheckBurst(v.SenderMessagesPerMinute, v.SenderMessageBurst); err != nil {
 		return err
+	}
+	if v.DispatchHealthURL != "" {
+		if _, err := readDispatchHealthURL(v.DispatchHealthURL); err != nil {
+			return err
+		}
 	}
 	for _, d := range []struct {
 		name           string
 		value, minimum time.Duration
 	}{
-		{ClockSkewSetting, v.ClockSkew, minClockSkew},
 		{ReadBoundSetting, v.ReadBound, minReadBound},
 		{MaxQueueAgeSetting, v.MaxQueueAge, minMaxQueueAge},
 		{ResponseThresholdSetting, v.ResponseThreshold, minResponseThreshold},
 		{DrainLimitSetting, v.DrainLimit, minDrainLimit},
-		{ReadingAgeSetting, v.NotificationsReadingAge, minReadingAge},
 		{LandingWaitSetting, v.LandingWait, minLandingWait},
 	} {
 		if d.value < d.minimum {
@@ -320,11 +274,40 @@ func (v Values) check() error {
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,
 	// and the minute in which the answer is published or given up. At R or more the session's
 	// import has dropped the reply mapping before such an answer is published.
-	if age := v.MaxQueueAge + 2*v.ClockSkew + v.ReadBound + answerMinute; age >= v.ResponseThreshold {
-		return fmt.Errorf("%s (%s) + 2 × %s (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
-			MaxQueueAgeSetting, v.MaxQueueAge, ClockSkewSetting, v.ClockSkew, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
+	age, ok := sumDurations(v.MaxQueueAge, contracts.ClockSkewBound, contracts.ClockSkewBound, v.ReadBound, answerMinute)
+	if !ok {
+		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s passes the longest Go duration, %s: no response threshold is above it",
+			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, time.Duration(math.MaxInt64))
+	}
+	if age >= v.ResponseThreshold {
+		return fmt.Errorf("%s (%s) + 2 × the clock-skew bound (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
+			MaxQueueAgeSetting, v.MaxQueueAge, contracts.ClockSkewBound, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
+	}
+	if _, ok := operationBound(v.LandingWait); !ok {
+		return fmt.Errorf("invalid %s %s: a context operation's wait, %s beside two landing waits, passes the longest Go duration, %s",
+			LandingWaitSetting, v.LandingWait, contextOperationWait, time.Duration(math.MaxInt64))
 	}
 	return nil
+}
+
+// operationBound is the bound of one context operation (operationWait) under landingWait:
+// contextOperationWait beside the two landing waits a change can make, of the head it read and of
+// its own commit, and false where that sum passes time.Duration's range (sumDurations).
+func operationBound(landingWait time.Duration) (time.Duration, bool) {
+	return sumDurations(contextOperationWait, landingWait, landingWait)
+}
+
+// sumDurations is the sum of terms, and false where a term is negative or the sum passes
+// time.Duration's range, where it would wrap and pass every comparison it is held to.
+func sumDurations(terms ...time.Duration) (time.Duration, bool) {
+	var sum time.Duration
+	for _, term := range terms {
+		if term < 0 || term > math.MaxInt64-sum {
+			return 0, false
+		}
+		sum += term
+	}
+	return sum, true
 }
 
 // readNATSURLs reads NATSURLsSetting from set: required, and each server URL one nats.go reads as
@@ -364,25 +347,21 @@ func readNATSURLs(set map[string]string) ([]string, error) {
 	return urls, nil
 }
 
-// checkSeedFile refuses path, the value of setting name, unless it names a readable file holding
-// a user nkey seed, the credential the connection presents. A file that cannot be read is named by
-// the setting and the system's reason alone (redact.File), never by its path, which can be where a
-// person pasted the seed itself.
-func checkSeedFile(name, path string) error {
+// checkTokenFile refuses path, the value of NATSTokenFileSetting, unless it names a readable file
+// holding a token. A refusal names the setting and never the path, which can be where a person
+// pasted the token itself, and a file that cannot be read is named by the system's reason alone
+// (redact.File).
+func checkTokenFile(path string) error {
 	if path == "" {
-		return fmt.Errorf("%s is set but empty: name the file holding the identity's user nkey seed", name)
+		return fmt.Errorf("%s is set but empty: name the file holding the projected ServiceAccount token", NATSTokenFileSetting)
 	}
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("%s names a file that cannot be read: %w", name, redact.File(err))
+		return fmt.Errorf("%s names a file that cannot be read: %w", NATSTokenFileSetting, redact.File(err))
 	}
 	defer clear(contents)
-	seed := bytes.TrimSpace(contents)
-	switch err := bus.CheckUserSeed(seed); {
-	case errors.Is(err, bus.ErrNoSeed):
-		return fmt.Errorf("%s names a file that holds no nkey seed", name)
-	case err != nil:
-		return fmt.Errorf("%s names a file whose nkey seed is not a user's", name)
+	if len(bytes.TrimSpace(contents)) == 0 {
+		return fmt.Errorf("%s names an empty file", NATSTokenFileSetting)
 	}
 	return nil
 }
@@ -398,37 +377,12 @@ func readWhole(raw string) (int, error) {
 	return strconv.Atoi(raw)
 }
 
-// readSenderLimit reads the sender rate and burst from set as envoy-listener reads the same two
-// settings (cmd/listener, parseSenderLimit): each value trimmed and a blank one unset; the rate a
-// whole number from 0 to bus.MaxSenderMessagesPerMinute, with 0 or unset no limit; the burst a
-// whole number of 1 or more, the rate where it is unset, and refused beside no rate, since it would
-// then limit nothing. Values.check then refuses an effective burst above senderbudget.MaxBurst.
-func readSenderLimit(set map[string]string) (rate, burst int, err error) {
-	rawRate := strings.TrimSpace(set[bus.SenderMessagesPerMinuteEnvVar])
-	rawBurst := strings.TrimSpace(set[bus.SenderMessageBurstEnvVar])
-	if rawRate != "" {
-		parsed, err := strconv.Atoi(rawRate)
-		if err != nil || parsed < 0 || parsed > bus.MaxSenderMessagesPerMinute {
-			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages a minute from 0 to %d, or unset for no limit",
-				bus.SenderMessagesPerMinuteEnvVar, rawRate, bus.MaxSenderMessagesPerMinute)
-		}
-		rate = parsed
+// readDispatchHealthURL reads raw, the value of DispatchHealthURLSetting: an http or https URL with
+// a host and no user, so no credential rides in the address the start check logs.
+func readDispatchHealthURL(raw string) (string, error) {
+	address, err := url.Parse(raw)
+	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+		return "", fmt.Errorf("invalid %s: want an http or https URL with a host and no user", DispatchHealthURLSetting)
 	}
-	if rate == 0 {
-		if rawBurst != "" {
-			return 0, 0, fmt.Errorf("%s is %q, but %s sets no limit: set a rate, or unset the burst",
-				bus.SenderMessageBurstEnvVar, rawBurst, bus.SenderMessagesPerMinuteEnvVar)
-		}
-		return 0, 0, nil
-	}
-	burst = rate
-	if rawBurst != "" {
-		parsed, err := strconv.Atoi(rawBurst)
-		if err != nil || parsed < 1 {
-			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages at once from 1 up, or unset for the rate",
-				bus.SenderMessageBurstEnvVar, rawBurst)
-		}
-		burst = parsed
-	}
-	return rate, burst, nil
+	return raw, nil
 }

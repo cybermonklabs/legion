@@ -20,12 +20,15 @@
 #                                                       with fresh sequences and write IDs; reads status and writer
 #                 v1-status-change-include-children     POST /api/v1/issues/{key}/status-change include_children
 #                 v1-status-change-include-children-dry-run  same as a dry run
-#                 v1-status-change-include-parent       POST /api/v1/issues/{key}/status-change include_parent
+#                 v1-status-change-include-parent-ignored  POST /api/v1/issues/{key}/status-change with
+#                                                       include_parent, which does nothing any more: taken as the
+#                                                       call without it: the parent stays closed
 #                 cli-issue-update-include-children     dispatch issue-update --status done --include-children
-#                 close-rule                            spawns a separate DISPATCH_PARENT_STATUS_RULE=on
-#                                                       stack on a fresh database and runs `close-rule`
-#   close-rule  c-close's parent-status-rule child section (run on a DISPATCH_PARENT_STATUS_RULE=on
-#               stack):
+#                 close-rule                            spawns a separate stack that keeps the parent-status
+#                                                       rule in one project, on a fresh database, and runs
+#                                                       `close-rule` in that project
+#   close-rule  c-close's parent-status-rule child section, run on a stack whose
+#               DISPATCH_PARENT_STATUS_RULE_PROJECTS lists the project WRITER_REFUSALS_PROJECT names:
 #                 parent-status-conflict                closing a parent with an open child without
 #                                                       include_children answers 409 PARENT_STATUS_CONFLICT
 #   spec        c-spec: for the child's `spec.md` and `verification.md`, each in its own fixture
@@ -63,7 +66,7 @@
 #   person-scope
 #               c-person-scope: each row from its own starting state on a fresh unmarked tree; the
 #               shared bearer naming `ses-other` (each read-back records ses-other), and each
-#               command in AskGate's literal form (`dispatch <subcommand> <literal words>`):
+#               command in literal form (`dispatch <subcommand> <literal words>`):
 #                 rename-v1                             PATCH /api/v1/artifacts/{id}
 #                 rename-v2                             PATCH /api/v2/artifacts/{id}
 #                 rename-cli                            dispatch artifact-rename
@@ -194,8 +197,12 @@
 #   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
-#               packages/envoy/cmd/dispatch/README.md outside its "Database migrations" section
-#               (skipping removed-settings lists and printing each skipped line),
+#               the dispatch-readme source: packages/envoy/cmd/dispatch/README.md and the pages and
+#               code comments its sections moved to, except the homes of its "Database migrations"
+#               section, which stay unread: the migration headers, pgmigrate's doc.go, the store
+#               README, and server/project-ownership.md, store-census.md, backfills.md,
+#               adding-a-lens-kind.md and converting-a-pre-mortem.md
+#               (dispatch_readme_homes; skipping removed-settings lists and printing each skipped line),
 #               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
 #               Prints every hit with its source, entry and line:
 #                 base-token-<id>, token-<id>           six bare tokens, each asserted at 51af16d8
@@ -233,7 +240,7 @@
 #   PASS: <section>/<row>
 #   FAIL: <section>/<row>: <status> <code> <message>
 #   DIFF: kept/openapi-compare: <ok|FAIL> <difference>
-#   SKIPPED: text/<source>:<lineno>: <line>
+#   SKIPPED: text/<source>:<path>:<lineno>: <line>
 #   HIT: text/<row>: source=<source> entry=<entry> line=<loc>: <line>
 #   <section>: <n> rows, <f> failed
 #
@@ -250,7 +257,10 @@ usage: writer-refusals.sh <section>
 
 sections:
   close         close/reopen/status-change rows plus the parent-status-rule child run
-  close-rule    parent-status-rule refusal check (DISPATCH_PARENT_STATUS_RULE=on)
+  close-rule    parent-status-rule refusal check (DISPATCH_PARENT_STATUS_RULE_PROJECTS lists the
+                project WRITER_REFUSALS_PROJECT names)
+  project       makes the project WRITER_REFUSALS_PROJECT names and runs no row: close's close-rule
+                run makes its project before the stack that lists it starts
   spec          spec.md and verification.md writes on /api/v1 and /api/v2 plus spec-inventory
   tree          create, reparent, label removal and unlink_children on a labelled tree
   person-scope  rename, suggestion accept/reject and reopen by the shared token and its
@@ -274,7 +284,7 @@ fi
 
 readonly section="$1"
 case "$section" in
-  close | close-rule | spec | tree | person-scope | own-post | reads | kept | setting | text) ;;
+  close | close-rule | project | spec | tree | person-scope | own-post | reads | kept | setting | text) ;;
   *)
     printf 'unknown section: %s\n' "$section" >&2
     usage
@@ -578,11 +588,10 @@ cli_broker() {
     "$bun_bin" "$cli_entry" "$@"
 }
 
-# cli_literal LINE: runs LINE, one `dispatch <subcommand> <literal words…>` call in AskGate's
-# literal form (packages/pi-envoy/README.md, "The form the gate reads"), through `cli`: every word
-# is bare (letters, digits and ._/+@%:,=-) or single-quoted, and the CLI is handed the words bash
-# reads from LINE. A LINE outside that form is a fixture failure. The output goes to $work/out, and
-# the status is the CLI's.
+# cli_literal LINE: runs LINE, one `dispatch <subcommand> <literal words…>` call, through `cli`:
+# every word is bare (letters, digits and ._/+@%:,=-) or single-quoted, and the CLI is handed the
+# words bash reads from LINE. A LINE outside that form is a fixture failure. The output goes to
+# $work/out, and the status is the CLI's.
 cli_literal() {
   local rest="$1"
   local -a words=()
@@ -607,13 +616,18 @@ curl -sS -o /dev/null -c "$work/jar" "${base}/auth/_dev/signin?login=$(q "$dev_l
   2>"$work/curl" || fixture_fail "sign in $dev_login" "$(<"$work/curl")"
 [[ -s "$work/jar" ]] || fixture_fail "sign in $dev_login" "dev sign-in set no cookie"
 
-# Create a fresh project key made from the time (valid ^[A-Z][A-Z0-9]{1,9}$).
-project="$(printf 'WR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")"
+# The project every row writes in: a fresh key made from the time (valid ^[A-Z][A-Z0-9]{1,9}$),
+# unless WRITER_REFUSALS_PROJECT names one. close's close-rule run names the key its second stack
+# lists in DISPATCH_PARENT_STATUS_RULE_PROJECTS, which a first stack made (section project), and
+# sets WRITER_REFUSALS_PROJECT_MADE for the second, which makes no project.
+project="${WRITER_REFUSALS_PROJECT:-$(printf 'WR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")}"
 readonly project
 
-person_send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
-  '{key: $k, name: $n, default_assignee: $d}')"
-fixture_want_status 201 "create project $project"
+if [[ -z "${WRITER_REFUSALS_PROJECT_MADE:-}" ]]; then
+  person_send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
+    '{key: $k, name: $n, default_assignee: $d}')"
+  fixture_want_status 201 "create project $project"
+fi
 
 # --- reusable tree & document fixtures -----------------------------------------------------------
 
@@ -971,18 +985,38 @@ run_close() {
     fi
   fi
 
-  # 7. POST /api/v1/issues/{key}/status-change with include_parent (reopening done parent + child)
-  row="v1-status-change-include-parent"
+  # 7. The legacy include_parent field is ignored. The project's parent-status rule is off,
+  # so the parent stays closed and records only the child's status transition.
+  row="v1-status-change-include-parent-ignored"
   make_tree 1
   person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
-  fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} for include_parent"
+  fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
+  get "/api/v1/issues/${tree_root}"
+  fixture_want_status 200 "read ${tree_root} before the legacy reopen"
+  local root_seq
+  root_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
+    fixture_fail "read ${tree_root} sequence" "$(body)"
   send POST "/api/v1/issues/${tree_child}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", include_parent: true, actor: $a}')"
   if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_status_and_actor "$row" "$tree_root" "in_progress" &&
-       check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
-    row_pass "$row"
+    row_fail "$row" "$status" "$(api_code)" "want 200, the call taken without include_parent; got $(api_error)"
+  elif check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
+    get "/api/v1/issues/${tree_root}"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$row"
+    elif ! jq -e --argjson seq "$((root_seq + 1))" '.status == "done" and .last_seq == $seq' "$work/body" >/dev/null; then
+      row_fail "$row" "$status" "ASSERT_STATUS" "${tree_root} must stay done and advance by one event from sequence ${root_seq}: $(body)"
+    else
+      get "/api/v1/issues/${tree_root}/events?after=${root_seq}&limit=2"
+      if [[ "$status" != "200" ]]; then
+        row_fail_http "$row"
+      elif jq -e --arg child "$tree_child" 'length == 1 and (.[0] |
+        .type == "child.status" and .payload == {child_key: $child, from: "done", to: "in_progress"})' "$work/body" >/dev/null; then
+        row_pass "$row"
+      else
+        row_fail "$row" "$status" "ASSERT_CHILD_EVENT" "${tree_root} must record only the reopen of ${tree_child}: $(body)"
+      fi
+    fi
   fi
 
   # 8. dispatch issue-update --status done --include-children on a root with an open child
@@ -998,35 +1032,35 @@ run_close() {
     row_pass "$row"
   fi
 
-  # 9. close-rule on a separate stack with DISPATCH_PARENT_STATUS_RULE=on and a new database
+  # 9. close-rule on a separate stack, on a new database, that keeps the parent-status rule in the
+  # project the child run writes in. The server reads DISPATCH_PARENT_STATUS_RULE_PROJECTS at its
+  # start and refuses a key that no project has, so a first stack on the new database, which lists
+  # no project, makes the project (section project), and the second stack lists it and runs
+  # close-rule there, the project made already (WRITER_REFUSALS_PROJECT_MADE).
   row="close-rule"
+  local rule_project
+  rule_project="$(printf 'CR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")"
   make_child_db e2e_6654_cr
 
+  local -a fresh_stack=(
+    -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_STACKS -u DISPATCH_E2E_STACK_COUNT
+    -u DISPATCH_E2E_FILE_STORE_BUCKET -u DISPATCH_E2E_PROCESSES -u PLAYWRIGHT_BASE_URL
+    -u DEV_OIDC_ISSUER_PORT -u DISPATCH_E2E_PORT -u DISPATCH_E2E_PORT_A -u DISPATCH_E2E_PORT_B
+    -u FAKE_BROKER_PORT -u FAKE_EMBEDDER_PORT -u FAKE_ENVOY_PORT -u FAKE_GITHUB_PORT
+    -u FAKE_MODEL_PORT -u PLAIN_HTTP_PORT -u REAL_BROKER_PORT -u DISPATCH_E2E_SIGNIN_ISSUER_PORT
+    -u DISPATCH_PARENT_STATUS_RULE_PROJECTS
+  )
   local child_rc=0
   (
     cd -- "$dispatch_dir"
-    env \
-      -u DISPATCH_E2E_REUSE_SERVERS \
-      -u DISPATCH_E2E_STACKS \
-      -u DISPATCH_E2E_STACK_COUNT \
-      -u DISPATCH_E2E_FILE_STORE_BUCKET \
-      -u DISPATCH_E2E_PROCESSES \
-      -u PLAYWRIGHT_BASE_URL \
-      -u DEV_OIDC_ISSUER_PORT \
-      -u DISPATCH_E2E_PORT \
-      -u DISPATCH_E2E_PORT_A \
-      -u DISPATCH_E2E_PORT_B \
-      -u FAKE_BROKER_PORT \
-      -u FAKE_EMBEDDER_PORT \
-      -u FAKE_ENVOY_PORT \
-      -u FAKE_GITHUB_PORT \
-      -u FAKE_MODEL_PORT \
-      -u PLAIN_HTTP_PORT \
-      -u REAL_BROKER_PORT \
-      -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
-      DISPATCH_PARENT_STATUS_RULE=on \
-      DATABASE_URL="$child_db_url" \
-      bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh close-rule
+    env "${fresh_stack[@]}" WRITER_REFUSALS_PROJECT="$rule_project" DATABASE_URL="$child_db_url" \
+      bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh project &&
+      env "${fresh_stack[@]}" \
+        DISPATCH_PARENT_STATUS_RULE_PROJECTS="$rule_project" \
+        WRITER_REFUSALS_PROJECT="$rule_project" \
+        WRITER_REFUSALS_PROJECT_MADE=1 \
+        DATABASE_URL="$child_db_url" \
+        bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh close-rule
   ) >"$work/close-rule.out" 2>&1 || child_rc=$?
 
   drop_child_db
@@ -3085,7 +3119,7 @@ run_setting() {
   loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
 
   setting_bin="$work/envoy-dispatch"
-  (cd -- "$dispatch_dir/../envoy" && go build -o "$setting_bin" ./cmd/dispatch) >"$work/go-build" 2>&1 ||
+  (cd -- "$dispatch_dir/../envoy" && go build -tags testhooks -o "$setting_bin" ./cmd/dispatch) >"$work/go-build" 2>&1 ||
     fixture_fail "build envoy-dispatch in ${dispatch_dir}/../envoy" "$(tail -c 600 "$work/go-build")"
   setting_app_pem="$(openssl genrsa 2048 2>/dev/null)" || fixture_fail "make the GitHub App key" "openssl genrsa failed"
   boot_setting boot-on on
@@ -3209,14 +3243,17 @@ run_text() {
     fixture_fail "dispatch --help" "$(<"$work/help-root.txt")"
   awk -v p="dispatch --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
     "$work/help-root.txt" >"$src_dir/help.tsv"
-  local -a help_cmds=()
-  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\)  .*/\1/p' "$work/help-root.txt")
+  # A command's name is one word or more, one blank between two words (`issue blocker add`), and
+  # two blanks after its last word.
+  local -a help_cmds=() help_words=()
+  mapfile -t help_cmds < <(sed -n 's/^  \([a-z][a-z0-9-]*\( [a-z][a-z0-9-]*\)*\)  .*/\1/p' "$work/help-root.txt")
   ((${#help_cmds[@]} > 0)) || fixture_fail "list dispatch commands" "dispatch --help listed 0 commands"
   mkdir -p "$work/help"
   local help_cmd help_out
   for help_cmd in "${help_cmds[@]}"; do
     help_out="$work/help/${help_cmd}.txt"
-    cli "$help_cmd" --help >"$help_out" 2>&1 ||
+    read -ra help_words <<<"$help_cmd"
+    cli "${help_words[@]}" --help >"$help_out" 2>&1 ||
       fixture_fail "dispatch ${help_cmd} --help" "$(<"$help_out")"
     awk -v p="dispatch ${help_cmd} --help" '{ gsub(/\t/, " "); printf "%s:%d\t%s\n", p, NR, $0 }' \
       "$help_out" >>"$src_dir/help.tsv"
@@ -3295,41 +3332,136 @@ run_text() {
     fi
   done
 
-  # 7-9. Markdown docs: dispatch README (outside "Database migrations"), infra README, broker concepts.
-  # Lists of removed settings are skipped by heading/paragraph and every skipped line is printed.
-  local -a doc_specs=(
-    "dispatch-readme|packages/envoy/cmd/dispatch/README.md|1"
-    "infra-readme|packages/envoy/infra/README.md|0"
-    "broker-concepts|docs/site/src/content/docs/broker/concepts.md|0"
+  # 7-9. Markdown docs: dispatch README, infra README, broker concepts.
+  # The server README's sections moved to the files of dispatch_readme_homes, which the
+  # dispatch-readme source reads beside the README itself, so a sentence that comes back where its
+  # section went is still found. The code files are those whose comments took a section's text:
+  # the error codes, the access log's and the agent stop line's fields, the fields left out at a
+  # cut, the element weights, and each background loop's own code with the loop tags of
+  # cmd/dispatch. Route declarations stay out: their text reaches this driver through the API
+  # index and OpenAPI sources. The homes of the README's "Database migrations" section stay
+  # unread: the migration headers, which hold history, pgmigrate's doc.go, the store README, and
+  # the pages project-ownership.md, store-census.md, backfills.md, adding-a-lens-kind.md and
+  # converting-a-pre-mortem.md. Lists of removed settings are skipped by heading/paragraph and
+  # every skipped line is printed.
+  local -a dispatch_readme_homes=(
+    docs/site/src/content/docs/dispatch/server/access-log.md
+    docs/site/src/content/docs/dispatch/server/answering-a-question.md
+    docs/site/src/content/docs/dispatch/server/api-errors.md
+    docs/site/src/content/docs/dispatch/server/background-loops.md
+    docs/site/src/content/docs/dispatch/server/checking-a-deploy.md
+    docs/site/src/content/docs/dispatch/server/ci-reconcile.md
+    docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md
+    docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md
+    docs/site/src/content/docs/dispatch/server/document-edit-operations.md
+    docs/site/src/content/docs/dispatch/server/element-weights.md
+    docs/site/src/content/docs/dispatch/server/identifier-warnings.md
+    docs/site/src/content/docs/dispatch/server/identity.md
+    docs/site/src/content/docs/dispatch/server/keyed-writes.md
+    docs/site/src/content/docs/dispatch/server/large-test-database.md
+    docs/site/src/content/docs/dispatch/server/live-socket-behind-a-proxy.md
+    docs/site/src/content/docs/dispatch/server/local-postgres.md
+    docs/site/src/content/docs/dispatch/server/merge-group-cancel.md
+    docs/site/src/content/docs/dispatch/server/merge-window.md
+    docs/site/src/content/docs/dispatch/server/moving-uploaded-files.md
+    docs/site/src/content/docs/dispatch/server/processes.md
+    docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md
+    docs/site/src/content/docs/dispatch/server/reference-graph.md
+    docs/site/src/content/docs/dispatch/server/rewrite-and-define.md
+    docs/site/src/content/docs/dispatch/server/running-locally.md
+    docs/site/src/content/docs/dispatch/server/search.md
+    docs/site/src/content/docs/dispatch/server/stored-order-check.md
+    docs/site/src/content/docs/dispatch/server/topics.md
+    docs/site/src/content/docs/dispatch/server/webhook-redelivery.md
+    docs/site/src/content/docs/dispatch/for-agents.md
+    packages/envoy/cmd/dispatch/main.go
+    packages/envoy/cmd/dispatch/pprof.go
+    packages/envoy/cmd/dispatch/ratereading.go
+    packages/envoy/cmd/dispatch/registry.go
+    packages/envoy/cmd/dispatch/shutdown.go
+    packages/envoy/cmd/dispatch/startup_application.go
+    packages/envoy/cmd/dispatch/startup_database.go
+    packages/envoy/cmd/dispatch/startup_delivery.go
+    packages/envoy/cmd/dispatch/startup_github_loops.go
+    packages/envoy/cmd/dispatch/startup_http.go
+    packages/envoy/cmd/dispatch/startup_late_background.go
+    packages/envoy/cmd/dispatch/startup_message_bus.go
+    packages/envoy/cmd/dispatch/startup_outbox.go
+    packages/envoy/cmd/dispatch/startup_search_indexes.go
+    packages/envoy/cmd/dispatch/startup_service_tokens.go
+    packages/envoy/cmd/dispatch/startup_services.go
+    packages/envoy/cmd/dispatch/startup_store_loops.go
+    packages/envoy/internal/dispatch/accesslog/accesslog.go
+    packages/envoy/internal/dispatch/api/agent_interrupts.go
+    packages/envoy/internal/dispatch/api/apicode/codes.go
+    packages/envoy/internal/dispatch/api/issue_ask_repair.go
+    packages/envoy/internal/dispatch/api/maintenance.go
+    packages/envoy/internal/dispatch/api/references.go
+    packages/envoy/internal/dispatch/api/search_items.go
+    packages/envoy/internal/dispatch/api/suggestion_outcomes.go
+    packages/envoy/internal/dispatch/architecture/ticker.go
+    packages/envoy/internal/dispatch/asof/absent.go
+    packages/envoy/internal/dispatch/cireconcile/pass.go
+    packages/envoy/internal/dispatch/delivery/changes.go
+    packages/envoy/internal/dispatch/delivery/deploy_attribution.go
+    packages/envoy/internal/dispatch/delivery/deploy_fan_out.go
+    packages/envoy/internal/dispatch/delivery/held_durable.go
+    packages/envoy/internal/dispatch/delivery/intake.go
+    packages/envoy/internal/dispatch/delivery/intake_delivery.go
+    packages/envoy/internal/dispatch/delivery/reconcile.go
+    packages/envoy/internal/dispatch/delivery/settings_cache.go
+    packages/envoy/internal/dispatch/docs/compaction_sweep.go
+    packages/envoy/internal/dispatch/docs/decided_wording.go
+    packages/envoy/internal/dispatch/docs/edit_notices.go
+    packages/envoy/internal/dispatch/docs/reference_excerpts.go
+    packages/envoy/internal/dispatch/docs/resume.go
+    packages/envoy/internal/dispatch/docs/task_progress.go
+    packages/envoy/internal/dispatch/duty/ticker.go
+    packages/envoy/internal/dispatch/embedqueue/counts.go
+    packages/envoy/internal/dispatch/embedqueue/coverage.go
+    packages/envoy/internal/dispatch/embedqueue/queue.go
+    packages/envoy/internal/dispatch/githubreads/githubreads.go
+    packages/envoy/internal/dispatch/legion/crowded.go
+    packages/envoy/internal/dispatch/legion/cursor.go
+    packages/envoy/internal/dispatch/legion/intake.go
+    packages/envoy/internal/dispatch/legion/whole_read.go
+    packages/envoy/internal/dispatch/legionfacts/consumer.go
+    packages/envoy/internal/dispatch/pmdoc/elements.go
+    packages/envoy/internal/dispatch/pmdoc/schemanodes/install.go
+    packages/envoy/internal/dispatch/redeliver/sweep.go
+    packages/envoy/internal/dispatch/texttreefill/texttreefill.go
+    packages/envoy/internal/dispatch/textversions/fill.go
+    packages/envoy/internal/dispatch/textversions/run.go
+    packages/envoy/internal/pglisten/hub.go
+    packages/envoy/internal/pglisten/listener.go
   )
-  local doc_spec doc_src doc_rel doc_skip_mig doc_path awk_rc skipped_line
+  local -a doc_specs=("dispatch-readme|packages/envoy/cmd/dispatch/README.md")
+  local home
+  for home in "${dispatch_readme_homes[@]}"; do
+    doc_specs+=("dispatch-readme|${home}")
+  done
+  doc_specs+=(
+    "infra-readme|packages/envoy/infra/README.md"
+    "broker-concepts|docs/site/src/content/docs/broker/concepts.md"
+  )
+  local doc_spec doc_src doc_rel doc_path skipped_line
+  local -A doc_started=()
   for doc_spec in "${doc_specs[@]}"; do
-    IFS='|' read -r doc_src doc_rel doc_skip_mig <<<"$doc_spec"
+    IFS='|' read -r doc_src doc_rel <<<"$doc_spec"
     doc_path="$repo_root/$doc_rel"
     [[ -s "$doc_path" ]] || fixture_fail "read ${doc_path}" "no such file"
-    : >"$work/skipped-${doc_src}.txt"
-    awk_rc=0
-    awk -v rel="$doc_rel" -v skip_mig="$doc_skip_mig" -v skip_out="$work/skipped-${doc_src}.txt" '
+    if [[ -z "${doc_started[$doc_src]:-}" ]]; then
+      : >"$src_dir/${doc_src}.tsv"
+      doc_started[$doc_src]=1
+    fi
+    : >"$work/skipped.txt"
+    awk -v rel="$doc_rel" -v skip_out="$work/skipped.txt" '
       BEGIN {
-        found_mig = 0
-        in_mig = 0
         in_rem_h = 0
         rem_level = 0
         in_rem_p = 0
       }
       {
-        if (skip_mig == 1 && $0 ~ /^## Database migrations[[:space:]]*$/) {
-          found_mig = 1
-          in_mig = 1
-          next
-        }
-        if (in_mig == 1) {
-          if ($0 ~ /^##? [^#]/) {
-            in_mig = 0
-          } else {
-            next
-          }
-        }
         if (in_rem_h == 1) {
           if ($0 ~ /^#+ /) {
             match($0, /^#+/)
@@ -3366,20 +3498,10 @@ run_text() {
         gsub(/\t/, " ", line)
         printf "%s:%d\t%s\n", rel, NR, line
       }
-      END {
-        if (skip_mig == 1 && found_mig == 0) {
-          exit 4
-        }
-      }
-    ' "$doc_path" >"$src_dir/${doc_src}.tsv" || awk_rc=$?
-    if ((awk_rc == 4)); then
-      fixture_fail "locate Database migrations heading in ${doc_path}" "heading not found"
-    elif ((awk_rc != 0)); then
-      fixture_fail "filter ${doc_path}" "awk exited ${awk_rc}"
-    fi
+    ' "$doc_path" >>"$src_dir/${doc_src}.tsv" || fixture_fail "filter ${doc_path}" "awk exited $?"
     while IFS= read -r skipped_line; do
-      printf 'SKIPPED: text/%s:%s\n' "$doc_src" "$skipped_line"
-    done <"$work/skipped-${doc_src}.txt"
+      printf 'SKIPPED: text/%s:%s:%s\n' "$doc_src" "$doc_rel" "$skipped_line"
+    done <"$work/skipped.txt"
   done
 
   local -a non_doc_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2)
@@ -3617,6 +3739,7 @@ run_text() {
 case "$section" in
   close)      run_close ;;
   close-rule) run_close_rule ;;
+  project)    ;;
   spec)       run_spec ;;
   tree)       run_tree ;;
   person-scope) run_person_scope ;;

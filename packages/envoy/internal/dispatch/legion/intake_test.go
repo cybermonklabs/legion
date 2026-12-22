@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
@@ -530,7 +531,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake)
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{})
 	intake.clock = source
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil
@@ -1409,12 +1410,11 @@ func (r *intakeRig) logRecords(msg string) []map[string]any {
 // legion_reads row, the durable's ack floor - can be in place a moment before the line is.
 func (r *intakeRig) awaitLogRecords(msg string, want int) []map[string]any {
 	r.t.Helper()
-	var records []map[string]any
-	r.waitFor(5*time.Second, func() bool {
-		records = r.logRecords(msg)
-		return len(records) >= want
-	}, func() string { return fmt.Sprintf("logged %d %q lines %v, want %d", len(records), msg, records, want) })
-	return records
+	return testwait.Until(r.t, fmt.Sprintf("the rig's intakes to log at least %d %q lines (the last read is the ones logged)", want, msg),
+		func() ([]map[string]any, bool) {
+			records := r.logRecords(msg)
+			return records, len(records) >= want
+		})
 }
 
 // awaitStartingRead waits for the take-over's whole read of project's daemon, and fails unless it
@@ -3075,9 +3075,13 @@ func TestAMessageTheDatabaseRefusesForGoodIsFinishedAndReadsItsProjectWhole(t *t
 	rig.settled()
 
 	refusal := rig.awaitLogRecords(refusedLine, 1)
+	var sqlstate string
+	if len(refusal) == 1 {
+		sqlstate, _ = refusal[0]["sqlstate"].(string)
+	}
 	if len(refusal) != 1 || refusal[0]["level"] != "WARN" || refusal[0]["project"] != "INFRA" || refusal[0]["firstSeq"] != float64(11) ||
-		refusal[0]["seq"] != float64(11) || refusal[0]["sqlstate"] != "22P02" || refusal[0]["error"] == "" {
-		t.Errorf("the refusal's lines = %v, want one WARN naming INFRA, the sequences 11, SQLSTATE 22P02 and its message", refusal)
+		refusal[0]["seq"] != float64(11) || !store.SQLStateOf(sqlstate).Is(pgerrcode.InvalidTextRepresentation) || refusal[0]["error"] == "" {
+		t.Errorf("the refusal's lines = %v, want one WARN naming INFRA, the sequences 11, SQLSTATE %s and its message", refusal, pgerrcode.InvalidTextRepresentation)
 	}
 	for _, line := range rig.logRecords("legion intake: a database step failed; trying it again") {
 		if line["project"] == "INFRA" {
@@ -3155,6 +3159,42 @@ func TestAStateMessageWhoseEventsDoNotRunFromFirstSeqToSeqDoesNotDecode(t *testi
 				t.Errorf("the events decoded at %v, want 11, 12 and 13", sequences)
 			}
 		})
+	}
+}
+
+// TestADesignGateChangeDecodesAndObservesNothing: a daemon publishes each move of one step's
+// design-gate answer as a designGate change that names its step, beside changes of the fields
+// Dispatch observes or alone in its event. Such a message decodes, every other change in it is
+// observed, and the designGate changes observe nothing, so a Dispatch deployed before or after the
+// daemon reads each message the daemon publishes and writes no row of a field no whole read serves.
+func TestADesignGateChangeDecodesAndObservesNothing(t *testing.T) {
+	t.Parallel()
+	gate := func(step string, old, value any) map[string]any {
+		return map[string]any{"field": "designGate", "step": step, "old": old, "new": value}
+	}
+	payload, err := json.Marshal(map[string]any{
+		"project": "INFRA", "run": rigRun, "stateId": rigStateID, "firstSeq": 11, "seq": 12,
+		"at": "2026-11-19T12:00:00.000000Z", "events": []map[string]any{
+			change(11, "INFRA-1", moved("phase", "planning"), gate("spec", nil, "closed")),
+			change(12, "INFRA-1", gate("spec", "closed", "open"), gate("criteria", "open", nil)),
+		},
+	})
+	if err != nil {
+		t.Fatalf("encode the message: %v", err)
+	}
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: string(payload)}, nil)
+	if err != nil {
+		t.Fatalf("decode a message carrying designGate changes: %v, want it decoded", err)
+	}
+	if len(message.Events) != 2 {
+		t.Fatalf("the message decoded to %d events, want its two", len(message.Events))
+	}
+	got := lastValues(message.Events)
+	if len(got) != 1 || got[0].IssueKey != "INFRA-1" || got[0].Field != FieldPhase || string(got[0].Value) != `"planning"` {
+		t.Errorf("the message observes %+v, want INFRA-1's phase planning alone", got)
+	}
+	if observed := message.Events[1].observations; len(observed) != 0 {
+		t.Errorf("the event of designGate changes alone observes %+v, want nothing", observed)
 	}
 }
 
@@ -3641,8 +3681,13 @@ func (r *intakeRig) requireReadsServed(project string, daemons ...*fakeDaemon) {
 	for _, daemon := range daemons {
 		served += daemon.served()
 	}
-	if recorded := len(wholeReadsOf(r.t, r.database, project)); served != recorded {
+	recorded := len(wholeReadsOf(r.t, r.database, project))
+	switch {
+	case served > recorded:
 		r.t.Errorf("the daemons of %s served %d reads and the intake recorded %d whole reads of it, want one read served for each read recorded: a read reached its daemon twice, or one was made and not recorded",
+			project, served, recorded)
+	case served < recorded:
+		r.t.Errorf("the daemons of %s served %d reads and the intake recorded %d whole reads of it, want one read served for each read recorded: a read was recorded that ended before its daemon took it, at the client's window or at a refused connection",
 			project, served, recorded)
 	}
 }
@@ -4068,11 +4113,7 @@ func TestOnlyAGoodWholeReadClearsTheHolderOfTheOwedRead(t *testing.T) {
 func TestAHeldReadThatTimesOutHoldsTheFloorAboutElevenMinutes(t *testing.T) {
 	t.Parallel()
 	const failures = stateMaxHolds + 1
-	// window is the client's window in the rig (windowed): a guard for the good starting read,
-	// which must not hang, since a stalled read ends at its stall.
-	const window = 200 * time.Millisecond
 	rig := newIntakeRig(t)
-	rig.windowed(window)
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()

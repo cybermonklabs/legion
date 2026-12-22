@@ -42,12 +42,8 @@
                 "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
               },
               {
-                "name": "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE",
-                "value": "/var/run/secrets/envoy/answer-seed"
-              },
-              {
-                "name": "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE",
-                "value": "/var/run/secrets/envoy/store-seed"
+                "name": "ENVOY_CATCHUP_NATS_TOKEN_FILE",
+                "value": "/var/run/secrets/envoy/nats-token"
               },
               {
                 "name": "ENVOY_CATCHUP_HEALTH_PORT",
@@ -56,10 +52,6 @@
               {
                 "name": "ENVOY_CATCHUP_CONTEXT_CAP",
                 "value": "8"
-              },
-              {
-                "name": "ENVOY_CATCHUP_CLOCK_SKEW",
-                "value": "1m"
               },
               {
                 "name": "ENVOY_CATCHUP_READ_BOUND",
@@ -90,20 +82,12 @@
                 "value": "20"
               },
               {
-                "name": "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT",
-                "value": "1073741824"
-              },
-              {
-                "name": "ENVOY_CATCHUP_READING_AGE",
-                "value": "2s"
-              },
-              {
-                "name": "ENVOY_CATCHUP_WRITER_BYTES",
-                "value": "1048576"
-              },
-              {
                 "name": "ENVOY_CATCHUP_LANDING_WAIT",
                 "value": "15s"
+              },
+              {
+                "name": "ENVOY_CATCHUP_DISPATCH_HEALTH_URL",
+                "value": "http://example-dispatch.dispatch.svc.cluster.local:8766/healthz"
               }
             ],
             "image": "example.invalid/envoy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
@@ -153,7 +137,7 @@
             "volumeMounts": [
               {
                 "mountPath": "/var/run/secrets/envoy",
-                "name": "catchup-seeds",
+                "name": "nats-token",
                 "readOnly": true
               }
             ]
@@ -161,7 +145,6 @@
         ],
         "enableServiceLinks": false,
         "securityContext": {
-          "fsGroup": 999,
           "runAsGroup": 999,
           "runAsNonRoot": true,
           "runAsUser": 999,
@@ -169,6 +152,7 @@
             "type": "RuntimeDefault"
           }
         },
+        "serviceAccountName": "envoy-nats-catchup",
         "terminationGracePeriodSeconds": 40,
         "topologySpreadConstraints": [
           {
@@ -199,30 +183,14 @@
         ],
         "volumes": [
           {
-            "name": "catchup-seeds",
+            "name": "nats-token",
             "projected": {
-              "defaultMode": 288,
               "sources": [
                 {
-                  "secret": {
-                    "items": [
-                      {
-                        "key": "seed",
-                        "path": "answer-seed"
-                      }
-                    ],
-                    "name": "envoy-catchup-answer-seed"
-                  }
-                },
-                {
-                  "secret": {
-                    "items": [
-                      {
-                        "key": "seed",
-                        "path": "store-seed"
-                      }
-                    ],
-                    "name": "envoy-catchup-store-seed"
+                  "serviceAccountToken": {
+                    "audience": "example-nats-audience",
+                    "expirationSeconds": 3600,
+                    "path": "nats-token"
                   }
                 }
               ]

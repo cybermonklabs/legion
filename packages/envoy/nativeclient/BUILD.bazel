@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "nativeclient",
@@ -56,7 +58,6 @@ go_test(
         "machine_role_rig_test.go",
         "machine_roles_test.go",
         "machine_session_test.go",
-        "parallel_rule_test.go",
         "session_cases_live_test.go",
         "session_changes_standin_live_test.go",
         "session_changes_test.go",
@@ -90,12 +91,27 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsdial",
         "//packages/envoy/positions",
         "//packages/envoy/publish",
-        "//packages/envoy/testparallel",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# The tests of nativeclient_test's //go:build natslive files, in its build with that tag. Each
+# starts an in-process catch-up cluster, whose stores are under /dev/shm (StartCatchupCluster), and
+# dials it.
+# keep
+go_tagged_test(
+    name = "nativeclient_natslive_test",
+    of = "nativeclient_test",
+    deadline = 600,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

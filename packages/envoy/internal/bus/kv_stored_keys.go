@@ -15,6 +15,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list: a
-// page short of the end that lists fewer than two subjects, so the next page could not start past
-// it (StoredKeys).
+// ErrIncompleteKeyList is a page of a bucket's keys that cannot be a page of one sorted list of
+// one stream: a page short of the end that lists fewer than two subjects, so the next page could
+// not start past it, or a page of another stream than the first page's (StoredKeys).
 var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to one list")
 
 // ErrKeyListBehind is a list of a bucket's keys from a copy of its stream that may lack a key the
@@ -33,13 +34,24 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
 // subjectsPage is one STREAM.INFO answer with its subject list (nats-server v2.15.1
-// jetstream_api.go:503-507): the page's place in the whole list, the stream's state with that page
-// of its subjects, and the cluster the answering copy names, with its leader.
+// jetstream_api.go:503-507): the page's place in the whole list, when the stream was created and
+// its configuration, the stream's state with that page of its subjects, and the cluster the
+// answering copy names, with its leader.
 type subjectsPage struct {
 	Error   *jetstream.APIError    `json:"error,omitempty"`
 	Total   int                    `json:"total"`
+	Created time.Time              `json:"created"`
+	Config  *streamPageConfig      `json:"config,omitempty"`
 	State   *jetstream.StreamState `json:"state,omitempty"`
 	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+}
+
+// id is the identity the page's stream carries under StreamIDMetadataKey, "" for none.
+func (page *subjectsPage) id() string {
+	if page.Config == nil {
+		return ""
+	}
+	return page.Config.Metadata[StreamIDMetadataKey]
 }
 
 // HeldEntries reads every key under the KV key pattern keys that holds a value, with that value
@@ -208,20 +220,12 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // key's subject before it removes the one that message replaces (memstore.go:322-331,
 // filestore.go:5427-5485), so no read of the index finds the key without a message.
 //
-// Which copy of the stream answers is nats-server's: its leader, but also one of its members while
-// the stream has no leader, or a new member while a stream of one replica scales up
-// (jetstream_api.go:2100-2134). A member can have stored through and still lack a key the leader
-// holds: its older record expired or a snapshot it installed deleted it, and the record that
-// replaced it has not reached the member yet. So a page is taken only from the leader. Each
-// answer names the server its copy holds the stream's leader (`cluster.leader`,
-// jetstream_cluster.go:14075) and every other peer of the stream but the server answering
-// (:14068-14121), so the answering server is the leader exactly when it names a leader and no
-// other peer of that name. A member with no leader names none (:14075, 14081-14083); the
-// preferred member of a scale-up, which answers while another server leads
-// (jetstream_api.go:2112-2133), names that leader among the other peers; and a server that runs no
-// cluster names itself and no peer (jetstream_cluster.go:14013-14017). A page from any copy but
-// the leader, or from one whose last stored sequence is below through, is refused
-// (ErrKeyListBehind): the leader stored every write it acknowledged, through included, so it holds
+// Which copy of the stream answers is nats-server's, and each answer names enough to tell whether
+// its leader gave it (answeredByLeader). A member can have stored through and still lack a key the
+// leader holds: its older record expired or a snapshot it installed deleted it, and the record that
+// replaced it has not reached the member yet. So a page is taken only from the leader: a page from
+// any copy but the leader, or from one whose last stored sequence is below through, is refused
+// (ErrKeyListBehind). The leader stored every write it acknowledged, through included, so it holds
 // a message on every key that held a record at through, whether that record or a later one.
 //
 // A list of more than JSMaxSubjectDetails subjects, 100,000 (jetstream_api.go:494-495), comes in
@@ -238,7 +242,10 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // continues the list from it, since its subjects are contiguous in its own store. A page that
 // starts past it, or holds nothing, is asked again further back, one subject and then twice as far
 // each time, until it starts at or before it or is asked at offset 0, which starts at the store's
-// first subject. The list ends at a page that reaches the end of its own store.
+// first subject. The list ends at a page that reaches the end of its own store. Every page must be
+// of the stream the first page was, created at the same time and carrying the same identity
+// (everySubject): a page of a stream deleted and made again, or restored, between two pages lists
+// another store's subjects, and ends the list with ErrIncompleteKeyList.
 //
 // That list holds every key that held a record at through and still holds one, whose subject is in
 // every store from through on: each range of subjects is read from the store of the page that
@@ -293,21 +300,28 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 }
 
 // subjectsPageAt is the bucket's stream's STREAM.INFO with its subjects under the pattern keys
-// from offset on, one page of StoredKeys' list, asked within ctx. The server's refusal of the
-// request under the connection's grant ends it as soon as it arrives, an error wrapping
-// ErrPublishDenied (refusedOn), rather than after ctx's own wait with a bare "context deadline
-// exceeded": a read makes one list, so this costs what a watch's create costs, not what every key
-// read would.
+// from offset on, one page of StoredKeys' list, asked within ctx through the request helper: the
+// owning client's requestConfirmed, and for a handle no client owns the form for its connection
+// (RequestConfirmedOnConn, on the handle's jetstream connection). The confirmed publish of either
+// ends the request at the server's refusal of it under the connection's grant, an error wrapping
+// ErrPublishDenied, as soon as that refusal arrives, rather than after ctx's own wait with a bare
+// "context deadline exceeded": a read makes one list, so this costs what a watch's create costs,
+// not what every key read would. The wait for the page ends at the loss of the connection the
+// request went out on, ErrRequestLostWithConnection, where nats.go's own request would wait out
+// ctx for an answer the drop lost. The helper names the answer's error (namedOn), once.
 func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	answer, err := refusedOn(kv, []string{subject}, func() (*nats.Msg, error) {
-		return kv.streams.Conn().RequestWithContext(ctx, subject, request)
-	})
+	var answer *nats.Msg
+	if kv.owner != nil {
+		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
+	} else {
+		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
+	}
 	if err != nil {
-		return subjectsPage{}, Reconnecting(err)
+		return subjectsPage{}, err
 	}
 	return decodeSubjectsPage(answer.Data)
 }
@@ -363,17 +377,30 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 // subject taken, so it overlaps the page before by that subject; a page that starts past it, or
 // holds nothing, is asked again further back, one subject and then twice as far each time; and the
 // list ends at a page that reaches the end of its own store, as StoredKeys documents. A page short
-// of the end that lists fewer than two subjects cannot be a page of one sorted list: its error
-// wraps incomplete. read's error, a refusal of its page among them, ends the list with it.
+// of the end that lists fewer than two subjects cannot be a page of one sorted list, and neither
+// can a page of another stream than the first page's, created at another time or carrying another
+// identity, as a stream deleted and made again, or restored, between two pages is: the error of
+// each wraps incomplete. Created alone is no identity (StreamIDMetadataKey): a leader election
+// after a clustered restore can change it, so a list across one is refused too, and its caller
+// lists again. read's error, a refusal of its page among them, ends the list with it.
 func everySubject(read func(offset int) (subjectsPage, error), incomplete error, take func(subject string, count uint64) error) error {
 	listed := map[string]struct{}{}
 	// last is the greatest subject taken so far, offset the page asked next, and back how far
 	// before the overlap the page is asked again when it starts past last.
 	var last string
-	for offset, back := 0, 1; ; {
+	// created and id are the first page's stream's, which every later page's must be.
+	var created time.Time
+	var id string
+	for offset, back, asked := 0, 1, 0; ; asked++ {
 		page, err := read(offset)
 		if err != nil {
 			return err
+		}
+		if asked == 0 {
+			created, id = page.Created, page.id()
+		} else if !page.Created.Equal(created) || page.id() != id {
+			return fmt.Errorf("%w: the page at %d is of a stream created at %s with the identity %q, the first page of one created at %s with the identity %q",
+				incomplete, offset, page.Created.Format(time.RFC3339Nano), page.id(), created.Format(time.RFC3339Nano), id)
 		}
 		subjects := slices.Sorted(maps.Keys(page.State.Subjects))
 		if offset > 0 && (len(subjects) == 0 || subjects[0] > last) {
@@ -413,22 +440,6 @@ func current(page subjectsPage, through uint64) error {
 	if page.State.LastSeq < through {
 		return fmt.Errorf("%w: the copy that answered has stored through sequence %d, the list was asked through %d",
 			ErrKeyListBehind, page.State.LastSeq, through)
-	}
-	return nil
-}
-
-// answeredByLeader refuses a STREAM.INFO answer from a copy of the stream that is not its leader,
-// by the cluster that copy names in it (cluster): one that names no leader, as a member of a stream
-// with no leader does, or one that names the leader among its other peers, as StoredKeys documents.
-// A server that runs no cluster names itself as the leader and no peer.
-func answeredByLeader(cluster *jetstream.ClusterInfo) error {
-	if cluster == nil || cluster.Leader == "" {
-		return errors.New("the copy that answered names no leader of the stream")
-	}
-	for _, peer := range cluster.Replicas {
-		if peer != nil && peer.Name == cluster.Leader {
-			return fmt.Errorf("the copy that answered names %s, another peer, the stream's leader", peer.Name)
-		}
 	}
 	return nil
 }

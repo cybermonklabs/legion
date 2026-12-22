@@ -19,11 +19,13 @@ import {
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
+import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
+import { noteLiveFrame } from "../lib/read-observation";
 import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
@@ -45,8 +47,8 @@ import type {
 } from "./types";
 
 /** A socket that has carried no frame for this long, three of the server's 15 s heartbeats
- *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
- *  the page the socket's own pings. */
+ *  (`defaultStreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never
+ *  shows the page the socket's own pings. */
 export const LIVE_SOCKET_SILENT_MS = 45_000;
 
 /** Reconnecting this long reads as stuck: the page says live updates are not reaching it. */
@@ -697,6 +699,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       for (const sub of subs.values()) sendSubscribe(sub);
     });
     next.addEventListener("message", (event) => {
+      // `/ws/live` carries text frames alone: each is a JSON message.
+      noteLiveFrame(typeof event.data === "string" ? utf8Bytes(event.data) : 0);
       if (socket === next) receive(event.data, event.timeStamp, measured);
     });
     // WebKit can report a failed opening handshake only as an error, with no close event. Treat it

@@ -73,6 +73,11 @@ const testBootToken = "boot-token-of-this-launch"
 
 func newReportingRig(t *testing.T, args ...string) *reportingRig {
 	t.Helper()
+	return newReportingRigOn(t, nil, args...)
+}
+
+func newReportingRigOn(t *testing.T, clock Clock, args ...string) *reportingRig {
+	t.Helper()
 	r := &reportingRig{
 		reports: make(chan claim.TurnOutcomeRequest, 16),
 		answer:  func(claim.TurnOutcomeRequest) claim.TurnOutcomeResponse { return claim.TurnOutcomeResponse{} },
@@ -102,23 +107,22 @@ func newReportingRig(t *testing.T, args ...string) *reportingRig {
 	if err := os.WriteFile(tokenFile, []byte(testBootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.rig = newRigWithEnv(t, []string{
+	r.rig = startRig(t, []string{
 		"LEGION_DAEMON_URL=" + daemon.URL,
 		"LEGION_BOOT_TOKEN_FILE=" + tokenFile,
 		"LEGION_GENERATION=4",
-	}, args...)
+	}, clock, args...)
 	return r
 }
 
-// reported is the next turn the bridge reported, waited for until deadlineMargin before the test
-// binary's deadline (deadlineWait).
+// reported is the next turn the bridge reported, waited for under waitBound.
 func (r *reportingRig) reported() claim.TurnOutcomeRequest {
 	r.t.Helper()
 	select {
 	case report := <-r.reports:
 		return report
-	case <-time.After(deadlineWait(r.t)):
-		r.t.Fatalf("the bridge reported no turn, %s before the test binary's deadline; the bridge logged:\n%s", deadlineMargin, r.log)
+	case <-time.After(waitBound(r.t)):
+		r.t.Fatalf("the bridge reported no turn before its testwait bound expired; the bridge logged:\n%s", r.log)
 		return claim.TurnOutcomeRequest{}
 	}
 }
@@ -171,6 +175,30 @@ func TestTheBridgeReportsEveryTurnItEndsCleanAndRefusedAlike(t *testing.T) {
 	if refused.HTTPStatus != 529 || refused.Unprompted {
 		t.Fatalf("the refused turn was reported %+v, want the 529 Claude Code named and no unprompted mark: the daemon's prompt ran it", refused)
 	}
+}
+
+// A rig that reports to nobody posts no turn to a daemon the test process names: in a Legion pod
+// the process carries the live daemon's URL, the role's boot token file and its generation, and a
+// plain bridge test must never report a turn there.
+func TestAPlainRigReportsNoTurnToTheDaemonTheTestProcessNames(t *testing.T) {
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		t.Errorf("a plain rig posted %s to the daemon the test process names", request.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(daemon.Close)
+	tokenFile := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenFile, []byte("the role's boot token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_DAEMON_URL", daemon.URL)
+	t.Setenv("LEGION_BOOT_TOKEN_FILE", tokenFile)
+	t.Setenv("LEGION_GENERATION", "4")
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.prompt("p1", "say hello")
+	r.expect("agent_start", nil)
+	r.untilTurnEnds()
+	// The bridge logs this line only when it makes no reporter.
+	r.logged("reporting no turn outcomes: this pane names no LEGION_DAEMON_URL, no LEGION_BOOT_TOKEN_FILE, no LEGION_GENERATION")
 }
 
 // What the daemon counts is the provider refusing a turn, keyed on the result's own terminal

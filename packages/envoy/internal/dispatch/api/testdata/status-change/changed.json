@@ -43,59 +43,10 @@
       "verification_artifact_id": "",
       "plan_artifact_id": "",
       "decisions_artifact_id": "",
-      "last_seq": 5
+      "last_seq": 5,
+      "rank_revision": 0
     },
     "changed": [
-      {
-        "key": "ACME-1",
-        "status": "in_progress",
-        "parent": null,
-        "previous_last_seq": 3,
-        "issue": {
-          "key": "ACME-1",
-          "project": "ACME",
-          "number": 1,
-          "title": "Epic on the backlog",
-          "status": "in_progress",
-          "priority": null,
-          "resolved_priority": null,
-          "priority_from": null,
-          "rank": "U",
-          "labels": [],
-          "parent": null,
-          "blocked_by": [],
-          "needs": [],
-          "advances": [],
-          "advances_revision": 0,
-          "assignee": "alice",
-          "claim": null,
-          "components": {
-            "mode": "inherit",
-            "ids": [],
-            "unknown": [],
-            "reason": null,
-            "inherited_from": null
-          },
-          "external_links": [],
-          "route": null,
-          "repo": null,
-          "resolved_repo": null,
-          "due_date": null,
-          "created_by": {
-            "kind": "user",
-            "id": "alice",
-            "proven": true
-          },
-          "created_at": "2026-01-01T00:00:03Z",
-          "updated_at": "2026-01-01T00:00:04Z",
-          "closed_at": null,
-          "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
-          "verification_artifact_id": "",
-          "plan_artifact_id": "",
-          "decisions_artifact_id": "",
-          "last_seq": 5
-        }
-      },
       {
         "key": "ACME-3",
         "status": "backlog",
@@ -136,14 +87,15 @@
             "id": "alice",
             "proven": true
           },
-          "created_at": "2026-01-01T00:00:05Z",
-          "updated_at": "2026-01-01T00:00:06Z",
+          "created_at": "2026-01-01T00:00:03Z",
+          "updated_at": "2026-01-01T00:00:04Z",
           "closed_at": null,
-          "primary_artifact_id": "00000000-0000-4000-8000-000000000003",
+          "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 4
+          "last_seq": 4,
+          "rank_revision": 1
         }
       },
       {
@@ -193,7 +145,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 5
+          "last_seq": 5,
+          "rank_revision": 0
         }
       }
     ],
@@ -206,9 +159,7 @@
         12,
         13,
         14,
-        15,
-        16,
-        17
+        15
       ]
     }
   }

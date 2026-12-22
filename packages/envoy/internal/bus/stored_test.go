@@ -104,7 +104,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
 		t.Fatalf("subscribe the silent subject: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriptions: %v", err)
 	}
 
@@ -142,15 +142,15 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 // half a megabyte to hold one reply. requestConfirmed, which still subscribes that way, is
 // measured beside it, so a measurement that could not see the channel fails here rather than
 // passing the probe.
+//
+//nolint:paralleltest // it counts the bytes the process allocated per request (runtime.ReadMemStats around them), which a test beside it would be counted into.
 func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T) {
-	// Not parallel: it counts the bytes the process allocated per request (runtime.ReadMemStats
-	// around them), which a test beside it would be counted into.
 	client, responder := requestCoreClient(t)
 	subject := DeliverSubject("ses_allocation")
 	if _, err := responder.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond(nil) }); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	const requests = 64

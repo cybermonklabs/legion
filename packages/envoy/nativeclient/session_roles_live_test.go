@@ -1398,7 +1398,7 @@ func TestALiveRoleFrameWaitsForTheAuthenticatedTailAndMatchesTheHeldPair(t *test
 	}
 	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{
 		RequestID: tail.req.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: svc.stream, TailSeq: 0, TailAt: r.clock.Now()},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: svc.stream, TailSeq: 0, TailAt: r.clock.Now(), Registration: tailRegistration(svc.stream, r.clock.Now())},
 	})
 	if err != nil {
 		t.Fatal(err)

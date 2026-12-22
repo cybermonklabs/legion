@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A record that names another session's consumer never hands that consumer to its key: the
@@ -21,22 +23,31 @@ import (
 // written by a principal that can store chosen bytes in the bucket) is refused as a malformed
 // record by every session call of ses_v, and ses_a's consumer keeps its own filter and is never
 // deleted. The control is the forged record read by a reader that takes a record's current on its
-// name alone, which updates ses_a's consumer to ses_v's filter.
+// name alone, which updates ses_a's consumer to ses_v's filter. Every call is made under the
+// shared wait's context (testwait.Context), and a call on the session consumers' client that sent
+// nothing because the client read its connection down, which a loaded runner can read for a
+// connection that is up, is made again once the connection is back (madeAgainOnceBack).
 func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const victim, forger = "ses_a_owner", "ses_v_forger"
 	publishStored(t, owner, contracts.LegacyAgentSubject(victim), "for the victim")
 	victimSubjects := []string{contracts.LegacyAgentSubject(victim)}
-	start, err := consumers.Ensure(ctx, victim, victimSubjects, 0)
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, victim, victimSubjects, 0)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	filters := func() []string {
 		t.Helper()
-		info, err := consumers.info(ctx, start.Name)
-		if err != nil {
+		var info *jetstream.ConsumerInfo
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			info, err = consumers.info(ctx, start.Name)
+			return err
+		}); err != nil {
 			t.Fatalf("read %s: %v", start.Name, err)
 		}
 		return slices.Clone(info.Config.FilterSubjects)
@@ -66,7 +77,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		},
 		"Delete": func() error { _, err := consumers.Delete(ctx, forger, nil); return err },
 	} {
-		if err := call(); !errors.Is(err, consumernames.ErrMalformedRecord) {
+		if err := madeAgainOnceBack(ctx, call); !errors.Is(err, consumernames.ErrMalformedRecord) {
 			t.Errorf("%s of the forger's key = %v, want ErrMalformedRecord", name, err)
 		}
 	}
@@ -80,11 +91,17 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := consumers.info(ctx, record.Current)
-	if err != nil {
+	var info *jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		info, err = consumers.info(ctx, record.Current)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := consumers.update(ctx, forger, record.Current, info, SessionConsumerFilters(forgerSubjects)); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.update(ctx, forger, record.Current, info, SessionConsumerFilters(forgerSubjects))
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if got := filters(); slices.Equal(got, victimFilters) {
@@ -97,12 +114,14 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 // its filters are corrected to the call's own before Ensure returns. One with a setting the
 // family's create never gives and no update changes (an ack policy of all, a push deliver subject,
 // another replay policy, memory storage, another max waiting) is refused as ErrUnexpectedConsumer
-// naming it and that setting, as the server names it, left as it was made and never published: an
-// earlier adoption published the push one, whose every pull the server answered 409. One that
-// filters on another session's subject filters on this session's alone once adopted. The control
-// for the filter row is the candidate as it was made, filtering on the other session. A setting an
-// update changes is corrected instead, and a pause is refused too
-// (TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused).
+// naming it and that setting, as the server names it, left as it was made and never published: the
+// server answers every pull of a published push candidate 409. One that filters on another
+// session's subject filters on this session's alone once adopted. The control for the filter row
+// is the candidate as it was made, filtering on the other session. A setting an update changes is
+// corrected instead, and a pause is refused too
+// (TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused). Ensure is made under the
+// shared wait's context (testwait.Context), and made again once the connection is back where it
+// sent nothing (madeAgainOnceBack).
 func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -119,7 +138,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner, consumers, store := freshSessionConsumersOnStream(t)
-			ctx := context.Background()
+			ctx := testwait.Context(t)
 			const session, other = "ses_precreated", "ses_someone_else"
 			publishStored(t, owner, contracts.LegacyAgentSubject(session), "one")
 			const candidate = SessionConsumerNamePrefix + "~PRECREATEDBYAPRINCIPAL"
@@ -148,7 +167,11 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 				t.Fatalf("control: the candidate as made filters %v, want %v", before.Config.FilterSubjects, foreign)
 			}
 
-			start, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
+			var start SessionConsumerStart
+			err = madeAgainOnceBack(ctx, func() (err error) {
+				start, err = consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
+				return err
+			})
 			after, infoErr := owner.JS().ConsumerInfo(Stream, candidate)
 			if infoErr != nil {
 				t.Fatal(infoErr)
@@ -185,10 +208,13 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 // published. Before, the correction reset five settings alone, and the adopted candidate delivered
 // nothing (paused), answered every pull 409 (max batch 1), or was refused only for headers only.
 // The control is that five-setting reset applied to each such candidate in place, over which the
-// session receives nothing whole.
+// session receives nothing whole. The adopted candidate's message is a fact the row waits for
+// through the shared wait (testwait.Context), however late a loaded machine hands it over; the
+// control's window is its own: a paused candidate hands over nothing at all, so neither a state
+// the server reports nor a later message shows that it delivers nothing whole.
+//
+//nolint:paralleltest // the control holds a 3 s quiet window in which its reset candidate must deliver nothing whole, and the load of the parallel tests could hold a whole delivery past it, so the control would pass on a candidate that delivers.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
-	// Not parallel: it requires the adopted candidate's message within 3 s of the pull, and holds a
-	// 3 s quiet window in which the control's reset candidate must deliver nothing whole.
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string
@@ -206,7 +232,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 			}
 			t.Run(name, func(t *testing.T) {
 				owner, consumers, store := freshSessionConsumersOnStream(t)
-				ctx := context.Background()
+				ctx := testwait.Context(t)
 				const session = "ses_precreated_updatable"
 				subjects := []string{contracts.LegacyAgentSubject(session)}
 				filters := SessionConsumerFilters(subjects)
@@ -220,7 +246,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 				}
 				consumers.applySettings(&made, filters)
 				tc.made(&made)
-				js, err := jetstream.New(owner.Connection())
+				js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -228,13 +254,19 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 					t.Fatal(err)
 				}
 				if control {
-					info, err := consumers.info(ctx, candidate)
-					if err != nil {
+					var info *jetstream.ConsumerInfo
+					if err := madeAgainOnceBack(ctx, func() (err error) {
+						info, err = consumers.info(ctx, candidate)
+						return err
+					}); err != nil {
 						t.Fatal(err)
 					}
 					next := info.Config
 					consumers.applySettings(&next, filters)
-					if _, err := consumers.upsert(ctx, candidate, next, "update"); err != nil {
+					if err := madeAgainOnceBack(ctx, func() error {
+						_, err := consumers.upsert(ctx, candidate, next, "update")
+						return err
+					}); err != nil {
 						t.Fatal(err)
 					}
 				} else {
@@ -242,7 +274,11 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 					if _, err := store.Write(ctx, session, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 						t.Fatal(err)
 					}
-					start, err := consumers.Ensure(ctx, session, subjects, 0)
+					var start SessionConsumerStart
+					err := madeAgainOnceBack(ctx, func() (err error) {
+						start, err = consumers.Ensure(ctx, session, subjects, 0)
+						return err
+					})
 					if tc.refused != "" {
 						if !errors.Is(err, consumernames.ErrUnexpectedConsumer) || !strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
 							t.Fatalf("Ensure over a candidate %s = %+v, %v; want ErrUnexpectedConsumer naming it and %s", tc.name, start, err, tc.refused)
@@ -257,21 +293,24 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 					}
 				}
 				pull := pullSessionNamed(t, consumers, session, candidate)
-				nextCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				defer cancel()
-				msg, err := pull.Next(nextCtx)
-				whole := err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload"
 				if control {
-					if whole {
+					quiet, cancel := context.WithTimeout(ctx, 3*time.Second)
+					defer cancel()
+					msg, err := pull.Next(quiet)
+					if err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload" {
 						t.Fatalf("control: the five-setting reset of a candidate %s delivered %d %q whole; want nothing whole", tc.name, msg.StreamSeq, msg.Data)
 					}
 					return
 				}
-				if !whole {
+				msg, err := pull.Next(ctx)
+				if whole := err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload"; !whole {
 					t.Fatalf("the session's pull of the adopted candidate = %d %q, %v; want %d %q", msg.StreamSeq, msg.Data, err, stored, "the payload")
 				}
-				info, err := consumers.info(ctx, candidate)
-				if err != nil {
+				var info *jetstream.ConsumerInfo
+				if err := madeAgainOnceBack(ctx, func() (err error) {
+					info, err = consumers.info(ctx, candidate)
+					return err
+				}); err != nil {
 					t.Fatal(err)
 				}
 				if config := info.Config; config.MaxRequestBatch != 0 || config.HeadersOnly {

@@ -4,35 +4,40 @@ import {
   type ComponentProps,
   type ReactNode,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import {
+  Navigate,
+  NavigationType,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 
-import { ApiError } from "../../api/client";
-import { issueCoverageQuery } from "../../api/queries";
-import type { Artifact, IssuePriority } from "../../api/types";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
+import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
+import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
+import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -40,6 +45,7 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -114,7 +120,10 @@ function ItemLandingFailure({
   }
   return (
     <section>
-      <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
+      <h1
+        className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
+        {...{ elementtiming: PAGE_ERROR }}
+      >
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
@@ -191,6 +200,11 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   { keys: "t o", label: "Collaborators tab", tab: "collaborators" },
 ];
 
+/** The Element Timing marks of a panel's first-screen content, and of a page that draws an error
+ *  in place of the issue: their paint is the tab's first screen (`lib/first-load.ts`). */
+const PANEL_CONTENT = "issue-panel-content";
+const PAGE_ERROR = "issue-page-error";
+
 /** One of the two role-document tab panels, Verification and Plan. They differ only in the tab
  *  they name and the component that frames the document; the panel itself, the lazy-mount guard
  *  and the `ArtifactDocument` under it are one thing, written once. */
@@ -204,11 +218,7 @@ function RoleDocumentPanel({
   onVersionChange,
   tab,
 }: {
-  Tab: (props: {
-    artifact: Artifact | undefined;
-    children?: ReactNode;
-    issueKey: string;
-  }) => ReactNode;
+  Tab: (props: RoleDocumentTabProps) => ReactNode;
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
@@ -217,6 +227,7 @@ function RoleDocumentPanel({
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
 }): ReactNode {
+  const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
     <div
       aria-hidden={!active}
@@ -226,10 +237,12 @@ function RoleDocumentPanel({
       role="tabpanel"
     >
       {activated ? (
-        <Tab artifact={artifact} issueKey={issueKey}>
+        <Tab artifact={artifact} documentHasWords={documentHasWords} issueKey={issueKey}>
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
+              firstTextTiming={PANEL_CONTENT}
+              onFirstText={setDocumentHasWords}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               onVersionChange={(version) => onVersionChange(artifact, version)}
@@ -266,16 +279,49 @@ function SpecDocument({
       ? undefined
       : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
+  // The tab's first screen is the spec's first words; a spec with none paints its requirements'
+  // empty state in their place (`lib/first-load.ts`). Element Timing reports an element only if it
+  // carries its mark when it paints, so the empty state is drawn anew once the editor says the
+  // spec holds no words (`key`).
+  const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
     <div className="space-y-4">
-      <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
+      <ArtifactDocument
+        {...documentProps}
+        firstTextTiming={PANEL_CONTENT}
+        onFirstText={setDocumentHasWords}
+        requirementCoverage={{ requirements }}
+      />
       {live && coverage.isError ? (
         <p className={dangerText}>Could not load the requirement coverage.</p>
       ) : null}
       {live && requirements?.length === 0 ? (
-        <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
+        <EmptyState
+          elementTiming={documentHasWords === false ? "issue-panel-empty" : undefined}
+          key={documentHasWords === false ? "marked" : "unmarked"}
+          label="Requirements empty state"
+          message="This spec marks no requirements."
+        />
       ) : null}
     </div>
+  );
+}
+
+/** The issue's documents as the Conversation reads them (`IssueDocumentAddress`), selected out of
+ *  the issue read, whose answers are shared structurally. An answer that moves none of them - a
+ *  new version of a document, the new sequence every event of the issue brings - hands back the
+ *  list as it was, and the Conversation draws none of its cards again. */
+function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
+  return (issue.artifacts ?? []).map(
+    ({ id, issue_key, kind, primary, project, session_id, slug }) => ({
+      id,
+      issue_key,
+      kind,
+      primary,
+      project,
+      session_id,
+      slug,
+    })
   );
 }
 
@@ -294,6 +340,42 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  // Each tab's first load is recorded here, by today's page and only by it (`lib/first-load.ts`):
+  // the record reads its first screen from the active tab panel, which the new outline page does
+  // not draw. Where the load starts is read as the address changes, so a load an address moved to
+  // with no press starts at that change, and the record counts every read since, the issue's own
+  // among them. The record itself starts once the issue's read has answered, as the tab is only
+  // known then (a document's address names Spec or Artifacts by the issue's documents). A change
+  // of tab or issue stops the record before and starts the next; an address replaced on the same
+  // tab keeps it, and spends the start read for that address, so a later change of tab with no
+  // change of address starts from then.
+  const { pathname } = usePageAddress();
+  const pushed = useNavigationType() === NavigationType.Push;
+  const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
+  useEffect(() => {
+    loadTrigger.current = firstLoadTrigger(pathname, { pushed });
+  }, [pathname]);
+  const answered = issue.data !== undefined || issue.isError;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
+  useEffect(() => {
+    if (!answered) return;
+    const trigger = loadTrigger.current ?? firstLoadTrigger(pathname);
+    loadTrigger.current = undefined;
+    return startFirstLoad({ issueKey: route.key, kind: "issue", tab: activeTab }, trigger);
+  }, [answered, route.key, activeTab]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` is the trigger, not a read
+  useEffect(() => {
+    // After the effect above: an address the issue's answer met that started no record spends
+    // its start.
+    if (answered) loadTrigger.current = undefined;
+  }, [answered, pathname]);
+  // Keep the margin's opening reads with the document while this page still waits to mount it:
+  // on a tab that draws a document (`drawn`, `issue-documents.ts`), until the issue is read. An
+  // error or an item landing has no document to wait for.
+  usePageReadsPending(
+    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+  );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
@@ -310,6 +392,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const [specToolbar, setSpecToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const [artifactShowDiff, setArtifactShowDiff] = useState(false);
   const [artifactToolbar, setArtifactToolbar] = useState<DocumentToolbar | undefined>(undefined);
+  const [routeDocumentHasWords, setRouteDocumentHasWords] = useState<boolean | undefined>(
+    undefined
+  );
   const handleSpecToolbarChange = useCallback((next: DocumentToolbar | undefined) => {
     setSpecToolbar(next);
     if (next === undefined) {
@@ -459,9 +544,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
+  const documentAddresses = useQuery({
+    ...issueQuery(route.key),
+    select: documentAddressesOf,
+  }).data;
   const issueArtifacts = useMemo(
-    () => new Map((issue.data?.artifacts ?? []).map((artifact) => [artifact.id, artifact])),
-    [issue.data?.artifacts]
+    () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
+    [documentAddresses]
   );
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
@@ -474,41 +563,27 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
   if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
-      <section>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
-          {notFound ? "Issue not found" : "Couldn't load this issue"}
-        </h1>
-        {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
-            {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
-          </p>
-        ) : (
-          <div className="mt-2">
-            <QueryError
-              message="Couldn't load this issue."
-              onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
-              }}
-            />
-          </div>
-        )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
-          Back to inbox
-        </Link>
-      </section>
+      <IssueLoadError
+        elementTiming={PAGE_ERROR}
+        error={issue.error}
+        issueKey={route.key}
+        onRetry={() => {
+          void issue.refetch();
+          void state.refetch();
+        }}
+      />
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending") {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
-    return <p className={dangerText}>Could not load this issue.</p>;
+    return (
+      <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
+        Could not load this issue.
+      </p>
+    );
   }
   // The rewrite replaces the address with the whole id rather than adding to the reader's
   // history, so Back still leaves the page they came from. The move to the issue that owns the
@@ -531,7 +606,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const spec = drawn.spec;
   const routeDocument = drawn.artifacts;
   if (spec === undefined) {
-    return <p className={dangerText}>Could not load this issue&apos;s primary document.</p>;
+    return (
+      <p className={dangerText} {...{ elementtiming: PAGE_ERROR }}>
+        Could not load this issue&apos;s primary document.
+      </p>
+    );
   }
 
   const issueState = stateForIssue(state.data, issue.data.key);
@@ -681,6 +760,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         active={activeTab === "artifacts"}
         artifact={routeDocument}
         artifactRoute={artifactRoute}
+        documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}
         isPrimaryArtifactRoute={isPrimaryArtifactRoute}
         mounted={activatedTabs.artifacts}
@@ -694,6 +774,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             artifact={routeDocument}
             askId={askId}
             commentId={commentId}
+            firstTextTiming={PANEL_CONTENT}
+            onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}

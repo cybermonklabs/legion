@@ -1,11 +1,10 @@
 #!/usr/bin/env bun
 /** Reads a built label through its own entry; only the declaration questions use go/ast.
  * Where the plan-check takes a task's owner, it also asks the label's launch for a sub-owner's
- * launch (subOwnerLaunch). Where the composed owner prompts name attestation, or the label launches
- * a sub-owner, it also reads the step roles the label's daemon declares (label-features.go
- * -step-roles). Where the owner prompts, or the prompts of the sub-owners the label launches, name
- * attestation, it asks its plan-check which of those roles attest an implementation task as the
- * step after it (attestPlan).
+ * launch (subOwnerLaunch). Where the plan-check refuses an implementation task that no step attests
+ * (UNATTESTED_PLAN), or the label launches a sub-owner, it also reads the step roles the label's
+ * daemon declares (label-features.go -step-roles). Where the plan-check refuses that task, it asks
+ * which of those roles attest an implementation task as the step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
 import {
@@ -21,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
@@ -86,14 +86,24 @@ export const FEATURE_PLANS = {
   }),
   subOwners: subOwnerPlan("architect"),
 };
+/** The attestation capability probe: a supported one-task plan whose steps are `implementer`
+ * alone, so that no step after the implementer's attests its implementation. Attestation is the
+ * rule that Legion refuses such a task, so only a refusal of this plan that names attestation
+ * shows it: a prompt's sentence that names attestation is no rule. */
+export const UNATTESTED_PLAN = PlanRequest.parse({
+  artifactId: ARTIFACT,
+  version: 2,
+  latestVersion: 2,
+  blocks: [task("rig-a", { steps: "implementer" })],
+});
 /** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
- * release carries out for that role (packages/daemon's plan/validate.go stepReasons refuses
+ * release carries out for that role (packages/daemon's plan/validate_steps.go stepReasons refuses
  * acceptance with no key, and plan.go's movesBack walks it as `acceptance:owner`), the word the
  * project's default steps use. Every other role is probed by its bare name. */
 const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };
-/** Where the composed owner prompts name attestation: for ROLE, a step role the head declares (not
- * the implementer), a supported one-task plan whose steps are `implementer <role>`, with ROLE's key
- * where ROLE_KEYS gives one, which differs from the others only in the step after the
+/** Where the head's plan-check refuses UNATTESTED_PLAN: for ROLE, a step role the head declares
+ * (not the implementer), a supported one-task plan whose steps are `implementer <role>`, with
+ * ROLE's key where ROLE_KEYS gives one, which differs from the others only in the step after the
  * implementer's. The head's plan-check takes it where that step attests the implementation step,
  * and refuses it, naming attestation, where it does not. */
 export function attestPlan(role: string): PlanRequest {
@@ -124,6 +134,9 @@ const CAPABILITY_REFUSALS = {
   needs: /^task rig-b needs rig-a\./,
   subOwners: /^task rig-a names owner\./,
 };
+/** Names attestation, in a plan-check's reason or a prompt's sentence, in any of its words,
+ * unattested included. */
+const NAMES_ATTESTATION = /\b(?:un)?attest/i;
 /** Supported's own limits on two tasks that no task needs (manySinks) and on two that merge
  * (manyMerges). The two-task probe has no needs, so a head that takes several chained tasks still
  * refuses it with these alone: they limit independent tasks, never the count of tasks. */
@@ -170,6 +183,20 @@ function command(label: string, argv: string[], env: Environment) {
     throw new Error(`${argv.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
   return result.stdout.toString().trimEnd();
 }
+
+/** The program readLabelFeatures runs in each label. */
+const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
+
+/** The command that runs label-features.go: the build Bazel makes of it where the run names one
+ * (SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM: //packages/pi-legion:bun_test names :label_features,
+ * read through prebuiltProgram, which refuses a path that does not exist), else `go run` of the
+ * source at each read, in the label. SKILL_SCENARIOS_LABEL_FEATURES is another variable: the
+ * label's feature record that owner-cases-run.ts reads. */
+export function labelFeaturesCommand(): string[] {
+  const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
+  return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
+}
+
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
  * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
  * under: it checks each git step and the hash, so a failed one fails the key and no record is
@@ -251,28 +278,22 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         throw new Error(`the label did not answer the joinedSteps capability probe: ${evidence}`);
       return { present: joined.answer.status === 200, evidence };
     };
-    /** Whether the head's plan-check takes ROLE's step after an implementer's as attesting it
-     * (attestPlan): a 200 says it does, and a refusal one of whose reasons names attestation says
-     * it does not. */
-    const attests = (role: string) => {
-      const { taken, reasons, evidence } = planCheck(attestPlan(role));
-      if (taken) return { role, attests: true, evidence };
-      if (reasons.some((reason) => /\battest/i.test(reason)))
-        return { role, attests: false, evidence };
-      throw new Error(
-        `the label did not answer the attestation probe of the step ${role}: ${evidence}`
-      );
+    /** Whether the head's plan-check takes REQUEST, an attestation probe that a rig error names as
+     * PROBE: a 200 takes it, a refusal one of whose reasons names attestation refuses it, and any
+     * other answer is a rig error. A refused UNATTESTED_PLAN says the head holds attestation, and
+     * a taken attestPlan(role) says that role's step attests the implementer's. */
+    const attestationProbe = (request: PlanRequest, probe: string) => {
+      const { taken, reasons, evidence } = planCheck(request);
+      if (!taken && !reasons.some((reason) => NAMES_ATTESTATION.test(reason)))
+        throw new Error(`the label did not answer the ${probe}: ${evidence}`);
+      return { taken, evidence };
     };
     const declarations = z
       .record(
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(
-        JSON.parse(
-          command(label, ["go", "run", path.join(import.meta.dir, "label-features.go"), label], env)
-        )
-      );
+      .parse(JSON.parse(command(label, [...labelFeaturesCommand(), label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -345,7 +366,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           text
             .split(/(?<=[.!?])\s+|\n+/)
             .map((sentence) => sentence.trim())
-            .filter((sentence) => /\battest/i.test(sentence))
+            .filter((sentence) => NAMES_ATTESTATION.test(sentence))
         )
       ),
     ];
@@ -355,6 +376,8 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
     ];
     const ownerSentences = attestationSentences(ownerPrompts);
+    const rule = attestationProbe(UNATTESTED_PLAN, "attestation capability probe");
+    const attested = !rule.taken;
     const subPlan = plan("subOwners"),
       composer = declared("prompts", "ComposeSubOwner");
     // A sub-owner's launch is probed only where the plan-check takes a task's owner: first the
@@ -366,27 +389,15 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       evidence:
         architectSubOwner?.evidence ?? "not probed: the label's plan-check refuses a task's owner",
     };
-    // The step roles the head's own code declares are read where the composed owner prompts name
-    // attestation, for the attestation probes, or where the label launches a sub-owner, whose roles
-    // are the architect and each of them. A head whose roles cannot be read fails the read, naming
-    // what is missing.
+    // The step roles the head's own code declares are read where its plan-check holds attestation,
+    // for the attestation probes, or where the label launches a sub-owner, whose roles are the
+    // architect and each of them. A head whose roles cannot be read fails the read, naming what is
+    // missing.
     const stepRoles =
-      ownerSentences.length === 0 && !subOwnerLaunched
+      !attested && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
-            JSON.parse(
-              command(
-                label,
-                [
-                  "go",
-                  "run",
-                  path.join(import.meta.dir, "label-features.go"),
-                  "-step-roles",
-                  label,
-                ],
-                env
-              )
-            )
+            JSON.parse(command(label, [...labelFeaturesCommand(), "-step-roles", label], env))
           );
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
@@ -420,12 +431,16 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ...attestationSentences(subOwnerPrompts.map(({ prompt }) => prompt)),
       ]),
     ];
-    // Which steps attest is probed only where a composed prompt names attestation at all, over the
-    // step roles the head's own code declares, the implementer itself left out.
-    const attesting =
-      sentences.length === 0
-        ? undefined
-        : stepRoles?.names.filter((role) => role !== "implementer").map(attests);
+    // Which steps attest is probed only where the head's plan-check holds attestation, over the
+    // step roles its own code declares, the implementer itself left out.
+    const attesting = attested
+      ? stepRoles?.names
+          .filter((role) => role !== "implementer")
+          .map((role) => ({
+            role,
+            ...attestationProbe(attestPlan(role), `attestation probe of the step ${role}`),
+          }))
+      : undefined;
     const composed = `launch root and child architect${
       subOwnerPrompts.length === 0
         ? ""
@@ -479,14 +494,19 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           evidence: `${roles.evidence}; ${launchEvidence}`,
         },
         attestation: {
-          present: sentences.length > 0,
+          present: attested,
+          rule: rule.evidence,
           sentences,
-          stepRoles: sentences.length === 0 ? null : (stepRoles?.names ?? null),
-          steps: attesting?.filter((probe) => probe.attests).map((probe) => probe.role) ?? null,
-          evidence: `${composed}; ${
+          stepRoles: attested ? (stepRoles?.names ?? null) : null,
+          steps: attesting?.filter((probe) => probe.taken).map((probe) => probe.role) ?? null,
+          evidence: `${rule.evidence}; ${composed}; ${
+            sentences.length === 0
+              ? `no sentence matches ${NAMES_ATTESTATION}`
+              : sentences.join(" | ")
+          }; ${rolesRead}; ${
             attesting === undefined
-              ? `no sentence matches /\\battest/i; ${rolesRead}; no attestation plan was probed`
-              : `${sentences.join(" | ")}; ${rolesRead}; ${attesting.map((probe) => probe.evidence).join("; ")}`
+              ? "no step's attestation plan was probed"
+              : attesting.map((probe) => probe.evidence).join("; ")
           }`,
         },
       },

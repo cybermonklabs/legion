@@ -1,29 +1,9 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
-# script's test (`bun test --timeout 100000 scripts/conflicts` from the root). Its modules import
-# only one another, node: and bun:.
-bun_test(
-    name = "bun_test",
-    timeout = "eternal",
-    srcs = glob(["**/*.test.ts"]),
-    bun_args = [
-        "--timeout",
-        "100000",
-        "scripts/conflicts",
-    ],
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
-    directory = "",
-    script = None,
-)
-
-# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
-# script's lint (`bunx biome check --error-on-warnings --diagnostic-level=warn
-# --max-diagnostics=none scripts/conflicts` from the root), with the root biome.json and
-# .gitignore, which its vcs.useIgnoreFile reads.
+# Job test-arm64: the conflict measurement script's lint (`bunx biome check --error-on-warnings
+# --diagnostic-level=warn --max-diagnostics=none scripts/conflicts` from the root), with the root
+# biome.json and .gitignore, which its vcs.useIgnoreFile reads.
 bun_script_test(
     name = "lint",
     command = [
@@ -40,9 +20,8 @@ bun_script_test(
     directory = "",
 )
 
-# Job conflicts-script (unit conflicts-script/conflicts-script): the conflict measurement
-# script's typecheck (`bunx tsc --noEmit -p scripts/conflicts` from the root, whose manifest pins
-# TypeScript and Bun's types).
+# Job test-arm64: the conflict measurement script's typecheck (`bunx tsc --noEmit -p
+# scripts/conflicts` from the root, whose manifest pins TypeScript and Bun's types).
 bun_script_test(
     name = "typecheck",
     command = [
@@ -57,9 +36,5 @@ bun_script_test(
     directory = "",
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

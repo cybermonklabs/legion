@@ -97,8 +97,8 @@ trap cleanup EXIT
 # dev-postgres.sh reuses it) or, with DEV_BROKER_TEST_PG_IMAGE_ID set, on that other image (so
 # dev-postgres.sh refuses it), answers every "exec ... pg_isready"/"exec ... psql -c ..." with
 # success, answers dev-postgres.sh's read of the reused server's shared_preload_libraries with
-# pg_stat_statements,pg_textsearch and of its pg_textsearch.compress_segments with off (what it
-# requires to reuse a container), and records the exact
+# pg_stat_statements,pg_textsearch, of its max_prepared_transactions with 10 and of its
+# pg_textsearch.compress_segments with off (what it requires to reuse a container), and records the exact
 # command line of every invocation to the caller's own DEV_BROKER_TEST_DOCKER_CALL_FILE (each
 # instance below gets its own, so two concurrent instances' calls never interleave in one file).
 # With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
@@ -108,7 +108,7 @@ trap cleanup EXIT
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
-pinned_id="sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7"
+pinned_id="sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 case "$1 $2" in
   # dev-broker.sh no longer calls `ps`; this answer keeps the stale-image case red on a
   # dev-broker.sh that goes back to finding dispatch-pg with `docker ps` and reusing it unchecked.
@@ -129,6 +129,7 @@ case "$1 $2" in
   "exec dispatch-pg")
     case "$*" in
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
+      *" psql -h 127.0.0.1 -U postgres -Atc show max_prepared_transactions") printf '10\n' ;;
       *" psql -h 127.0.0.1 -U postgres -Atc show pg_textsearch.compress_segments") printf 'off\n' ;;
       *" pg_isready -h 127.0.0.1 -U postgres")
         if [ -n "${DEV_BROKER_TEST_PG_FRESH:-}" ] &&
@@ -589,6 +590,24 @@ exported() {
   # decodes each value without eval rather than cutting at its "=".
   rig_banner_value "$1" "${DEV_BROKER_BANNER[@]}" "$2"
 }
+
+# A process's line ahead of the banner that names an export of the same name, and would run a
+# command if evaluated, is not the banner's: exported reads the banner's value and runs nothing.
+decoy_dir="${temporary_dir}/exported-decoy"
+mkdir -p "$decoy_dir"
+{
+  # shellcheck disable=SC2016 # a literal $(...), which only a reader's eval runs
+  printf 'fake: a pasted line: export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$(touch %s)/decoy\n' "$(printf %q "${decoy_dir}/ran")"
+  printf '\n%s\n\n' "${DEV_BROKER_BANNER[0]}"
+  printf '  export AGENT_SECRETS_ACCOUNT_TOKEN_FILE=%s\n' "$(printf %q "${decoy_dir}/the banner's")"
+  printf '%s\n' "${DEV_BROKER_BANNER[1]}"
+} >"${decoy_dir}/log"
+decoy_value="$(exported "${decoy_dir}/log" AGENT_SECRETS_ACCOUNT_TOKEN_FILE)"
+if [[ -e "${decoy_dir}/ran" || "$decoy_value" != "${decoy_dir}/the banner's" ]]; then
+  echo "FAIL: exported read '$decoy_value' and ran a line of the log ahead of the banner: $([[ -e "${decoy_dir}/ran" ]] && echo yes || echo no)" >&2
+  exit 1
+fi
+echo "PASS: exported reads the banner's own value and runs no line of the log ahead of it"
 
 # Sets the global "db"/"port" variables to the database and port this instance used; exits the
 # whole test on any assertion failure.

@@ -135,18 +135,26 @@ func (r *subjectRecords) count() int {
 }
 
 // indexRecords adds the records of subject stored after the last one this replica read. A record
-// that does not decode stops the read there, so the records before it can still be found.
-func (s *Service) indexRecords(ctx context.Context, subject string, records *subjectRecords) error {
+// that does not decode stops the read there, so the records before it can still be found. The last
+// message bounds an empty answer; a miss cannot hide an unindexed record at or below that bound.
+func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, subject string, records *subjectRecords, apiPrefix string) error {
+	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
+	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+		return fmt.Errorf("read the last message of %s before indexing: %w", subject, err)
+	}
 	for {
 		from := records.scanned + 1
-		msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
 		if errors.Is(err, bus.ErrNoMessage) {
-			return nil
+			if from <= last.Sequence {
+				return fmt.Errorf("the index scan of %s read no message from %d below its known last message %d: %w", subject, from, last.Sequence, err)
+			}
+			return s.indexEnd(ctx, conn, h, subject, last.Sequence)
 		}
 		if err != nil {
 			return fmt.Errorf("read the records of %s from %d: %w", subject, from, err)
 		}
-		r, ok, err := headRecordOf(msg)
+		r, ok, err := headRecordOf(msg, apiPrefix)
 		if err != nil {
 			return err
 		}
@@ -155,4 +163,43 @@ func (s *Service) indexRecords(ctx context.Context, subject string, records *sub
 		}
 		records.scanned = msg.Sequence
 	}
+}
+
+// indexEnd ends a scan of subject at a read that found no message after its last one. Where last,
+// the subject's last message as LastBySubject read it before the scan, is not 0, the scan has read
+// every message up to it, so the index is complete to that bound: a load error never answers an
+// older last message, since nats-server v2.15.4 answers every load error of a message get "no
+// message found" (server/jetstream_api.go:4062-4063). Where last is 0, that read may itself have
+// been a load error, so the end stands only on the subject index at source progress
+// (headRecords.proveEnd); a head with no value and no landing anchor proves nothing, and each
+// search of one answers a refusal and writes nothing.
+func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subject string, last uint64) error {
+	if last != 0 {
+		return nil
+	}
+	if h.anchor.seq == 0 && h.value == nil {
+		return nil
+	}
+	epoch, err := s.currentHeadEpoch(ctx, conn)
+	if err != nil {
+		return err
+	}
+	anchor := h.anchor
+	if anchor.seq == 0 {
+		if _, anchor, err = epoch.lastSourced(ctx, conn); err != nil {
+			return err
+		}
+	}
+	if _, err := s.unchangedEpoch(ctx, ctx, conn, epoch, landing{}); err != nil {
+		return err
+	}
+	again, err := s.readHead(ctx, conn, h.sid, h.cid)
+	if err != nil {
+		return err
+	}
+	if again.revision != h.revision {
+		return errHeadMoved
+	}
+	evidence := headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, anchor: anchor}
+	return evidence.proveEnd()
 }

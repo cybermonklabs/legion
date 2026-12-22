@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/publish"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -505,7 +506,7 @@ func TestLibsVFrameIdentityCase4ACatchupFrameMissingARequiredHeaderIsDroppedAndC
 	forged := serviceFrame(t, r.storedHeader(identity, 1), r.mailbox, seqs[0], identity, request.RequestID, *request.MailboxSeq, r.envelope(100))
 	live, _, _ := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
-	storage := r.cluster.Connect(t, 1, r.cluster.Storage)
+	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
 	send := func(header map[string][]string) {
 		t.Helper()
 		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(header), Data: forged.data}); err != nil {

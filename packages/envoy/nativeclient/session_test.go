@@ -81,7 +81,7 @@ func TestAReplyIsTakenOnlyOnItsRequestsTokenAsTheAnswerItExpects(t *testing.T) {
 	r.countOf(nativeclient.CountReplyRefused, 1)
 	answerOn(r, tail, listenerwire.CatchupTailAnswer{
 		RequestID: "ffffffffffffffffffffffffffffffff",
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0, Registration: tailRegistration(streamA, t0)},
 	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
 	r.countOf(nativeclient.CountReplyRefused, 2)
 
@@ -181,12 +181,20 @@ func TestSessionTailRestoreRefusesMalformedBoundaryWithoutConsumingTheRequest(t 
 	}
 }
 
+// restoredTailJSON is a tail answer to request on streamB whose result's restored_through is the
+// JSON text through, or absent for "": the codec writes the rest, and through goes in by hand, since
+// the tests send texts the codec never writes.
 func restoredTailJSON(request, through string) []byte {
-	field := ""
-	if through != "" {
-		field = `,"restored_through":` + through
+	raw, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: request, Result: &listenerwire.CatchupTailResult{
+		MailboxStreamID: streamB, TailSeq: 3, TailAt: t0, Registration: tailRegistration(streamB, t0),
+	}})
+	if err != nil {
+		panic(err)
 	}
-	return fmt.Appendf(nil, `{"request_id":%q,"result":{"mailbox_stream_id":%q,"tail_seq":3,"tail_at":"2026-12-01T12:00:00Z","predecessor_mail":false%s}}`, request, streamB, field)
+	if through == "" {
+		return raw
+	}
+	return bytes.Replace(raw, []byte(`"predecessor_mail":false`), []byte(`"predecessor_mail":false,"restored_through":`+through), 1)
 }
 
 // The agent-stream control subject takes a message with no reply subject only as the exact watch
@@ -377,7 +385,7 @@ func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
 	if got, want := second.subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".*"}; !slices.Equal(got, want) {
 		t.Fatalf("the new connection subscribed %q, want %q", got, want)
 	}
-	stale, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(old), Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0}})
+	stale, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(old), Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0, Registration: tailRegistration(streamA, t0)}})
 	if err != nil {
 		t.Fatal(err)
 	}

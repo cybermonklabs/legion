@@ -20,9 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -42,7 +39,7 @@ func (c *ghLockWaitContext) Done() <-chan struct{} {
 
 // A separate process holds the real flock until its stdin closes. The parent also tries the
 // lock itself, so a kernel that did not exclude another process cannot pass these tests.
-func TestTheCacheAndBudgetLockHolder(t *testing.T) {
+func TestTheCacheLockHolder(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("TEST_GH_RELAY_LOCK_PATH")
 	if path == "" {
@@ -73,7 +70,7 @@ func ghHoldRelayLock(t *testing.T, dir string) ghHeldRelayLock {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, ".lock")
-	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheCacheAndBudgetLockHolder$")
+	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^TestTheCacheLockHolder$")
 	cmd.Env = append(os.Environ(), "GOMAXPROCS=1", "TEST_GH_RELAY_LOCK_PATH="+path)
 	var stderr testlog.Buffer
 	cmd.Stderr = &stderr
@@ -132,330 +129,50 @@ func (h ghHeldRelayLock) requireHeld(t *testing.T) {
 	}
 }
 
-func TestTheBudgetReservationWaitEndsWithItsRequest(t *testing.T) {
+// A relay request whose context ended before the relay sent it reaches no upstream: the relay
+// aborts it with no HTTP status and counts nothing.
+func TestARelayRequestThatEndedBeforeItWasSentIsNeitherSentNorCounted(t *testing.T) {
 	t.Parallel()
-	for _, end := range []string{"cancel", "deadline", "release without cancellation"} {
+	for _, end := range []string{"cancellation", "deadline"} {
 		t.Run(end, func(t *testing.T) {
 			t.Parallel()
-			budget, _, _ := ghBudgetRig(t, 1)
+			call := ghCallForTest(t, nil)
+			relay := &ghRelay{owner: &ghRelays{call: call}, transport: &http.Transport{}}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			stop := cancel
+			var ended context.Context = ctx
 			wantError := context.Canceled
-			var base context.Context = ctx
 			if end == "deadline" {
 				deadline, pass, cleanup := testwait.StandInDeadline(ctx)
 				defer cleanup()
-				base = deadline
-				stop = func() { pass(context.DeadlineExceeded) }
-				wantError = context.DeadlineExceeded
-			}
-			tracked := &ghLockWaitContext{Context: base, waiting: make(chan struct{})}
-			held := ghHoldRelayLock(t, budget.dir)
-			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil).WithContext(tracked)
-			type result struct {
-				reservation *ghBudgetReservation
-				err         error
-			}
-			answered := make(chan result, 1)
-			go func() {
-				reservation, err := budget.reserve(request)
-				answered <- result{reservation, err}
-			}()
-			testwait.Receive(t, "the reservation to find the other process's lock held", tracked.waiting)
-			select {
-			case got := <-answered:
-				t.Fatalf("reservation passed a held lock: %+v", got)
-			default:
-			}
-			if end == "release without cancellation" {
-				// Negative control: the same wait must admit a reserved request after release.
-				held.release()
-				got := testwait.Receive(t, "the released lock to permit reservation", answered)
-				if got.err != nil || got.reservation == nil {
-					t.Fatalf("released lock refused reservation: %+v", got)
-				}
-			} else {
-				stop()
-				got := testwait.Receive(t, "the ended request to stop its reservation wait", answered)
-				if !errors.Is(got.err, wantError) || got.reservation != nil {
-					t.Fatalf("ended request reserved allowance: %+v", got)
-				}
-				held.requireHeld(t)
-				if _, err := os.Stat(filepath.Join(budget.dir, budget.session+".json")); !os.IsNotExist(err) {
-					t.Fatalf("canceled lock wait wrote a reservation: %v", err)
-				}
-				held.release()
-				if _, err := budget.reserve(request.WithContext(testwait.Context(t))); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if state := ghBudgetStored(t, budget); state.Count != 1 {
-				t.Errorf("persisted allowance = %+v, want exactly one reservation", state)
-			}
-		})
-	}
-}
-
-func TestTheBudgetRefundStopsWaitingWhenItsRequestEnds(t *testing.T) {
-	t.Parallel()
-	for _, status := range []int{0, http.StatusNotModified} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			t.Parallel()
-			budget, now, stderr := ghBudgetRig(t, 2)
-			call := ghCallForTest(t, nil)
-			call.budget = budget
-			ctx, cancel := context.WithCancel(testwait.Context(t))
-			defer cancel()
-			tracked := &ghLockWaitContext{Context: ctx, waiting: make(chan struct{})}
-			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
-			reservation, err := budget.reserve(request.WithContext(tracked))
-			if err != nil {
-				t.Fatal(err)
-			}
-			other, err := budget.reserve(request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			other.finish(http.StatusOK)
-			held := ghHoldRelayLock(t, budget.dir)
-			finished := make(chan struct{})
-			go func() { reservation.finish(status); close(finished) }()
-			testwait.Receive(t, "the refund to find the other process's lock held", tracked.waiting)
-			cancel()
-			testwait.Receive(t, "the canceled request to stop its refund wait", finished)
-			held.requireHeld(t)
-			refundDiagnostic := stderr.String()
-			if strings.Count(refundDiagnostic, "\n") != 1 ||
-				!strings.HasSuffix(refundDiagnostic, context.Canceled.Error()+"\n") {
-				t.Errorf("refund diagnostic lost its cancellation error: %q", refundDiagnostic)
-			}
-			held.release()
-			reservation.finish(status)
-			if state := ghBudgetStored(t, budget); state.Count != 2 {
-				t.Fatalf("interrupted refund changed or retried its charge: %+v", state)
-			}
-			finish, err := call.curlRead(ghKindGuardRead)(testwait.Context(t), "repos/acme/widgets")
-			var spent *ghBudgetSpent
-			if finish != nil || !errors.As(err, &spent) || errors.Is(err, errGhBudgetState) {
-				t.Fatalf("an interrupted refund did not retain a spent allowance: completion=%v error=%v", finish != nil, err)
-			}
-			ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 1)
-			if want := refundDiagnostic + "legion gh: " + err.Error() + "\n"; stderr.String() != want {
-				t.Errorf("refund failure consumed or changed the real refusal diagnostic: got %q, want %q", stderr.String(), want)
-			}
-			now.Advance(time.Second)
-			if _, err := budget.reserve(request); err != nil {
-				t.Fatal(err)
-			}
-			reservation.finish(status)
-			if state := ghBudgetStored(t, budget); state.Count != 1 {
-				t.Fatalf("an old interrupted refund changed the new hour: %+v", state)
-			}
-		})
-	}
-}
-
-func TestTheBudgetRefundAfterCancellationRunsOnlyOnce(t *testing.T) {
-	t.Parallel()
-	for _, status := range []int{0, http.StatusNotModified, http.StatusOK} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			t.Parallel()
-			budget, _, _ := ghBudgetRig(t, 2)
-			ctx, cancel := context.WithCancel(testwait.Context(t))
-			defer cancel()
-			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
-			reservation, err := budget.reserve(request.WithContext(ctx))
-			if err != nil {
-				t.Fatal(err)
-			}
-			cancel()
-			reservation.finish(status)
-			if _, err := budget.reserve(request); err != nil {
-				t.Fatal(err)
-			}
-			reservation.finish(0)
-			want := 1
-			if status == http.StatusOK {
-				want = 2
-			}
-			if state := ghBudgetStored(t, budget); state.Count != want {
-				t.Errorf("duplicate completion refunded another request: %+v, want count %d", state, want)
-			}
-		})
-	}
-}
-
-func TestCurlRequestHookStopsAtItsDeadlineWhileTheBudgetLockIsHeld(t *testing.T) {
-	t.Parallel()
-	for _, expired := range []bool{true, false} {
-		t.Run(strconv.FormatBool(expired), func(t *testing.T) {
-			t.Parallel()
-			budget, _, _ := ghBudgetRig(t, 1)
-			call := ghCallForTest(t, nil)
-			call.budget = budget
-			bounded, stopBound := context.WithTimeout(testwait.Context(t), time.Hour)
-			defer stopBound()
-			deadline, pass, cancel := testwait.StandInDeadline(bounded)
-			defer cancel()
-			ctx := &ghLockWaitContext{Context: deadline, waiting: make(chan struct{})}
-			started := filepath.Join(t.TempDir(), "started")
-			curl := filepath.Join(t.TempDir(), "curl")
-			if err := execfile.Write(curl, []byte("#!/bin/sh\nprintf started > "+shellWord(started)+"\nprintf 'HTTP/2 200\\r\\n\\r\\n{}'\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			guard := leakguard.New(leakguard.Options{Curl: curl, Env: fixtureenv.Isolated(t.TempDir()), BeforeCurl: call.curlRead(ghKindGuardRead)})
-			held := ghHoldRelayLock(t, budget.dir)
-			answered := make(chan error, 1)
-			go func() {
-				_, err := guard.CurlGet(ctx, "repos/acme/widgets", "fixture-token", leakguard.DirectoryToken)
-				answered <- err
-			}()
-			testwait.Receive(t, "curl's hook to wait for the held budget lock", ctx.waiting)
-			if _, err := os.Stat(started); !os.IsNotExist(err) {
-				t.Fatalf("curl started before persisting a reservation: %v", err)
-			}
-			if expired {
 				pass(context.DeadlineExceeded)
-				if err := testwait.Receive(t, "curl's deadline to end its reservation wait", answered); !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("curl deadline: %v", err)
-				}
-				held.requireHeld(t)
-				if _, err := os.Stat(started); !os.IsNotExist(err) {
-					t.Fatalf("expired curl hook started a child: %v", err)
-				}
-				ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 0)
+				ended, wantError = deadline, context.DeadlineExceeded
 			} else {
-				// Negative control: releasing the same lock starts curl and charges its 200.
-				held.release()
-				if err := testwait.Receive(t, "the reserved curl child to finish", answered); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := os.Stat(started); err != nil {
-					t.Fatal(err)
-				}
-				if state := ghBudgetStored(t, budget); state.Count != 1 {
-					t.Errorf("curl's answer has no reservation: %+v", state)
-				}
-				ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 1, 0, 0)
+				cancel()
 			}
+			if err := ended.Err(); !errors.Is(err, wantError) {
+				t.Fatalf("the request's context ended with %v, want %v", err, wantError)
+			}
+			response := httptest.NewRecorder()
+			response.Code = 0
+			request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil).WithContext(ended)
+			func() {
+				defer func() {
+					if cause := recover(); cause != http.ErrAbortHandler {
+						t.Errorf("the ended request's handler ended with %v, want http.ErrAbortHandler", cause)
+					}
+				}()
+				relay.ServeHTTP(response, request)
+			}()
+			if response.Code != 0 {
+				t.Errorf("the ended request was answered with HTTP %d, want no answer", response.Code)
+			}
+			line := ghReportLine(t, call, true)
+			if number(line, "rest") != 0 {
+				t.Errorf("the ended request was counted as an upstream attempt: %v", line)
+			}
+			ghRelayWantTotals(t, []map[string]any{line}, 0, 0)
 		})
-	}
-}
-
-func TestCanceledRequestsDoNotConsumeTheBudgetRefusalDiagnostic(t *testing.T) {
-	t.Parallel()
-	for _, hook := range []string{"relay", "curl"} {
-		for _, end := range []string{"cancellation", "deadline"} {
-			for _, when := range []string{"before reservation", "during lock wait"} {
-				for _, refusal := range []string{"spent", "unsafe state"} {
-					t.Run(hook+"/"+end+"/"+when+"/"+refusal, func(t *testing.T) {
-						t.Parallel()
-						budget, _, stderr := ghBudgetRig(t, 1)
-						request := httptest.NewRequest(http.MethodGet, "https://api.github.com/repos/acme/widgets", nil)
-						if _, err := budget.reserve(request); err != nil {
-							t.Fatal(err)
-						}
-						call := ghCallForTest(t, nil)
-						call.budget = budget
-						relay := &ghRelay{owner: &ghRelays{call: call}}
-						attempt := func(ctx context.Context) (status int, err error) {
-							if hook == "curl" {
-								finish, err := call.curlRead(ghKindGuardRead)(ctx, "repos/acme/widgets")
-								if finish != nil {
-									t.Error("a canceled or refused curl read received a completion")
-								}
-								return 0, err
-							}
-							response := httptest.NewRecorder()
-							response.Code = 0
-							defer func() {
-								status = response.Code
-								if cause := recover(); cause != nil {
-									if cause != http.ErrAbortHandler {
-										panic(cause)
-									}
-									err = ctx.Err()
-								}
-							}()
-							relay.ServeHTTP(response, request.WithContext(ctx))
-							return response.Code, nil
-						}
-						ctx, cancel := context.WithCancel(testwait.Context(t))
-						defer cancel()
-						var ended context.Context = ctx
-						stop, wantError := cancel, context.Canceled
-						if end == "deadline" {
-							deadline, pass, cleanup := testwait.StandInDeadline(ctx)
-							defer cleanup()
-							ended = deadline
-							stop = func() { pass(context.DeadlineExceeded) }
-							wantError = context.DeadlineExceeded
-						}
-						tracked := &ghLockWaitContext{Context: ended, waiting: make(chan struct{})}
-						var held ghHeldRelayLock
-						if when == "before reservation" {
-							stop()
-						} else {
-							held = ghHoldRelayLock(t, budget.dir)
-						}
-						type result struct {
-							status int
-							err    error
-						}
-						answered := make(chan result, 1)
-						go func() {
-							status, err := attempt(tracked)
-							answered <- result{status, err}
-						}()
-						if when == "during lock wait" {
-							testwait.Receive(t, "the request to wait for the budget lock", tracked.waiting)
-							stop()
-						}
-						got := testwait.Receive(t, "the canceled request to end without a refusal", answered)
-						if got.status != 0 || !errors.Is(got.err, wantError) || errors.Is(got.err, errGhBudgetState) {
-							t.Fatalf("cancellation became an HTTP or state refusal: %+v", got)
-						}
-						if when == "during lock wait" {
-							held.requireHeld(t)
-							held.release()
-						}
-						ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 0)
-						if stderr.Len() != 0 {
-							t.Fatalf("canceled request printed a budget refusal: %q", stderr.String())
-						}
-						wantStatus := http.StatusTooManyRequests
-						var wantRefusal error = &ghBudgetSpent{limit: budget.limit, count: 1, hour: budget.now().UTC().Truncate(time.Hour)}
-						if refusal == "unsafe state" {
-							path := filepath.Join(budget.dir, budget.session+".json")
-							if err := os.Remove(path); err != nil {
-								t.Fatal(err)
-							}
-							if err := os.Mkdir(path, 0o700); err != nil {
-								t.Fatal(err)
-							}
-							wantStatus, wantRefusal = http.StatusServiceUnavailable, errGhBudgetState
-						}
-						status, err := attempt(testwait.Context(t))
-						if hook == "relay" {
-							if status != wantStatus || err != nil {
-								t.Errorf("real relay refusal = %d, %v", status, err)
-							}
-						} else {
-							var spent *ghBudgetSpent
-							if refusal == "unsafe state" && !errors.Is(err, errGhBudgetState) ||
-								refusal == "spent" && !errors.As(err, &spent) {
-								t.Errorf("real curl refusal changed its error identity: %v", err)
-							}
-						}
-						ghRelayWantTotals(t, []map[string]any{ghReportLine(t, call, true)}, 0, 0, 1)
-						if want := "legion gh: " + wantRefusal.Error() + "\n"; stderr.String() != want {
-							t.Errorf("cancellation consumed or changed the real refusal's diagnostic: got %q, want %q", stderr.String(), want)
-						}
-					})
-				}
-			}
-		}
 	}
 }
 
@@ -707,7 +424,7 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 					t.Errorf("made %d upstream requests, want one initial request and one revalidation", count)
 				}
 				line := ghReportLine(t, relays.call, true)
-				ghRelayWantTotals(t, []map[string]any{line}, 1, 1, 0)
+				ghRelayWantTotals(t, []map[string]any{line}, 1, 1)
 				if line["cache_errors"] != float64(0) {
 					t.Errorf("cache finalization failed after lock release: %v", line)
 				}
@@ -742,7 +459,7 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 			if line["cache_errors"] != wantErrors {
 				t.Errorf("final counts lost the cache-store outcome: %v", line)
 			}
-			ghRelayWantTotals(t, []map[string]any{line}, 1, 0, 0)
+			ghRelayWantTotals(t, []map[string]any{line}, 1, 0)
 			if _, err := os.Stat(relays.dir); !os.IsNotExist(err) {
 				t.Errorf("relay directory survived finalization and shutdown: %v", err)
 			}
@@ -764,90 +481,50 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	}
 }
 
-func TestTheBudgetAndCacheLocksPermitRelayShutdown(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to observe the exact request's lock open.
-	for _, kind := range []string{"budget reservation", "budget refund", "cache invalidation"} {
-		t.Run(kind, func(t *testing.T) {
-			var sent atomic.Int32
-			started, answer := make(chan struct{}), make(chan struct{})
-			var answered sync.Once
-			releaseAnswer := func() { answered.Do(func() { close(answer) }) }
-			upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
-				sent.Add(1)
-				if kind == "budget refund" {
-					close(started)
-					<-answer
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-				w.WriteHeader(http.StatusOK)
-			})
-			t.Cleanup(releaseAnswer)
-			relays, config := ghRelayPeer(t, roots)
-			child := relays.children[0]
-			ghRelayRedirectUpstream(child, upstream)
-			var lockDir string
-			if kind != "cache invalidation" {
-				budget, _, _ := ghBudgetRig(t, 1)
-				relays.call.budget, relays.cache, lockDir = budget, nil, budget.dir
-			} else {
-				cache := ghCacheBoundary(t)
-				path := ghCacheBoundaryStore(t, cache, "/pending", ghRelayBody)
-				if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				relays.cache, lockDir = cache, cache.dir
-			}
-			var held ghHeldRelayLock
-			if kind != "budget refund" {
-				held = ghHoldRelayLock(t, lockDir)
-			}
-			waiting := make(chan struct{})
-			openAt := ghOpenAt
-			var opens atomic.Int32
-			wantOpen := int32(1)
-			if kind == "budget refund" {
-				wantOpen = 2
-			}
-			ghOpenAt = func(parent int, name string) (int, error) {
-				fd, err := openAt(parent, name)
-				if err == nil && name == ".lock" && opens.Add(1) == wantOpen {
-					close(waiting)
-				}
-				return fd, err
-			}
-			t.Cleanup(func() { ghOpenAt = openAt })
-			conn, err := net.Dial("unix", ghRelaySocket(t, config))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			request := ghCacheBoundaryRequest(t, "/pending")
-			if err := request.Write(conn); err != nil {
-				t.Fatal(err)
-			}
-			wantSent := int32(0)
-			if kind == "budget refund" {
-				testwait.Receive(t, "the reserved request to reach the upstream", started)
-				held = ghHoldRelayLock(t, lockDir)
-				releaseAnswer()
-				wantSent = 1
-			}
-			testwait.Receive(t, "the relay request to open the held lock", waiting)
-			closed := make(chan struct{})
-			go func() { relays.close(); close(closed) }()
-			testwait.Receive(t, "relay shutdown while the other process still holds its lock", closed)
-			held.requireHeld(t)
-			if got := sent.Load(); got != wantSent {
-				t.Errorf("upstream received %d requests, want %d", got, wantSent)
-			}
-			if kind == "budget refund" {
-				held.release()
-				if state := ghBudgetStored(t, relays.call.budget); state.Count != 1 {
-					t.Errorf("an interrupted refund did not retain its charge: %+v", state)
-				}
-			}
-		})
+//nolint:paralleltest // it replaces ghOpenAt to observe the exact request's lock open.
+func TestTheCacheLockPermitsRelayShutdown(t *testing.T) {
+	var sent atomic.Int32
+	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
+		sent.Add(1)
+		w.WriteHeader(http.StatusOK)
+	})
+	relays, config := ghRelayPeer(t, roots)
+	child := relays.children[0]
+	ghRelayRedirectUpstream(child, upstream)
+	cache := ghCacheBoundary(t)
+	path := ghCacheBoundaryStore(t, cache, "/pending", ghRelayBody)
+	if err := os.WriteFile(path, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relays.cache = cache
+	held := ghHoldRelayLock(t, cache.dir)
+	waiting := make(chan struct{})
+	openAt := ghOpenAt
+	var opens atomic.Int32
+	ghOpenAt = func(parent int, name string) (int, error) {
+		fd, err := openAt(parent, name)
+		if err == nil && name == ".lock" && opens.Add(1) == 1 {
+			close(waiting)
+		}
+		return fd, err
+	}
+	t.Cleanup(func() { ghOpenAt = openAt })
+	conn, err := net.Dial("unix", ghRelaySocket(t, config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	request := ghCacheBoundaryRequest(t, "/pending")
+	if err := request.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the relay request to open the held lock", waiting)
+	closed := make(chan struct{})
+	go func() { relays.close(); close(closed) }()
+	testwait.Receive(t, "relay shutdown while the other process still holds its lock", closed)
+	held.requireHeld(t)
+	if got := sent.Load(); got != 0 {
+		t.Errorf("upstream received %d requests, want 0", got)
 	}
 }
 
@@ -862,13 +539,16 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 	}
 	for cycle := range 3 {
 		// These are the files a process death leaves after creating .writing and while
-		// ghReplaceFile is writing either temporary. Even a plausible .size must be recounted.
+		// ghReplaceFile is writing a temporary, the record of finished reads' among them. Even a
+		// plausible .size must be recounted.
 		entryTemp := filepath.Join(cache.dir, ".entry-"+strconv.Itoa(cycle))
 		sizeTemp := filepath.Join(cache.dir, ".size-"+strconv.Itoa(cycle))
+		readsTemp := filepath.Join(cache.dir, ghCacheReadsFile+"-"+strconv.Itoa(cycle))
 		for path, data := range map[string][]byte{
 			filepath.Join(cache.dir, ".writing"): nil,
 			entryTemp:                            []byte(strings.Repeat("x", 32<<10)),
 			sizeTemp:                             []byte("uncommitted total"),
+			readsTemp:                            []byte(strings.Repeat("r", 64)),
 			filepath.Join(cache.dir, ".size"):    []byte("0"),
 		} {
 			if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -877,13 +557,13 @@ func TestTheCacheRecoversInterruptedWritesBeforeTheNextStore(t *testing.T) {
 		}
 		// Negative control: an ordinary revalidated hit neither scans nor reclaims orphans.
 		ghCacheBoundaryHit(t, cache, "/keep", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp} {
 			if _, err := os.Stat(path); err != nil {
 				t.Fatalf("a normal hit reclaimed an orphan: %v", err)
 			}
 		}
 		ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
-		for _, path := range []string{entryTemp, sizeTemp, filepath.Join(cache.dir, ".writing")} {
+		for _, path := range []string{entryTemp, sizeTemp, readsTemp, filepath.Join(cache.dir, ".writing")} {
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
 				t.Errorf("interrupted write survived recovery: %s: %v", path, err)
 			}
@@ -905,7 +585,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile} {
 		if err := os.WriteFile(filepath.Join(cache.dir, name), []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -953,7 +633,7 @@ func TestTheCacheRecoveryPreservesActiveWritersAndUnrelatedFiles(t *testing.T) {
 			t.Errorf("orphan survived the writer's end: %s: %v", name, err)
 		}
 	}
-	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ".entry-901", ".size-902", ".entry-903"} {
+	for _, name := range []string{".entry-not-a-temporary", ".size-settings", ".entry-", ".unrelated", ghCacheReadsFile, ".entry-901", ".size-902", ".entry-903"} {
 		if _, err := os.Lstat(filepath.Join(cache.dir, name)); err != nil {
 			t.Errorf("recovery removed an unrelated or unsafe file: %s: %v", name, err)
 		}
@@ -993,6 +673,70 @@ func TestTheCacheMarksAWriteBeforeCreatingItsTemporaries(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cache.dir, ".writing")); !os.IsNotExist(err) {
 		t.Errorf("a completed write kept its recovery marker: %v", err)
+	}
+	ghCacheBoundaryTotal(t, cache)
+}
+
+// A `legion gh` killed while it writes the pod's record of finished reads leaves the record's
+// temporary and the cache's write marker, and the next store reclaims both. A write of the record
+// that finishes leaves no marker, so the store after it needs no scan.
+func TestTheNextStoreReclaimsAKilledWriteOfTheRecordOfFinishedReads(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	ghCacheBoundaryStore(t, cache, "/keep", ghRelayBody)
+	marker := filepath.Join(cache.dir, ".writing")
+	ghFinishedRead(t, ghCallInPod(t, cache.dir), "actions/jobs/6/logs", http.StatusFound)
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a finished write of the record kept a recovery marker: %v", err)
+	}
+	killed := ghCallInPod(t, cache.dir)
+	var leftover string
+	killed.relays.cache.replaceRecord = func(path, prefix string, data []byte) error {
+		temporary, err := os.CreateTemp(filepath.Dir(path), prefix)
+		if err != nil {
+			return err
+		}
+		leftover = temporary.Name()
+		_, err = temporary.Write(data)
+		return errors.Join(err, temporary.Close(), errors.New("killed before its rename"))
+	}
+	ghFinishedRead(t, killed, "actions/jobs/7/logs", http.StatusFound)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a killed write of the record left no recovery marker: %v", err)
+	}
+	ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
+	for _, path := range []string{leftover, marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the killed write's leftover survived the next store: %s: %v", path, err)
+		}
+	}
+	ghCacheBoundaryTotal(t, cache)
+}
+
+// A marker an earlier writer left is that writer's: a write of the record that finishes keeps it,
+// so the next store still reclaims that writer's temporary.
+func TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker(t *testing.T) {
+	t.Parallel()
+	cache := ghCacheBoundary(t)
+	ghCacheBoundaryStore(t, cache, "/keep", ghRelayBody)
+	marker := filepath.Join(cache.dir, ".writing")
+	orphan := filepath.Join(cache.dir, ".entry-7")
+	for _, path := range []string{marker, orphan} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := ghCallInPod(t, cache.dir)
+	ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+	wantRoute(t, ghReportLine(t, call, true), "actions/jobs/*/logs", map[string]int{"charged": 1, "first": 1})
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("a write of the record removed an earlier writer's marker: %v", err)
+	}
+	ghCacheBoundaryStore(t, cache, "/next", ghRelayBody)
+	for _, path := range []string{orphan, marker} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("the earlier writer's leftover survived the next store: %s: %v", path, err)
+		}
 	}
 	ghCacheBoundaryTotal(t, cache)
 }

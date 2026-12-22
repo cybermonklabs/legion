@@ -15,6 +15,7 @@ import (
 // reaches the machine after the fresh session registered. The read never waits on a decision, so
 // a transaction that writes a step record may make it while the machine is deciding.
 func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	if got := h.m.LastAnswer(); got != (Answer{}) {
@@ -80,6 +81,7 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 // in across its connections (stream.Listener's register), so no answer of the earlier launch comes
 // after one of the resumed process.
 func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	before, generation := h.claim().Session, h.generation()
@@ -106,6 +108,7 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 // (Machine.startFresh), so that launch starts a session of its own: an answer of the lost
 // session's launch is no answer of the fresh one, and the fresh agent's own answers are.
 func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateIdle)
 	lost := h.generation()
@@ -125,5 +128,36 @@ func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T)
 	h.must(StreamAnswered{Claim: h.token, Model: "fresh/2", Generation: h.generation()})
 	if got := h.m.LastAnswer(); got.Model != "fresh/2" {
 		t.Fatalf("the fresh agent's answer = %+v, want fresh/2", got)
+	}
+}
+
+// A claim's write keeps the model that answered last in its session (Claim.AnsweredModel) only
+// when it writes the claim retired. A retired machine ignores every later answer, so that is the
+// model it names for as long as the daemon holds it, and a reader of the stored claim names the
+// same model once the daemon evicted the machine. A live claim's write keeps none: an answer
+// writes nothing, so a model a write kept could have been replaced since. A machine built again
+// from the retired row names the kept model, as the machine that wrote it did.
+func TestARetiredClaimsWriteKeepsItsLastAnswer(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.must(StreamAnswered{Claim: h.token, Model: "a/1", Generation: h.generation()})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.wantState(StateSuspended)
+	if got := h.store.load(h.token).AnsweredModel; got != "" {
+		t.Fatalf("the suspended claim's write keeps model %q, want none: only a retired claim's write keeps one", got)
+	}
+	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.wantState(StateRetired)
+	h.must(StreamAnswered{Claim: h.token, Model: "late/2", Generation: h.generation()})
+	if got := h.store.load(h.token).AnsweredModel; got != "a/1" {
+		t.Fatalf("the retired claim's write keeps model %q, want a/1", got)
+	}
+	if got := h.m.LastAnswer(); got.Model != "a/1" {
+		t.Fatalf("the retired machine's answer = %+v, want a/1: a retired claim ignores every later answer", got)
+	}
+	h.restart()
+	if got := h.m.LastAnswer(); got.Model != "a/1" {
+		t.Fatalf("the answer of a machine built from the retired row = %+v, want a/1", got)
 	}
 }

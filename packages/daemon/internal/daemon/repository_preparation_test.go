@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -507,7 +505,7 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	ctx := context.Background()
 	w, client, _, stream := preparationRig(t, &installations{})
 	engine, admission := rigHandlers(w)
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
+	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".pr.>"
 	if filters := githubFilterSubjects(t, stream); slices.Contains(filters, heard) {
 		t.Fatalf("GitHub filters = %v before any record, want %s unheard", filters, heard)
 	}
@@ -554,7 +552,7 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	ctx := context.Background()
 	w, _, installs, stream := preparationRig(t, &installations{})
 	putOutboxIssue(t, w.pool, w.records.(projectRecords).Store, doneOn("LEGION-942", "LEGION", strangerNamed, "trunk"))
-	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
+	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".pr.>"
 	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(githubFilterSubjects(t, stream), heard) {
 		t.Fatalf("%s cached or heard before the launch, want neither: no live record names it and the boot did not read its record", strangerNamed)
 	}
@@ -756,12 +754,8 @@ func TestThePerIssueReadLooksUpARepositoryOnlyARecordNames(t *testing.T) {
 	}})
 	w, _, _, _ := preparationRig(t, &installations{})
 	w.tokens, w.githubAPI = roleTokens{}, github
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-951", Tree: "LEGION-951", Project: "LEGION", Title: "on a repository no other record names",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-951", Tree: "LEGION-951", Project: "LEGION", Title: "on a repository no other record names",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
 
 	if _, err := w.readIssuePullRequest(ctx, "LEGION-951", ""); err != nil {
 		t.Fatal(err)

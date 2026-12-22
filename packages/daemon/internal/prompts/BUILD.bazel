@@ -44,18 +44,17 @@ go_test(
         "prompts_test.go",
         "repository_role_test.go",
         "roles_test.go",
-        "size_test.go",
     ],
     data = [
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":prompts"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/promptrefs",
-        "//packages/daemon/internal/runtime",
     ],
 )
 

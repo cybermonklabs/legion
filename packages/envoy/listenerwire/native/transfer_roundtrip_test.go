@@ -78,8 +78,8 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 		t.Run(row.Name, func(t *testing.T) {
 			key, err := native.TransferKey("ses_refused")
 			require.NoError(t, err)
-			entry := roundTrip(t, key, []byte(row.Value))
-			require.Equal(t, row.Value, string(entry.Value()), "the bytes read back")
+			entry := roundTrip(t, key, row.body())
+			require.Equal(t, row.body(), entry.Value(), "the bytes read back")
 			read, err := native.DecodeTransfer(entry.Value())
 			require.Error(t, err, "DecodeTransfer read %+v", read)
 		})

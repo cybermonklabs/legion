@@ -257,7 +257,7 @@ func TestTheWatermarkMovesToTheServiceTimeOfACompleteRead(t *testing.T) {
 		tailReq := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
 		return r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 			RequestID: tailReq.Request.RequestID,
-			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: seq, TailAt: serviceAt},
+			Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: seq, TailAt: serviceAt, Registration: tailRegistration(streamA, serviceAt)},
 		}})
 	}
 	read := func(seq uint64, serviceAt time.Time) []nativeclient.Effect {
@@ -371,7 +371,7 @@ func TestAWatermarkMovedWhileACopysWriteWaitsIsWrittenWithOutcomeHandled(t *test
 	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
 	effects := r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: tail.Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 4, TailAt: serviceAt},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 4, TailAt: serviceAt, Registration: tailRegistration(streamA, serviceAt)},
 	}})
 	none[nativeclient.SendCatchup](t, effects)
 	none[nativeclient.WritePosition](t, effects)

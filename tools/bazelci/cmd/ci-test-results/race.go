@@ -110,7 +110,13 @@ func runRaceReader(ctx context.Context, m *proofManifest, files *sourceFiles, re
 	}
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = work, out, stderr
-	cmd.Env = childEnv("PYTHONPATH="+dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1")
+	// go_legs.py imports yaml: the caller's PYTHONPATH stays after the readers' directory, so a
+	// PyYAML the caller put on PYTHONPATH is the one it reads. No Bazel test runs this reader.
+	pythonPath := dir
+	if caller := os.Getenv("PYTHONPATH"); caller != "" {
+		pythonPath += string(os.PathListSeparator) + caller
+	}
+	cmd.Env = childEnv("PYTHONPATH="+pythonPath, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1")
 	err = cmd.Run()
 	status := -1
 	var exit *exec.ExitError

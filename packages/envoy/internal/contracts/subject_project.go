@@ -111,9 +111,12 @@ func init() {
 			}
 			return projectOfToken(rest[0]), ""
 		}},
-		// Dispatch's document and project events, each named under its project already.
+		// Dispatch's document and project events, each named under its project already, and the
+		// Legion records of a run of an issue (DispatchRecordSubject), named under the issue's
+		// project before its key.
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		// Dispatch's own start (startup.Subject), which is no project's.
 		{family: "notifications.dispatch.server.>", read: noProject},
 		// One session's messages: the new form names a project, the old form none.
@@ -188,6 +191,8 @@ func init() {
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
+		{family: native.CatchupVisibilitySubject, read: noProject},
+		{family: native.CatchupWitnessSubject, read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }

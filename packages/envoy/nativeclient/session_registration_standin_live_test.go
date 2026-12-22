@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // A stand-in, not the real service, answers the registrations, so the answer can name a pair that
@@ -163,8 +164,8 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 	t.Helper()
 	s := &registrationStandIn{requests: &recorded[listenerwire.CatchupRegisterRequest]{}, failures: &recorded[error]{}}
 	ctx := testwait.Context(t)
-	conn := r.cluster.Connect(t, 0, r.cluster.Answerer)
-	storage := r.cluster.Connect(t, 0, r.cluster.Storage)
+	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
+	storage := r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
 	leader := &bus.Client{Conn: r.operator.Conn()}
 	mailboxes, err := r.operator.Stream(ctx, native.MailboxStream)
 	if err != nil {
@@ -207,7 +208,7 @@ func startRegistrationStandIn(t *testing.T, r *liveRig, accepted, reanswer nativ
 			return nil, err
 		}
 		return listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{
-			MailboxStreamID: identity, TailSeq: last, TailAt: at,
+			MailboxStreamID: identity, TailSeq: last, TailAt: at, Registration: tailRegistration(identity, at),
 		}})
 	})
 

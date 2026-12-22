@@ -1,0 +1,158 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+go_library(
+    name = "mergestate",
+    srcs = [
+        "bound.go",
+        "bucket.go",
+        "github.go",
+        "listener.go",
+        "move.go",
+        "reader.go",
+        "record.go",
+        "resolver.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/mergestate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvwatch",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# The four Go tests of the stall-notice-envoy model that tests/models/manifest.json names: three run
+# the pinned Quint, and each reads the model's files. This target skips them;
+# :formal_model_stall_notice_envoy_go_tests runs them through the models command, with the tools it
+# installs, so each runs once.
+MODEL_TESTS = [
+    "TestMergeStateAgreesWithTheModel",
+    "TestMergeStateCanonicalDiscoveryAgreesWithTheModel",
+    "TestMergeStateClaimClockAgreesWithTheModel",
+    "TestMergeStateReadmeClaimsMatchTheManifest",
+]
+
+go_test(
+    name = "mergestate_test",
+    srcs = [
+        "canonical_replay_test.go",
+        "claim_clock_replay_test.go",
+        "closed_identity_review_test.go",
+        "delivery_review_test.go",
+        "interest_review_test.go",
+        "mergestate_test.go",
+        "model_readme_test.go",
+        "move_review_test.go",
+        "namespace_review_test.go",
+        "number_review_test.go",
+        "replay_receipt_test.go",
+        "replay_test.go",
+        "resolver_test.go",
+        "retention_review_test.go",
+        "retirement_review_test.go",
+        "review_test.go",
+        "terminal_review_test.go",
+        "unsubscribed_trigger_review_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(MODEL_TESTS),
+    ],  # keep
+    data = [
+        "//tests/models:stall_notice_envoy",  # keep
+    ],
+    embed = [":mergestate"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# Job test-arm64: the stall-notice-envoy model's quint leg as tests/models/matrix-leg.sh runs it:
+# `models run stall-notice-envoy --leg quint --depth ci --enforce-limit` with the settings `models
+# select` gives (Java among them), from the root: the typecheck, the Quint tests, the seeded
+# simulation and the exhaustive check of each property, witness and planted fault, within the
+# entry's 5-minute ci limit. Its data are the model's code paths, the manifest and models under
+# tests/models, the models command, and the model tools' install with the helper it sources and
+# the excerpt of the rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows);
+# exclusive-if-local, so it runs alone on a local runner, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_stall_notice_envoy_quint",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "stall-notice-envoy/quint",
+    ],
+    data = [
+        ":all_files",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//:go_work",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/githubapp:all_files",
+        "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job test-arm64: the stall-notice-envoy model's go-tests leg as tests/models/matrix-leg.sh runs
+# it: `models run stall-notice-envoy --leg go-tests --depth ci --enforce-limit`, from the root: the
+# four tests MODEL_TESTS names, with the pinned Quint the models command installs, within the
+# entry's 5-minute ci limit. Its data are mergestate_test, which holds the closure of the package
+# the tests compile, the model's other code paths, the manifest and models under tests/models, the
+# models command, and the model tools' install with the helper it sources and the excerpt of the
+# rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows); exclusive-if-local,
+# so it runs alone on a local runner, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_stall_notice_envoy_go_tests",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "stall-notice-envoy/go-tests",
+    ],
+    data = [
+        ":mergestate_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//:go_work",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/dispatch/githubapp:all_files",
+        "//packages/envoy/internal/webhook:all_files",
+        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)

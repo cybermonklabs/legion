@@ -1,10 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "pgmigrate",
     srcs = [
+        "concurrent_index_scan.go",
+        "doc.go",
         "edits.go",
         "identity.go",
+        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
@@ -27,17 +30,28 @@ go_library(
     ],
 )
 
+# testdata/trapchild: the program TestTheTypedReaderRefusesEveryTextAfterATrap starts, built from
+# its main.go and this package, which cmdtest takes from ENVOY_TEST_BINARIES.
+# keep
+go_binary(
+    name = "pgmigrate_test_trapchild",
+    srcs = ["testdata/trapchild/main.go"],
+    deps = [":pgmigrate"],
+)
+
 go_test(
     name = "pgmigrate_test",
     srcs = [
+        "concurrent_index_scan_test.go",
         "context_cut_test.go",
+        "earlier_texts_test.go",
         "edits_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
         "lock_test.go",
+        "nontransactional_restore_test.go",
         "nontransactional_test.go",
-        "operating_limits_test.go",
         "parse_tree_test.go",
         "redaction_differential_test.go",
         "redaction_test.go",
@@ -47,26 +61,30 @@ go_test(
         "testmain_test.go",
         "touched_test.go",
     ],
-    # testdata/trapchild: the program TestTheTypedReaderRefusesEveryTextAfterATrap builds with
-    # cmdtest from its main.go and this package.
     data = glob(["testdata/**"]) + [
+        ":pgmigrate_test_trapchild",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
     embed = [":pgmigrate"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "trapchild",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :pgmigrate_test_trapchild)",
+        }],
+    })},  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL), which
+    # testpg takes in place of a container.
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",

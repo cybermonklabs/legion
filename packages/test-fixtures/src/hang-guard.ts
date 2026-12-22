@@ -1,6 +1,6 @@
 /**
  * A hang guard for a test file whose rows run under a command that sets no measured `--timeout`.
- * `docs/testing.md` ("A Bun test waits for its fact, and its command sets its one guard") holds
+ * `docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md` ("A Bun test waits for its fact, and its command sets its one guard") holds
  * the rule: a command sets one guard, its `--timeout`, measured and noted in its package's `"//"`,
  * and a row or a hook sets none of its own. A command can set no measured guard: an issue's check
  * that runs a file with a bare `bun test <file>` bounds each row and hook at Bun's 5 s default,

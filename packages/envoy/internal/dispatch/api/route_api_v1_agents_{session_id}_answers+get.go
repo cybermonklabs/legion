@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -16,11 +16,17 @@ var _ = declareRoute(routeDecl{
 		" On a database of production size and shape, the partial GIN index events_person_words_destinations " +
 		"reads by session topic and window start in one index condition. Migration 20261125131000 defines the " +
 		"index. For a window with few events from people, the planner can read " +
-		"events_person_words_with_declines by time and then filter by topic.",
+		"events_person_words_with_declines by time and then filter by topic." +
+		" A read of the present that names no max_chars carries cursor, opaque, at the event log's horizon; a read with max_chars, or at a cut, carries none. " +
+		"?after=<cursor> answers what changed since the read that answered it, {session_id, cursor, changed, removed}: changed is each item a write since touched that this list renders over the last 7 days, at its current words, newest first; " +
+		"removed names by kind and id each such item the session reached that the list no longer renders (never an agent's words, which the list never renders); cursor is the next read's. " +
+		"An item that changed through no event naming it, such as its issue's title or its document's name, keeps what the session last read until it reads the whole list again, and so does one whose event, written more than 72 hours before the cursor, the outbox published only after the read that answered the cursor. " +
+		"after beside since or max_chars, a second after, or an after no read answered is 400 INVALID_QUERY; a cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again.",
 	Handler:   (*server).listSessionAnswers,
 	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If a qualifying event names the session's topic but has no such publication time, the answer leaves out both items and total."},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If a qualifying event names the session's topic but has no such publication time, the answer leaves out both items and total. The answer carries no cursor, and an after read answers no change and the cursor it was given."},
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
+		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
+		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
 	},
 })

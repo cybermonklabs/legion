@@ -27,11 +27,13 @@ func HasIAPAssertion(r *http.Request) bool {
 // caller's. Rule decides who may use Dispatch, as it decides for a sign-in (DomainRule: an account
 // of the Workspace domain, by the assertion's hd). IAP signs a fresh assertion for every request,
 // so each request is decided on its own, and no session or refresh token is kept. Every person it
-// admits is recorded as having signed in.
+// admits is recorded as having signed in, once for each entry Cache keeps of them; a nil Cache
+// records them on every request. The assertion is verified on every request, cached or not.
 type IAPIdentity struct {
 	Verifier *oidc.IAPVerifier
 	Rule     SignInRule
 	People   auth.PeopleStore
+	Cache    *Cache
 }
 
 // Login returns the lowercased email of the person a valid assertion names, when Rule admits
@@ -44,10 +46,11 @@ type IAPIdentity struct {
 // that, at WARN, as a fresh one would be.
 //
 // An expired assertion is logged at DEBUG, not WARN: IAP signs a fresh one for every request it
-// passes, so the one request that carries an old assertion is a websocket's heartbeat, which
-// re-checks the upgrade's assertion every few seconds and finds it expired once its ten minutes
-// are up (api.whileCallerResolves), at every socket of every person. Its error is logged whole,
-// since it is built only from a verified assertion and names only the exp IAP signed.
+// passes, so the one request that carries an old assertion is a websocket's credential check,
+// which re-checks the upgrade's assertion every api.Deps.CredentialCheck (1 second) and finds it
+// expired once its ten minutes are up (api.whileCallerResolves), at every socket of every person.
+// Its error is logged whole, since it is built only from a verified assertion and names only the
+// exp IAP signed.
 //
 // A refused assertion is logged by its class alone (oidc.Reason), never its error: for an
 // assertion whose signature failed, the error quotes the token's own unverified iss or aud
@@ -55,32 +58,40 @@ type IAPIdentity struct {
 // Dispatch around IAP would choose that text on every request. The person refusals log the email
 // and hd of a verified assertion, which IAP wrote.
 func (i IAPIdentity) Login(r *http.Request) (string, error) {
+	email, _, err := i.verify(r)
+	if err != nil {
+		return "", err
+	}
+	return recordPerson(r.Context(), i.People, i.Cache, email)
+}
+
+// verify is Login's verdict on the request's assertion without Login's record of its person: the
+// person Rule admits and the claims the verification answered, which Principal reads the
+// request's principal from, or Login's refusal.
+func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
 	raw := r.Header.Get(IAPAssertionHeader)
 	if raw == "" {
-		return "", ErrNoIdentity
+		return "", oidc.Claims{}, ErrNoIdentity
 	}
 	claims, err := i.Verifier.Verify(r.Context(), raw)
 	var expired *oidc.IAPExpiredError
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		return "", fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
+		return "", oidc.Claims{}, fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
 	case errors.As(err, &expired):
 		claims = expired.Claims
 	case err != nil:
 		slog.Warn("dispatch: IAP assertion refused", "reason", oidc.Reason(err))
-		return "", ErrNoIdentity
+		return "", oidc.Claims{}, ErrNoIdentity
 	}
 	email, refused := i.Rule.Person(claims)
 	if refused != nil {
 		slog.Warn("dispatch: IAP person refused", append(i.Rule.RefusalLogFields(claims), "reason", refused)...)
-		return "", ErrNoIdentity
+		return "", oidc.Claims{}, ErrNoIdentity
 	}
 	if expired != nil {
 		slog.Debug("dispatch: IAP assertion expired", "error", err)
-		return "", ErrCredentialExpired
+		return "", oidc.Claims{}, ErrCredentialExpired
 	}
-	if err := i.People.Record(r.Context(), email); err != nil {
-		return "", err
-	}
-	return email, nil
+	return email, claims, nil
 }

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -117,6 +118,9 @@ type relaySocketRigConfig struct {
 	// held, when set, is the gate every connection the replica's server accepts writes through
 	// (heldWrites), which a row holds to hold a socket's writer inside a write.
 	held *heldWrites
+	// connectOptions are options on the socket replica's own NATS connection, such as the max
+	// payload a notice row holds it to (bus.WithMaxPayloadCap); none by default.
+	connectOptions []bus.ConnectOption
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -162,7 +166,8 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 }
 
 // withHeldWrites has every connection the socket's replica accepts write through held's gate, so a
-// row holds a socket's writer inside a write for as long as the row takes (heldWrites).
+// row holds a socket's writer inside a write for as long as the row takes, or, under
+// heldWrites.deadlines, until the write's own deadline (heldWrites).
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
@@ -204,7 +209,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 // the session's socket is offered.
 func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, config.connectOptions...)
 	if err != nil {
 		t.Fatalf("connect the socket's replica: %v", err)
 	}
@@ -224,6 +229,8 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 		Replay:    &spentProofsInMemory{},
 		Address:   listenerSourceAddress,
 		Now:       clock.now,
+		// The socket's tests read what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("build the broker-token verifier: %v", err)
@@ -639,7 +646,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 		header = natsgo.Header{}
 	}
 	subject := "notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"
-	header.Set(relayHeaderSubject, subject)
+	header.Set(bus.RelayHeaderSubject, subject)
 	msg := &natsgo.Msg{
 		Subject: bus.DeliverSubject(session),
 		Reply:   relayFrameReceipt(session),
@@ -718,7 +725,8 @@ func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*we
 
 // heldWrites wraps the socket replica's listener (withHeldWrites) so a row can hold a socket's
 // writer inside a write, as a client that reads nothing holds it, and know that it stays held until
-// the row lets it go: the shape of internal/dispatch/api's heldWrites. gorilla/websocket holds its
+// the row lets it go, or, under deadlines, until the write's own deadline, whichever comes first:
+// the shape of internal/dispatch/api's heldWrites. gorilla/websocket holds its
 // connection's write lock for the whole of each write to the connection, so a writer held at the
 // gate holds that lock, and a close or a ping (WriteControl) waits for it. Holding the writer with
 // TCP backpressure instead (a client that reads nothing, through the least buffers the kernel
@@ -730,6 +738,10 @@ type heldWrites struct {
 	gate chan struct{}
 	// waiting counts the writes waiting at the gate.
 	waiting atomic.Int32
+	// deadlines ends a write waiting at the gate at its write deadline, as the kernel ends a write
+	// that a client reading nothing has blocked, with the timeout a real connection's write returns.
+	// Without it a write waits for the row's release alone.
+	deadlines bool
 }
 
 // listen is newRelaySocketRig's: every connection the server accepts writes through the gate.
@@ -737,9 +749,9 @@ func (held *heldWrites) listen(listener net.Listener) net.Listener {
 	return heldListener{Listener: listener, held: held}
 }
 
-// hold makes every write the server starts from now on wait at the gate until release, however
-// long the row takes to release it. The row's cleanup releases it, ahead of the rig's, so no
-// socket's writer is left waiting at the gate.
+// hold makes every write wait until release, however long the row takes, or, under deadlines,
+// until each write's own deadline. Cleanup releases the gate ahead of the rig's cleanup, so no
+// writer is left waiting.
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
 	held.mu.Lock()
@@ -761,7 +773,8 @@ func (held *heldWrites) release() {
 }
 
 // waitHeld returns once a write waits at the gate, bounded only by the test binary's deadline: from
-// then on its writer holds the connection's write lock until release.
+// then on its writer holds the connection's write lock until release, or, under deadlines, until
+// the write's own deadline.
 func (held *heldWrites) waitHeld(t *testing.T, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (int32, bool) {
@@ -789,9 +802,10 @@ func (l heldListener) Accept() (net.Conn, error) {
 	return &heldConn{Conn: conn, held: l.held}, nil
 }
 
-// heldConn is one accepted connection whose writes wait at the gate. A write waits there for the
-// row's release alone: the write deadline the writer set moves on by the time the write waited, so
-// a release later than that deadline still lets the write through rather than failing it.
+// heldConn is one accepted connection whose writes wait at the gate. Without heldWrites.deadlines a
+// write waits there for the row's release alone: the write deadline the writer set moves on by the
+// time the write waited, so a release later than that deadline still lets the write through rather
+// than failing it. With it, a write still at the gate at its deadline fails as a timeout.
 type heldConn struct {
 	net.Conn
 	held     *heldWrites
@@ -817,6 +831,9 @@ func (c *heldConn) setWriteDeadline(at time.Time) {
 
 func (c *heldConn) Write(p []byte) (int, error) {
 	if gate := c.held.current(); gate != nil {
+		if c.held.deadlines {
+			return c.writeByDeadline(gate, p)
+		}
 		reached := time.Now()
 		c.held.waiting.Add(1)
 		<-gate
@@ -831,6 +848,31 @@ func (c *heldConn) Write(p []byte) (int, error) {
 		}
 	}
 	return c.Conn.Write(p)
+}
+
+// writeByDeadline is Write's wait at gate under heldWrites.deadlines: the write goes on at the
+// row's release, or fails at the write deadline its writer set, with the timeout a real
+// connection's blocked write fails with, whichever comes first. A write with no deadline waits for
+// the release alone.
+func (c *heldConn) writeByDeadline(gate chan struct{}, p []byte) (int, error) {
+	c.mu.Lock()
+	deadline := c.deadline
+	c.mu.Unlock()
+	var expired <-chan time.Time
+	if !deadline.IsZero() {
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		expired = timer.C
+	}
+	c.held.waiting.Add(1)
+	select {
+	case <-gate:
+		c.held.waiting.Add(-1)
+		return c.Conn.Write(p)
+	case <-expired:
+		c.held.waiting.Add(-1)
+		return 0, &net.OpError{Op: "write", Net: c.LocalAddr().Network(), Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.ErrDeadlineExceeded}
+	}
 }
 
 // awaitControlWriteWaiting returns once a goroutine of the process waits in gorilla/websocket's
@@ -862,30 +904,22 @@ func awaitControlWriteWaiting(t *testing.T, what string) {
 // flood publishes n relay frames of 512 KiB on session's relay subject, far more than a
 // connection's buffers hold when n is in the tens, and returns once the server holds them. Each
 // names an event of relaySocketProject as its stored subject, which the edge's rule passes
-// (edgeFrameVerdict), so each is written to the socket.
+// (edgeFrameVerdict), so each is written to the socket. The flush that waits for the server waits
+// as long as the test may (testnats.Context, which gives a deadline nats.go's flush accepts under
+// -timeout 0 too), not nats.go's 10 s (Conn.Flush): on a loaded runner the server took longer than
+// that to take one flood of 10 MiB beside the others, and the row failed with "nats: timeout" for
+// that alone.
 func flood(t *testing.T, url, session string, n int) {
 	t.Helper()
 	publisher := testnats.Connect(t, url)
 	data := bytes.Repeat([]byte("x"), 512<<10)
-	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	header := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
 		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: data}); err != nil {
 			t.Fatalf("publish frame %d: %v", i, err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the frames: %v", err)
-	}
-}
-
-// awaitBlockedWrite returns once socket holds a frame behind the one it is writing to its
-// client, failing the test when it never does within 10 s.
-func awaitBlockedWrite(t *testing.T, socket *relaySocket) {
-	t.Helper()
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool {
-		frames, _ := socket.held()
-		return frames > 1
-	}) {
-		t.Fatal("the socket never held a frame behind the one it was writing")
 	}
 }

@@ -251,8 +251,9 @@ const OmpVersionUnread = "unread"
 
 // sessionIDFlagMark carries, on the OK line, whether the image's Oh My Pi takes --session-id
 // (capabilities.ReadOmpSessionFlags): OmpFlagTaken, OmpFlagAbsent, or OmpFlagUnread. A daemon that
-// sets runtime.kubernetes.agent_secrets.exchange_audience starts each new Oh My Pi role with
-// `--session-id <id>`, so its probe Sandbox passes only an image whose line says OmpFlagTaken.
+// sets runtime.kubernetes.agent_secrets.exchange_audience starts each new Oh My Pi role of a pod
+// that carries the exchange identity with `--session-id <id>`, so its probe Sandbox passes only an
+// image whose line says OmpFlagTaken.
 const sessionIDFlagMark = "omp-session-id="
 
 // resumeInCWDFlagMark carries, on the OK line, whether the image's Oh My Pi takes

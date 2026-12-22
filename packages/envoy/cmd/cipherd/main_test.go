@@ -409,7 +409,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	want := map[string]string{
 		"system:serviceaccount:example:example-sa": "example-service",
 		"system:serviceaccount:example:another-sa": "example-service",
@@ -433,8 +433,9 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 // exchange that BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL names. The local stack's check of the
 // anthropic kind reads both stand-ins' records, so a minter that kept Google's and Anthropic's own
 // endpoints would send the stack's mint to the internet and the check would read nothing.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (ciphertokentest.NewMetadataStand, t.Setenv).
 func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (ciphertokentest.NewMetadataStand, t.Setenv).
 	const (
 		account   = "robot-1@acme-deployment.iam.gserviceaccount.com"
 		standIn   = "sk-ant-oat01-the-stand-ins-token"
@@ -472,7 +473,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
 	})
@@ -574,10 +575,11 @@ func noAWSEnv(t *testing.T) []string {
 	}
 }
 
-// buildBroker builds cmd/cipherd into a temporary directory and returns its path.
+// buildBroker builds cmd/cipherd into a temporary directory and returns its path. Under Bazel,
+// cmdtest takes the declared :cipherd instead (ENVOY_TEST_BINARIES).
 func buildBroker(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker", Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "broker"})
 }
 
 // buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
@@ -587,7 +589,6 @@ func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "cipherd-test-time-unit",
 		Flags: []string{"-tags", "cipher_test_time_unit"},
-		Env:   append(os.Environ(), "GOTOOLCHAIN=go1.27.3"),
 	})
 }
 
@@ -1358,6 +1359,16 @@ func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
 func profilesFile(t *testing.T, profiles string) string {
 	t.Helper()
 	return writeTempFile(t, "profiles.json", []byte(profiles))
+}
+
+// emptyProfilesAt is the BROKER_PROFILES_FILE setting of a file that serves no profile, at
+// generation: what a broker of no profiles file needs when it starts on a database another
+// configuration's broker committed the policy head of, with a configuration of its own, since a
+// changed configuration needs a greater generation (store.CommitPolicyRevision refuses it at the
+// head's).
+func emptyProfilesAt(t *testing.T, generation int64) string {
+	t.Helper()
+	return "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, `{"profiles": []}`, generation))
 }
 
 // airlockCAFiles writes a self-signed certificate authority and its key into files of t's own

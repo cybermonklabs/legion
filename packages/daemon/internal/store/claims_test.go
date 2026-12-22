@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -20,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // at is a time Postgres stores exactly: timestamptz keeps microseconds.
@@ -124,8 +127,8 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 
 // everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
 // in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
-// after it writes. The daemon itself never reads every row of claims (EveryClaimOfProject and the
-// keyed reads beside it), so this read lives in the tests alone.
+// after it writes. The daemon itself never reads every row of claims, nor every claim of a project
+// (projectClaimsForTest), so this read lives in the tests alone.
 func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, claimSelect+" order by c.token")
@@ -422,11 +425,12 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a task of a next change written before the generation's start at the branch ran starts the
-// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
-// it: before the start, with what the start answered, and with the mark that the architect was told
-// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
-// task that starts nothing reads back with none, also over a delivery that had one.
+// Where the role of a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from it, so a
+// restart between the queue and the send reads the start back and the send names it. A row an
+// earlier release wrote, which also holds what its start answered and whether a refusal was told,
+// reads back with the start alone. A task that starts nothing reads back with none, also over a
+// delivery that had one.
 func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -435,23 +439,31 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
-	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	branch := supervise.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("c", 40)}
 	queued := at(1)
-	for _, put := range []supervise.Delivery{
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
-		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
-	} {
-		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
-			t.Fatalf("put the delivery %s: %v", put.ID, err)
-		}
-		got := onlyClaim(t, store).Pending
-		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
-			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
-			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
-		}
+	starting := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: branch}
+	if err := store.PutDelivery(ctx, c.Token, starting); err != nil {
+		t.Fatalf("put the delivery %s: %v", starting.ID, err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt != branch {
+		t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, starting.ID, branch)
+	}
+
+	earlier := `{"bookmark": "legion/LEGION-213", "base": "main", "mergedHead": "` + strings.Repeat("c", 40) + `", "started": {"moved": true, "from": "` +
+		strings.Repeat("a", 40) + `", "at": "` + strings.Repeat("b", 40) + `", "behindBase": true}, "told": true}`
+	if _, err := store.pool.Exec(ctx, `update pending_task_deliveries set start_at = $2::jsonb where claim_token = $1`, string(c.Token), earlier); err != nil {
+		t.Fatalf("write the start as an earlier release wrote it: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != starting.ID || got.StartAt != branch {
+		t.Fatalf("the delivery an earlier release wrote read back = %+v, want %s with the start %+v", got, starting.ID, branch)
+	}
+
+	plain := supervise.Delivery{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued}
+	if err := store.PutDelivery(ctx, c.Token, plain); err != nil {
+		t.Fatalf("put the delivery %s: %v", plain.ID, err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != plain.ID || got.StartAt != (supervise.StartAt{}) {
+		t.Fatalf("the delivery read back = %+v, want %s with no start", got, plain.ID)
 	}
 }
 
@@ -494,10 +506,10 @@ func TestADeliveryCarriesTheLookIDItsTaskGives(t *testing.T) {
 }
 
 // The phase a task was queued for is what says the task is still the work to do, and it has to
-// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under a
-// new id, and a restart then reads the delivery back from this table. A phase lost on either side
-// of that round trip brings back the drop this column exists to make: the daemon would send a
-// finished phase's task to a worker that had moved on, silently, after every restart.
+// survive the path that rewrites the delivery: a prompt refused or unanswered is re-put under its
+// id, unconfirmed, and a restart then reads the delivery back from this table. A phase lost on
+// either side of that round trip brings back the drop this column exists to make: the daemon would
+// send a finished phase's task to a worker that had moved on, silently, after every restart.
 func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -511,19 +523,61 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 		t.Fatalf("put delivery: %v", err)
 	}
 
-	// What promptFailed does: the same task under a new id, unconfirmed.
-	rotated := queued
-	rotated.ID = "S4YXQ2F7TDNX"
-	if err := store.PutDelivery(ctx, c.Token, rotated); err != nil {
-		t.Fatalf("re-put the delivery under its new id: %v", err)
+	// What promptFailed does: the same task re-put under its id, unconfirmed and unread.
+	retaken := queued
+	retaken.Prompted = true
+	if err := store.PutDelivery(ctx, c.Token, retaken); err != nil {
+		t.Fatalf("re-put the delivery: %v", err)
 	}
 
 	read := onlyClaim(t, store)
 	if read.Pending == nil {
 		t.Fatal("the restarted daemon read no pending delivery")
 	}
-	if read.Pending.ID != rotated.ID || read.Pending.Phase != phase.Implementing {
-		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, rotated.ID, phase.Implementing)
+	if read.Pending.ID != queued.ID || read.Pending.Phase != phase.Implementing {
+		t.Fatalf("delivery read back = %+v, want %s queued for %s", read.Pending, queued.ID, phase.Implementing)
+	}
+}
+
+// A delivery's row keeps what its last write knew of the shim's record of its id
+// (supervise.Delivery.ShimRecord): the news every prompt of the id carried, unknown news, and none,
+// each as written. A row an older daemon wrote another delivery over without naming the column
+// holds a record of the earlier delivery's id, which reads as none.
+func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-reviewer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
+	for _, record := range []supervise.ShimRecord{
+		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true},
+		{Generation: 3},
+		{},
+	} {
+		d.ShimRecord = record
+		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+			t.Fatalf("put the delivery recording %+v: %v", record, err)
+		}
+		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
+			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
+		}
+	}
+
+	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
+		return err
+	}); err != nil {
+		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
+		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
 	}
 }
 
@@ -531,7 +585,7 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
 // what the provider-errors notice is counted from, and neither a restart nor a re-put of the
-// delivery under a new id may lose either.
+// delivery may lose either.
 func TestAProviderErrorsLadderAndItsRunRoundTrip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -606,6 +660,147 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 	}
 
 	sameClaim(t, onlyClaim(t, store), second)
+}
+
+// A claim's wake place round-trips through this release's writes, whatever state they move the
+// claim through, and a store opened again after a restart reads it back. A write of the release
+// before the column moves the claim's state or generation and leaves wake_place as it stands:
+// the read then drops the position that write made stale, though the column still holds it.
+func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	place := wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2), Joined: 1}
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State = supervise.StateRetired
+	want.WakePlace = &place
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	want.State, want.Generation = supervise.StateQueued, want.Generation+1
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	restarted := secondStore(t, st, func(*pgxpool.Config) {})
+	sameClaim(t, onlyClaim(t, restarted), want)
+
+	stale := func(name, statement string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, statement, string(want.Token)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var held bool
+		if err := st.Pool().QueryRow(ctx, "select wake_place is not null from claims where token = $1", string(want.Token)).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			t.Fatalf("%s cleared wake_place; the case needs the stale position still stored", name)
+		}
+		sameClaim(t, onlyClaim(t, restarted), want)
+	}
+	// Each statement is what a write of the release before the column does to these columns.
+	want.State, want.WakePlace = supervise.StateRetired, nil
+	stale("the old release's state write", "update claims set state = 'retired' where token = $1")
+	want.State, want.WakePlace = supervise.StateQueued, &place
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, restarted), want)
+	want.Generation, want.WakePlace = want.Generation+1, nil
+	stale("the old release's launch write", "update claims set generation = generation + 1 where token = $1")
+}
+
+func TestWakePlaceMigrationRollsBackAndForwards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	c.WakePlace = &wakepace.SavedPlace{Boot: 7, Sequence: 3, Queue: wakepace.Second, JoinedAt: at(2)}
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	back, err := migrations.WayBack(claimWakePlaceVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, back)
+	execAll(t, st, "update claims set session = 'old-release-session'")
+	applied, err := st.Migrate(ctx)
+	if err != nil || applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, err %v; want one", applied, err)
+	}
+	c.Session, c.WakePlace = "old-release-session", nil
+	sameClaim(t, onlyClaim(t, st), c)
+}
+
+// A retired claim's answered model (supervise.Claim.AnsweredModel) round-trips through this
+// release's writes, and a store opened again after a restart reads it back. A write of the release
+// before the column moves the claim's session, state or generation and leaves answered_model as it
+// stands: the read then drops the model that write made stale, though the column still holds it.
+func TestARetiredClaimsAnsweredModelSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-tester")
+	want.State, want.Locator, want.AnsweredModel = supervise.StateRetired, nil, "second/tester-model"
+	answered := want
+	if err := st.PutClaim(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	sameClaim(t, onlyClaim(t, st), want)
+	restarted := secondStore(t, st, func(*pgxpool.Config) {})
+	sameClaim(t, onlyClaim(t, restarted), want)
+
+	stale := func(name, statement string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, statement, string(want.Token)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var held bool
+		if err := st.Pool().QueryRow(ctx, "select answered_model is not null from claims where token = $1", string(want.Token)).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			t.Fatalf("%s cleared answered_model; the case needs the stale model still stored", name)
+		}
+		sameClaim(t, onlyClaim(t, restarted), want)
+		want = answered
+		if err := st.PutClaim(ctx, want); err != nil {
+			t.Fatal(err)
+		}
+		sameClaim(t, onlyClaim(t, restarted), want)
+	}
+	// Each statement is what a write of the release before the column does to these columns.
+	want.Session, want.AnsweredModel = "old-release-session", ""
+	stale("the old release's session write", "update claims set session = 'old-release-session' where token = $1")
+	want.State, want.AnsweredModel = supervise.StateSuspended, ""
+	stale("the old release's state write", "update claims set state = 'suspended' where token = $1")
+	want.Generation, want.AnsweredModel = want.Generation+1, ""
+	stale("the old release's launch write", "update claims set generation = generation + 1 where token = $1")
+}
+
+func TestAnsweredModelMigrationRollsBackAndForwards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-tester")
+	c.State, c.Locator, c.AnsweredModel = supervise.StateRetired, nil, "second/tester-model"
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	back, err := migrations.WayBack(claimAnsweredModelVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, st, back)
+	applied, err := st.Migrate(ctx)
+	if err != nil || applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, err %v; want one", applied, err)
+	}
+	c.AnsweredModel = ""
+	sameClaim(t, onlyClaim(t, st), c)
 }
 
 // A claim's plugin contract and the daemon contract its last stale relaunch was made for are
@@ -1289,7 +1484,7 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 }
 
 // The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
-// reads it (EveryClaimOfProject): the claim with its pending delivery where it holds one, the
+// reads it (LiveClaims, claimSelect): the claim with its pending delivery where it holds one, the
 // claim alone where it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()
@@ -1396,7 +1591,7 @@ func TestRetireDeliveryRefusesADeliveryTheClaimDoesNotHold(t *testing.T) {
 // on the claim rather than on the delivery, and the daemon answers them in opposite ways. The
 // row holds no delivery at all: the retirement this caller already committed, whose answer a
 // broken connection lost, which supervise reads as its own write made good. Or the row holds a
-// delivery under another id: a write that rotated the id committed after its answer was cut
+// delivery under another id: a write of another delivery committed after its answer was cut
 // off, which is no retirement of anything and fails the decision. Only the row can tell them
 // apart, so the store does, in the transaction the delete found nothing in, and the second
 // refusal names both ids — the one asked for and the one the row holds — since an operator
@@ -1418,11 +1613,11 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 		t.Fatalf("the refusal of a row holding nothing also reads as one holding another delivery: %v", err)
 	}
 
-	// The rotation committed after its answer was cut off: the row holds the new delivery while
-	// the caller is retiring the old one.
-	rotated := supervise.Delivery{ID: "delivery-rotated", Task: "review it again", QueuedAt: at(8)}
-	if err := store.PutDelivery(ctx, c.Token, rotated); err != nil {
-		t.Fatalf("put the rotated delivery: %v", err)
+	// The write of another delivery committed after its answer was cut off: the row holds that
+	// delivery while the caller is retiring the one it holds.
+	other := supervise.Delivery{ID: "delivery-other", Task: "review it again", QueuedAt: at(8)}
+	if err := store.PutDelivery(ctx, c.Token, other); err != nil {
+		t.Fatalf("put the other delivery: %v", err)
 	}
 
 	err = store.RetireDelivery(ctx, c, "delivery-old")
@@ -1432,7 +1627,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 	if errors.Is(err, supervise.ErrNoSuchDelivery) {
 		t.Fatalf("the refusal reads as a retirement already made, which would drop the delivery its caller holds: %v", err)
 	}
-	for _, want := range []string{"delivery-old", rotated.ID} {
+	for _, want := range []string{"delivery-old", other.ID} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q: %v", want, err)
 		}
@@ -1440,7 +1635,7 @@ func TestRetireDeliveryTellsARetirementAlreadyMadeFromARetirementUnderAnotherId(
 
 	// Neither refusal wrote anything: the claim it carried went back with the delete, and the
 	// delivery the row holds is where it was.
-	c.Pending = &rotated
+	c.Pending = &other
 	sameClaim(t, onlyClaim(t, store), c)
 }
 
@@ -1857,7 +2052,7 @@ type activityReport struct {
 	reminder   time.Time
 }
 
-// A session's activity report counts for the process that made it and for no other. The four
+// A session's activity report counts for the process that made it and for no other. The five
 // columns survive every write but a launch's: a launch moves the claim's generation on
 // (supervise's launchNow), and putClaim clears the report in that same write, leaving the zero
 // values that already say this session has reported nothing. All three readers of those columns

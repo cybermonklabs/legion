@@ -34,7 +34,7 @@ func (r *rig) settleOn(ctx string) {
 	r.t.Helper()
 	tail := one[nativeclient.SendTail](r.t, r.step(nativeclient.Subscribed{Now: r.now, Context: ctx})).Request.RequestID
 	read := one[nativeclient.SendCatchup](r.t, r.step(nativeclient.TailAnswer{Now: r.now, Context: ctx, Answer: listenerwire.CatchupTailAnswer{
-		RequestID: tail, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
+		RequestID: tail, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 	}}))
 	r.step(nativeclient.CatchupAnswer{Now: r.now, Context: ctx, Answer: listenerwire.CatchupCatchupAnswer{
 		RequestID: read.Request.RequestID,
@@ -143,7 +143,7 @@ func TestAScopeChangeRegistersStopsReadsAndRetiresInOrder(t *testing.T) {
 	}
 	none[nativeclient.SendCatchup](t, r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 12, TailAt: r.now},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 12, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 	}}))
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n,
 		RequestID: reg.Request.RequestID,
@@ -226,7 +226,7 @@ func TestAScopeChangeRetiresTheOldContextOnlyOnceTheNewRegistrationIsInForce(t *
 	reg := one[nativeclient.SendRegistration](t, effects).Request
 	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 	}})
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n,
 		RequestID: reg.RequestID,
@@ -265,7 +265,7 @@ func TestARetirementKeepsItsChangeIDAcrossEveryRetry(t *testing.T) {
 	reg := one[nativeclient.SendRegistration](t, effects).Request
 	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 	}})
 	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: n,
 		RequestID: reg.RequestID,

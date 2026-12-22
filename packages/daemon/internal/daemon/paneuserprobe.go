@@ -489,7 +489,7 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 // same user, and only of paths the daemon has already read as regular files itself.
 //
 // Each path is asked about once, as DaemonKeyFiles names each of its own once: a deployment that
-// names one overlay for several roles — the shape docs/kubernetes.md and the running-legion guide
+// names one overlay for several roles — the shape docs/kubernetes/operator-configuration.md and the running-legion guide
 // write, where the implementer, the tester and the merger share one file — names that path as
 // many times as it has roles, and the answers, which are one per path, would then be fewer than
 // the paths asked about. The answers are the helper's, so a line that names a path the request

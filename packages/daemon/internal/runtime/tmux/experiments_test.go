@@ -120,6 +120,7 @@ func panePrompt(t *testing.T, role claim.Role, argv []string) string {
 // prove less than it says. The other runtime's twelve are its own package's
 // (runtime/sandbox's experiments_test).
 func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
+	t.Parallel()
 	launches := 0
 	for _, tc := range []struct {
 		name     string
@@ -163,6 +164,7 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 // names none. The one pair is its spend attributes, which name the control arms in legion.arms, so
 // a call of a control tree reads as control rather than as a tree in no experiment.
 func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	// One spec for both launches, so the two differ by the arms the spec carries alone.
 	control := twoExperimentRuntime(t, stateDir, false).spec(t, claim.RoleTester)
@@ -206,6 +208,7 @@ func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.
 // controller runs in neither. Two controller launches are read, and the test fails below two, so
 // neither deployment can quietly drop out of the comparison.
 func TestTheControllerCarriesNoVariant(t *testing.T) {
+	t.Parallel()
 	read := 0
 	for _, tc := range []struct {
 		name     string
@@ -237,6 +240,7 @@ func TestTheControllerCarriesNoVariant(t *testing.T) {
 // wording every site uses (runtime.validateControllerShape), and one told a variant's
 // instructions is refused beside it.
 func TestAControllerCarryingAVariantIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  func(*runtime.SpawnSpec)

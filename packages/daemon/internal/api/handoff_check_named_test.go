@@ -37,7 +37,7 @@ func TestAStepsCompletionWithNoCheckCompletesTheStep(t *testing.T) {
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	takeTask(t, h, c.token, "outbox:testing-1", "test it", 1, 1)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
+		Commit: headSHA, Report: c.report("test", 1)}))
 	lastCompletion(t, facts)
 }
 
@@ -81,7 +81,7 @@ func TestAVerifyingIssuesUnnamedLookReportAsksForItsCheckOpening(t *testing.T) {
 	// The plugin prepares a phase completion from the tester's handoff record when the
 	// call omits the opening. Its commit must not bypass the unnamed-look refusal.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "production passes", Verdict: "pass",
-		Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}),
+		Commit: headSHA, Report: c.report("test", 1)}),
 		http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	if !strings.Contains(message, "serves a look of "+key+"'s production check") ||
 		!strings.Contains(message, "checkOpenedAt") || strings.Contains(message, "no phase of it is open") {
@@ -123,7 +123,7 @@ func TestAMergerHoldingItsMergeTaskUnreadCompletesItWhileTheIssueIsVerifying(t *
 }
 
 // The merger's held-task exception takes only its own unread merging task, of the issue's current
-// generation and of the entry its row stands on, and only while the issue is in verifying. A
+// generation and of the entry its run stands on, and only while the issue is in verifying. A
 // merger's held merging task of another entry is refused naming both entries. A task of another
 // generation, a task of another phase, another role's claim holding the merging task, and the
 // merger's own merging task while the issue is in implementing, after a move back, are each
@@ -141,7 +141,7 @@ func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused
 		{
 			name: "a merging task of another entry", role: claim.RoleMerger, mergerEntry: 2,
 			task: supervise.RequestDeliver{ID: "outbox:merge-1", Task: "Merge pull request #42.", Generation: 1, Phase: phase.Merging, Entry: 1},
-			says: []string{"the task this claim holds (outbox:merge-1) is entry 1 of the merging phase, and the merger's row of LEGION-208 stands on entry 2"},
+			says: []string{"the task this claim holds (outbox:merge-1) is entry 1 of the merging phase", "the merger's run of LEGION-208 stands on entry 2"},
 		},
 		{
 			name: "a merging task of another generation", role: claim.RoleMerger, mergerEntry: 1,
@@ -181,12 +181,7 @@ func TestACompletionInVerifyingOrImplementingFromAHeldTaskThatBacksNoneIsRefused
 			}
 			mergedWithItsMergerAtWork(t, h, handlers, merger.token)
 			if tc.mergerEntry != 1 {
-				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token,
-						EntryTask: "Merge pull request #42.", Entry: tc.mergerEntry})
-				}); err != nil {
-					t.Fatalf("raise the merger's entry: %v", err)
-				}
+				seedEntryRun(t, h, statusRoot, claim.RoleMerger, record.RunEntry{Entry: tc.mergerEntry, Task: "Merge pull request #42."})
 			}
 			if tc.at != "" {
 				acceptPhase(t, h, statusRoot, tc.at)
@@ -232,7 +227,7 @@ func TestOneClaimsStepAndLookAreEachTheCallThatSaysSo(t *testing.T) {
 			m, _ := h.supervisor.Machine(c.token)
 			step := func() {
 				completion(t, h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass",
-					Commit: headSHA, HandoffID: c.writeHandoff("test", 1), HandoffVersion: 1}))
+					Commit: headSHA, Report: c.report("test", 1)}))
 				lastCompletion(t, facts)
 			}
 			look := func() {
@@ -340,9 +335,8 @@ func TestANamedCheckReportRefusesPhaseOnlyFields(t *testing.T) {
 		req  HandoffCompleteRequest
 	}{
 		{"commit", HandoffCompleteRequest{Commit: headSHA}},
-		{"handoff id", HandoffCompleteRequest{HandoffID: "test-phase-1"}},
-		{"handoff version", HandoffCompleteRequest{HandoffVersion: 1}},
-		{"all phase fields", HandoffCompleteRequest{Commit: headSHA, HandoffID: "test-phase-1", HandoffVersion: 1}},
+		{"report", HandoffCompleteRequest{Report: `{"note":"production passes"}`}},
+		{"all phase fields", HandoffCompleteRequest{Commit: headSHA, Report: `{"note":"production passes"}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -373,8 +367,8 @@ func TestAStartedStepsLateCompletionBesideItsRolesLookIsRecorded(t *testing.T) {
 	testLateNamedCompletion(t, true, true, "")
 }
 
-func TestAStartedStepsLateCompletionWithNoRecordIsRefused(t *testing.T) {
-	testLateNamedCompletion(t, true, false, "HANDOFF_RECORD_REQUIRED")
+func TestAStartedStepsLateCompletionWithNoReportIsRefused(t *testing.T) {
+	testLateNamedCompletion(t, true, false, "HANDOFF_REPORT_REQUIRED")
 }
 
 func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string) {
@@ -385,10 +379,11 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	c := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 	if started {
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token, Entry: 1, EntryTask: "test this change"})
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: c.issue, Role: claim.RoleTester, Claim: c.token})
 		}); err != nil {
 			t.Fatal(err)
 		}
+		seedEntryRun(t, h, c.issue, claim.RoleTester, record.RunEntry{Entry: 1, Task: "test this change"})
 		takeTask(t, h, c.token, "outbox:testing-1", "test this change", 1, 1)
 	}
 	c.worksLook(t, 2, checkOpenedAt)
@@ -406,11 +401,15 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 	}
 	req := HandoffCompleteRequest{GrantID: c.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA}
 	if hasRecord {
-		req.HandoffID, req.HandoffVersion = c.writeHandoff("test", 1), 1
+		req.Report = c.report("test", 1)
 	}
 	response := h.complete(req)
 	if want != "" {
-		refused(t, response, http.StatusConflict, want)
+		status := http.StatusConflict
+		if want == "HANDOFF_REPORT_REQUIRED" {
+			status = http.StatusBadRequest
+		}
+		refused(t, response, status, want)
 	} else {
 		completion(t, response)
 	}
@@ -419,7 +418,7 @@ func testLateNamedCompletion(t *testing.T, started, hasRecord bool, want string)
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("refusal changed tester row:\nbefore %+v\nafter %+v", before, after)
 		}
-	} else if !after.Completed() || after.HandoffRecord != req.HandoffID || after.HandoffVersion != 1 || after.HandoffCommit != headSHA {
+	} else if !after.Completed() || after.HandoffRecord != h.writtenRecord(req.Report).ID || after.HandoffVersion != 1 || after.HandoffCommit != headSHA {
 		t.Fatalf("late completion = %+v, want the fresh testing handoff", after)
 	}
 	if got := recordedCheck(t, h, c.issue); !reflect.DeepEqual(got, check) {

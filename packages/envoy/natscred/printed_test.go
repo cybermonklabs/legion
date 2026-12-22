@@ -215,7 +215,7 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			return err
 		}, []string{"the token is not a JWT"}},
 		{"a token cut short of its signature, read for its expiry (expiry.go, claimsOf)", func(t *testing.T) error {
-			_, err := natscred.ExpiryOf(cut)
+			_, err := natscred.Expiry(cut)
 			return err
 		}, []string{"the token is not a JWT"}},
 		{"a token whose payload is no base64url (expiry.go, claimsOf)", func(t *testing.T) error {
@@ -226,8 +226,8 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 			_, err := natscred.Identity(notJSON)
 			return err
 		}, []string{"the token is not a JWT"}},
-		{"a token that names no expiry (expiry.go, expiryOf)", func(t *testing.T) error {
-			_, err := natscred.ExpiryOf(noExpiry)
+		{"a token that names no expiry (expiry.go, Expiry)", func(t *testing.T) error {
+			_, err := natscred.Expiry(noExpiry)
 			return err
 		}, []string{"the token names no expiry"}},
 		{"a token that names no account (expiry.go, Identity)", func(t *testing.T) error {
@@ -261,11 +261,8 @@ func TestNatscredPrintsNoCredential(t *testing.T) {
 				refused = onToken(ctx, &cipherclient.Token{AccessToken: token, Expiry: time.Now().Add(15 * time.Minute)})
 				return refused
 			}
-			renewal := func(renewed *cipherclient.Token) time.Time {
-				return renewed.Expiry.Add(-cipherclient.DefaultRenewBefore)
-			}
 			presented := &cipherclient.Token{AccessToken: presentedToken, Expiry: time.Now().Add(time.Minute)}
-			natscred.SessionKeeper(run, renewal, presented).Keep(t.Context(), nc)
+			natscred.SessionKeeper(run, halfLeft, presented).Keep(t.Context(), nc)
 			return refused
 		}, []string{"reconnect with the renewed token", "connection closed"}},
 	} {

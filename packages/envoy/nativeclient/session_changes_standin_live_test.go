@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // The catch-up runtime on this branch decides a context from its records in ENVOY_NOTIFICATIONS
@@ -42,7 +43,7 @@ func newHeadResponder(t *testing.T, r *liveRig, topics []string) *headResponder 
 	t.Helper()
 	h := &headResponder{t: t, r: r, heads: map[string]listenerwire.CatchupContextHead{}, seq: r.registration - 1}
 	h.heads[r.ctx] = h.registration(id.New(), topics, liveToken)
-	conn := r.cluster.Connect(t, 0, r.cluster.Answerer)
+	conn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	if _, err := conn.Subscribe(native.CatchupPrefix+"*.session."+liveSession+".*", h.serve); err != nil {
 		t.Fatalf("subscribe the head responder: %v", err)
 	}
@@ -88,17 +89,18 @@ func (h *headResponder) registration(change string, topics []string, token nativ
 	digests := h.digestsOf(topics)
 	touched := make([]listenerwire.CatchupHeadTouch, len(digests))
 	for i, digest := range digests {
-		touched[i] = listenerwire.CatchupHeadTouch{T: digest, F: true}
+		touched[i] = listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}}
 	}
+	identity := listenerwire.CatchupHeadIdentity{Origin: h.r.writer.ContextRecordsIdentity()}
 	return h.canonical(listenerwire.CatchupContextHead{
 		Status:       listenerwire.CatchupStatusRegistered,
 		StatusBefore: listenerwire.CatchupStatusUnknown,
 		Registration: listenerwire.CatchupHeadRegistration{
-			Seq: &seq, Stream: h.r.writer.RegistrationStream(), ID: change, Accepted: digests,
-			Watermark: listenerwire.CatchupHeadWatermark{Seq: h.r.writer.MailboxTail(), At: time.Now()},
+			ContextRetirementPair: &native.ContextRetirementPair{Seq: seq, Stream: h.r.writer.RegistrationStream()}, ID: change, Identity: identity, Accepted: digests,
+			Watermark: listenerwire.CatchupHeadWatermark{MailboxStreamID: h.r.writer.MailboxIdentity(), ContextWatermark: native.ContextWatermark{Seq: h.r.writer.MailboxTail(), At: time.Now()}},
 		},
 		Follows: digests,
-		Change:  listenerwire.CatchupHeadChange{ID: change, Kind: listenerwire.CatchupChangeRegistration, Topics: touched},
+		Change:  listenerwire.CatchupHeadChange{ID: change, Identity: identity, Kind: listenerwire.CatchupChangeRegistration, Topics: touched},
 		Parts:   uint64(len(parts)),
 	})
 }
@@ -112,7 +114,7 @@ func (h *headResponder) changed(head listenerwire.CatchupContextHead, change str
 		h.retired = h.seq
 	}
 	head.Follows = h.digestsOf(topics)
-	head.Change = listenerwire.CatchupHeadChange{ID: change, Kind: kind, Topics: []listenerwire.CatchupHeadTouch{}}
+	head.Change = listenerwire.CatchupHeadChange{ID: change, Identity: listenerwire.CatchupHeadIdentity{Origin: h.r.writer.ContextRecordsIdentity()}, Kind: kind, Topics: []listenerwire.CatchupHeadTouch{}}
 	return h.canonical(head)
 }
 
@@ -154,7 +156,7 @@ func (h *headResponder) held() map[string]listenerwire.CatchupContextHead {
 // commit is the commit answer of change, whose head is head.
 func (h *headResponder) commit(head listenerwire.CatchupContextHead, change string) *native.ContextCommitAnswer {
 	return &native.ContextCommitAnswer{
-		Change: change, Seq: h.seq, RegistrationSeq: *head.Registration.Seq, RegistrationStream: head.Registration.Stream,
+		Change: change, Seq: h.seq, RegistrationSeq: head.Registration.Seq, RegistrationStream: head.Registration.Stream,
 		Watermark: native.ContextWatermark{Seq: head.Registration.Watermark.Seq, At: head.Registration.Watermark.At},
 	}
 }
@@ -215,7 +217,7 @@ func (h *headResponder) serve(msg *nats.Msg) {
 		if req, ok := decoded[listenerwire.CatchupTailRequest](h.t, msg); ok {
 			ans := listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Refusal: refusal}
 			if refusal == nil {
-				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at}
+				ans.Result = &listenerwire.CatchupTailResult{MailboxStreamID: h.r.writer.MailboxIdentity(), TailSeq: tail, TailAt: at, Registration: tailRegistration(h.r.writer.MailboxIdentity(), at)}
 			}
 			respond(h.t, msg, ans)
 		}

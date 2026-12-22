@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
@@ -107,15 +108,14 @@ func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasu
 }
 
 // The measurement captures the statement the store actually sends, including its parameters.
+//
+//nolint:paralleltest // in deep mode it reads page identities from pg_buffercache, the server-wide buffer pool, which other tests' traffic can evict between the probe and the reading; the block totals and index levels it asserts are per connection and per database.
 func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
-	// Not parallel: in deep mode it reads page identities from pg_buffercache, the server-wide
-	// buffer pool, which other tests' traffic can evict between the probe and the reading; the
-	// block totals and index levels it asserts are per connection and per database.
 	ctx := context.Background()
 	dsn := migratedStoreTemplate.Clone(t, "legion_pause_measure")
 	trace := &pauseTracer{}
 	st := meteredStore(t, dsn, trace)
-	if _, err := st.Pool().Exec(ctx, withoutAutovacuum); err != nil {
+	if _, err := st.Pool().Exec(ctx, claimseed.WithoutAutovacuum); err != nil {
 		t.Fatalf("disable autovacuum: %v", err)
 	}
 	// The measurement reads index levels (pageinspect) and, for the deep growth, page identities

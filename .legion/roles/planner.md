@@ -9,7 +9,8 @@
   Name the owning component of each new responsibility from them.
 
 - **The architecture records.**
-  When a task changes a component's responsibilities or dependencies, the same task updates its package's `ARCHITECTURE.md`.
+  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+  When a task alters one of those, the same task updates its package's `ARCHITECTURE.md`; a task that only adds a file or function updates none.
   When it changes the component's code layout or dependencies, the same task updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
 
 - **A change to the daemon API** has a task that adds a contract entry: `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`.
@@ -20,7 +21,7 @@
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
 - **CI lanes.**
-  A step that needs a slow suite on the pull request names its `lane:<output>` label.
-  Otherwise the merge queue runs that suite.
+  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, and no label changes that.
+  A step that needs a test's result runs `bazel test` on its label with its configuration, as `CONTRIBUTING.md` says, at the head, in the pod or, where the pod cannot run it, through the deployment repository's `legion/remote-test/legion-remote-test.sh`.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

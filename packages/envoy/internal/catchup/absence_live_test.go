@@ -1,0 +1,685 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+func answerPinnedReads(t *testing.T, a *replica, answer bus.StreamReadAnswer) func() {
+	t.Helper()
+	pinned := catchup.PinnedClientForTest(a.service)
+	if pinned == nil {
+		t.Fatalf("replica %s holds no pinned connection", a.name)
+	}
+	var once sync.Once
+	restore := pinned.AnswerStreamReadsForTest(answer)
+	put := func() { once.Do(restore) }
+	t.Cleanup(put)
+	return put
+}
+
+func missPinnedReads(t *testing.T, a *replica, miss func(bus.StreamRead) bool) (*atomic.Int64, func()) {
+	t.Helper()
+	missed := &atomic.Int64{}
+	put := answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if miss(read) {
+			missed.Add(1)
+			return bus.SubjectMessage{}, noMessage
+		}
+		return leader()
+	})
+	return missed, put
+}
+
+func recordsAt(seqs ...uint64) func(bus.StreamRead) bool {
+	return func(read bus.StreamRead) bool {
+		return read.Stream == bus.Stream && read.Subject == "" && slices.Contains(seqs, read.Seq)
+	}
+}
+
+func recordsOf(t *testing.T, r *rig, c *contextClient, change string) []uint64 {
+	t.Helper()
+	var seqs []uint64
+	for _, record := range r.writer.Records(c.sid, c.ctx) {
+		if record.Value != nil && record.Value.Change.ID == change {
+			seqs = append(seqs, record.Seq)
+		}
+	}
+	if len(seqs) == 0 {
+		t.Fatalf("the head subject of %s holds no record of the change %s", c.ctx, change)
+	}
+	return seqs
+}
+
+func untilWallClock(t *testing.T, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "the wall clock to reach "+at.Format(time.StampMilli), func() (bool, bool) {
+		due := !time.Now().Before(at)
+		return due, due
+	})
+}
+
+// firstSequenceAboveOne purges ENVOY_NOTIFICATIONS through a notification it stores now, so the
+// stream's first sequence is above 1, as it is once any record has left by age: with no recovery
+// record, the second reading of a retirement's age then shows any retirement whose record is gone
+// as more than 72 hours old.
+func firstSequenceAboveOne(t *testing.T, r *rig) {
+	t.Helper()
+	seq := r.writer.Notification("notifications.github.acme.absence.first", []byte("leaves before any context record"))
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(seq+1)); err != nil {
+		t.Fatal(err)
+	}
+	if first := r.streamInfo(bus.Stream).State.FirstSeq; first <= 1 {
+		t.Fatalf("ENVOY_NOTIFICATIONS's first sequence is %d after the purge, want above 1", first)
+	}
+}
+
+func TestARegistrationRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	answer, request := c.admit(c.registerRequest(alphaTopic))
+	admitted(t, "the first registration", answer)
+	replaced := c.registered(betaTopic)
+	records := recordsOf(t, r, c, request.Change)
+	missed, restore := missPinnedReads(t, a, recordsAt(records...))
+	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	retry := c.registerWith(retryOf(request))
+	if retry.Refusal == nil || retry.Refusal.Refused != native.ContextRefusalUnavailable {
+		t.Fatalf("the retry of %s, whose records at %v answered no message, was answered %+v, want unavailable", request.Change, records, retry)
+	}
+	if missed.Load() == 0 {
+		t.Fatal("the retry read none of its records by sequence")
+	}
+	committedNothing(t, r, c, "the retry whose records answered no message", revision, before)
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ID != replaced.Commit.Change {
+		t.Fatalf("the head after the retry is %+v, want the registration %s that replaced the retried one", h, replaced.Commit.Change)
+	}
+	restore()
+
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testnats.Context(t)
+	var purged atomic.Bool
+	purgeErr := make(chan error, 1)
+	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if recordsAt(records...)(read) && purged.CompareAndSwap(false, true) {
+			purgeErr <- stream.Purge(ctx, jetstream.WithPurgeSequence(records[len(records)-1]+1))
+		}
+		return leader()
+	})
+	again := admitted(t, "the retry once the stream's first sequence passed its records", c.registerWith(retryOf(request)))
+	if !purged.Load() {
+		t.Fatal("the retry read none of its records by sequence")
+	}
+	if err := <-purgeErr; err != nil {
+		t.Fatal(err)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); again.Commit.Change != request.Change || h.Value == nil || h.Value.Registration.ID != request.Change {
+		t.Fatalf("the retry whose records left the stream answered %+v and left the head %+v, want %s applied again", again.Commit, h, request.Change)
+	}
+}
+
+func TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(t *testing.T, c *contextClient) (string, func() (*native.ContextCommitAnswer, *native.ContextRefusal))
+		undone func(h catchuptest.StoredHead) bool
+	}{
+		{"a follow that a later unfollow took away", func(t *testing.T, c *contextClient) (string, func() (*native.ContextCommitAnswer, *native.ContextRefusal)) {
+			change := newChangeID()
+			result, refusal := c.followAs(change, betaTopic)
+			stored(t, "the follow", result, refusal)
+			c.unfollowed(betaTopic)
+			return change, func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }
+		}, func(h catchuptest.StoredHead) bool {
+			digest, _ := native.TopicDigest(betaTopic)
+			return h.Value == nil || slices.Contains(h.Value.Follows, digest)
+		}},
+		{"a retirement that a later registration replaced", func(t *testing.T, c *contextClient) (string, func() (*native.ContextCommitAnswer, *native.ContextRefusal)) {
+			change := newChangeID()
+			result, refusal := c.retireAs(change)
+			stored(t, "the retirement", result, refusal)
+			c.registered(betaTopic)
+			return change, func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.retireAs(change) }
+		}, func(h catchuptest.StoredHead) bool {
+			return h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRegistered
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			a := r.start("a", 0, replicaConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			change, retry := row.change(t, c)
+			records := recordsOf(t, r, c, change)
+			missed, _ := missPinnedReads(t, a, recordsAt(records...))
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			result, refusal := retry()
+			contextRefusedAs(t, "the retry whose own record answered no message", native.ContextRefusalUnavailable, result, refusal)
+			if missed.Load() == 0 {
+				t.Fatal("the retry read none of its records by sequence")
+			}
+			committedNothing(t, r, c, "the retry whose own record answered no message", revision, before)
+			if h := r.writer.Head(c.sid, c.ctx); row.undone(h) {
+				t.Fatalf("the retry left the head %+v, the later change undone", h)
+			}
+		})
+	}
+}
+
+// fencedStoreFollow registers a context of the rig's session to alpha and answers the rig, its
+// replica, the context and the seam's count of the reads it answered "no message": from the
+// follow's second read of the head key, the fenced store's (its first decides the follow has a
+// registration), up to misses of them.
+func fencedStoreFollow(t *testing.T, misses int64) (*rig, *replica, *contextClient, *atomic.Int64) {
+	t.Helper()
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	missed := &atomic.Int64{}
+	keySeam(t, a, catchuptest.ContextRecordsStream, catchuptest.HeadKey(t, c.sid, c.ctx), nil, func(n int64, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if n < 2 || missed.Load() >= misses {
+			return leader()
+		}
+		missed.Add(1)
+		return bus.SubjectMessage{}, bus.ErrNoMessage
+	})
+	return r, a, c, missed
+}
+
+// A fenced store whose read of the head key, which the leader's index lists, answers "no message"
+// once reads it again: it finds the head, stores the text once, and the follow commits, counting a
+// healed miss.
+func TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores(t *testing.T) {
+	r, a, c, missed := fencedStoreFollow(t, 1)
+	healed, persisting := keyMisses(t, a.service)
+	textStores := publishesOn(t, r, "$KV."+native.ContextRecordsBucket+"."+collectionTopic(t, c.ctx, betaTopic))
+	result, refusal := c.followAs(newChangeID(), betaTopic)
+	nowHealed, nowPersisting := keyMisses(t, a.service)
+	if missed.Load() != 1 || nowHealed-healed != 1 || nowPersisting != persisting {
+		t.Fatalf("the seam answered %d of the fenced store's reads of the head key, counting %d healed and %d persisting misses; want 1, read again and counted healed", missed.Load(), nowHealed-healed, nowPersisting-persisting)
+	}
+	stored(t, "the follow whose fenced store's head read missed once", result, refusal)
+	if n := textStores(); n != 1 {
+		t.Errorf("the follow whose fenced store's head read missed once stored beta's text %d times, want once", n)
+	}
+}
+
+// A fenced store whose read of the head key, which the leader's index lists, answers "no message"
+// on both of its reads stores nothing: the follow answers unavailable and commits nothing, counting
+// a persisting miss.
+func TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing(t *testing.T) {
+	r, a, c, missed := fencedStoreFollow(t, 2)
+	_, persisting := keyMisses(t, a.service)
+	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	result, refusal := c.followAs(newChangeID(), betaTopic)
+	contextRefusedAs(t, "the follow whose fenced store's head read missed twice", native.ContextRefusalUnavailable, result, refusal)
+	if _, now := keyMisses(t, a.service); missed.Load() != 2 || now-persisting != 1 {
+		t.Errorf("the seam answered %d of the fenced store's reads of the head key, counting %d persisting misses; want 2, counting 1", missed.Load(), now-persisting)
+	}
+	if msg, held := collectionKey(t, r, collectionTopic(t, c.ctx, betaTopic)); held {
+		t.Fatalf("the fenced store whose head read answered no message twice stored the text: %+v", msg)
+	}
+	committedNothing(t, r, c, "the follow whose fenced store's head read missed twice", revision, before)
+}
+
+func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		answer func(bus.SubjectMessage) (bus.SubjectMessage, error)
+	}{
+		{"no message", func(bus.SubjectMessage) (bus.SubjectMessage, error) { return bus.SubjectMessage{}, noMessage }},
+		{"a lower revision", func(msg bus.SubjectMessage) (bus.SubjectMessage, error) {
+			msg.Sequence--
+			return msg, nil
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			a := r.start("a", 0, replicaConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered(alphaTopic)
+			head := r.writer.Head(c.sid, c.ctx)
+			headKey := catchuptest.HeadKey(t, c.sid, c.ctx)
+			const behind = 2
+			var answered atomic.Int64
+			answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				msg, err := leader()
+				if err != nil || read.Stream != catchuptest.ContextRecordsStream || read.Subject != headKey || answered.Load() >= behind {
+					return msg, err
+				}
+				answered.Add(1)
+				return row.answer(msg)
+			})
+			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: head.Revision}
+			seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
+			consumer, err := r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "the owner's retirement to be acknowledged", func() (uint64, bool) {
+				info, err := consumer.Info(testnats.Context(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.AckFloor.Stream, info.AckFloor.Stream >= seq
+			})
+			if answered.Load() == 0 {
+				t.Fatal("no read of the head key was answered in the leader's place")
+			}
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.Retirement == nil || h.Value.Retirement.Revision != head.Revision {
+				t.Fatalf("after its head reads answered %s, the owner's retirement of revision %d left the head %+v, want it retired", row.name, head.Revision, h)
+			}
+		})
+	}
+}
+
+func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResolversPair(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	u := r.contextOf(1, rigSession, 0)
+	_, _, cut := committedBeforeReplicaLoss(t, r, u)
+	a := r.start("a", 0, replicaConfig{})
+	subject := u.contextSubject()
+	var records []uint64
+	for _, record := range r.writer.Records(u.sid, u.ctx) {
+		records = append(records, record.Seq)
+	}
+	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == bus.Stream && (read.Subject == subject && read.Seq == 0 || read.Subject == "" && slices.Contains(records, read.Seq))
+	})
+	r.contextOf(1, rigSession, 1).registered(alphaTopic)
+	if missed.Load() == 0 {
+		t.Fatal("no read of the unconfirmed registration's records answered no message")
+	}
+	h := r.writer.Head(u.sid, u.ctx)
+	stream := r.writer.RegistrationStream()
+	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil {
+		t.Fatalf("admission's count left the registration unconfirmed: %+v", h)
+	}
+	if got := h.Value.Registration.Seq; got != cut || h.Value.Registration.Stream != stream {
+		t.Fatalf("admission's count confirmed the registration at %d of %s, want its own record at %d of %s", got, h.Value.Registration.Stream, cut, stream)
+	}
+	if w := h.Value.Registration.Witness; w == nil || w.Seq != cut || w.Stream != stream {
+		t.Fatalf("admission's count confirmed the witness %+v, want the registration's own record at %d of %s", w, cut, stream)
+	}
+}
+
+func TestAFirstWatermarkWhoseEarlierContextAnswersNoMessageIsUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	e, n := r.contextOf(1, rigSession, 0), r.contextOf(1, rigSession, 1)
+	e.registered(alphaTopic)
+	answer, request := n.admit(n.registerRequest(alphaTopic))
+	first := admitted(t, "N's registration", answer)
+	e.registered(betaTopic)
+	older := first.Commit.Watermark.At.Add(-time.Hour)
+	r.writer.Position(e.sid, e.ctx, native.NativePosition{MailboxStreamID: first.MailboxStreamID, AccountedSeq: first.Commit.Watermark.Seq, AccountedAt: older})
+	subject := e.contextSubject()
+	missed, restore := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == bus.Stream && read.Subject == subject && read.Seq != 0
+	})
+	retry := n.registerWith(retryOf(request))
+	if retry.Refusal == nil || retry.Refusal.Refused != native.ContextRefusalUnavailable {
+		t.Fatalf("N's retry, whose reads of E's head subject answered no message, was answered %+v, want unavailable", retry)
+	}
+	if missed.Load() == 0 {
+		t.Fatal("N's retry read none of E's head subject")
+	}
+	restore()
+	again := admitted(t, "N's retry once E's head subject answers", n.registerWith(retryOf(request)))
+	if !again.AccountedAt.Equal(older) || again.AccountedSeq != first.Commit.Watermark.Seq {
+		t.Fatalf("N's retry took the first watermark %d at %s, want E's %d at %s", again.AccountedSeq, again.AccountedAt, first.Commit.Watermark.Seq, older)
+	}
+}
+
+func TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	var watched atomic.Uint64
+	written := make(chan error, 1)
+	restoreBucketChain := func(ctx context.Context, boundary uint64) error {
+		previous := r.writer.ContextRecordsIdentity()
+		stream, err := r.js.Stream(ctx, catchuptest.ContextRecordsStream)
+		if err != nil {
+			return err
+		}
+		info, err := stream.Info(ctx)
+		if err != nil {
+			return err
+		}
+		config := info.Config
+		if config.Metadata == nil {
+			config.Metadata = map[string]string{}
+		}
+		const identity = "test-written-bucket-epoch-1"
+		record, err := listenerwire.EncodeCatchup(listenerwire.CatchupBucketRecoveryRecord{
+			RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: 1, SyncCompleted: true,
+		})
+		if err != nil {
+			return err
+		}
+		config.Metadata[bus.StreamIDMetadataKey] = identity
+		config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(record)
+		if _, err := r.js.UpdateStream(ctx, config); err != nil {
+			return err
+		}
+		for {
+			status, err := (&bus.Client{Conn: r.operator}).StreamStatus(ctx, catchuptest.ContextRecordsStream, "")
+			if err != nil {
+				return err
+			}
+			if status.ID == identity {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	hooks := catchup.Hooks{LandingReading: func(ctx context.Context, _ string, revision uint64) {
+		if revision != 0 && watched.CompareAndSwap(revision, 0) {
+			written <- restoreBucketChain(ctx, revision-1)
+		}
+	}}
+	a := r.start("a", 0, replicaConfig{hooks: hooks})
+	cid := contextIDOf(t, rigSession, 0)
+	revision := r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0)
+	seq := r.writer.Landed(rigSession, cid, revision)
+	watched.Store(revision)
+	landed, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, rigSession, cid)
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("the landing read the head subject without the test changing the bucket's recovery chain first")
+	}
+	if err == nil {
+		t.Fatalf("the landing whose bucket recovery chain changed before its record read landed at %d, stale %v; want unavailable", landed, stale)
+	}
+	landed, stale, err = catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, rigSession, cid)
+	if err != nil || stale || landed != seq {
+		t.Fatalf("the landing under an unchanged chain answered %d, stale %v, %v; want the record at %d", landed, stale, err, seq)
+	}
+}
+
+func TestAdmissionsCountKeepsAYoungRetirementWhoseRecordAnswersNoMessage(t *testing.T) {
+	const apart = 8 * time.Second
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	firstSequenceAboveOne(t, r)
+	retired := r.contextOf(1, rigSession, 0)
+	retired.registered()
+	untilWallClock(t, time.Now().Add(apart))
+	retired.retired()
+	retirement := landedHead(t, r, retired)
+	clock.offset.Store(int64(72*time.Hour - apart/2))
+	subject := retired.contextSubject()
+	var records []uint64
+	for _, record := range r.writer.Records(retired.sid, retired.ctx) {
+		records = append(records, record.Seq)
+	}
+	var landingMissed atomic.Int64
+	missPinnedReads(t, a, func(read bus.StreamRead) bool {
+		if read.Stream == bus.Stream && read.Subject == subject && read.Seq == 0 {
+			landingMissed.Add(1)
+		}
+		return read.Stream == bus.Stream && (read.Subject == subject || read.Subject == "" && slices.Contains(records, read.Seq))
+	})
+	sibling := r.contextOf(1, rigSession, 1)
+	answer, _ := sibling.admit(sibling.registerRequest())
+	if landingMissed.Load() == 0 {
+		t.Fatalf("the sibling's registration, answered %+v, read no newest record of the retired context's head subject: its count did not run", answer)
+	}
+	if h := r.writer.Head(retired.sid, retired.ctx); h.Revision != retirement.Revision || h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
+		t.Fatalf("the count collected the young retirement whose record reads answered no message: the head is %+v, want the retirement at %d", h, retirement.Revision)
+	}
+	authority, err := native.ContextAuthorityKey(retired.sid, retired.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectionPresent(t, r, authority)
+}
+
+// The retirement's record really leaves ENVOY_NOTIFICATIONS, so each read of its head subject
+// answers "no message" and the subject index, read after the miss, lists no subject: an absence
+// the pass proves. A record gone with no later record above it shows nothing of the restore's age,
+// so though the stream's first sequence is above 1, the pass dates the retirement by its head key
+// alone: the head stays while the head key is 72 hours old or less, and goes once it is older. Each
+// pass's clock is held at a moment set from the head key's stored time, so no step depends on how
+// long the rig takes.
+func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testing.T) {
+	const otherSession = "ses_absence_other"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	clock := &passClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	firstSequenceAboveOne(t, r)
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.retired()
+	retirement := landedHead(t, r, c)
+	subject := c.contextSubject()
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(subject)); err != nil {
+		t.Fatal(err)
+	}
+	if held := r.writer.Records(c.sid, c.ctx); len(held) != 0 {
+		t.Fatalf("the purge of %s left %d records", subject, len(held))
+	}
+	// The head subject no longer shows the retirement landed, so a context of another session,
+	// whose admission count reads none of rigSession's heads, gives the source progress past the
+	// retirement's revision that proves it.
+	r.contextOf(1, otherSession, 0).registered(betaTopic)
+	headKey, err := native.ContextHeadKey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := collectionPresent(t, r, headKey)
+	if written.Sequence != retirement.Revision {
+		t.Fatalf("the head key's last write is %d, want the retirement at %d", written.Sequence, retirement.Revision)
+	}
+	var reads atomic.Int64
+	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == bus.Stream && read.Subject == subject && read.Seq != 0 {
+			reads.Add(1)
+		}
+		return leader()
+	})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	// Just past the refresh age, the youngest age at which a pass's scan meets the context's keys.
+	young := written.Time.Add(48*time.Hour + time.Second)
+	clock.held.Store(&young)
+	collectionPass(t, collector)
+	if reads.Load() == 0 {
+		t.Fatal("the pass read none of the retired context's head subject")
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != retirement.Revision {
+		t.Fatalf("the pass over the retirement whose head key is 72 hours old or less wrote its head: %+v, want the retirement at %d", h, retirement.Revision)
+	}
+	authority, err := native.ContextAuthorityKey(c.sid, c.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := collectionTopic(t, c.ctx, alphaTopic)
+	collectionPresent(t, r, authority)
+	collectionPresent(t, r, text)
+	old := written.Time.Add(72*time.Hour + time.Second)
+	clock.held.Store(&old)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, authority, "72h")
+	collectionDeleted(t, r, text, "72h")
+	headMarked(t, r, c.ctx)
+}
+
+// A retirement whose head key's own last write is more than 72 hours old, while its record, which
+// the source stored after that write, is younger. The record's block answers every read that loads
+// it with "no message", as a load error does, though the stream holds it. That miss proves no
+// absence, so neither reading dates the retirement: the pass writes nothing and leaves the head and
+// its keys for a later pass.
+func TestAYoungRetirementWhoseRecordReadAnswersNoMessageKeepsItsHead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &passClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c, retirement := collectableRetirement(t, r)
+	subject := c.contextSubject()
+	own := recordsOf(t, r, c, retirement.Value.Change.ID)[0]
+	var before uint64
+	for _, record := range r.writer.Records(c.sid, c.ctx) {
+		if record.Seq < own {
+			before = record.Seq
+		}
+	}
+	headKey, err := native.ContextHeadKey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := collectionPresent(t, r, headKey)
+	record, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written.Sequence != retirement.Revision || !record.Time.After(written.Time) {
+		t.Fatalf("the head key's last write is %d at %v and the retirement's record is at %v; want the retirement at %d, written before its record", written.Sequence, written.Time, record.Time, retirement.Revision)
+	}
+	// Halfway between the two stored times, past 72 hours: the head key's write is more than 72 hours
+	// old, the retirement's record less.
+	at := written.Time.Add(72*time.Hour + record.Time.Sub(written.Time)/2)
+	clock.held.Store(&at)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == bus.Stream && read.Subject == subject && (read.Seq == 0 || read.Seq > before && read.Seq <= own)
+	})
+	err = attempt.Collect(testnats.Context(t))
+	if missed.Load() == 0 {
+		t.Fatalf("the pass, which answered %v, read none of the retirement's record at %d", err, own)
+	}
+	leftWhole(t, r, c, retirement, "the pass over a young retirement whose record read answered no message")
+	if err == nil {
+		t.Fatal("the pass over a young retirement whose record read answered no message answered no error")
+	}
+}
+
+func TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText(t *testing.T) {
+	const apart = 8 * time.Second
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	followed := c.followed(betaTopic)
+	untilWallClock(t, time.Now().Add(apart))
+	c.unfollowed(betaTopic)
+	landedHead(t, r, c)
+	clock.offset.Store(int64(72*time.Hour - apart/2))
+	subject := c.contextSubject()
+	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == bus.Stream && read.Subject == subject && read.Seq > followed
+	})
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	err := attempt.Collect(testnats.Context(t))
+	if missed.Load() == 0 {
+		t.Fatalf("the pass read none of the head subject past the follow's record at %d: %v", followed, err)
+	}
+	collectionPresent(t, r, collectionTopic(t, c.ctx, betaTopic))
+}
+
+// A head delete whose read of a key stored after the scan answers "no message" keeps the head. With
+// the key still listed by the leader's index, the read goes again once, and "no message" again
+// leaves the context to the next pass with a persisting miss counted, the key in place. With the key
+// gone from the index at that read, the key still counts as holding a value, since nothing proves it
+// absent, and the pass keeps the head with no error, counting nothing.
+func TestAHeadDeleteWhoseKeyReadAnswersNoMessageKeepsTheHead(t *testing.T) {
+	for _, unlisted := range []bool{false, true} {
+		name := "listed"
+		if unlisted {
+			name = "unlisted"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			a := r.start("a", 0, replicaConfig{now: clock.now})
+			c := r.contextOf(1, rigSession, 0)
+			c.registered("notifications.test.absence.retired")
+			c.retired()
+			clock.advance(73 * time.Hour)
+			attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+			if err := attempt.Collect(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			collected := r.writer.Head(c.sid, c.ctx)
+			if collected.Value == nil || collected.Value.Collect == nil {
+				t.Fatalf("the collection left the head %+v, want its collection record", collected)
+			}
+			r.writer.Landed(c.sid, c.ctx, collected.Revision)
+			key := orphanText(t, r, c.ctx, "notifications.test.absence.stored.after.the.scan")
+			subject := "$KV." + native.ContextRecordsBucket + "." + key
+			var failed atomic.Pointer[error]
+			var missed atomic.Int64
+			_, persisting := keyMisses(t, a.service)
+			_, restore := keySeam(t, a, catchuptest.ContextRecordsStream, subject, nil, func(n int64, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if unlisted && n > 1 {
+					return leader()
+				}
+				missed.Add(1)
+				if unlisted {
+					if err := purgeKey(testwait.Context(t), r, catchuptest.ContextRecordsStream, subject); err != nil {
+						failed.Store(&err)
+						return bus.SubjectMessage{}, err
+					}
+				}
+				return bus.SubjectMessage{}, bus.ErrNoMessage
+			})
+			err := attempt.DeleteHeads(testnats.Context(t))
+			restore()
+			if removeErr := failed.Load(); removeErr != nil {
+				t.Fatalf("take the key out of the index: %v", *removeErr)
+			}
+			if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Revision != collected.Revision {
+				t.Fatalf("the head delete whose read of a held key answered no message left the head %+v, want the collection record at %d", h, collected.Revision)
+			}
+			_, nowPersisting := keyMisses(t, a.service)
+			if unlisted {
+				if err != nil || missed.Load() != 1 || nowPersisting != persisting {
+					t.Errorf("the head delete whose key left the index at its read answered %v after %d reads, counting %d persisting misses; want the head kept with no error, counting none", err, missed.Load(), nowPersisting-persisting)
+				}
+				return
+			}
+			if !catchup.ReadMissPersistingForTest(err) || missed.Load() != 2 || nowPersisting-persisting != 1 {
+				t.Errorf("the head delete whose read of a listed key missed twice answered %v after %d reads, counting %d persisting misses; want the persisting miss after two reads, counting 1", err, missed.Load(), nowPersisting-persisting)
+			}
+			collectionPresent(t, r, key)
+		})
+	}
+}

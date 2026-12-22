@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -142,12 +142,7 @@ type ReleaseDecision struct {
 	MarkedAt       time.Time
 }
 
-// ReleasedClaim is one claim of a release, by its token beside its role: a live claim the idle
-// rule decides the release suspends (workflow.IdleDecision.Claims), and a claim the release's own
-// stops suspended as `released`, as its mark records it, with the role the claim holds as the mark
-// is read ("" for a token the record holds no claim of). Two claims of one issue can hold one role
-// (record.WorkerClaim), so a release names each claim by its token, and the role only says what the
-// claim was doing.
+// ReleasedClaim names each claim a release suspends. Its role describes work, not identity.
 type ReleasedClaim struct {
 	Token claim.Token
 	Role  claim.Role
@@ -202,11 +197,7 @@ type releaseMark struct {
 	// (issue_releases.turn_start, the greatest claims.last_turn_start), nil where none had one,
 	// so a claim whose last turn started after it ran a turn since (releaseOvertaken).
 	turn *time.Time
-	// suspended are the claims this release's own stops have suspended as `released`, each by its
-	// token and the role it holds (ReleasedClaim), appended once its stop has suspended it
-	// (ReleaseSuspendedClaim), in that order. Two claims of one issue can hold one role
-	// (record.WorkerClaim), so each is named by its token, and the role only says what the claim
-	// was doing ("" for a token no claim has).
+	// suspended keeps the tokens and current roles recorded by this release's own stops.
 	suspended []ReleasedClaim
 	// kind is the release rule that wrote this mark, releaseKindIdle or releaseKindUnowned: the
 	// release of a quiet pod, or the release of a pod no role can use, which suspends no role.
@@ -521,7 +512,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 }
 
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short
-// transaction under the shared serializer. It is ReleaseOver for a row the release's mark does
+// transaction under the project barrier. It is ReleaseOver for a row the release's mark does
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
@@ -583,11 +574,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {
 			return err
@@ -637,8 +625,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// news alone nor a worker start that still waits for an admission slot its issue does not
 		// hold cancels the teardown: each wakes the claim this release suspended when it runs, as
 		// any start wakes one, and the role comes back with its news or its task in the pod that
-		// replaces this one. Nor does a start that waits for the pod, built before its role or unable
-		// to adopt its task's branch: it starts in that pod. The release reads every other queued
+		// replaces this one. Nor does a start that waits for the pod, built before its role: it
+		// starts in that pod. The release reads every other queued
 		// start row where
 		// IssueSuspension reads only a production check's look and the retro after a close's
 		// starts, and needs no other narrowing: the read above has already returned a cancel for an

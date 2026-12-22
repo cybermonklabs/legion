@@ -1,11 +1,11 @@
 /** What the credential-protection test (`outside-agent-acceptance.test.ts`) and its stand-ins
  *  share: where the tailnet leg is, the public leg's P and C rows, and the helpers that copy a
  *  leg, make a PATH of text tools, give a leg its HOME and TMPDIR, and read a TSV. It runs no leg
- *  and imports no `bounded-subprocess.ts`: the test runs the tailnet leg itself, through
- *  `runBounded`. `textToolPath` can still run `mise which` through `hostTool`, and
- *  `blankFreeScratch` runs one probe script through `Bun.spawnSync`, to tell whether a script runs
- *  under a base. Each helper that makes a directory takes a maker of the test file's own, whose
- *  directories that file's hooks remove. */
+ *  and imports no `bounded-subprocess.ts`: `runPreparedLeg` of
+ *  `outside-agent-tailnet-stand-ins.ts` runs the tailnet leg, through `runBounded`. `textToolPath`
+ *  can still run `mise which` through `hostTool`, and `blankFreeScratch` runs one probe script
+ *  through `Bun.spawnSync`, to tell whether a script runs under a base. Each helper that makes a
+ *  directory takes a maker of the test file's own, whose directories that file's hooks remove. */
 
 import {
   chmodSync,
@@ -27,6 +27,7 @@ export const tailnetLeg = join(acceptance, "outside-agent-tailnet.sh");
 /** The support files the legs source from beside them: a leg copied elsewhere takes them along. */
 const supportFiles = [
   "outside-agent-lib.sh",
+  "outside-agent-codex-install.sh",
   "outside-agent-peer.sh",
   "outside-agent-sweep.sh",
   "outside-agent-pins.sh",

@@ -5,17 +5,25 @@ package main
 import (
 	"context"
 	"net"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // startBound is how long a start that its settings do not refuse runs before the test stops it.
@@ -26,26 +34,31 @@ const startBound = 30 * time.Second
 // unset is a malformed case that leaves its setting out of the environment.
 const unset = "\x00unset"
 
+// pastEveryWindow is the longest Go duration in whole seconds: Q + 2S + D + 1 minute with Q or D
+// at it, or a context operation's wait beside two landing waits at it, passes time.Duration's range.
+const pastEveryWindow = "2562047h47m16s"
+
+// credentialHealthURL is a Dispatch health address that carries a user and a password, which the
+// setting refuses without logging them. It is built, not written out, because the repository's
+// pre-push check refuses a URL literal that holds a password.
+var credentialHealthURL = (&url.URL{Scheme: "http", User: url.UserPassword("operator", "hunter2"), Host: "dispatch.internal.example", Path: "/healthz"}).String()
+
 // malformed is each row's cases that stop the start naming the row: values its rule refuses, and
 // for a required row its absence.
 var malformed = map[string][]string{
-	catchup.NATSURLsSetting:               {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
-	catchup.AnswerCredentialsFileSetting:  {unset, "", "/nonexistent/answer.seed", "<not a seed>"},
-	catchup.StoreCredentialsFileSetting:   {unset, "", "/nonexistent/store.seed", "<an account seed>"},
-	catchup.HealthPortSetting:             {"", "0", "65536", "99999", "-1", "http"},
-	catchup.ContextCapSetting:             {unset, "", "0", "1", "-2", "two", "+3", " 4"},
-	catchup.ClockSkewSetting:              {"", "5", "fast", "-1s"},
-	catchup.ReadBoundSetting:              {"", "5", "slow", "999ms"},
-	catchup.MaxQueueAgeSetting:            {"", "300", "long", "999ms"},
-	catchup.ResponseThresholdSetting:      {"", "1800", "never", "999ms", "21m"},
-	catchup.PageBytesSetting:              {"", "0", "-1", "lots", "1e6"},
-	catchup.DrainLimitSetting:             {"", "30", "forever", "999ms"},
-	bus.SenderMessagesPerMinuteEnvVar:     {"-1", "60001", "many", "1.5"},
-	bus.SenderMessageBurstEnvVar:          {"0", "-3", "burst"},
-	catchup.NotificationsSoftLimitSetting: {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
-	catchup.ReadingAgeSetting:             {unset, "", "0s", "-1s", "2"},
-	catchup.WriterBytesSetting:            {unset, "", "0", "-1", "+1", "1.5", "18446744073709551616"},
-	catchup.LandingWaitSetting:            {"", "0s", "-1s", "soon"},
+	catchup.NATSURLsSetting:           {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
+	catchup.NATSTokenFileSetting:      {unset, "", "/nonexistent/catchup-token", "<an empty file>"},
+	catchup.HealthPortSetting:         {"", "0", "65536", "99999", "-1", "http"},
+	catchup.ContextCapSetting:         {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
+	catchup.ReadBoundSetting:          {"", "5", "slow", "999ms", pastEveryWindow},
+	catchup.MaxQueueAgeSetting:        {"", "300", "long", "999ms", pastEveryWindow},
+	catchup.ResponseThresholdSetting:  {"", "1800", "never", "999ms", "21m"},
+	catchup.PageBytesSetting:          {"", "0", "-1", "lots", "1e6"},
+	catchup.DrainLimitSetting:         {"", "30", "forever", "999ms"},
+	bus.SenderMessagesPerMinuteEnvVar: {"-1", "60001", "many", "1.5"},
+	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
+	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
+	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
 }
 
 // Every row of the table has a malformed case, and each case stops the start before it listens or
@@ -70,18 +83,8 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 				switch {
 				case value == unset:
 					delete(environ, row.Name)
-				case value == "<not a seed>":
-					environ[row.Name] = writeFile(t, "not-a-seed", "SUAnotaseed")
-				case value == "<an account seed>":
-					account, err := nkeys.CreateAccount()
-					if err != nil {
-						t.Fatalf("make an account nkey: %v", err)
-					}
-					seed, err := account.Seed()
-					if err != nil {
-						t.Fatalf("read the account nkey's seed: %v", err)
-					}
-					environ[row.Name] = writeFile(t, "account-seed", string(seed))
+				case value == "<an empty file>":
+					environ[row.Name] = writeFile(t, "empty-token", "")
 				case row.Name == bus.SenderMessageBurstEnvVar:
 					environ[bus.SenderMessagesPerMinuteEnvVar] = "60"
 					environ[row.Name] = value
@@ -91,6 +94,12 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 				code, logged := start(t, environ)
 				if code != 2 || !strings.Contains(logged, row.Name) {
 					t.Errorf("the start with %s %s exited %d, logging %q; want 2 and a line naming %s", row.Name, label, code, logged, row.Name)
+				}
+				if path := environ[row.Name]; row.Name == catchup.NATSTokenFileSetting && path != "" && strings.Contains(logged, path) {
+					t.Errorf("the refusal of %s %s printed the file's path %s: %q", row.Name, label, path, logged)
+				}
+				if row.Name == catchup.DispatchHealthURLSetting && strings.Contains(logged, "hunter2") {
+					t.Errorf("the refusal of %s %s printed the address's password: %q", row.Name, label, logged)
 				}
 			})
 		}
@@ -109,35 +118,103 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 	})
 }
 
-// The start refuses a response threshold R at Q + 2S + D + 1 minute, naming the four settings, and
-// takes one a second above it. The defaults pass: 5m + 2 × 5m + 5m + 1m is 21m, below R's 30m.
+// The start refuses a response threshold R at Q + 2S + D + 1 minute, S being the contracts'
+// ClockSkewBound of 5 minutes, naming the three settings, and takes one a second above it, and an
+// R as long as a Go duration holds, since R has no bound above. The defaults pass: 5m + 2 × 5m +
+// 5m + 1m is 21m, below R's 30m.
 func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 	environ := validSettings(t)
 	environ[catchup.MaxQueueAgeSetting] = "2m"
-	environ[catchup.ClockSkewSetting] = "3m"
 	environ[catchup.ReadBoundSetting] = "4m"
-	environ[catchup.ResponseThresholdSetting] = "13m"
+	environ[catchup.ResponseThresholdSetting] = "17m"
 	code, logged := start(t, environ)
 	if code != 2 {
 		t.Errorf("the start with R at Q + 2S + D + 1m exited %d, logging %q; want 2", code, logged)
 	}
-	for _, name := range []string{catchup.MaxQueueAgeSetting, catchup.ClockSkewSetting, catchup.ReadBoundSetting, catchup.ResponseThresholdSetting} {
+	for _, name := range []string{catchup.MaxQueueAgeSetting, catchup.ReadBoundSetting, catchup.ResponseThresholdSetting} {
 		if !strings.Contains(logged, name) {
 			t.Errorf("the refusal of R at Q + 2S + D + 1m logged %q, which does not name %s", logged, name)
 		}
 	}
 
-	environ[catchup.ResponseThresholdSetting] = "13m1s"
-	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold != 13*time.Minute+time.Second {
-		t.Errorf("the settings with R a second above Q + 2S + D + 1m read as %+v (%v), want R 13m1s", values, err)
+	environ[catchup.ResponseThresholdSetting] = "17m1s"
+	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold != 17*time.Minute+time.Second {
+		t.Errorf("the settings with R a second above Q + 2S + D + 1m read as %+v (%v), want R 17m1s", values, err)
+	}
+
+	environ[catchup.ResponseThresholdSetting] = pastEveryWindow
+	if values, err := catchup.ReadSettings(environList(environ)); err != nil || values.ResponseThreshold.String() != pastEveryWindow {
+		t.Errorf("the settings with R %s read as %+v (%v), want that R", pastEveryWindow, values, err)
 	}
 
 	values, err := catchup.ReadSettings(environList(validSettings(t)))
 	if err != nil {
 		t.Fatalf("the settings with every default: %v", err)
 	}
-	if values.MaxQueueAge != 5*time.Minute || values.ClockSkew != 5*time.Minute || values.ReadBound != 5*time.Minute || values.ResponseThreshold != 30*time.Minute {
-		t.Errorf("the defaults read as Q %s, S %s, D %s, R %s; want 5m, 5m, 5m and 30m", values.MaxQueueAge, values.ClockSkew, values.ReadBound, values.ResponseThreshold)
+	if values.MaxQueueAge != 5*time.Minute || values.ReadBound != 5*time.Minute || values.ResponseThreshold != 30*time.Minute {
+		t.Errorf("the defaults read as Q %s, D %s, R %s; want 5m, 5m and 30m", values.MaxQueueAge, values.ReadBound, values.ResponseThreshold)
+	}
+}
+
+// The program reads no setting of S, the bound on a replica's clock against the NATS servers': S is
+// the contracts' ClockSkewBound, 5 minutes, whatever ENVOY_CATCHUP_CLOCK_SKEW holds. Beside an
+// ENVOY_CATCHUP_CLOCK_SKEW of 1m and Q and D of 5 minutes, an R of 21 minutes is Q + 2S + D +
+// 1 minute, so the built program exits 2 naming R's setting before it listens; one a second above
+// it starts and is healthy once its stores exist.
+func TestAClockSkewSettingMovesNoBound(t *testing.T) {
+	binary := cmdtest.Build(t, name)
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	environ := func(threshold string) []string {
+		return catchuptest.Environ(t, cluster, "ENVOY_CATCHUP_CLOCK_SKEW=1m", catchup.MaxQueueAgeSetting+"=5m",
+			catchup.ReadBoundSetting+"=5m", catchup.ResponseThresholdSetting+"="+threshold)
+	}
+
+	cmd := exec.Command(binary)
+	cmd.Env = append(environ("21m"), catchup.HealthPortSetting+"="+strconv.Itoa(freePort(t)))
+	refused := cmdtest.Start(t, name, cmd)
+	const listening = `"msg":"catch-up started"`
+	if testwait.Until(t, name+" under R 21m to exit or to listen on its health port", func() (bool, bool) {
+		select {
+		case <-refused.Exited:
+			return strings.Contains(refused.Output.String(), listening), true
+		default:
+			started := strings.Contains(refused.Output.String(), listening)
+			return started, started
+		}
+	}) {
+		t.Fatalf("%s under ENVOY_CATCHUP_CLOCK_SKEW 1m, Q and D 5m and R 21m took its settings, logging:\n%s\nwant exit 2 naming %s, since Q + 2 × 5m + D + 1m is 21m", name, refused.Output.String(), catchup.ResponseThresholdSetting)
+	}
+	if code, logged := refused.Cmd.ProcessState.ExitCode(), refused.Output.String(); code != 2 || !errorNames(t, logged, catchup.ResponseThresholdSetting) {
+		t.Errorf("%s under ENVOY_CATCHUP_CLOCK_SKEW 1m, Q and D 5m and R 21m exited %d, logging:\n%s\nwant 2 and an error line naming %s", name, code, logged, catchup.ResponseThresholdSetting)
+	}
+
+	catchuptest.CreateStores(t, cluster)
+	p := startProgram(t, binary, environ("21m1s"))
+	healthy, running := p.waitHealth(t, name+" under R 21m1s to report it is healthy, or that it refused to start", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
+	})
+	if !running || healthy.Status != listenerwire.HealthHealthy {
+		t.Fatalf("%s under R 21m1s ended or reports %+v, logging:\n%s\nwant it healthy", name, healthy, p.Output.String())
+	}
+	p.signal(t, syscall.SIGTERM)
+	if _, status := p.exited(t, "its SIGTERM"); !status.Exited() || status.ExitStatus() != 0 {
+		t.Errorf("%s ended %v after its SIGTERM, logging:\n%s\nwant exit 0", name, status, p.Output.String())
+	}
+}
+
+func TestTheContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
+	environ := validSettings(t)
+	environ[catchup.ContextCapSetting] = strconv.Itoa(native.SessionContextsMaxIDs)
+	values, err := catchup.ReadSettings(environList(environ))
+	if err != nil || values.ContextCap != native.SessionContextsMaxIDs {
+		t.Fatalf("the maximum context cap read as %d (%v), want %d", values.ContextCap, err, native.SessionContextsMaxIDs)
+	}
+	if _, err := catchup.New(serviceConfig(values, nil)); err != nil {
+		t.Fatalf("the service refused the maximum context cap: %v", err)
+	}
+	values.ContextCap++
+	if _, err := catchup.New(serviceConfig(values, nil)); err == nil || !strings.Contains(err.Error(), catchup.ContextCapSetting) {
+		t.Fatalf("the service's settings above the maximum returned %v, want a refusal naming %s", err, catchup.ContextCapSetting)
 	}
 }
 
@@ -147,30 +224,15 @@ func TestTheQueueBoundsRefuseAResponseThresholdAtTheirSum(t *testing.T) {
 // fails at its health listener at once, rather than serving or dialling anything.
 func validSettings(t *testing.T) map[string]string {
 	t.Helper()
-	seedFile := func(name string) string {
-		user, err := nkeys.CreateUser()
-		if err != nil {
-			t.Fatalf("make a user nkey: %v", err)
-		}
-		seed, err := user.Seed()
-		if err != nil {
-			t.Fatalf("read the user nkey's seed: %v", err)
-		}
-		return writeFile(t, name, string(seed))
-	}
 	_, port, err := net.SplitHostPort(testport.Refused(t))
 	if err != nil {
 		t.Fatalf("read the held health port: %v", err)
 	}
 	return map[string]string{
-		catchup.NATSURLsSetting:               "nats://" + testport.Refused(t),
-		catchup.AnswerCredentialsFileSetting:  seedFile("answer.seed"),
-		catchup.StoreCredentialsFileSetting:   seedFile("store.seed"),
-		catchup.HealthPortSetting:             port,
-		catchup.ContextCapSetting:             "2",
-		catchup.NotificationsSoftLimitSetting: "1125899906842624",
-		catchup.ReadingAgeSetting:             "1h",
-		catchup.WriterBytesSetting:            "1125899906842624",
+		catchup.NATSURLsSetting:      "nats://" + testport.Refused(t),
+		catchup.NATSTokenFileSetting: writeFile(t, "token", "a.projected.token"),
+		catchup.HealthPortSetting:    port,
+		catchup.ContextCapSetting:    "2",
 	}
 }
 

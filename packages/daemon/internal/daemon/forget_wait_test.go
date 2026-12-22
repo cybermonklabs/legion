@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,7 +67,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		t.Helper()
 		sup := shared(t, lookup)
 		token := claim.ControllerToken("legion")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -125,6 +129,30 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 	})
 
+	for _, answer := range []struct{ name, body string }{
+		{"HTML", "<html>not found</html>"},
+		{"empty", ""},
+	} {
+		t.Run("the controller keeper, unreadable 404/"+answer.name, func(t *testing.T) {
+			var lookups atomic.Int32
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				lookups.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			defer listener.Close()
+
+			logs := keeper(t, notify.New(listener.URL, "").RoleHolder)
+			if got := lookups.Load(); got != 3 {
+				t.Errorf("the keeper made %d role lookups, want one at each of three retries", got)
+			}
+			errorsWithStatus := lineOf(logs, `"status":404`)
+			if len(errorsWithStatus) != 1 || !strings.Contains(errorsWithStatus[0], `"level":"ERROR"`) {
+				t.Fatalf("want one Error line with status 404 over three retries:\n%s", logs)
+			}
+		})
+	}
+
 	// The episode ends at its way out, not only once the claim is seen running (leaveHeld, review
 	// round 19 of #4220): the role is freed, the next retry is admitted, and the launch fails, so
 	// the claim fails again before the keeper ever sees it running. The retry after that is no
@@ -145,7 +173,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		runtime := sup.deps.Runtime.(*fake.Runtime)
 		sup.deps.Limits.LaunchFailures = 1
 		token := claim.ControllerToken("legion")
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/controller.jsonl"}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}
@@ -204,13 +232,13 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 				putOutboxIssue(t, pool, records, issue)
 				sup := shared(t, tc.lookup)
 				tester := mustClaimToken(t, issue.Key, claim.RoleTester)
-				if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
 					Generation: 1, State: supervise.StateFailed, Session: taken, SessionFile: "/tmp/tester.jsonl"}, ""); err != nil {
 					t.Fatalf("create the failed tester: %v", err)
 				}
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-					now: func() time.Time { return clock }}
+					now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 					Generation: 1, Phase: phase.Testing, Task: "Test it.", FreshSession: true}, clock)
 				err := runner.execute(context.Background(), row)
@@ -245,7 +273,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 	retried := func(t *testing.T, file string) (*supervisor, *fake.Runtime, error) {
 		t.Helper()
 		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}, ""); err != nil {
 			t.Fatalf("create the failed controller: %v", err)
 		}

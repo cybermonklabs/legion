@@ -19,13 +19,39 @@ import (
 // carried a Dispatch token, whichever daemon started them (Runtime.DispatchTokens).
 
 // beforeTheBroker is a tester and an implementer of two issues, each in a pod of its own that a
-// daemon before dispatch_token_broker built (dispatchBearer), so neither pod carries an exchange
-// identity. Its launches, and those of every daemon restartedUnder restarts over it, must not give
-// up, so their waits are bounded by the test binary's deadline (withWaitsToTheDeadline).
+// daemon before dispatch_token_broker built (builtBeforeTheBroker), so neither pod carries an exchange
+// identity. Each generation's address record is rewritten as that daemon wrote it
+// (recordedTheSharedBearer): told DISPATCH_URL, and started with the shared bearer. Its launches,
+// and those of every daemon restartedUnder restarts over it, must not give up, so their waits take
+// the rig's default boot timeout (withWaitsToTheirSpan).
 func beforeTheBroker(t *testing.T) (*rig, runtime.Locator, runtime.Locator) {
 	t.Helper()
-	g := newRig(t, nil, withOptions(dispatchBearer))
-	return g, g.spawn(workerSpec(t)), g.spawn(childSpec(t))
+	g := newRig(t, nil, withOptions(builtBeforeTheBroker))
+	tester, implementer := g.spawn(workerSpec(t)), g.spawn(childSpec(t))
+	for _, loc := range []runtime.Locator{tester, implementer} {
+		rewriteRecord(t, g, loc, recordedTheSharedBearer)
+	}
+	return g, tester, implementer
+}
+
+// recordedTheSharedBearer is an address record as a daemon before dispatch_token_broker wrote it:
+// the generation was told the deployment's Dispatch, testDispatchURL, and started with the shared
+// bearer as DISPATCH_TOKEN in its start command's Files. A daemon of this release holds no bearer,
+// so builtBeforeTheBroker configures no Dispatch, and its records name DISPATCH_URL unset and no
+// token: the entry is replaced, as every handed address has one entry whether set or not.
+func recordedTheSharedBearer(record map[string]any) {
+	told := map[string]any{"variable": "DISPATCH_URL", "name": namedURL(testDispatchURL), "sha256": addressDigest(testDispatchURL)}
+	addresses, _ := record["addresses"].([]any)
+	replaced := false
+	for i, address := range addresses {
+		if entry, ok := address.(map[string]any); ok && entry["variable"] == "DISPATCH_URL" {
+			addresses[i], replaced = told, true
+		}
+	}
+	if !replaced {
+		addresses = append(addresses, told)
+	}
+	record["addresses"], record["dispatchToken"] = addresses, true
 }
 
 // restartedUnder is a daemon restarted over g's running pods under move, inheriting g's
@@ -99,8 +125,8 @@ func adoptedAndObserved(t *testing.T, g *rig, r *Runtime, locs ...runtime.Locato
 // replacedByItsRound ends loc's pod as its update round does (ReplacePod) and waits for the Gone
 // that pod's end is observed as, which lets loc's process go from the watch. Observe delivers that
 // Gone from a goroutine of its own once the pod store has lost the pod, and blocks until it is read,
-// so it is never dropped; the wait is bounded by the test binary's deadline (testwait.Context), as
-// next's is, never by a span a loaded machine can put the observer off past.
+// so it is never dropped; the wait is bounded by testwait.Context, as next's is, never by a short
+// span a loaded machine can put the observer off past.
 func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan runtime.Observation, loc runtime.Locator) {
 	t.Helper()
 	if err := r.ReplacePod(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}, stillDue); err != nil {
@@ -117,15 +143,15 @@ func replacedByItsRound(t *testing.T, g *rig, r *Runtime, observations <-chan ru
 				return
 			}
 		case <-ended.Done():
-			t.Fatalf("no Gone of %s before the test binary's deadline after its pod's replacement", loc.Claim)
+			t.Fatalf("no Gone of %s after its pod's replacement before its testwait bound expired", loc.Claim)
 		}
 	}
 }
 
 // liveLaunches waits for r's count of live launches carrying a Dispatch token to reach want: the
 // observer lets a process go (forgetIf) once it has delivered the process's Gone, so the count can
-// fall a moment after replacedByItsRound returns. The wait is bounded by the test binary's deadline
-// (testwait.Until), and its failure prints the count it last read.
+// fall a moment after replacedByItsRound returns. The wait is testwait.Until's, and its failure
+// prints the count it last read.
 func liveLaunches(t *testing.T, r *Runtime, want int, when string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s, the live launches carrying a Dispatch token to number %d", when, want), func() (int, bool) {

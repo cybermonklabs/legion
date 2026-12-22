@@ -68,7 +68,7 @@ const CROSSED = "crane lifts every crate";
 
 /** Define draws its popover within this long of its key: the reader's press-response target. */
 const OPENS_WITHIN_MS = 200;
-/** How long a row watches for a popover that must not open. */
+/** How far a row runs the page's clock past a key, for a popover that must not open. */
 const QUIET_MS = 500;
 
 type Access = "comment" | "edit" | "read";
@@ -358,11 +358,22 @@ async function expectDefinedSelection(page: Page, words: string): Promise<void> 
   await expect(popover(page)).toHaveCount(0);
 }
 
-/** Waits out the time Define takes to draw its popover, then holds that it drew none. */
+/** Runs the page's clock `QUIET_MS` on from the key, firing at its own time each page timer due by
+ *  then, waits for the page to run the tasks queued by then and draw a frame after them, and then
+ *  holds that it drew no popover. The row installed the page's clock before the page loaded. */
 async function expectNoPopover(page: Page): Promise<void> {
-  // Define draws its popover within OPENS_WITHIN_MS of its key, which the controlled rows hold,
-  // so a popover still absent this long after the key is one the key never opened.
-  await page.waitForTimeout(QUIET_MS);
+  // Define draws its popover in its key's own task, within OPENS_WITHIN_MS of the key, which the
+  // controlled rows hold. So a timer the key armed has fired once the page's clock has run
+  // QUIET_MS, and the frame after the tasks then queued - a render React put off among them -
+  // holds any popover the key or such a timer opened.
+  await page.clock.runFor(QUIET_MS);
+  await page.evaluate(() => {
+    const drawn = Promise.withResolvers<void>();
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => requestAnimationFrame(() => drawn.resolve());
+    channel.port2.postMessage(null);
+    return drawn.promise;
+  });
   await expect(popover(page)).toHaveCount(0);
 }
 
@@ -496,10 +507,12 @@ for (const place of PLACES) {
     await expectOffers(page, place, editor, ACCESS_WORDS);
   });
 
-  // SLOW(>=2s): a seeded issue opened in its place, and a stretch watched for no popover.
+  // SLOW(>=2s): a seeded issue opened in its place, and the selection bar over words read after.
   test(`Define in ${place.name} opens nothing with no words selected`, async ({ page }) => {
     const seeded = await seed();
     await findWordsOnEveryPage(page);
+    // Before the page loads, so every timer it arms runs on the clock `expectNoPopover` moves.
+    await page.clock.install();
     const editor = await place.open(page, seeded);
     const word = await wordsBox(editor, "breakwater");
     await page.mouse.click(word.middle.x, word.middle.y);
@@ -522,12 +535,13 @@ for (const place of PLACES) {
   });
 }
 
-// SLOW(>=2s): a seeded issue, its spec and margin thread opened, and a stretch watched for no
-// popover.
+// SLOW(>=2s): a seeded issue, its spec and margin thread opened.
 test("with the focus in the spec page's comment box, d types d there and neither Define key opens a popover", async ({
   page,
 }) => {
   const seeded = await seed();
+  // Before the page loads, so every timer it arms runs on the clock `expectNoPopover` moves.
+  await page.clock.install();
   const editor = await EDITABLE.open(page, seeded);
   const card = await openMarginThread(page, test.info().project.name, seeded.threadId);
   // Words the editor read as its selection, which it keeps once the focus leaves it.

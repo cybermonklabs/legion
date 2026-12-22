@@ -505,9 +505,9 @@ const legionHandoffGiveUpWindow = 10 * time.Second
 // legionHandoffWindow is the hand-off's window this binary runs with: legionHandoffGiveUpWindow,
 // or at least publishAckWait in a test build that set publishAckWaitBuild, whose stored publishes
 // wait that long for their acknowledgement, so the window still covers its publish. The alone rigs
-// set an hour (aloneProcessWindow), past every guard that runs their rows, envoy-go-race's
-// 30-minute -timeout for cmd/listener, and inside their durable's two-hour ack wait
-// (consumerAckWaitBuild), as the window must stay inside the ack wait.
+// set an hour (aloneProcessWindow), past every guard that runs their rows, the 1800 s deadline of
+// //packages/envoy/cmd/listener:listener_test and its parts, and inside their
+// durable's two-hour ack wait (consumerAckWaitBuild), as the window must stay inside the ack wait.
 func legionHandoffWindow() time.Duration {
 	return max(legionHandoffGiveUpWindow, publishAckWait())
 }

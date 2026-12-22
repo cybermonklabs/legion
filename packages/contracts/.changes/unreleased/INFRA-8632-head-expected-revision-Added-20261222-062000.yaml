@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A context's head value (`CatchupContextHead`) may carry `expected_revision`, the head key revision
+  that its write's expectation named, a whole number from 1 to 9,007,199,254,740,991, inside
+  version 2. A head without it still decodes, and a decoder refuses 0 and one above the bound. The
+  largest legal head encodes in 83,145 bytes, within the 83,154-byte bound.
+time: 2026-12-22T06:20:00Z
+custom:
+    Issue: INFRA-8632

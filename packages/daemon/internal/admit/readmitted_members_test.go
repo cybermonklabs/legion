@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The tree of dispatch://INFRA-5471's cases: a root a person moved out of the workflow and back,
@@ -87,7 +89,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 	if cleaned {
 		inTx(t, pool, func(tx pgx.Tx) {
-			if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", rmRoot, err)
 			}
 		})
@@ -316,6 +318,12 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	// start a lease hid from finishFencedStarts through the close does: it stands for the start the
 	// promotion would make (workflow.StartFor), and it must not put the member in the line first.
 	oweStart(t, pool, rmRoot, rmImplementing, phase.Implementing)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := tx.Exec(t.Context(), `update outbox set lease_token = 'member-start-lane', lease_until = now() + interval '1 hour'
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, rmImplementing); err != nil {
+			t.Fatalf("keep the member's start leased through the closed tree's registration: %v", err)
+		}
+	})
 	before := membersStarted(t, pool)
 
 	registerApprovedSpec(t, pool, admission, "root-gate")
@@ -359,8 +367,12 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read the lifecycle of %s's tree: found %t, %v", rmRoot, found, err)
 		}
-		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", rmRoot, err)
+		}
+		if _, err := tx.Exec(t.Context(), `update outbox set lease_until = now() - interval '1 second'
+			where issue = $1 and lease_token = 'member-start-lane'`, rmImplementing); err != nil {
+			t.Fatalf("release the member's start before its root's promotion: %v", err)
 		}
 	})
 	promoteRoot(t, pool, admission)
@@ -479,11 +491,15 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 		{name: "released for a wait at admitted", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
 			releaseForWait(t, pool, rmRoot)
 		}},
+		// The root moves on into accepting as its walk leaves it there (putIssue): the task default
+		// at the owner's acceptance, its run open, and its slot given back.
 		{name: "in accepting with no slot", movedOn: func(t *testing.T, pool *pgxpool.Pool) {
-			if _, err := pool.Exec(context.Background(), `with released as (delete from slots where issue = $1)
-				update issues set phase = 'accepting' where key = $1`, rmRoot); err != nil {
-				t.Fatalf("move %s on into accepting: %v", rmRoot, err)
+			if _, err := pool.Exec(context.Background(), `delete from slots where issue = $1`, rmRoot); err != nil {
+				t.Fatalf("give back the slot of %s: %v", rmRoot, err)
 			}
+			root := issue(t, pool, rmRoot)
+			root.Phase = phase.Accepting
+			putIssue(t, pool, root)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -521,7 +537,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 	takeSlot(t, pool, rmRoot)
 	root := issue(t, pool, rmRoot)
 	root.Status, root.DispatchStatus = "in_progress", "in_progress"
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
 			return err

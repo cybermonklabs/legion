@@ -24,28 +24,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // The frame type names, verbatim from the shipped protocol.
 const (
-	TypeHello                  = "hello"
-	TypeHelloAck               = "hello_ack"
-	TypeNegotiateProtocol      = "negotiate_protocol"
-	TypePrompt                 = "prompt"
-	TypeResponse               = "response"
-	TypeGetState               = "get_state"
-	TypeHandoff                = "handoff"
-	TypeAgentStart             = "agent_start"
-	TypeAgentEnd               = "agent_end"
-	TypeToolExecutionStart     = "tool_execution_start"
-	TypeToolExecutionEnd       = "tool_execution_end"
-	TypePromptResult           = "prompt_result"
-	TypeShutdown               = "shutdown"
-	TypeAdoptWorkingCopy       = "adopt-working-copy"
-	TypeAdoptWorkingCopyResult = "adopt-working-copy-result"
-	TypeRPCChunk               = "rpc_chunk"
+	TypeHello              = "hello"
+	TypeHelloAck           = "hello_ack"
+	TypeNegotiateProtocol  = "negotiate_protocol"
+	TypePrompt             = "prompt"
+	TypeResponse           = "response"
+	TypeGetState           = "get_state"
+	TypeHandoff            = "handoff"
+	TypeAgentStart         = "agent_start"
+	TypeAgentEnd           = "agent_end"
+	TypeToolExecutionStart = "tool_execution_start"
+	TypeToolExecutionEnd   = "tool_execution_end"
+	TypePromptResult       = "prompt_result"
+	TypeShutdown           = "shutdown"
+	TypeRPCChunk           = "rpc_chunk"
 	// hello2 is the hello every shim sends since DaemonAPIVersion 8: the boot token and, under a
 	// runtime that enrolls pods with the secrets broker, the pod's key thumbprint and
 	// projected token. A daemon that predates it decodes it as Raw and refuses "malformed hello";
@@ -71,11 +68,6 @@ const (
 	// It is a jj query that moves none of the work, so the answer is small and crosses on one line.
 	TypeWorkspaceWork       = "workspace-work"
 	TypeWorkspaceWorkResult = "workspace-work-result"
-	// The start of a next change's working copy: the daemon asking a role's shim to start its
-	// workspace's working copy at the issue's branch, and the shim's answer. Its answer is one short
-	// line. The daemon sends it through runtime.Runtime.StartAtBranch.
-	TypeStartAtBranch       = "start-at-branch"
-	TypeStartAtBranchResult = "start-at-branch-result"
 	// The launcher's memory guard reports each process it ended, unasked, so the daemon can tell
 	// that process's role why it is gone (INFRA-3557). The settings the guard runs by travel the
 	// other way, on the launcher_hello_ack (LauncherMemoryGuard).
@@ -749,7 +741,7 @@ func GenerationDir(generation uint64) string { return "g" + strconv.FormatUint(g
 // for at the secrets broker, and nothing else: under it the client reads no bearer from any source
 // (packages/envoy-client's dispatch-config.ts, brokerRouteForced), and the role's worker shim
 // refuses a providers-Secret key that would hand it the shared one (shim.ReadProviderEnv). The
-// Sandbox runtime tells it, as 1, under dispatch_token_broker alone.
+// Sandbox runtime tells it, as 1, to every trading role under dispatch_token_broker.
 const DispatchTokenBrokerVariable = "DISPATCH_TOKEN_BROKER"
 
 // SessionRefusal is why a launcher refused a start over the session it was asked to resume. It is
@@ -910,11 +902,19 @@ const PromptStatusCompleted = "completed"
 //
 // AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
 // the sender reports; older senders omit it. Error is the sender's error object, when present.
+//
+// TurnSequence is the sequence of the turn report the Claude Code bridge sent for the prompt's
+// turn (claim.TurnOutcomeRequest.Sequence), and 0 where no report names the turn: Oh My Pi
+// sends none. The bridge numbers a report by when the provider answered the turn's newest own
+// step, so a clean result whose report is numbered before a refused report of another turn ended
+// before that refusal, and ends no run of provider errors that refusal is part of (supervise's
+// promptResulted).
 type PromptResult struct {
 	ID           string       `json:"id"`
 	AgentInvoked bool         `json:"agentInvoked"`
 	Status       string       `json:"status,omitempty"`
 	Error        *PromptError `json:"error,omitempty"`
+	TurnSequence uint64       `json:"turnSequence,omitempty"`
 }
 
 // PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
@@ -925,13 +925,18 @@ type PromptResult struct {
 // could not get through, where Retryable says it may still succeed later — and for one it failed
 // outright before any turn.
 //
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares three values there:
-// `cost_cap`, the session reached `session.maxCost` and Oh My Pi sent no request; `session_busy`,
-// the agent was busy: the prompt was refused, or it waited at least 30 s and another run still
-// held the agent; and `cyber_policy`, OpenAI refused the session's content for cybersecurity risk,
-// or Oh My Pi held the request after such a refusal. A `cyber_policy` failure always has Retryable
-// false, and the status it carries is whatever a gateway relayed the refusal under, a 503 among
-// them (`promptError` in packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
+// Code is Oh My Pi's class of the failure, when it gives one, and it declares six values there
+// (`code` in packages/coding-agent/src/modes/rpc/rpc-types.ts): `cost_cap`, the session reached
+// `session.maxCost` and Oh My Pi sent no request; `session_busy`, the agent was busy: the prompt
+// was refused, or it waited at least 30 s and another run still held the agent; `cyber_policy`,
+// OpenAI refused the session's content for cybersecurity risk; `model_cooldown`, every model the
+// turn can use is cooling past `retry.maxDelayMs`, so Oh My Pi sent nothing (retryable, after
+// `retryAtMs`); `context_overflow`, the model the turn chose cannot hold its context, so Oh My Pi
+// sent nothing; and `no_route`, no model the turn can use may serve it and none is cooling, so it
+// sent nothing.
+// A `cyber_policy` failure always has Retryable false, and the status it carries is whatever a
+// gateway relayed the refusal under, a 503 among them (`promptError` in
+// packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
 //
 // Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
 // read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
@@ -997,27 +1002,6 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
-// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path: the shim derives the working copy's directory from
-// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
-// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has.
-type AdoptWorkingCopy struct {
-	ID        string `json:"id"`
-	JJUser    string `json:"jjUser"`
-	JJEmail   string `json:"jjEmail"`
-	TimeoutMs int    `json:"timeoutMs"`
-	Branch    string `json:"branch,omitempty"`
-}
-
-// AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
-type AdoptWorkingCopyResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
-}
-
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
 // on origin holds: a read, which moves no bytes of the work and writes only jj's snapshot of the
 // working copy. The daemon names the issue whose workspace it asks about, the budget and the final
@@ -1059,55 +1043,21 @@ const MaxWorkspaceWorkCommits = 20
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
 // many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
-// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
-// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
-// that could not be made. It always fits one line, so it crosses the shim's lane with no
+// asked for. SideHeads says the ordinary read counts side heads a role left. Each is set only on a
+// successful read; a reader built before SideHeads can answer clean without having counted them.
+// A daemon that requires that coverage refuses such an answer unless AllHeads is set. It always
+// fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID       string   `json:"id"`
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	Head     string   `json:"head,omitempty"`
-	Changed  bool     `json:"changed"`
-	Commits  []string `json:"commits,omitempty"`
-	Count    int      `json:"count"`
-	AllHeads bool     `json:"allHeads,omitempty"`
-}
-
-// StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
-// the issue's branch, for the issue's next change. Base is the branch the merge the next change
-// starts from went into (the newest merge of the run in the issue's own repository), and MergedHead
-// is the final head of that merge's pull request, not the merge or squash commit GitHub writes on
-// the base; it is required, the commit the start subtracts, without which the start cannot tell
-// that pull request's commits from work only the workspace holds (Validate,
-// workspace.StartAtBranch).
-// The daemon names the two branches, the merged head and the budget, never a command or a path: the
-// shim works in the one workspace its environment names, with the jj and the git credential its
-// role already works with. It refuses, before any command runs, a Bookmark that is not the issue's
-// own branch (internal/shim's startsAtBranch): a task's branch has a working copy of its own, which
-// the adoption makes, and a branch of another issue is no branch of this shim's.
-type StartAtBranch struct {
-	ID         string `json:"id"`
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
-	TimeoutMs  int    `json:"timeoutMs"`
-}
-
-// StartAtBranchResult answers StartAtBranch: whether the shim started a new working copy on the
-// bookmark (Moved), the working copy's commit before the request (From), the bookmark's commit the
-// working copy stands on now (At), and whether origin's base holds a commit the bookmark does not
-// (BehindBase). A refusal carries its reason and leaves the working copy where it was, though the
-// start's fetch may have moved the branch's bookmark, and a refusal after the track step leaves a
-// new local bookmark tracked at origin's commit.
-type StartAtBranchResult struct {
-	ID         string `json:"id"`
-	OK         bool   `json:"ok"`
-	Error      string `json:"error,omitempty"`
-	Moved      bool   `json:"moved"`
-	From       string `json:"from,omitempty"`
-	At         string `json:"at,omitempty"`
-	BehindBase bool   `json:"behindBase"`
+	ID        string   `json:"id"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error,omitempty"`
+	Head      string   `json:"head,omitempty"`
+	Changed   bool     `json:"changed"`
+	Commits   []string `json:"commits,omitempty"`
+	Count     int      `json:"count"`
+	AllHeads  bool     `json:"allHeads,omitempty"`
+	SideHeads bool     `json:"sideHeads,omitempty"`
 }
 
 // LauncherRestored is the report an earlier launcher sends, unasked, once it has restored a
@@ -1191,8 +1141,6 @@ func (ToolExecutionStart) FrameType() string           { return TypeToolExecutio
 func (ToolExecutionEnd) FrameType() string             { return TypeToolExecutionEnd }
 func (PromptResult) FrameType() string                 { return TypePromptResult }
 func (Shutdown) FrameType() string                     { return TypeShutdown }
-func (AdoptWorkingCopy) FrameType() string             { return TypeAdoptWorkingCopy }
-func (AdoptWorkingCopyResult) FrameType() string       { return TypeAdoptWorkingCopyResult }
 func (RPCChunk) FrameType() string                     { return TypeRPCChunk }
 func (r Raw) FrameType() string                        { return r.Type }
 func (Hello2) FrameType() string                       { return TypeHello2 }
@@ -1209,8 +1157,6 @@ func (LauncherStop) FrameType() string                 { return TypeLauncherStop
 func (LauncherStopResult) FrameType() string           { return TypeLauncherStopResult }
 func (WorkspaceWork) FrameType() string                { return TypeWorkspaceWork }
 func (WorkspaceWorkResult) FrameType() string          { return TypeWorkspaceWorkResult }
-func (StartAtBranch) FrameType() string                { return TypeStartAtBranch }
-func (StartAtBranchResult) FrameType() string          { return TypeStartAtBranchResult }
 func (LauncherRestored) FrameType() string             { return TypeLauncherRestored }
 func (LauncherMemoryKill) FrameType() string           { return TypeLauncherMemoryKill }
 func (LauncherVolumeReport) FrameType() string         { return TypeLauncherVolumeReport }
@@ -1276,16 +1222,6 @@ func (f PromptResult) MarshalJSON() ([]byte, error) {
 }
 
 func (Shutdown) MarshalJSON() ([]byte, error) { return marshalFrame(TypeShutdown, struct{}{}) }
-
-func (f AdoptWorkingCopy) MarshalJSON() ([]byte, error) {
-	type plain AdoptWorkingCopy
-	return marshalFrame(TypeAdoptWorkingCopy, plain(f))
-}
-
-func (f AdoptWorkingCopyResult) MarshalJSON() ([]byte, error) {
-	type plain AdoptWorkingCopyResult
-	return marshalFrame(TypeAdoptWorkingCopyResult, plain(f))
-}
 
 func (f RPCChunk) MarshalJSON() ([]byte, error) {
 	type plain RPCChunk
@@ -1364,16 +1300,6 @@ func (f WorkspaceWorkResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeWorkspaceWorkResult, plain(f))
 }
 
-func (f StartAtBranch) MarshalJSON() ([]byte, error) {
-	type plain StartAtBranch
-	return marshalFrame(TypeStartAtBranch, plain(f))
-}
-
-func (f StartAtBranchResult) MarshalJSON() ([]byte, error) {
-	type plain StartAtBranchResult
-	return marshalFrame(TypeStartAtBranchResult, plain(f))
-}
-
 func (f LauncherRestored) MarshalJSON() ([]byte, error) {
 	type plain LauncherRestored
 	return marshalFrame(TypeLauncherRestored, plain(f))
@@ -1410,27 +1336,6 @@ func (f LauncherLeakCheckResult) MarshalJSON() ([]byte, error) {
 func (f Hello) Validate() error {
 	if f.BootToken == "" {
 		return fmt.Errorf("%w: hello carries no bootToken", ErrMalformedFrame)
-	}
-	return nil
-}
-
-// Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
-// a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim derives a directory from it.
-func (f AdoptWorkingCopy) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: adopt-working-copy carries no id", ErrMalformedFrame)
-	case f.JJUser == "" || f.JJEmail == "":
-		return fmt.Errorf("%w: adopt-working-copy carries no jj identity", ErrMalformedFrame)
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	if f.Branch != "" {
-		if _, _, ok := claim.BranchTask(f.Branch); !ok {
-			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
-		}
 	}
 	return nil
 }
@@ -1512,44 +1417,6 @@ func (f WorkspaceWorkResult) Validate() error {
 // commitIDShape is a commit id as jj prints one for a git repository: 40 lowercase hexadecimal
 // digits.
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
-// Validate refuses a start at the branch the shim would refuse. The daemon is its only sender. An
-// empty MergedHead is malformed: without the merged pull request's final head the start cannot tell
-// that pull request's commits from work only the workspace holds (workspace.StartAtBranch,
-// leftBehindRevset).
-func (f StartAtBranch) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: start-at-branch carries no id", ErrMalformedFrame)
-	case f.Bookmark == "" || f.Base == "":
-		return fmt.Errorf("%w: start-at-branch names no bookmark or no base", ErrMalformedFrame)
-	case f.MergedHead == "":
-		return fmt.Errorf("%w: start-at-branch names no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only the workspace holds", ErrMalformedFrame)
-	case !commitIDShape.MatchString(f.MergedHead):
-		return fmt.Errorf("%w: start-at-branch mergedHead %q is not a commit id", ErrMalformedFrame, cutForError(f.MergedHead))
-	case f.TimeoutMs <= 0:
-		return fmt.Errorf("%w: start-at-branch timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
-	}
-	return nil
-}
-
-// Validate refuses a start's answer the daemon could not act on: one answering no request, a
-// refusal with no reason, and a start whose commit before or after is not a commit id. The two
-// commits come from the jj of the role's workspace, and the daemon reads no other shape from it
-// (commitIDShape, runtime.StartedAt).
-func (f StartAtBranchResult) Validate() error {
-	switch {
-	case f.ID == "":
-		return fmt.Errorf("%w: start-at-branch-result carries no id", ErrMalformedFrame)
-	case !f.OK && f.Error == "":
-		return fmt.Errorf("%w: start-at-branch-result refuses without a reason", ErrMalformedFrame)
-	case f.OK && !commitIDShape.MatchString(f.From):
-		return fmt.Errorf("%w: start-at-branch-result from %q is not a commit id", ErrMalformedFrame, cutForError(f.From))
-	case f.OK && !commitIDShape.MatchString(f.At):
-		return fmt.Errorf("%w: start-at-branch-result at %q is not a commit id", ErrMalformedFrame, cutForError(f.At))
-	}
-	return nil
-}
 
 // cutForError is at most the first 64 bytes of a value a refusal names, so a refusal of a long
 // value stays one short line.
@@ -1934,10 +1801,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[PromptResult](trimmed)
 	case TypeShutdown:
 		return Shutdown{}, nil
-	case TypeAdoptWorkingCopy:
-		return decodeInto[AdoptWorkingCopy](trimmed)
-	case TypeAdoptWorkingCopyResult:
-		return decodeInto[AdoptWorkingCopyResult](trimmed)
 	case TypeRPCChunk:
 		return decodeInto[RPCChunk](trimmed)
 	case TypeHello2:
@@ -1968,10 +1831,6 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[WorkspaceWork](trimmed)
 	case TypeWorkspaceWorkResult:
 		return decodeInto[WorkspaceWorkResult](trimmed)
-	case TypeStartAtBranch:
-		return decodeInto[StartAtBranch](trimmed)
-	case TypeStartAtBranchResult:
-		return decodeInto[StartAtBranchResult](trimmed)
 	case TypeLauncherRestored:
 		return decodeInto[LauncherRestored](trimmed)
 	case TypeLauncherMemoryKill:

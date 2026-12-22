@@ -81,10 +81,10 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 
 			// The judge as the daemon wires it, whose first call commits the issue's move to testing
 			// before it answers: the move lands after the outbox's read and before the machine's own.
-			daemonHolds := (&workflowRuntime{pool: pool, records: records}).phaseHolds
+			daemonStands := (&workflowRuntime{pool: pool, records: records}).stepStands
 			var mu sync.Mutex
 			var judged []supervise.Delivery
-			sup.deps.PhaseHolds = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+			sup.deps.StepStands = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 				mu.Lock()
 				first := len(judged) == 0
 				judged = append(judged, d)
@@ -93,18 +93,19 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 					moved := issue
 					moved.Phase = phase.Testing
 					if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-						return records.PutIssue(ctx, tx, moved)
+						_, err := seedIssueAt(ctx, tx, records, moved, moved.Phase)
+						return err
 					}); err != nil {
 						return false, err
 					}
 				}
-				return daemonHolds(ctx, c, d)
+				return daemonStands(ctx, c, d)
 			}
 
 			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 			before := tc.claim
 			before.Token, before.Project, before.Tree, before.Issue, before.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
-			machine, _, err := sup.Create(ctx, before, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, before, "")
 			if err != nil {
 				t.Fatalf("create the implementer claim %s: %v", before.State, err)
 			}
@@ -117,6 +118,7 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
 				Role: claim.RoleImplementer, Generation: issue.Generation, Phase: issue.Phase, Task: "Implement LEGION-208."}, time.Now()))

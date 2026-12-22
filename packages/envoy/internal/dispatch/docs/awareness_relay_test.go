@@ -139,10 +139,9 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 // change it came from touched, so a relay that sent what that lane handed it would drop the
 // cursors it superseded until each client's next heartbeat - 15 s in a browser, and never for
 // the readers here, which send none.
+//
+//nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers job 137379091221).
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
-	// Not parallel: it holds five readers' cursors to reaching a reader on the other process within
-	// one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers
-	// job 137379091221).
 	pair := newProcessPair(t)
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
@@ -259,11 +258,7 @@ func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T
 	if err := pair.taskA.srv.CloseRoom(pair.artifactID, true); err != nil {
 		t.Fatalf("close task A's room: %v", err)
 	}
-	select {
-	case <-alice.Ended:
-	case <-time.After(roomWait(t)):
-		t.Fatal("alice's socket outlived the close of her room")
-	}
+	requireEnds(t, alice, "task A closing alice's room")
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "task A closing alice's room removing her from bob's reader on task B")
 }
 

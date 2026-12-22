@@ -15,10 +15,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// ErrNoMessage is wrapped by the error of a read the stream's leader answered with no message:
+// ErrNoMessage is wrapped by the error of a read the stream answered with no message:
 // LastBySubject on a subject that holds none, NextBySubject past a filter's last message, and
-// MessageAt at a sequence that holds none. Only the leader's own answer is this error, so it
-// decides that the message is absent; any other error of a read decides nothing.
+// MessageAt at a sequence that holds none. It never proves the message absent: nats-server v2.15.4
+// gives the same answer for a load error and from a leader that lost its quorum
+// (server/jetstream_api.go). A caller proves absence only by a bound it reads after the miss that a
+// stale answer can only weaken, such as the stream's first sequence above the place searched.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
 // ErrNoStream is wrapped by the error of an operation that names a stream the server does not
@@ -36,11 +38,12 @@ var ErrNoConsumer = errors.New("bus: the durable does not exist")
 
 // ErrStreamRefused is wrapped by the error of a stored write (Store, StoreMessage,
 // PublishIfLastSubjectSequence) that the stream refused for a reason none of the other error
-// values names: a subject that already holds its one message on a stream that discards a new one,
-// an expected stream that does not capture the subject, a Nats-TTL on a stream that allows none, a
-// message past the stream's max_msg_size, and the rest. Nothing was stored, and the same write sent
-// again as it is is refused again until the stream's state changes. The server's answer is wrapped
-// beside it, so its text names the server's error code and description.
+// values names but ErrSubjectHeld: a subject that already holds its one message on a stream that
+// discards a new one (ErrSubjectHeld beside it), an expected stream that does not capture the
+// subject, a Nats-TTL on a stream that allows none, a message past the stream's max_msg_size, and
+// the rest. Nothing was stored, and the same write sent again as it is is refused again until the
+// stream's state changes. The server's answer is wrapped beside it, so its text names the server's
+// error code and description.
 var ErrStreamRefused = errors.New("bus: the stream refused the write")
 
 // streamAnswer is the server's error answer to a stream API request, named as the bus value it
@@ -73,13 +76,20 @@ func jetStreamAnswer(err error) error {
 // refusedWrite is answer, the stream's refusal of a stored write to stream, named as the bus value
 // it is: ErrDuplicateInProcess while a clustered stream still stores an earlier write under the same
 // id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit (as a stored publish names them,
-// storedRefusal), and ErrStreamRefused for every other refusal.
+// storedRefusal), ErrBucketFull beside ErrStreamRefused for any other stream at its byte limit,
+// ErrSubjectHeld beside ErrStreamRefused for a subject that holds its messages on a stream that
+// discards a new one per subject, and ErrStreamRefused for every other refusal.
 func refusedWrite(stream string, answer *jetstream.APIError) error {
+	full := answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxBytesExceeded
 	switch {
 	case answer.ErrorCode == jsStreamDuplicateMessageConflict:
 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, answer)
-	case stream == Stream && answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxBytesExceeded:
+	case full && stream == Stream:
 		return fmt.Errorf("%w: %w", ErrStreamFull, answer)
+	case full:
+		return fmt.Errorf("%w: %w: %w", ErrBucketFull, ErrStreamRefused, answer)
+	case answer.ErrorCode == jsStreamStoreFailed && answer.Description == maxMsgsPerSubjectExceeded:
+		return fmt.Errorf("%w: %w: %w", ErrSubjectHeld, ErrStreamRefused, answer)
 	}
 	return fmt.Errorf("%w: %w", ErrStreamRefused, answer)
 }

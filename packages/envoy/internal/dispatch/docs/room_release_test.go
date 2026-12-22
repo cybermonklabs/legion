@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -54,6 +55,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 	for batch := range slices.Chunk(openedIDs, 200) {
 		openInEditor(t, service, httpServer.URL, batch)
 		waitFor(t, 30*time.Second, "the rooms the editor opened to go idle", func() bool {
+			sweepIdleRoomsNow(service)
 			return len(service.srv.Rooms()) <= written
 		})
 	}
@@ -63,6 +65,7 @@ func TestDocumentsOpenAfterMoreThanTheRoomCapWereTouched(t *testing.T) {
 		leaveDocument(connection)
 	}
 	waitFor(t, 30*time.Second, "the untouched document's room to go idle", func() bool {
+		sweepIdleRoomsNow(service)
 		return len(service.srv.Rooms()) <= written
 	})
 	waitForStateToFollowLiveRooms(t, service)
@@ -89,6 +92,7 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 		}
 	}
 	waitFor(t, 30*time.Second, "the rooms the API opened to go idle", func() bool {
+		sweepIdleRoomsNow(service)
 		return len(service.srv.Rooms()) == 0
 	})
 	connection, err := dialDocument(t, httpServer.URL, untouched)
@@ -97,6 +101,7 @@ func TestRoomsTheAPIOpenedReleaseTheCapOnceIdle(t *testing.T) {
 	}
 	leaveDocument(connection)
 	waitFor(t, 30*time.Second, "the untouched document's room to go idle", func() bool {
+		sweepIdleRoomsNow(service)
 		return len(service.srv.Rooms()) == 0
 	})
 	waitForStateToFollowLiveRooms(t, service)
@@ -201,14 +206,15 @@ func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
 }
 
 // newRoomReleaseService is a document service whose rooms idle out a second after their last
-// peer leaves rather than a minute, so a test can watch a thousand of them go.
+// peer leaves rather than a minute, so a test can watch a thousand of them go. A test that waits
+// for its rooms to idle out sweeps them at that deadline (sweepIdleRoomsNow) rather than wait it.
 func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:    database,
 		Events:   events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
 	})
@@ -220,6 +226,16 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 		}
 	})
 	return service, database
+}
+
+// sweepIdleRoomsNow runs ygo's idle sweep as its background sweeper's pass runs it once every
+// room's idle timeout has gone by (Server.SweepIdleRooms at now plus RoomIdleTimeout): each room
+// with no peer that has been stamped idle goes, by the same eviction the sweeper makes. A test
+// that waits for its idle rooms to go then waits on their eviction, not on the wall clock reaching
+// their deadline and the next tick of the sweeper. It must not run once the service is shutting
+// down, which joins the sweeper.
+func sweepIdleRoomsNow(service *Service) {
+	service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
 }
 
 // createDocuments creates n documents on issue DOC-1 holding one paragraph, in a few statements:

@@ -37,9 +37,9 @@
 # under proof. That is why
 # .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
 # `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, and never on a label's merge commit, for which no image is built, or the
-# nightly's main, whose image release.yaml builds only for a push whose paths call it, so the
-# nightly cannot rely on its tag existing yet. The cluster is lib/kind-sandbox.sh's, the run's own, and every kubectl call
+# branch's head, not on the nightly's main. Production builds the worker image only for verified
+# main sources, so the nightly cannot rely on every main commit's tag. The cluster is
+# lib/kind-sandbox.sh's, the run's own, and every kubectl call
 # names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
 # deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and
 # printed) keeps the transcript, the legion.yaml and both issue pods' manifests as the API server
@@ -347,9 +347,9 @@ git_log=$(role_exec git --git-dir="$clone/.git" log -1 --format='%H %s' refs/rem
   fail "git log of origin/master in the clone, as role $role: $git_log"
 note "git log -1 origin/master → $git_log"
 # shellcheck disable=SC2016 # a jj template, not the shell's
-jj_log=$(role_exec sh -c "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r 'master@origin' -T 'commit_id ++ \" \" ++ description.first_line() ++ \"\\n\"'" 2>&1) ||
-  fail "jj log of master@origin in the clone, as role $role: $jj_log"
-note "jj log -r master@origin → $jj_log"
+jj_log=$(role_exec jj -R "$clone" log --ignore-working-copy --no-graph --color=never -r 'remote_bookmarks(exact:"master", exact:"origin")' -T 'commit_id ++ " " ++ description.first_line() ++ "\n"' 2>&1) ||
+  fail "jj log of origin's master in the clone, as role $role: $jj_log"
+note "jj reads origin's master → $jj_log"
 [ "${git_log%% *}" = "${jj_log%% *}" ] || fail "git and jj read origin's master as ${git_log%% *} and ${jj_log%% *}"
 pass
 
@@ -373,10 +373,10 @@ other_branch=$(role_exec git -C "$clone" ls-remote --heads origin |
 named_fetch=$(role_exec jj -R "$clone" git fetch --branch "$other_branch" 2>&1) ||
   fail "jj git fetch --branch $other_branch as role $role: $named_fetch"
 # shellcheck disable=SC2016 # a jj template, not the shell's
-other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "$other_branch@origin" -T 'commit_id ++ "\n"' 2>&1) ||
-  fail "jj has no $other_branch@origin after its named fetch: $other_row"
+other_row=$(role_exec jj -R "$clone" --ignore-working-copy log --no-graph --color=never -r "exactly(remote_bookmarks(exact:\"${other_branch//\"/\\\"}\", exact:\"origin\"), 1)" -T 'commit_id ++ "\n"' 2>&1) ||
+  fail "jj has no $other_branch at origin after its named fetch: $other_row"
 note "jj git fetch --branch $other_branch: $(tr '\n' ' ' <<<"$named_fetch")"
-note "jj log -r $other_branch@origin: $(tr '\n' ' ' <<<"$other_row")"
+note "jj reads origin's $other_branch: $(tr '\n' ' ' <<<"$other_row")"
 pass
 
 begin cache-second-pod

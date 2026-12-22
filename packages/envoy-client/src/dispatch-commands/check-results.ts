@@ -29,6 +29,8 @@ import { lengthOfFirst } from "./observed-text";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
+const NO_PULL_REQUEST_ON_BRANCHES = "no pull request matches the check's branches";
+
 /** Escapes, in one printed line, each character `printable` escapes (`ESCAPED`: the control,
  *  format and separator characters and each lone surrogate): `\n` as `\n`, a point of the basic
  *  plane as `\uXXXX` and one past it as `\u{X…}`; and, as `printable` does, the `[` of every `##[`
@@ -58,6 +60,9 @@ const COMPARISON_REASONS: Readonly<
   Record<NonNullable<CheckBlock["compared_nothing"]>, (repo: string | undefined) => string>
 > = {
   no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
+  no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
+  not_yet_due: () =>
+    "the check names no branch and a part of the issue is open, so it is not yet due",
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   read_failed: (repo) =>
     repo === undefined
@@ -277,6 +282,11 @@ function branchPassStandsText(
  *  place, at its commit. A check whose answer names no `pass_stands` gets no such words at all
  *  (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
+  if (check.when === "before_merge" && pass.answer === "no") {
+    if (pass.reason === "not_yet_due") return "A pass stands: no, as the check is not yet due";
+    if (pass.reason === "no_pull_request_on_branches")
+      return `A pass stands: no, as ${NO_PULL_REQUEST_ON_BRANCHES}`;
+  }
   const from = passFromWords(pass);
   const yes = `A pass stands: yes${from === "" ? "" : `, ${from}`}`;
   const subjects = pass.subjects ?? [];
@@ -322,7 +332,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
 /** Under a check's head line: the line of each head a pass of the check must stand at,
  *  `  - <place> at <commit> (<when Dispatch learned it>): <state>` in the words the Verification
  *  tab shows too (`subjectStateWords`), the time as the head line names a basis's
- *  (`learnedText`), each followed, on a check CI proves, by the pull-request body line of that
+ *  (`learnedText`), each followed, on a check CI proves, by the pull request line of that
  *  head; then, where an open pull request's head is one, the line that counts the merged pull
  *  requests the check compared with, which decide nothing while one is open and get no line of
  *  their own. */
@@ -382,8 +392,9 @@ function resultLines(
   // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
   // from the issue.
   const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
+  const session = result.role !== "" && result.session ? ` by session ${result.session}` : "";
   const lines = [
-    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}${session}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {
@@ -404,14 +415,14 @@ function resultLines(
  *  why, in the sentence Dispatch wrote. The check's words end the line. Whether a pass stands
  *  follows, from the same `pass_stands` and in the same words as a recorded check's head line, so
  *  the gate reads both kinds alike, then the line of each head (`subjectLines`), each with the
- *  pull-request body line Dispatch wrote for that head, which the implementer copies into that
- *  pull request's body. A server that names no read at each head gets the one body line of `ci`
- *  under the pass line instead, and so does no issue with no pull request head (`no_head`), which
- *  has no body to write it in. Then the run's reading: its conclusion, output and URL. The
- *  results derived at the other heads follow, in the order the API serves them, as a recorded
- *  result prints (`resultLines`). In a read at a commit (`at`), `ci` is the read at that commit,
- *  and the line is the result that read derived (`ci.result`), or that read's reason for none: a
- *  result derived at another head is never the line's answer at that commit. */
+ *  pull request line Dispatch wrote for that head. A server that names no read at each head
+ *  gets the one pull request line of `ci` under the pass line instead, but for an issue with no
+ *  pull request head (`no_head`), which has no pull request. Then the run's reading: its conclusion,
+ *  output and URL. The results derived at the other heads follow, in the order the API serves
+ *  them, as a recorded result prints (`resultLines`). In a read at a commit (`at`), `ci` is the
+ *  read at that commit, and the line is the result that read derived (`ci.result`), or that
+ *  read's reason for none: a result derived at another head is never the line's answer at that
+ *  commit. */
 function ciCheckLines(
   check: CheckBlock,
   ci: CheckCI,
@@ -436,7 +447,7 @@ function ciCheckLines(
   const heads = subjectLines(check);
   if (derived === undefined) {
     return [
-      `- ${check.block_id} (${check.when}): no result: ${ci.detail} ${check.text}`,
+      `${checkHeading(check)}: no result: ${ci.detail} ${check.text}`,
       passStandsLine,
       ...heads,
       ...pullRequestLine,
@@ -445,13 +456,18 @@ function ciCheckLines(
   }
   const stands = commitStandsText(derived.commit_stands, undefined);
   return [
-    `- ${check.block_id} (${check.when}): ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
+    `${checkHeading(check)}: ${derived.verdict} at ${derived.commit_sha} by ${derived.role} (CI run ${ci.run}, ${ci.case}), ${stands.charAt(0).toLowerCase()}${stands.slice(1)}. ${check.text}`,
     passStandsLine,
     ...heads,
     ...pullRequestLine,
     readingLine(derived, brief, "  "),
     ...recorded,
   ];
+}
+
+function checkHeading(check: CheckBlock): string {
+  const branches = (check.branches ?? []).join(" ");
+  return `- ${check.block_id} (${check.when}${branches === "" ? "" : `, branches ${branches}`})`;
 }
 
 /** One check: a head line naming what it compared with and whether a pass of it stands, the line
@@ -506,7 +522,7 @@ function checkLines(
   const results = check.results ?? [];
   const deploy = pass?.deploy;
   return [
-    `- ${check.block_id} (${check.when}). ${compared}.${passWords}`,
+    `${checkHeading(check)}. ${compared}.${passWords}`,
     ...(deploy === undefined
       ? []
       : [

@@ -23,9 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The periodic turn re-reads from Dispatch exactly the issues something is waiting on, and
@@ -87,9 +90,9 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 // The backstop the turn exists for: the event closing a blocker never arrived, so the mirror
 // still shows it open and the root it holds has stood on the waiting line. The turn re-reads that
 // blocker, and the mirror handler writes what Dispatch answered ahead of the handlers that judge in
-// the same transaction: the judgement sees the root start to wait for a slot, which makes the
-// decision read while it was held back no longer current, so the turn asks for a new one, and the
-// root is admitted on the read that follows.
+// the same transaction: the judgement sees the root start to wait for a slot, and the decision read
+// while it was held back still ranks it, so the turn admits the root and asks for a fresh read for
+// the slots reading.
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -112,12 +115,16 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
 	}
-	if unread := tickRankUnread(t, pool); unread != record.RankReasonWaitingChanged {
-		t.Fatalf("the turn's rank state is unread %q, want %q: its judgement saw the root start to wait for a slot", unread, record.RankReasonWaitingChanged)
+	if unread := tickRankUnread(t, pool); unread != "" {
+		t.Fatalf("the turn's rank state is unread %q, want none: the decision read while the root was held back still ranks it", unread)
+	}
+	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
+		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
 	}
 	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
-	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
-		t.Fatalf("slots = %v, want the root admitted once the turn saw its blocker is done", slotted)
+	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
+		len(decision.Holders) != 1 || decision.Holders[0].Issue != "LEGION-BLOCKED" {
+		t.Fatalf("the decision after the turn is %d, %+v; want the fresh read the turn asked for, with the root holding", accepted, decision)
 	}
 }
 
@@ -326,6 +333,9 @@ func (d *tickDispatch) serve(issue dispatch.Issue) {
 	d.issues[issue.Key] = issue
 }
 
+func (d *tickDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *tickDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
@@ -355,7 +365,7 @@ func (d *tickDispatch) ProjectEvent(_ context.Context, project string, id int64)
 func (d *tickDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *tickDispatch) Handoff(context.Context, string) (dispatch.Handoff, error) {
+func (d *tickDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
 func (d *tickDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
@@ -374,7 +384,7 @@ func (d *tickDispatch) PutStepExperiment(context.Context, string, string, dispat
 	return nil
 }
 func (d *tickDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument) error {
+func (d *tickDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -397,7 +407,7 @@ func tickRuntimeIn(t *testing.T, pool *store.Pool, client dispatch.Client, proje
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	records := record.Store(projectRecords{Store: record.NewStore(), project: project})
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, project, log)
 	return &workflowRuntime{
 		pool: pool, records: records, admission: admission,
@@ -442,10 +452,12 @@ func seedBlockedRoots(t *testing.T, pool *store.Pool, count int) {
 	}
 }
 
+// seedTickIssue seeds issue standing at its phase (seedIssueAt) in a transaction of its own.
 func seedTickIssue(t *testing.T, pool *store.Pool, issue record.Issue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(context.Background(), tx, issue)
+		_, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase)
+		return err
 	}); err != nil {
 		t.Fatalf("seed the record of %s: %v", issue.Key, err)
 	}
@@ -476,7 +488,7 @@ func registerProjectController(t *testing.T, pool *store.Pool, project string) {
 // reads a controller registered.
 func registerProjectControllerAs(t *testing.T, dsn, project, session string) {
 	t.Helper()
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -707,7 +719,7 @@ type countedTodoLog struct {
 }
 
 func (d *countedTodoLog) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
-	if store.CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		return nil, errors.New("the todo history read ran inside an intake transaction")
 	}
 	d.keys = append(d.keys, key)

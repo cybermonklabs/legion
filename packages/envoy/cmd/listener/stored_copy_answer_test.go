@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -44,18 +45,13 @@ func resendUnderClose(t *testing.T, server *testnats.Server, closing *natsgo.Con
 		serve(recorder)
 		answered <- recorder
 	}()
-	waitFor(t, "the publish to go out on the frozen connection", func() bool {
-		return closing.Stats().OutMsgs > before
+	testwait.Until(t, "the publish to go out on the frozen connection", func() (uint64, bool) {
+		sent := closing.Stats().OutMsgs
+		return sent, sent > before
 	})
 	closing.Close()
 	thaw()
-	select {
-	case recorder := <-answered:
-		return recorder
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the publish whose connection closed under it did not answer")
-		return nil
-	}
+	return testwait.Receive(t, "the publish whose connection closed under it to answer", answered)
 }
 
 // ownCopyAnswer is what a resent request answered, as these rows read it.
@@ -133,6 +129,9 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		rig, server := newSenderLimitRigOnServer(t)
 		rig.limit(60, 5)
 		const sender = "ses_resent_publish_sender"
+		// Keep the sender stamp in memory, so the close cuts off the message's publish, not
+		// a read the route makes before it (senderStamp).
+		rig.knownSender(t, sender)
 		subject := "notifications.team.resent-" + id.New()
 		body := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"sent once, maybe twice","idempotency_key":%q}`, subject, sender, uuid.NewString())
 		logged := len(rig.harness.logs.String())
@@ -194,9 +193,11 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 
 // A verdict that names no copy is the stored-copy 503 at once, with Retry-After: 1 and no envelope,
 // recorded stored_copy_unreadable: a role forward the stream acknowledges as a duplicate with no
-// sequence (bus.ErrDuplicateWithoutSequence, as a forward's Wait names it). The control is a role
-// forward the stream never acknowledges, which is tried again until the send's window ends and
-// answered 504 delivery_failed.
+// sequence (bus.ErrDuplicateWithoutSequence, as a forward's Wait names it). A role forward the
+// stream never acknowledges, which is tried again until the send's window ends, may have been
+// stored all the same, so it is the 503 maybe_stored, never a 504 that would tell its sender
+// nothing was stored; the control is a forward the server answered no-responders, which nothing
+// took, answered 504 delivery_failed.
 //
 // A role send whose earlier forward failed with no refusal may have stored the copy a later
 // verdict names, so the stored-copy 503 that follows says maybe_stored, whether the verdict names
@@ -218,6 +219,9 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	}
 
 	rig := newSenderLimitRig(t)
+	// The routes are put back on the real clock, which the rig holds: the last control waits for
+	// the role send's window to end (publishDeliveryWindow), which only the clock ends.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	rig.limit(60, 10)
 	// roleSend publishes one role message whose forwards the stream answers with verdict, handed
 	// each forward's number from 1, and returns the route's answer and the forwards it made.
@@ -296,10 +300,20 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		})
 	}
 
-	t.Run("control: a role forward the stream never acknowledges is tried again and answered 504 when the window ends", func(t *testing.T) {
+	t.Run("case: a role forward the stream never acknowledges is tried again and answered 503 maybe_stored when the window ends", func(t *testing.T) {
 		answer, forwards := roleSend(t, always(bus.ErrForwardNotStored))
-		answer.requireStatus(t, "a role forward never acknowledged", http.StatusGatewayTimeout)
-		answer.requireOutcome(t, "a role forward never acknowledged", outcomeDeliveryFailed)
+		answer.requireStatus(t, "a role forward never acknowledged", http.StatusServiceUnavailable)
+		answer.requireOutcome(t, "a role forward never acknowledged", outcomeBusUnavailable)
+		requireCode(t, "a role forward never acknowledged", answer, listenerwire.CodeMaybeStored)
+		if forwards < 2 {
+			t.Fatalf("the role send made %d forwards, want it tried again until the window ends", forwards)
+		}
+	})
+
+	t.Run("control: a role forward nothing took is tried again and answered 504 when the window ends", func(t *testing.T) {
+		answer, forwards := roleSend(t, always(fmt.Errorf("%w: %w", bus.ErrForwardNotStored, natsgo.ErrNoResponders)))
+		answer.requireStatus(t, "a role forward nothing took", http.StatusGatewayTimeout)
+		answer.requireOutcome(t, "a role forward nothing took", outcomeDeliveryFailed)
 		if forwards < 2 {
 			t.Fatalf("the role send made %d forwards, want it tried again until the window ends", forwards)
 		}

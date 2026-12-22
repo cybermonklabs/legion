@@ -96,8 +96,9 @@ func sharedReviewAgent(opts *sandbox.Options) {
 // pod from sessions recorded elsewhere (resumeDirectoryInPod), and the unsupported route runs once
 // in a second issue pod (unsupportedResumeDirectory). The driver's final wait is essential: a
 // shim cannot start its agent without the still-live worker stream acknowledging its hello.
+//
+//nolint:paralleltest // fixtureenv.Live restores the operator's explicit live-proof inputs.
 func TestSharedReviewerInKindLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the operator's explicit live-proof inputs.
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
@@ -188,6 +189,7 @@ func (l *liveRoots) startInPod(pod *corev1.Pod, launch podLaunch) (runtime.Locat
 	l.mu.Unlock()
 	spec := liveRootSpec(l.project, launch.issue, token, bootToken, l.prompt, l.repo, l.defaultBranch)
 	spec.Role, spec.Generation, spec.ReviewHead, spec.ReviewBase = launch.role, launch.generation, launch.head, launch.base
+	spec.PhaseCommits = builtinCommits(launch.role)
 	spec.Env, spec.InPlaceOfResume = launch.env, launch.inPlaceOfResume
 	if launch.session != "" {
 		spec.ResumeSession, spec.ResumeByAgent = launch.session, true
@@ -267,11 +269,13 @@ func (l *liveRoots) resumeDirectoryInPod(dir string, pod *corev1.Pod, prev runti
 // runs in the workspace. The kind driver runs no supervisor, so it makes that Spawn itself: the
 // same spec with no resume field and InPlaceOfResume set.
 //
-// A maker runtime whose contract is one below the task-branch-adoption entry and at or above
-// the reviewer-own-clone floor makes the issue's pod on the configured image, on a worker stream
-// of its own, and starts the architect and a stand-in reviewer there, so the template records that
-// maker. The stage uses the issue's own branch and no merged heads: lacking task-branch adoption
-// and merged-head handling therefore holds no launch (taskBranchWaitsForItsPod, mergedHeadsDrift).
+// A maker runtime whose contract is one below the task-branch-adoption entry, and whose floor is
+// no higher than its own contract, as every earlier release's was, makes the issue's pod on the
+// configured image, on a worker stream of its own, and starts the architect and a stand-in
+// reviewer there, so the template records that maker. The pod is below this daemon's floor too,
+// which only a supervisor's sweep reads, and the driver runs none.
+// The stage uses the issue's own branch and no merged heads, so merged-head handling holds no
+// launch (mergedHeadsDrift).
 // Then the daemon restarts as a later release configured on another worker image would: the
 // maker and its stream end, so the pod's launchers and shims dial again, and a resumer runtime,
 // with the daemon's own contracts (sandboxContracts) and the same image under another reference
@@ -287,10 +291,10 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	t := l.t
 	t.Helper()
 	issue := sharedReviewUnsupportedIssue
-	entry, floor := api.DaemonAPITaskBranchAdoption(), api.DaemonAPIFloor()
+	entry := api.DaemonAPITaskBranchAdoption()
 	maker := entry - 1
-	if maker < floor {
-		t.Fatalf("the task-branch-adoption entry is %d and the floor %d: no contract below the entry is at or above the floor", entry, floor)
+	if maker < 1 {
+		t.Fatalf("the task-branch-adoption entry is %d: no contract stands one below it", entry)
 	}
 	listening, endListener := context.WithCancel(l.ctx)
 	defer endListener()
@@ -298,7 +302,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	making, endMaker := context.WithCancel(l.ctx)
 	defer endMaker()
 	makerRT, _, err := burstableLiveRuntime(making, cfg, l.restConfig, makerStream, l.leakCheckAPI, log, l.repo, sharedReviewAgent,
-		func(o *sandbox.Options) { o.Contracts.Daemon = maker })
+		func(o *sandbox.Options) { o.Contracts.Daemon, o.Contracts.Floor = maker, maker })
 	if err != nil {
 		t.Fatalf("the maker runtime at contract %d: %v", maker, err)
 	}
@@ -307,7 +311,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeSharedReviewLiveFile(t, filepath.Join(dir, "unsupported-pod"), fmt.Sprintf("%s/%s maker=%d entry=%d floor=%d", pod.Namespace, pod.Name, maker, entry, floor))
+	writeSharedReviewLiveFile(t, filepath.Join(dir, "unsupported-pod"), fmt.Sprintf("%s/%s maker=%d entry=%d floor=%d", pod.Namespace, pod.Name, maker, entry, api.DaemonAPIFloor()))
 	sessionsFile := filepath.Join(dir, "unsupported-sessions")
 	recorded := strings.Fields(awaitLiveFile(l.ctx, t, sessionsFile, sharedReviewLiveWait,
 		"the wrapper and the sessions recorded in the launch directory and in the former workspace of "+issue))

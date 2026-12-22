@@ -136,18 +136,7 @@ export class StandInArchive {
 /** The bucket a run names for the archive itself, and the token its metadata server mints. */
 export const BUCKET = "example-session-archive";
 const BUCKET_TOKEN = "example-access-token";
-/** The same objects, each manifest read held open a while, so the reads a run makes at once
- *  pile up and the most of them at once can be counted (`peak`). */
-export const SLOW_BUCKET = "example-slow-archive";
-/** Buckets whose listing is malformed: `items` that is no list, and a next page token that is no
- *  string. */
-export const BAD_ITEMS_BUCKET = "example-bad-items-archive";
-export const BAD_TOKEN_BUCKET = "example-bad-token-archive";
-/** A bucket that holds no object: its listing is `{}`, a page with no `items`. */
-export const EMPTY_BUCKET = "example-empty-archive";
 const TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts/default/token";
-/** How long the slow bucket holds a manifest read open. */
-const SLOW_MS = 30;
 
 /** One request the stand-in took: the bucket it named ("" for the token), the object it read
  *  ("" for the token and for a listing), and its query. */
@@ -161,9 +150,6 @@ export interface BucketStandIn {
   readonly port: number;
   /** Every request it took, in order. */
   readonly requests: readonly Requested[];
-  /** The most manifest reads the slow bucket held open at once since `resetPeak`. */
-  peak(): number;
-  resetPeak(): void;
   stop(): Promise<void>;
 }
 
@@ -178,8 +164,6 @@ export interface BucketStandIn {
  */
 export function serveBucket(archive: StandInArchive): BucketStandIn {
   const requests: Requested[] = [];
-  let open = 0;
-  let most = 0;
   const server: Server<undefined> = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -200,9 +184,6 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
       }
       if (bucket === "") return new Response("no such path", { status: 404 });
       if (rest === "") {
-        if (bucket === BAD_ITEMS_BUCKET) return Response.json({ items: { name: "an object" } });
-        if (bucket === BAD_TOKEN_BUCKET) return Response.json({ items: [], nextPageToken: 7 });
-        if (bucket === EMPTY_BUCKET) return Response.json({});
         const prefix = url.searchParams.get("prefix") ?? "";
         const names = [...archive.objects.keys()].sort().filter((name) => name.startsWith(prefix));
         const from = Number(url.searchParams.get("pageToken") ?? "0");
@@ -219,61 +200,12 @@ export function serveBucket(archive: StandInArchive): BucketStandIn {
         named === null && manifest ? Math.max(...(generations?.keys() ?? [])) : Number(named);
       const body = generations?.get(generation);
       if (body === undefined) return new Response("no such object or generation", { status: 404 });
-      if (bucket === SLOW_BUCKET && manifest) {
-        open += 1;
-        most = Math.max(most, open);
-        // A real hold: the reads are another process's, which no fake clock reaches, and only a
-        // read held open lets the next ones arrive while it is.
-        await Bun.sleep(SLOW_MS);
-        open -= 1;
-      }
       return new Response(new Blob([body.slice()]));
     },
   });
   return {
     port: server.port ?? 0,
     requests,
-    peak: () => most,
-    resetPeak: () => {
-      most = 0;
-    },
-    stop: async () => {
-      await server.stop(true);
-    },
-  };
-}
-
-/** How often the trickling server below sends its next byte. */
-const TRICKLE_MS = 10;
-const SPACE = new Uint8Array([0x20]);
-
-export interface TrickleServer {
-  readonly port: number;
-  stop(): Promise<void>;
-}
-
-/**
- * A server that answers every request at once with a status and headers, then sends one byte of
- * its body every TRICKLE_MS and never ends it: a connection that is never idle and never done, so
- * only a deadline on the whole exchange ends a request to it.
- */
-export function serveTrickle(): TrickleServer {
-  const server: Server<undefined> = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    fetch(): Response {
-      const body = new ReadableStream<Uint8Array>({
-        // A real wait: the reader is another process, which no fake clock reaches.
-        async pull(controller) {
-          await Bun.sleep(TRICKLE_MS);
-          controller.enqueue(SPACE);
-        },
-      });
-      return new Response(body, { headers: { "Content-Type": "application/json" } });
-    },
-  });
-  return {
-    port: server.port ?? 0,
     stop: async () => {
       await server.stop(true);
     },

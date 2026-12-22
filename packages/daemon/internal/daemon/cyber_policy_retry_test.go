@@ -47,7 +47,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 		t.Run(string(cause), func(t *testing.T) {
 			t.Parallel()
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			if _, _, err := sup.Create(context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause), ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause), ""); err != nil {
 				t.Fatalf("create the failed controller: %v", err)
 			}
 			k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.DiscardHandler))
@@ -113,13 +113,13 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 				token := mustClaimToken(t, issue.Key, tc.role)
 				held := heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: tc.role}, cause)
 				held.State = tc.state
-				if _, _, err := sup.Create(context.Background(), held, ""); err != nil {
+				if _, _, err := createPinnedForTest(t, sup, context.Background(), held, ""); err != nil {
 					t.Fatalf("create the held %s: %v", tc.role, err)
 				}
 				failures := &claimFailures{}
 				clock := time.Now()
 				runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-					now: func() time.Time { return clock }, stateDir: t.TempDir(), handlers: []intake.Handler{failures}}
+					now: func() time.Time { return clock }, stateDir: t.TempDir(), handlers: []intake.Handler{failures}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role,
 					Generation: 1, Phase: tc.phase, Task: "Work on it.", ResendEntry: tc.resend}, clock))
 
@@ -181,7 +181,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	// store reads back, and its outbox runs the rows due.
 	boot := func() (*supervisor, *outbox) {
 		t.Helper()
-		sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -190,7 +190,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 			RefreshGate:    supervise.NewRefreshGate(0),
 		}
 		t.Cleanup(sup.stop)
-		claims, err := st.EveryClaimOfProject(ctx, "legion")
+		claims, err := snapshotClaims(ctx, st, "legion")
 		if err != nil {
 			t.Fatalf("read the stored claims: %v", err)
 		}
@@ -198,7 +198,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 			t.Fatalf("restore the stored claims: %v", err)
 		}
 		return sup, &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, project: "legion",
-			now: func() time.Time { return clock }, stateDir: t.TempDir()}
+			now: func() time.Time { return clock }, stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	}
 	tester := func(sup *supervisor) supervise.Claim {
 		t.Helper()

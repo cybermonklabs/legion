@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // The wire forms of two catch-up reads, the pieces of catch-up's tail check that this package
@@ -34,7 +35,7 @@ import (
 // The requests and answers are JSON in the rules of the context records: one object with no white
 // space and its fields in the order each encoder writes them, v (CatchupFormVersion) first; a
 // request id as 32 lowercase hexadecimal characters, 128 random bits; and each sequence a whole
-// number in decimal from 0 to JSONSequenceMax. Each decoder refuses text checkJSONText refuses, a v
+// number in decimal from 0 to JSONSequenceMax. Each decoder refuses text CheckJSONText refuses, a v
 // other than CatchupFormVersion, a missing or unknown field and a value of another form, and each
 // encoder refuses what its decoder refuses.
 
@@ -121,7 +122,7 @@ func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, leas
 		return nil
 	}
 	var values []json.RawMessage
-	if isJSONNull(raw) || json.Unmarshal(raw, &values) != nil {
+	if IsJSONNull(raw) || json.Unmarshal(raw, &values) != nil {
 		r.fail("%s is not a list", what)
 		return nil
 	}
@@ -155,7 +156,7 @@ func appendPredecessorSeqs(out []byte, entries []PredecessorSeq) ([]byte, error)
 			out = append(out, ',')
 		}
 		out = append(out, `{"session":`...)
-		out = appendJSONString(out, entry.Session)
+		out = AppendJSONString(out, entry.Session)
 		out = append(out, `,"last_seq":`...)
 		if out, err = appendJSONSequence(out, entry.LastSeq); err != nil {
 			return nil, err
@@ -170,12 +171,12 @@ func appendOptionalSession(out []byte, session string) []byte {
 	if session == "" {
 		return append(out, "null"...)
 	}
-	return appendJSONString(out, session)
+	return AppendJSONString(out, session)
 }
 
 // optionalSession reads a field that is null, read as empty, or a session id of the native path.
 func (r *recordReader) optionalSession(key string) string {
-	if r.failed() != nil || isJSONNull(r.fields[key]) {
+	if r.failed() != nil || IsJSONNull(r.fields[key]) {
 		return ""
 	}
 	return r.session(key)
@@ -186,7 +187,7 @@ func (r *recordReader) optionalSession(key string) string {
 // least 1, no predecessor named twice, and an empty list for a report of none.
 func DecodeProgressReport(raw []byte) (ProgressReport, error) {
 	r := &recordReader{what: "progress report", err: new(error)}
-	if err := checkJSONText(raw); err != nil {
+	if err := CheckJSONText(raw); err != nil {
 		r.fail("%v", err)
 	}
 	report := readPredecessorSeqs(r, "the report", raw, 1)
@@ -233,7 +234,7 @@ func ProgressReportWithin(report ProgressReport, before *InheritedReadAnswer) bo
 // sends an inherited read.
 func DecodePredecessorMail(raw []byte) (PredecessorMail, error) {
 	var value any
-	if err := checkJSONText(raw); err != nil {
+	if err := CheckJSONText(raw); err != nil {
 		return false, fmt.Errorf("native: predecessor mail: %w", err)
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -255,7 +256,7 @@ func EncodePredecessorMail(held PredecessorMail) []byte {
 func appendFormHead(request string) []byte {
 	out := append([]byte(`{"v":`), strconv.Itoa(CatchupFormVersion)...)
 	out = append(out, `,"request":`...)
-	return appendJSONString(out, request)
+	return AppendJSONString(out, request)
 }
 
 // DecodeInheritedReadRequest reads an inherited-read request: its request id, its progress report
@@ -334,10 +335,16 @@ func EncodeInheritedReadAnswer(a InheritedReadAnswer) ([]byte, error) {
 	return out, nil
 }
 
-// InheritedReadPageTake is the number of predecessor entries one answer takes, in chain order.
-// It counts their exact encoded bytes, including the continuation, against
-// StoredReadPageBudgetBytes(sourceLimit). The first entry that would exceed that budget belongs
-// to the next page.
+// inheritedReadPageRequest stands for the request id of the answer InheritedReadPageTake measures:
+// every request id is randomIDHexLength lowercase hexadecimal characters, which JSON writes as they
+// are, so any one gives an answer its size. The TypeScript twin measures with the same id.
+var inheritedReadPageRequest = strings.Repeat("0", randomIDHexLength)
+
+// InheritedReadPageTake is the number of predecessor entries one answer takes, in chain order: the
+// most whose answer, as EncodeInheritedReadAnswer writes it with the first predecessor left out as
+// its next, fits StoredReadPageBudgetBytes(sourceLimit). The first entry that would pass that
+// budget belongs to the next page. An answer grows with each entry it covers, so a search by
+// doubling and then halving finds the count, encoding O(k log k) entries for a page of k.
 func InheritedReadPageTake(predecessors []PredecessorSeq, sourceLimit int64) (int, error) {
 	budget, err := StoredReadPageBudgetBytes(sourceLimit)
 	if err != nil {
@@ -353,24 +360,39 @@ func InheritedReadPageTake(predecessors []PredecessorSeq, sourceLimit int64) (in
 		}
 		seen[entry.Session] = struct{}{}
 	}
-	used := int64(len(`{"v":`+strconv.Itoa(CatchupFormVersion)+`,"request":"","covered":[],"next":}`) + randomIDHexLength)
-	taken := 0
-	for _, entry := range predecessors {
-		size := int64(len(`{"session":"","last_seq":}`) + len(entry.Session) + len(strconv.FormatUint(entry.LastSeq, 10)))
-		if taken > 0 {
-			size++
+	fits := func(taken int) (bool, error) {
+		answer := InheritedReadAnswer{Request: inheritedReadPageRequest, Covered: predecessors[:taken]}
+		if taken < len(predecessors) {
+			answer.Next = predecessors[taken].Session
 		}
-		next := int64(len("null"))
-		if taken+1 < len(predecessors) {
-			next = int64(len(predecessors[taken+1].Session) + 2)
+		raw, err := EncodeInheritedReadAnswer(answer)
+		return int64(len(raw)) <= budget, err
+	}
+	fitting, past := 0, len(predecessors)+1
+	for taken := 1; taken < past; taken *= 2 {
+		ok, err := fits(taken)
+		if err != nil {
+			return 0, err
 		}
-		if used+size+next > budget {
+		if !ok {
+			past = taken
 			break
 		}
-		used += size
-		taken++
+		fitting = taken
 	}
-	return taken, nil
+	for past-fitting > 1 {
+		taken := fitting + (past-fitting)/2
+		ok, err := fits(taken)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			fitting = taken
+		} else {
+			past = taken
+		}
+	}
+	return fitting, nil
 }
 
 // BuildInheritedReadAnswer builds one answer within R5's stored-read page budget. Next names the
@@ -443,9 +465,9 @@ func DecodeRoleCatchupRequest(raw []byte) (RoleCatchupRequest, error) {
 // sends it.
 func EncodeRoleCatchupRequest(r RoleCatchupRequest) ([]byte, error) {
 	out := append(appendFormHead(r.Request), `,"project":`...)
-	out = appendJSONString(out, r.Project)
+	out = AppendJSONString(out, r.Project)
 	out = append(out, `,"role":`...)
-	out = appendJSONString(out, r.Role)
+	out = AppendJSONString(out, r.Role)
 	out = append(out, `,"position":`...)
 	out, err := appendJSONSequence(out, r.Position)
 	if err != nil {
@@ -542,7 +564,7 @@ func DecodeRoleCatchupAnswer(raw []byte, req RoleCatchupRequest) (RoleCatchupAns
 // Form and with no digest, refusing what DecodeRoleCatchupAnswer refuses.
 func EncodeRoleCatchupAnswer(a RoleCatchupAnswer, req RoleCatchupRequest) ([]byte, error) {
 	out := append(appendFormHead(a.Request), `,"mailbox_stream_id":`...)
-	out = appendJSONString(out, a.MailboxStreamID)
+	out = AppendJSONString(out, a.MailboxStreamID)
 	out = append(out, `,"last_seq":`...)
 	out, err := appendJSONSequence(out, a.LastSeq)
 	if err != nil {
@@ -554,7 +576,7 @@ func EncodeRoleCatchupAnswer(a RoleCatchupAnswer, req RoleCatchupRequest) ([]byt
 			out = append(out, ',')
 		}
 		out = append(out, `{"kind":`...)
-		out = appendJSONString(out, gap.Kind)
+		out = AppendJSONString(out, gap.Kind)
 		switch {
 		case gap.Form == GapFormScalar && gap.CoveredSeq != nil:
 			out = append(out, `,"covered_seq":`...)

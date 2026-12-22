@@ -343,6 +343,11 @@ func (r *replay) effect(s *sessionRig, e client.Effect) ([]client.Input, error) 
 		} else {
 			ans.Result = &listenerwire.CatchupTailResult{
 				MailboxStreamID: streamName(r.post.sid), TailSeq: uint64(len(r.post.items)), TailAt: epochTime(r.post.now),
+				Registration: listenerwire.CatchupTailRegistration{
+					Change:                "0f0e0d0c0b0a09080706050403020100",
+					ContextRetirementPair: native.ContextRetirementPair{Seq: uint64(r.post.registrationOf(c)), Stream: registrationStream},
+					Watermark:             listenerwire.CatchupHeadWatermark{MailboxStreamID: streamName(r.post.sid), ContextWatermark: native.ContextWatermark{At: epochTime(r.post.now)}},
+				},
 			}
 			r.heard[c] = r.post.now
 			// The answer for a mailbox identity a restore made names that restore's

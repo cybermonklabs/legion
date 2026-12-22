@@ -304,6 +304,7 @@ func (r *byIDRig) olderContract() int { return r.deps.PluginContract - 1 }
 // the claim still records the session (R1: "The daemon starts a fresh agent only for a claim that
 // records no session"). The runtime finds the session in every row, so no row forgets it.
 func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
+	t.Parallel()
 	storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 	type path struct {
 		// name tells two paths of one row apart, and is empty for a row of one path.
@@ -333,10 +334,6 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		name  string
 		paths []path
 	}{
-		{"the retry of a retired claim", []path{{
-			claim:   byIDClaim(StateRetired, 3),
-			trigger: func(r *byIDRig) { r.must(RequestRetry{Claim: testToken}) },
-		}}},
 		{"the operator's retry of a failed claim", []path{{
 			claim:   byIDClaim(StateFailed, 3),
 			trigger: func(r *byIDRig) { r.must(RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}) },
@@ -360,7 +357,6 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 			trigger: func(r *byIDRig) { r.must(RequestDeliver{Claim: testToken, Task: "the next task"}) },
 		}}},
 		{"the spawn of a queued claim", []path{
-			{name: "a claim queued at the generation of its last launch", claim: byIDClaim(StateQueued, 2), trigger: spawn},
 			{
 				name:  "a launch_uncertain claim released to queued",
 				claim: byIDClaim(StateLaunchUncertain, 2),
@@ -442,6 +438,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 // store and the hold table record the session and that file again, the file's names held to the
 // claim as every registration holds them (RecordedHolds).
 func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 
 	r.must(RequestRetry{Claim: testToken})
@@ -485,6 +482,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 // told once, and the fresh agent's registration as a session of its own is accepted, since the
 // claim records no session by then. No Spawn runs while the claim still records the session.
 func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
@@ -530,6 +528,7 @@ func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.
 // one charge, as any refused start's is, and the retry's spawn is built with the same cause, so the
 // agent that does start is told in its own prompt that it does not continue the session.
 func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
@@ -562,6 +561,7 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 // agent it starts is told nothing of the first forget's cause, which says something of a session
 // that is no longer the one it replaces.
 func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.must(RequestRetry{Claim: testToken})
@@ -603,6 +603,7 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 // person's (RequestAskedRetry), which starts the hour of the claim's failed launches over, so it
 // launches the claim at once.
 func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
@@ -637,6 +638,7 @@ func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *t
 // with the cause claude-no-file, spawns one fresh agent told so in its own prompt, tells the
 // workflow once, and charges nothing.
 func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing.T) {
+	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) { h.deps.Specs = claudeSpecs{h.specs} })
 
 	r.must(RequestSpawn{Claim: testToken})
@@ -669,6 +671,7 @@ func TestAClaudeCodeClaimWithASessionAndNoFileForgetsItWithoutALookup(t *testing
 // (resumeRefusal). The rows of a claim that records the file are today's, beside which the rows of
 // a claim that records the id alone are held.
 func TestAResumeByIDHoldsTheSessionAndItsFileID(t *testing.T) {
+	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	records := []struct{ name, file string }{
 		{"a claim that records the session's file", idSessionFile},

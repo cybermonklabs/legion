@@ -1,19 +1,21 @@
 name: Worker Image
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
+# `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
+# out.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
 
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_WRITER_ROLE:
-        required: false
     inputs:
+      release_sha:
+        description: Verified main commit for the production build or attestation
+        type: string
+        required: false
       publish:
-        description: Push the image and permit its digest record and attestation; false for CI build-and-probe calls
+        description: Push the image and permit its digest record and attestation
         type: boolean
         required: false
         default: true
@@ -44,11 +46,6 @@ on:
         default: ""
       image:
         description: The image repository an attest-only call attests under, which the caller read from the `image` output of its earlier build call; empty in every other call, where the build job derives it for itself
-        type: string
-        required: false
-        default: ""
-      ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report (.github/actions/ci-ok-report) and its image target's Bazel steps (its bazel_units output) read on a merge group or daily run; empty for every other caller
         type: string
         required: false
         default: ""
@@ -84,14 +81,16 @@ on:
         type: string
         required: false
         default: ""
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-declares-these-permissions
 permissions:
   contents: read
   packages: write # ghcr.io push
-  actions: read
-  checks: write
-  id-token: write # the build's Bazel cache
   attestations: read # the release build's kept step reads the tagged image's attestations
 
 jobs:
@@ -102,15 +101,12 @@ jobs:
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
-      group: worker-image-${{ github.sha }}
+      group: ${{ inputs.publish && format('worker-image-{0}', inputs.release_sha || github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
-      BUILT_SHA: ${{ github.sha }}
-      # ci.yaml's worker-image job: its one unit, which only that call runs (release.yaml's calls
-      # pass no ci-ok-changes, so no unit of theirs is listed).
-      CONFIGURED_GROUP: worker-image/worker-image
+      BUILT_SHA: ${{ inputs.release_sha || github.sha }}
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -118,6 +114,8 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       kept: ${{ steps.kept.outputs.kept }}
     steps:
+      - name: Match the release pin to the run's source
+        run: test "$BUILT_SHA" = "$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BUILT_SHA }}
@@ -205,7 +203,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Keep the image the commit's tag already names
         id: kept
-        if: inputs.publish && github.event_name != 'merge_group'
+        if: inputs.publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -227,8 +225,7 @@ jobs:
           # The OMP fork release ships linux-x64 (and darwin-arm64) only.
           platforms: linux/amd64
           provenance: false
-          # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
-          push: ${{ inputs.publish && github.event_name != 'merge_group' }}
+          push: ${{ inputs.publish }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
@@ -245,10 +242,9 @@ jobs:
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
       - name: Record digest
         id: record
-        if: inputs.publish && github.event_name != 'merge_group'
+        if: inputs.publish
         env:
           DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -270,41 +266,10 @@ jobs:
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-builds-its-image-target-with-bazel-after-the-build
-      - name: Set up Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
-        uses: ./.github/actions/setup-bazel
-        with:
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      - name: Build the image target with Bazel
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
-        uses: ./.github/actions/bazel-test
-        env:
-          LEGION_REVISION: ${{ steps.meta.outputs.built_sha }}
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
-          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
-          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: worker-image
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: worker-image
-
-      # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always() && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: worker-image
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && inputs.publish && github.event_name != 'merge_group' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && inputs.publish && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:
@@ -313,6 +278,10 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Match the release pin to the attestation's source
+        env:
+          BUILT_SHA: ${{ inputs.release_sha || github.sha }}
+        run: test "$BUILT_SHA" = "$GITHUB_SHA"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ inputs.image || needs.build.outputs.image }}

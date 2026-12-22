@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -338,7 +339,7 @@ func claimContendedWait(issue string) error {
 // A summary carrying no claim is passed over before anything is read, which is the whole of the
 // pass's cost: of the 1,585 issues of the live board, 1,426 carry none. What is left is read in
 // one batch of the records, because the pass runs inside the boot's serialized transaction,
-// holding the fact lock every boot fact waits on (intake.SerializeFacts), where a read per issue
+// holding the project barrier exclusive, which every boot fact waits on, where a read per issue
 // would be hundreds of round trips. Whether the issue stopped is the record's to say and never
 // the listing's, because an unslotted root and a lingering root both keep an active Dispatch
 // status (workflow.Engine.LeaveUnslotted leaves the root at the status it stood at). An issue the
@@ -381,7 +382,7 @@ func (w *workflowRuntime) releaseParkedClaims(ctx context.Context, tx pgx.Tx, sc
 		if err := w.records.Enqueue(ctx, tx, row); err != nil {
 			return fmt.Errorf("queue the Dispatch claim release of %s: %w", key, err)
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			w.log.Info("workflow: boot queues a Dispatch claim release for an issue out of the workflow",
 				"issue", issue.Key, "tree", issue.Tree, "status", issue.Status)
 		})

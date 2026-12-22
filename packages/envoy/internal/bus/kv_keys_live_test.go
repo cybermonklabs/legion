@@ -229,3 +229,131 @@ func TestCreateKeyAtStreamSequenceStoresOnlyAnEmptyKeyAtTheStreamsLastSequence(t
 		t.Errorf("the stored value carries %s %q, want none", jetstream.MsgIDHeader, ids)
 	}
 }
+
+// PutKeyIfSubjectAt stores a value under its key only while another subject of the bucket's
+// stream, the head its key's context lives under, holds the sequence it names: writes of other keys
+// leave it able to store, over its key's own value too; a write of the named subject refuses it
+// with ErrWrongLastSequence, and it stores nothing; and a store at 0 sends nothing, since a head that
+// holds nothing takes no store under it. Each stored value carries both expectations and no
+// Nats-Msg-Id.
+func TestPutKeyIfSubjectAtIsRefusedOnlyByAWriteOfItsSubject(t *testing.T) {
+	t.Parallel()
+	const bucket = "keys_subject_fence"
+	client, _ := keyBucket(t, bucket)
+	ctx := testwait.Context(t)
+	stream, head, text := "KV_"+bucket, "$KV."+bucket+".h.a", "$KV."+bucket+".c.topic.t"
+	at, err := client.UpdateKey(ctx, bucket, "h.a", []byte("head"), 0)
+	if err != nil {
+		t.Fatalf("the head's creation: %v", err)
+	}
+	for _, other := range []string{"h.b", "c.topic.u"} {
+		if _, err := client.UpdateKey(ctx, bucket, other, []byte("another key"), 0); err != nil {
+			t.Fatalf("the write of %s: %v", other, err)
+		}
+	}
+	stored, err := client.PutKeyIfSubjectAt(ctx, bucket, "c.topic.t", []byte("text"), head, at)
+	if err != nil {
+		t.Fatalf("the store under the head at %d after writes of other keys: %v", at, err)
+	}
+	again, err := client.PutKeyIfSubjectAt(ctx, bucket, "c.topic.t", []byte("text again"), head, at)
+	if err != nil || again <= stored {
+		t.Fatalf("the store again over the key's own value = %d, %v; want a revision past %d", again, err, stored)
+	}
+	held, err := client.LastBySubject(ctx, stream, text)
+	if err != nil || held.Sequence != again || string(held.Data) != "text again" {
+		t.Fatalf("the key holds %+v, %v; want \"text again\" at %d", held, err, again)
+	}
+	if got := held.Header[jetstream.ExpectedLastSubjSeqHeader]; len(got) != 1 || got[0] != strconv.FormatUint(at, 10) {
+		t.Errorf("the stored value carries %s %q, want %d", jetstream.ExpectedLastSubjSeqHeader, got, at)
+	}
+	if got := held.Header[jetstream.ExpectedLastSubjSeqSubjHeader]; len(got) != 1 || got[0] != head {
+		t.Errorf("the stored value carries %s %q, want %s", jetstream.ExpectedLastSubjSeqSubjHeader, got, head)
+	}
+	if ids, ok := held.Header[jetstream.MsgIDHeader]; ok {
+		t.Errorf("the stored value carries %s %q, want none", jetstream.MsgIDHeader, ids)
+	}
+
+	if _, err := client.UpdateKey(ctx, bucket, "h.a", []byte("moved"), at); err != nil {
+		t.Fatalf("the head's rewrite: %v", err)
+	}
+	if _, err := client.PutKeyIfSubjectAt(ctx, bucket, "c.topic.t", []byte("stale"), head, at); !errors.Is(err, ErrWrongLastSequence) || errors.Is(err, ErrSubjectInFlight) {
+		t.Fatalf("the store under the head's earlier revision %d = %v, want ErrWrongLastSequence", at, err)
+	}
+	if held, err := client.LastBySubject(ctx, stream, text); err != nil || held.Sequence != again {
+		t.Fatalf("the key holds %+v, %v; want its value at %d: a refused store stores nothing", held, err, again)
+	}
+
+	writes := watchSubject(t, client.Connection(), "$KV."+bucket+".>")
+	if _, err := client.PutKeyIfSubjectAt(ctx, bucket, "c.topic.t", []byte("at 0"), head, 0); !errors.Is(err, ErrZeroRevision) {
+		t.Fatalf("the store under a head at 0 = %v, want ErrZeroRevision", err)
+	}
+	if sent := heldBefore(t, client.Connection(), writes); len(sent) != 0 {
+		t.Errorf("the store under a head at 0 sent %d messages, want none", len(sent))
+	}
+}
+
+// A bucket's stream at its byte limit refuses a PutKey, an UpdateKey and a conditional write on a
+// key's subject, each as ErrBucketFull beside ErrStreamRefused, and stores none of them; the same
+// limit of ENVOY_NOTIFICATIONS is still ErrStreamFull alone.
+func TestAKeyWriteToAFullBucketIsErrBucketFull(t *testing.T) {
+	t.Parallel()
+	const bucket = "keys_full"
+	stream := "KV_" + bucket
+	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{
+		Name: stream, Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, MaxBytes: 16 << 10, Discard: jetstream.DiscardNew,
+		Storage: jetstream.MemoryStorage, AllowDirect: true, AllowRollup: true, DenyDelete: true, AllowMsgTTL: true,
+	})
+	ctx := testwait.Context(t)
+	revision, err := client.PutKey(ctx, bucket, "h.a", []byte("before the fill"))
+	if err != nil {
+		t.Fatalf("the put before the fill: %v", err)
+	}
+	legacy, err := js.Conn().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	testnats.FillStream(t, legacy, stream, "$KV."+bucket+".fill")
+	last := func() uint64 {
+		t.Helper()
+		status, err := client.StreamStatus(ctx, stream, "")
+		if err != nil {
+			t.Fatalf("read %s's last sequence: %v", stream, err)
+		}
+		return status.LastSequence
+	}
+	filled := last()
+	for _, write := range []struct {
+		what string
+		send func() error
+	}{
+		{"a PutKey", func() error {
+			_, err := client.PutKey(ctx, bucket, "h.b", []byte("after the fill"))
+			return err
+		}},
+		{"an UpdateKey", func() error {
+			_, err := client.UpdateKey(ctx, bucket, "h.a", []byte("after the fill"), revision)
+			return err
+		}},
+		{"a conditional write on the key's subject", func() error {
+			_, err := client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: "$KV." + bucket + ".h.a", Data: []byte("after the fill")}, "", revision)
+			return err
+		}},
+	} {
+		err := write.send()
+		if !errors.Is(err, ErrBucketFull) || !errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrStreamFull) || errors.Is(err, ErrUnacknowledged) {
+			t.Errorf("%s to the full bucket = %v, want ErrBucketFull beside ErrStreamRefused", write.what, err)
+		}
+	}
+	if got := last(); got != filled {
+		t.Errorf("the refused writes moved %s's last sequence from %d to %d", stream, filled, got)
+	}
+
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: Stream, Subjects: []string{"notifications.>"}, Storage: jetstream.MemoryStorage, MaxBytes: 16 << 10, Discard: jetstream.DiscardNew}); err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	testnats.FillStream(t, legacy, Stream, "notifications.github.fill")
+	_, err = client.PublishIfLastSubjectSequence(ctx, Stream, SubjectWrite{Subject: "notifications.agent.ses_a", Data: []byte("at the byte limit")}, "", 0)
+	if !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrBucketFull) || errors.Is(err, ErrStreamRefused) {
+		t.Errorf("the write into the full %s = %v, want ErrStreamFull alone", Stream, err)
+	}
+}

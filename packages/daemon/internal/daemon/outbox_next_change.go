@@ -46,7 +46,7 @@ const (
 // todo by it, however far the record has moved on by the time the event comes back.
 //
 // writeStatus calls send for each request after its "already at its status" return, so no identity
-// is kept for a write that is never sent, and it reads the issue again and judges the row by its
+// is kept for a row that sends nothing, and it reads the issue again and judges the row by its
 // rule where send says the issue changed under the request, as it does for every kind. The rules
 // that make at most one of the row's requests land, and take no other writer's event for the row's:
 //
@@ -56,6 +56,14 @@ const (
 //   - Each request's identity commits before the request goes (record.Store.PutStatusWriteAttempt),
 //     under the row's lease: the consumer never meets an event whose identity is not kept, and a
 //     row dropped or leased by another lane sends nothing.
+//   - Each request, marked or on PATCH, goes as one of the daemon's fenced status writes at the
+//     reading it is sent at (outbox.ownWrite), the sequence an open earlier request moved it to
+//     included: a row that names no asker is recorded at that reading before the request goes, so
+//     the write's event takes no asker a route recorded below it. Where another write that has not
+//     settled holds that reading, ownWrite posts that write's fence and sends nothing, and send
+//     says the issue changed. The identity committed for that stopped request stays, for a later run
+//     to settle as it settles any request (recover). Only an answer that settles the marked request
+//     as one that never lands (markedUnlanded) drops its row.
 //   - A request after one whose outcome is unknown goes only once the events after that request's
 //     sequence settled it (recover): landed, the row is done; dead, it cannot land; open, the new
 //     request goes at the same sequence under the same key, so one of the two at most passes the
@@ -86,8 +94,9 @@ type nextChangeWrite struct {
 
 // send makes the row's next request at read, the issue as the row read it last, and says whether
 // the issue changed under it, for writeStatus to read the issue again and judge the row by its
-// rule: Dispatch refused the request at that sequence, or the events after it settled the request
-// as one that cannot land, and the row's write is not known to have landed.
+// rule: Dispatch refused the request at that sequence, ownWrite fenced another write that held
+// that reading and sent nothing, or the events after it settled the request as one that cannot
+// land, and the row's write is not known to have landed.
 func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
 	if w.id == nil {
 		proceed, err := w.first(ctx, row, payload, &read)
@@ -115,7 +124,19 @@ func (w *nextChangeWrite) send(ctx context.Context, row record.OutboxRow, payloa
 		return false, nil
 	}
 	w.id = &attempt
-	_, err := w.r.dispatch.SetStatusMarked(ctx, read, payload.Status, attempt.WriteID, attempt.KeyRound)
+	var sent bool
+	err := w.r.ownWrite(ctx, row, read, payload.Status, markedUnlanded, func() error {
+		sent = true
+		_, err := w.r.dispatch.SetStatusMarked(ctx, read, payload.Status, attempt.WriteID, attempt.KeyRound)
+		return err
+	})
+	switch {
+	case errors.Is(err, errOwnWriteFenced):
+		return true, nil
+	case !sent:
+		return false, fmt.Errorf("set Dispatch issue %s to %s with its marked write %s at sequence %d: %w",
+			row.Issue, payload.Status, attempt.WriteID, attempt.ReadSeq, err)
+	}
 	return w.answer(ctx, row, payload, read, err)
 }
 
@@ -226,6 +247,21 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 	}
 	return false, fmt.Errorf("set Dispatch issue %s to %s with its marked write %s: Dispatch refused it without writing, so its retry goes under the key's round %d: %v",
 		row.Issue, payload.Status, w.id.WriteID, w.id.KeyRound+1, err)
+}
+
+// markedUnlanded says whether err, the answer to one marked request, settles that the request never
+// lands, so ownWrite drops the row it recorded for it: the router's 404 (dispatch.NoRouteAtV2), which
+// no handler answered, or the keyed layer's refusal of the request (dispatch.Refused), but for
+// KEY_REUSED, which says nothing of the request that first took the key, as the API's sendOwnWrite
+// reads a route's keyed answer. Every other answer, KEY_IN_FLIGHT and KEY_COMMITTED among them, may
+// leave the request landed, so its row stands for the write's event. dispatch.Unlanded is no such
+// rule: it reads every coded 4xx of an unkeyed write as a refusal, those two codes included.
+func markedUnlanded(err error) bool {
+	if dispatch.NoRouteAtV2(err) {
+		return true
+	}
+	var refusal *dispatch.Error
+	return dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused
 }
 
 // settle answers a request of the row whose outcome the events after its sequence decide (recover),

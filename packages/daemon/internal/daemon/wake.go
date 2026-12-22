@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -142,8 +143,9 @@ func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.
 		w.log.Warn("wake: could not read the released owners of an acceptance with no backstop; none is armed now", "error", err)
 		return
 	}
-	for _, issue := range owners {
-		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Role: claim.RoleArchitect,
+	for _, owner := range owners {
+		issue := owner.Issue
+		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Claim: owner.Token, Role: claim.RoleArchitect,
 			ArmedAt: now, DueAt: now}); err != nil {
 			w.log.Warn("wake: could not arm the backstop of a released owner of an acceptance", "issue", issue, "error", err)
 			continue
@@ -192,7 +194,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 		if waiting[backstop.Issue] && !workflow.PastBound(backstop.ArmedAt, workflow.WaitSilenceBound, now) {
 			continue
 		}
-		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Role: backstop.Role}
+		fact := intake.PodBackstopDue{ID: backstop.ID, Issue: backstop.Issue, Claim: backstop.Claim, Role: backstop.Role}
 		id := fmt.Sprintf("pod-backstop:%d", backstop.ID)
 		if _, err := intake.ApplyFact(ctx, w.pool, "wake", id, fact, w.handlers...); err != nil {
 			w.log.Warn("wake: could not fire a released pod's backstop", "issue", backstop.Issue, "role", backstop.Role, "error", err)
@@ -271,8 +273,8 @@ func (w *workflowRuntime) podResume(c supervise.Claim, state supervise.ClaimStat
 	}
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		w.stampPodResume(ctx, c.Issue, c.Role, c.Token, mark, what)
 		if state == supervise.StateReady {
@@ -318,8 +320,8 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 
 // wakeForDelivery brings a released pod back for a delivery the daemon already has for one of its
 // roles and cannot hand over any other way: a notice whose owning architect is released, a
-// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), the
-// review round cap's prompt whose agent's claim is (capPrompt), the message that tells a released
+// phase-ended message whose role is (phaseEnded), a hook prompt whose role is (hookPrompt), a kept
+// prompt to an agent of a task whose claim is (capPrompt), the message that tells a released
 // merger its pull request left the merge queue (mergeQueueRemoval), and a message of a merge
 // forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
 // or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
@@ -418,8 +420,9 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 type claimWake struct {
 	machine *supervise.Machine
 	view    supervise.ClaimView
-	// resume is a released claim of an issue a wake can still reach (wakeableIssue), whose
-	// record issue is: a delivery row resumes it.
+	// resume is a released claim, or a tree root's architect its own exit suspended
+	// (supervise.Claim.ExitSuspended), of an issue a wake can still reach (wakeableIssue), whose
+	// record issue is: a delivery row resumes it (deliveryWake; exitWake for the exit's).
 	resume bool
 	issue  record.Issue
 	// parked is a launch the wake pacing parked over no process (parkedLaunch), due at turn.
@@ -428,11 +431,11 @@ type claimWake struct {
 }
 
 // claimWakeOf reads the claim of token from its machine's View and decides whether a wake of it
-// is to be made or is under way: a released claim of a wakeable issue, or a launch the wake pacing
-// parked. A claim of an issue that has left the workflow, or whose tree lingers, is not woken but
-// for wakeableIssue's exceptions: that pod is a close's to stop. An outbox with no supervisor — a
-// test's, which supervises nothing — reads no claim: there is no machine to read a claim's state
-// from.
+// is to be made or is under way: a released claim of a wakeable issue, a claim its own exit
+// suspended of a wakeable issue, or a launch the wake pacing parked. A claim of an issue that has
+// left the workflow, or whose tree lingers, is not woken but for wakeableIssue's exceptions: that
+// pod is a close's to stop. An outbox with no supervisor — a test's, which supervises nothing —
+// reads no claim: there is no machine to read a claim's state from.
 func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake, error) {
 	if r.supervisor == nil {
 		return claimWake{}, nil
@@ -442,7 +445,7 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 		return claimWake{}, nil
 	}
 	wake := claimWake{machine: machine, view: machine.View()}
-	if !wake.view.Released() {
+	if !wake.view.Released() && !wake.view.ExitSuspended() {
 		wake.turn, wake.parked = parkedLaunch(wake.view)
 		return wake, nil
 	}
@@ -456,14 +459,15 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 
 // wakeComing is whether a wake of the claim wake read is coming or under way, which holds a kept
 // role message's row past its hour (keptRoleMessageEnded): a released claim of an issue a wake can
-// still reach, which the row's own attempt wakes (deliveryWake); a launch the wake pacing parked
-// over no process; or a launch under a resume of the role that has had no first turn yet
-// (store.Store.OpenPodResume), which a wake opened. The first two are claimWakeOf's, the decision
-// deliveryWake acts on, so the two cannot disagree. A released claim of an issue that has left the
-// workflow, or whose tree lingers, gets no wake but for wakeableIssue's exceptions, and a launch no
-// wake opened is the role starting as any role starts, so the hour holds for both: without it, a
-// row of an issue moved out of the workflow would be tried about once a minute for as long as the
-// issue stayed out, and its end would never come.
+// still reach, which the row's own attempt wakes (deliveryWake), and a claim its own exit
+// suspended of such an issue, which that attempt resumes, or a start already queued for the role
+// does (exitWake); a launch the wake pacing parked over no process; or a launch under a resume of
+// the role that has had no first turn yet (store.Store.OpenPodResume), which a wake opened. The
+// first two are claimWakeOf's, the decision deliveryWake acts on, so the two cannot disagree. A
+// released claim of an issue that has left the workflow, or whose tree lingers, gets no wake but
+// for wakeableIssue's exceptions, and a launch no wake opened is the role starting as any role
+// starts, so the hour holds for both: without it, a row of an issue moved out of the workflow would
+// be tried about once a minute for as long as the issue stayed out, and its end would never come.
 func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (bool, error) {
 	if wake.resume || wake.parked {
 		return true, nil
@@ -483,6 +487,9 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 	if !wake.resume {
 		return false, time.Time{}, nil
 	}
+	if wake.view.ExitSuspended() {
+		return r.exitWake(ctx, token, wake, detail)
+	}
 	machine, issue, held := wake.machine, wake.issue, wake.view
 	// The take's line is a hook of its commit. The resume below is not: it is order-sensitive and
 	// runs after the commit, so a take whose outcome is unknown fails the row, and the row's retry
@@ -495,7 +502,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		if took, err = r.trees.TakeDeliveryWake(ctx, r.project, issue.Key, token, held.Role, issue.GenerationOf("start", held.Role), r.now().UTC(), mark); err != nil || !took.Taken {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("wake: a released pod is coming back for a delivery the daemon holds for one of its roles",
 				"issue", issue.Key, "role", held.Role, "detail", detail)
 		})
@@ -508,8 +515,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 			fmt.Sprintf("a wake for %s waits for the release of %s's pod to finish", detail, issue.Key))}
 	}
 	if took.StartQueued {
-		return false, time.Time{}, routineWaiting{err: wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
-			fmt.Sprintf("a wake for %s waits for the start queued for %s's %s to run", detail, issue.Key, held.Role))}
+		return false, time.Time{}, r.startQueuedWait(detail, issue.Key, held.Role)
 	}
 	// The record no longer holds the claim released: a start resumed it, or a path took it over,
 	// after the machine's view above. The row waits on its backoff and reads the claim again.
@@ -540,6 +546,72 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
 	}
 	return true, time.Time{}, nil
+}
+
+// exitWake is deliveryWake for a tree root's architect its own exit suspended, of an issue a wake
+// can still reach (claimWake.resume with supervise.Claim.ExitSuspended): the delivery resumes it by
+// rule (supervise's RequestRuleResume), which an exit's suspension allows
+// (supervise.Claim.RuleMayResume), and the row waits on its backoff until the woken session holds
+// its role, as it waits for a released claim coming back. It takes no delivery wake
+// (store.Store.TakeDeliveryWake): that pairs a resume with a release, and an exit is none. A resume
+// is idempotent, so each attempt of a row that waits for the role makes it again, and a claim
+// already running is left alone.
+//
+// The claim is read again after the resume, since the rule may resume nothing: an operator's or
+// the controller's suspension took the claim over after this attempt read it, or the claim records
+// a session it does not hold (supervise's resumeByRule). A claim still suspended then gets no line
+// and no wait, and the delivery holds as a notice to a suspended root architect holds, so no
+// attempt says a role is starting again when it is not.
+//
+// While a start that brings the role back is queued (store.StartQueuedTx), the call
+// resumes nothing and answers, as its error, the routine wait a released claim's delivery answers
+// for such a start (startQueuedWait). That start resumes the claim when it runs, and the start a
+// wake of the role queued carries a task that tells the role its own exit stopped its session and
+// this wake starts it again (workflow's listenerWakeExited, workflow.WakeTask). A resume made here
+// first would race that start, which would then find the claim running and finish without acting,
+// so the session would start again with no word of why. A start that finishes without acting is
+// deleted, and the row's next attempt then resumes the claim. A start a wake queues after this read
+// finds the claim running and finishes without acting (the outbox's start executor,
+// record.SuperviseRequest.ExitWake), so no stale task reaches the session.
+//
+// The pause is read before the start. While a project's pause stands (Deps.Paused), nothing is
+// resumed and the delivery holds as a notice to a suspended root architect holds: the pause's
+// resume is what starts roles again.
+func (r *outbox) exitWake(ctx context.Context, token claim.Token, wake claimWake, detail string) (waits bool, turn time.Time, err error) {
+	if _, held := supervise.PauseHolding(r.supervisor.deps.Paused, false); held {
+		return false, time.Time{}, nil
+	}
+	var queued bool
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		queued, err = store.StartQueuedTx(ctx, tx, wake.issue.Key, token, wake.issue.GenerationOf("start", wake.view.Role))
+		return err
+	})
+	if err != nil {
+		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
+	}
+	if queued {
+		return false, time.Time{}, r.startQueuedWait(detail, wake.issue.Key, wake.view.Role)
+	}
+	reason := "a wake for " + detail + ", of a role its own exit stopped"
+	if err := wake.machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: reason}); err != nil {
+		return false, time.Time{}, fmt.Errorf("wake claim %s for %s: %w", token, detail, err)
+	}
+	if wake.machine.View().State == supervise.StateSuspended {
+		return false, time.Time{}, nil
+	}
+	r.log.Info("wake: a role its own exit stopped is starting again for a delivery the daemon holds for it",
+		"issue", wake.issue.Key, "role", wake.view.Role, "detail", detail)
+	return true, time.Time{}, nil
+}
+
+// startQueuedWait is the wait of a delivery row whose role waits for a queued start, with detail
+// as what the row's wake is for: the row reads its role again deliveryWakeInRelease on. The wait is
+// routine (routineWaiting), so its attempts stay at debug: the start's run ends it, and a start
+// that fails or waits long logs that itself.
+func (r *outbox) startQueuedWait(detail, issue string, role claim.Role) error {
+	return routineWaiting{err: wait.Until(r.now().UTC().Add(deliveryWakeInRelease),
+		fmt.Sprintf("a wake for %s waits for the start queued for %s's %s to run", detail, issue, role))}
 }
 
 // wakeableIssue reads issue key and whether its released claim token can be woken. A live
@@ -670,16 +742,15 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 		"issue", issue, "role", role, "detail", detail)
 }
 
-// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
-// worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
-// steps with the issue) while that worker gets one
-// (getsBackstop), and for the owner of an acceptance, the issue's own architect, while the issue
-// stands in accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is
-// due, and a sub-architect woken for nothing would hold a pod open for the backstop period — and
+// armBackstops arms the backstops of a release that completed: backstop_minutes from now, for each
+// released claim that works an open stored run and gets a backstop (armBackstop, getsBackstop's
+// RunOfClaim and StepStands reads), and for the owner of an acceptance, the issue's own architect,
+// while the issue stands in accepting (armOwnerBackstop). Any other
+// architect gets none — nothing of its own is due, and a sub-architect woken for nothing would
+// hold a pod open for the backstop period — and
 // neither does a held step or an issue with no step that takes work. Each row records now as its
-// arm time, the
-// instant its due time is computed from: the backstop of an issue the daemon records as waiting on
-// another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
+// arm time, the instant its due time is computed from: the backstop of an issue the daemon records
+// as waiting on another issue is measured from it (workflow.WaitSilenceBound, fireDueBackstops).
 //
 // A worker that owes its phase nothing gets none either (dispatch://INFRA-2746 R1), but for the
 // two kinds of claim getsBackstop keeps, which it states. Such a worker is one whose completion of
@@ -721,8 +792,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	if issue.Phase == phase.Accepting {
 		return r.armOwnerBackstop(ctx, issue)
 	}
-	workers := workflow.OpenWorkers(issue)
-	if len(workers) == 0 {
+	if !slices.ContainsFunc(issue.Running, issue.TakesWork) {
 		return nil
 	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
@@ -730,9 +800,6 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		return err
 	}
 	for _, c := range released {
-		if !slices.Contains(workers, c.Role) {
-			continue
-		}
 		if err := r.armBackstop(ctx, issue, c); err != nil {
 			return err
 		}
@@ -740,48 +807,37 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 	return nil
 }
 
-// armBackstop arms the backstop of c, a released claim of the worker of one of issue's steps that
-// take work, where c works the role's step (store.OwnsBackstop: a second released claim of
-// the role, the role's own claim beside a numbered agent on its step, is no backstop's to arm, so
-// a take-over of it leaves the worker's), where it gets one (getsBackstop) and no wake is bringing
-// it back already (armBackstops says why each). It opens no transaction per released claim beyond
-// the one it reads the worker, the whole claim and the backstop verdict in.
+// armBackstop arms c's own backstop while c works an open step and owes work.
 func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim) error {
 	// The released-claim read carries no pending delivery, served entry or update round, which
 	// the run and the entry the claim serves are read from (getsBackstop,
 	// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
-	// role's record and the worker of its role's step.
+	// step's record.
 	var facts pods.IdleClaim
-	var gets bool
-	var worker claim.Token
+	var verdict backstopVerdict
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if worker, err = record.ReadWorkerClaim(ctx, r.records, tx, r.project, issue.Key, c.Role); err != nil {
-			return err
-		}
-		if !store.OwnsBackstop(c.Token, worker) {
-			return nil
-		}
 		whole, err := store.ClaimTx(ctx, tx, c.Token)
 		if err != nil {
 			return err
 		}
-		facts, gets, err = getsBackstop(ctx, r.records, tx, issue, whole)
+		facts, verdict, err = getsBackstop(ctx, r.records, tx, issue, whole)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
 	}
-	if !store.OwnsBackstop(c.Token, worker) {
+	switch verdict {
+	case backstopNotStepsWorker:
+		r.log.Info("wake: the release of an issue's pod arms no backstop: the claim does not work the step", "issue", issue.Key, "role", c.Role, "claim", c.Token)
 		return nil
-	}
-	if !gets {
+	case backstopNotOwed:
 		r.log.Info("wake: the release of an issue's pod arms no backstop for an open step's role, which owes that step nothing and holds no task of its run and phase, of its row's entry, of an earlier one or of no entry, that no turn has confirmed",
 			"issue", issue.Key, "role", c.Role, "claim", c.Token, "serving", facts.ServingGeneration, "generation", issue.Generation,
 			"completed", facts.RowCompleted, "merge_forward_held", facts.MergeForwardHeld,
 			"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, c.Role, c.Token,
+	return r.armReleasedBackstop(ctx, issue.Key, c.Token, c.Role,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open step's role back",
 		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
@@ -790,9 +846,9 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 // architect (record.OwnerClaim), where the release left its claim released: the owner's
 // acceptance waits on it, and nothing else wakes a released owner whose acceptance's notices
 // reached no turn. Its fire tells the owner the acceptance and wakes it only where the owner is
-// silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
-// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
-// claim with an open resume gets none, as a worker's does not.
+// silent by the rule the periodic pass reads, and arms it again where that silence's bound ends
+// otherwise (workflow's ownerBackstopFired). A claim with an open resume gets none, as a worker's
+// does not.
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -805,16 +861,16 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect, owner,
+	return r.armReleasedBackstop(ctx, issue.Key, owner, claim.RoleArchitect,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
 		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
 }
 
-// armReleasedBackstop arms the backstop of role on issue, due backstop_minutes after the outbox's
+// armReleasedBackstop arms the backstop of token on issue, due backstop_minutes after the outbox's
 // now, and logs armedLine; where a wake is already bringing that role back (an open resume, which
 // refuses a second wake), it arms none and logs resumedLine. It is the one arm of a released
 // claim's backstop, a phase worker's (armBackstops) and an owner's (armOwnerBackstop).
-func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, token claim.Token, resumedLine, armedLine string) error {
+func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, token claim.Token, role claim.Role, resumedLine, armedLine string) error {
 	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, token); err != nil || open {
 		if open {
 			r.log.Info(resumedLine, "issue", issue, "role", role)
@@ -824,34 +880,44 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 	armed := r.now().UTC()
 	due := armed.Add(r.backstop)
 	r.log.Info(armedLine, "issue", issue, "role", role, "due", due.Format(time.RFC3339))
-	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
+	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Claim: token, Role: role, ArmedAt: armed, DueAt: due})
 }
 
-// getsBackstop is whether c, a claim of the role that works the phase issue stands at (at,
-// issue.Phase, of its run generation, issue.Generation, with the running steps issue carries,
-// whose role works it at step), gets a backstop when its pod is released or a pause stops it: it
-// owes that phase its
-// completion, by the rule the owed answer and the idle release's reminder hold read
-// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and still get
-// one: a claim that holds a task of the issue's run and phase that no turn has confirmed, of its
-// row's entry, of an earlier one or of no entry, while it is behind its entry
+// backstopVerdict is getsBackstop's answer: whether a released or pause-stopped claim of an open
+// phase's role gets a backstop, or which of the two rules refused it.
+type backstopVerdict uint8
+
+const (
+	// backstopArmed: the claim works the step and owes its phase or holds an unconfirmed task.
+	backstopArmed backstopVerdict = iota
+	// backstopNotStepsWorker: another claim works the role's step, so no step facts were read.
+	backstopNotStepsWorker
+	// backstopNotOwed: the claim works the step, owes it nothing and holds no unconfirmed task.
+	backstopNotOwed
+)
+
+// getsBackstop reads the claim's open stored run. A sibling claim of the same role cannot
+// borrow its task, entry or phase. A claim gets a backstop when it owes that run's completion
+// (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
+// still get one: a claim that holds a task of the issue's run and phase that no turn has
+// confirmed, of its row's entry, of an earlier one or of no entry, while it is behind its entry
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
 // a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
 // and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
-// in code, which docs/kubernetes.md's restatements name, and those two functions are the one
+// in code, which docs/kubernetes/idle-release.md's restatements name, and those two functions are the one
 // statement of the terms of each kind. It reads the run and the entry c serves as the owed answer
 // and the reminder hold read them (supervise.Claim.ServingAt, through pods.IdleClaim.ReadServing),
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
 // and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
-// view reads them (record.FillIdleClaims), the entry its role's phases row stands on, whether that
-// row records its completion, whether a merge forward of the issue's pull request holds its role
-// (at step, read of issue's running steps, the worker the hold reaches: record.MergeForwardHolds)
-// and whether that pull request is merged while the issue stands in merging. It answers those
-// facts beside the verdict, for the line of a caller that arms nothing. c is the whole claim
-// (store.ClaimTx), since the run and the entry it serves are read from its pending delivery, the
-// run and the entry it last served and its update round, and the task it holds, of either kind,
-// is that pending delivery.
+// view reads them (record.FillIdleClaimsAt), the worker's run entry or the architect's own
+// phases-row entry, whether the role's row records its completion, whether a merge forward holds
+// its role (at step, read of issue's running steps, the worker the hold reaches:
+// record.MergeForwardHolds), and whether that pull request is merged while the issue stands in
+// merging. It answers those facts beside the verdict, for the line of a caller that arms nothing.
+// c is the whole claim (store.ClaimTx), since the run and the entry it serves are read from its
+// pending delivery, the run and the entry it last served and its update round, and the task it
+// holds, of either kind, is that pending delivery.
 //
 // Each writer of an open phase's backstop asks it before it arms one, and none of them reads the
 // run c serves before it asks, so all four hold the worker to one rule, its run included: a
@@ -862,17 +928,50 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // delivery the store holds: the release, the cancel and the decline read the claim whole
 // (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
 // transaction.
-func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, c supervise.Claim) (pods.IdleClaim, bool, error) {
-	at, generation := issue.Phase, issue.Generation
-	facts := []pods.IdleClaim{{Role: c.Role}}
+func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue,
+	c supervise.Claim) (pods.IdleClaim, backstopVerdict, error) {
+	generation := issue.Generation
+	run, at, works, err := openStepRun(ctx, records, tx, issue.Key, generation, c.Token)
+	if err != nil || !works {
+		return pods.IdleClaim{}, backstopNotStepsWorker, err
+	}
+	facts := []pods.IdleClaim{{Token: c.Token, Role: run.Role,
+		WorkTask: run.Ref.Task().String(), WorkRole: run.Role, WorkPhase: at}}
 	facts[0].ReadServing(c, generation, at)
-	if err := record.FillIdleClaims(ctx, records, tx, issue, facts); err != nil {
-		return pods.IdleClaim{}, false, err
+	if err := record.FillIdleClaimsAt(ctx, records, tx, issue, at, facts); err != nil {
+		return pods.IdleClaim{}, backstopNotOwed, err
 	}
 	f := facts[0]
 	owes := record.PhaseOwed(f.ServingGeneration, generation, f.ServingEntry, f.RowEntry, f.RowCompleted,
 		f.MergeForwardHeld, f.MergedInMerging)
-	return f, owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation), nil
+	if !f.WaitStanding && (owes || holdsUndeliveredEntryTask(c, f, at, generation) || holdsUndeliveredNewsTask(c, at, generation)) {
+		return f, backstopArmed, nil
+	}
+	return f, backstopNotOwed, nil
+}
+
+// openStepRun is the run token's claim works at an open step of issue's run generation, and that
+// step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
+// that run, its kind and role name a phase, and its step still stands at that phase
+// (record.Store.StepStands). works is false for a claim that works no such step: one whose step
+// has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
+// the statement of that rule for a released or pause-stopped claim's backstop (getsBackstop), which
+// asks whether a claim works its issue now.
+func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
+	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
+	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
+		return record.Run{}, "", false, err
+	}
+	at, known := run.Phase()
+	if !known {
+		return record.Run{}, "", false, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	if err != nil || !stands {
+		return record.Run{}, "", false, err
+	}
+	return run, at, true, nil
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their
@@ -963,28 +1062,22 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // getsBackstop is the package function of that name as the store asks it of a released role that
 // a cancel or a decline of a release stops for a pause (store.ReleaseCancelPause.GetsBackstop, set
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
-// records. The store hands it the phase and the run of the issue it read in tx and no running
-// step, so the running steps of c's issue standing at at are read here, in the same tx
-// (record.Store.RunningSteps).
+// records. It reads the full issue and then the claim's canonical run in the same transaction.
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
-	running, err := r.records.RunningSteps(ctx, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation})
-	if err != nil {
+	issue, err := r.records.Issue(ctx, tx, c.Issue)
+	if err != nil || issue == nil {
 		return false, err
 	}
-	_, gets, err := getsBackstop(ctx, r.records, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation, Running: running}, c)
-	return gets, err
+	if issue.Generation != generation {
+		return false, nil
+	}
+	_, verdict, err := getsBackstop(ctx, r.records, tx, *issue, c)
+	return verdict == backstopArmed, err
 }
 
 // takeOverRelease is what every path that suspends, stops or closes a claim does to a pod that
-// was released: it drops the open backstop the path has taken over, so no later backstop acts on
-// a claim this path owns. A `suspend` row names the claim it takes over, and drops the role's one
-// backstop only where that claim works the role's step (store.OwnsBackstop, the one rule of
-// which backstop a cancel drops): a second claim of the role, or another role of the pod waiting on
-// a deploy with nothing but its own backstop, keeps it. An
-// issue's close and a tree's close name no claim (forgetIdleRelease), and drop every backstop of
-// the issue, since the issue's work is over. The claim's own suspension source is re-stamped by
-// the machine (supervise's suspendedAgain), which is what takes it out of every released-claim
-// read; this drops what is left behind in the record.
+// was released. It drops only the stopped claim's own backstop. Issue and tree closes name no
+// claim and drop every backstop because the issue's work is over.
 //
 // A runner with no tree store does nothing here. Every runner the daemon builds has one
 // (newOutbox), so this is the test that builds a runner by hand for a path of its own, as the
@@ -995,7 +1088,7 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 		return
 	}
 	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue, token); err != nil {
-		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "token", token, "error", err)
+		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "claim", token, "error", err)
 	}
 }
 

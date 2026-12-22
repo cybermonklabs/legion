@@ -22,7 +22,7 @@ import (
 // built it.
 func TestStagesAndChecksRecordWhenTheyRan(t *testing.T) {
 	stages := []string{"test", "simulate", "exhaustive", "go-tests"}
-	s, m := overlapFixture(t, 4, "1")
+	s, m := overlapFixture(t)
 	var stderr bytes.Buffer
 	s.Stderr = &stderr
 	took := map[string]time.Duration{"test": time.Second, "simulate": 2 * time.Second, "exhaustive": 3 * time.Second, "go-tests": 5 * time.Second}

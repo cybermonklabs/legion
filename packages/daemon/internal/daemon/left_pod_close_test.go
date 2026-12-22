@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -20,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -102,7 +103,8 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
-		now: func() time.Time { return time.Now().Add(time.Minute) },
+		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	w := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
 		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
@@ -146,7 +148,7 @@ func parkChild(t *testing.T, rig *idleRig) {
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.issues.PutIssue(ctx, tx, parked); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.issues, parked, phase.Done); err != nil {
 			return err
 		}
 		for _, payload := range payloads {
@@ -618,13 +620,13 @@ func TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock(t *testing.T) {
 		t.Fatalf("hand the check's lease to another lane: %v", err)
 	}
 
-	lane, err := rig.pool.BeginTx(ctx, pgx.TxOptions{})
+	lane, err := rig.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the lane's transaction: %v", err)
 	}
 	defer func() { _ = lane.Rollback(context.Background()) }()
-	if err := treelifecycle.Serialize(ctx, lane); err != nil {
-		t.Fatalf("take the lifecycle serializer: %v", err)
+	if err := testpg.TakeExclusive(ctx, lane); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	ran := make(chan error, 1)
 	go func() { ran <- rig.runner.checkIssueWorkspace(context.Background(), row, check) }()

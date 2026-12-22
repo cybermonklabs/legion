@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A delete of a session's interest record reads the key back with one stream message get from the
+  bucket stream's leader (`bus.KeyValue.NewestFromLeader`), where it read the key's whole history
+  through a watch to use its last entry. A deregistration or an administrator's removal no longer
+  creates and deletes a consumer on the interest bucket's stream: one request instead of two and
+  a consumer, and no short-lived consumer for a listing of that stream's consumers to meet.
+time: 2026-12-17T09:09:16Z
+custom:
+    Issue: delete-reads-newest-entry

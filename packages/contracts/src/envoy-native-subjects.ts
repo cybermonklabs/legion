@@ -45,6 +45,12 @@ export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 /** The authority writer's pass record, one subject for every pass. */
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+/** Catch-up's confirmation record (CatchupVisibilityConfirmation in envoy-catchup-shapes.ts), one
+ *  subject for every replica's record. */
+export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+/** Catch-up's witness of a new sending connection (CatchupWitness), one subject for every
+ *  replica's witness. */
+export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.catchup.witness" as const;
 /** A session context's head subject, where the source of `envoy_context_records` stores each
  *  value of the context's head key: `<prefix><sid>.<ctx>`. */
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
@@ -462,6 +468,8 @@ export function envoyNativeFamilies(): string[] {
     `${ENVOY_DEAD_LETTER_PREFIX}>`,
     AGENT_INPUT_CUT_SUBJECT,
     `${ENVOY_RETIRE_PREFIX}>`,
+    ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+    ENVOY_CATCHUP_WITNESS_SUBJECT,
   ];
 }
 

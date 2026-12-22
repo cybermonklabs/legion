@@ -23,12 +23,12 @@ var shadows = [...]shadow{
 	// before the cut to count a topic in published_destinations.
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
+	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
 	{Table: "issue_links", Definition: issueLinksShadow},
 	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
-	{Table: "project_rank_orders", Definition: projectRankOrdersShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
@@ -38,11 +38,25 @@ var shadows = [...]shadow{
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_deletions", Definition: artifactDeletionsShadow},
+	// A row of artifact_version_counts holds the artifact's present count of versions, and no
+	// record gives the count it held at the cut. An artifact with no row has a count not stored
+	// yet, which every reader counts with count(*) of its versions (model.KeptVersionCount), and at
+	// a cut that count reads the artifact_versions shadow, so it is the number of the versions made
+	// at or before the cut, never the present count and never the highest version number.
+	{Table: "artifact_version_counts", Definition: noRowAtAnyCut("artifact_version_counts")},
 	{Table: "artifact_versions", Definition: createdByTheCut("artifact_versions")},
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
-	{Table: "graph_tuples", Definition: graphTuplesShadow},
+	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
+	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
+	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no
+	// tuple at a cut; and no other read at a cut reads the store. With no row here, that holds of
+	// every statement that names graph_tuples at a cut, a later one that reads a tuple included: it
+	// reads no tuple, never the present store. A statement that names public.graph_tuples reads the
+	// present store outside the shadows, which the relation inventory test of the shadows refuses,
+	// since neither MachineryTables nor CutReadTables lists the table.
+	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
 }
 
 // ShadowedTables are the names of the shadowed tables, in the order Shadows writes them.
@@ -87,17 +101,14 @@ func createdByTheCut(table string) func(cut string) string {
 	}
 }
 
-// graphTuplesShadow is the shadow of graph_tuples: no row, at every cut, since a read at a cut
-// takes no fact off a tuple. It takes each ask's answer state off the asks shadow, which names no
-// ask node (asksShadow's node_kind, which says why the tuples cannot give that state), so a
-// statement that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no
-// other read at a cut reads the store. With no row here, that holds of every statement that names
-// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
-// present store. A statement that names public.graph_tuples reads the present store outside the
-// shadows, which the relation inventory test of the shadows refuses, since neither
-// MachineryTables nor CutReadTables lists the table.
-func graphTuplesShadow(string) string {
-	return "select * from public.graph_tuples where false"
+// noRowAtAnyCut is the shadow of a table that holds no row at any cut: every column of the table,
+// by its name and type, and no row, so a statement that names the table at a cut reads none of
+// its rows, never the present ones. The table's entry in shadows says why it holds none.
+func noRowAtAnyCut(table string) func(cut string) string {
+	statement := "select * from public." + table + " where false"
+	return func(string) string {
+		return statement
+	}
 }
 
 // sqlList is values as a SQL list of string literals, such as ('a', 'b'). Each value is a
@@ -341,6 +352,12 @@ var MachineryTables = map[string]string{
 		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
 		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
 		"It holds no Dispatch content.",
+	"issue_task_progress_rules": "It holds, for each issue, the version and the rule its present stored task count was read by. " +
+		"That stamp validates the reading rule of the present cached count, at the present and at a cut " +
+		"(docs.TaskProgressDrift, which api's tasksAtTheCutStatement reads), where the shadows of artifacts and artifact_versions " +
+		"and the test of the latest version at the cut still decide which version the cut holds, " +
+		"so a stamp of a later version never makes a cut trust that version's count. " +
+		"It holds no Dispatch content.",
 	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
 		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
@@ -351,11 +368,14 @@ var MachineryTables = map[string]string{
 		"it stands now. It holds no Dispatch content.",
 }
 
-// CutReadTables are the tables that a past-time read reads with no shadow, under a predicate of
-// its own that holds the read to the cut. Each value is that predicate. The relation inventory
-// test of the shadows admits these tables with no shadow; each read of one of them at a cut
-// must apply its predicate.
+// CutReadTables records why a read at a cut may use a table with no shadow. Content must
+// still be restricted to the cut. Access predicates use present grants so an earlier cut
+// cannot restore the right to read content.
 var CutReadTables = map[string]string{
+	"access_group_members": "Only current group membership, for project authorization at the cut.",
+	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
+		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
@@ -382,6 +402,8 @@ var CutReadTables = map[string]string{
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
+	"people":         "Only current membership status, for project authorization at the cut.",
+	"project_access": "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +

@@ -49,15 +49,6 @@ var compiledTopicKinds = []struct {
 	{"$KV.envoy_roles.reviewer", false},
 }
 
-func TestUsesCoreTransportForRoleLanesAndEveryNotificationTheStreamDoesNotCapture(t *testing.T) {
-	t.Parallel()
-	for _, tc := range compiledTopicKinds {
-		if got := (&Client{}).UsesCoreTransport(tc.topic); got != tc.core {
-			t.Errorf("UsesCoreTransport(%q) = %t, want %t", tc.topic, got, tc.core)
-		}
-	}
-}
-
 // narrowedAsTheQuiesce is subjects as a hub move's quiesce narrows them, so that the stream
 // stores nothing a client publishes: the first wildcard token of each subject becomes
 // __envoy_move_frozen, a `>` becoming __envoy_move_frozen.>. A subject with no wildcard is left as
@@ -202,7 +193,7 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 

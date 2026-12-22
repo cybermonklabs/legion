@@ -16,6 +16,8 @@ import {
   ENVOY_CATCHUP_PREFIX,
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
+  ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+  ENVOY_CATCHUP_WITNESS_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_SUBJECT,
@@ -65,7 +67,8 @@ import "regexp"
 
 // The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
 // sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
 // ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
@@ -74,6 +77,8 @@ const (
 	SessionLivePrefix = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
 	AuthorityRecordPrefix = ${JSON.stringify(ENVOY_AUTHORITY_RECORD_PREFIX)}
 	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
+	CatchupVisibilitySubject = ${JSON.stringify(ENVOY_CATCHUP_VISIBILITY_SUBJECT)}
+	CatchupWitnessSubject = ${JSON.stringify(ENVOY_CATCHUP_WITNESS_SUBJECT)}
 	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
 	ContextSyncToken = ${JSON.stringify(ENVOY_CONTEXT_SYNC_TOKEN)}
 	ContextSyncSubject = ${JSON.stringify(ENVOY_CONTEXT_SYNC_SUBJECT)}
@@ -175,6 +180,9 @@ const AgentInputRefused = ${JSON.stringify(AGENT_INPUT_REFUSED)}
 const (
 ${goNamedValues("AgentInputRefusal", AGENT_INPUT_REFUSAL_CASES)}
 )
+
+// agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
+var agentInputRefusalCases = []string{${AGENT_INPUT_REFUSAL_CASES.map((refusal) => `AgentInputRefusal${goWord(refusal)}`).join(", ")}}
 
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.

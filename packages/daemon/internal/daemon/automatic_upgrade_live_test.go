@@ -19,17 +19,21 @@
 // in a pod built from the new image, in its own session, and its workspace holds the work.
 //
 // Part 2 is the rounds the daemon opens itself. The implementer commits new work it does not
-// push. The issue's plan in force then names a second implementer agent, `implementer-2`, whose
-// slot the pod was built without: the daemon's runtime reads that slot as drift of the kind a
+// push. The owner's plan holds two tasks from the seed on: task a, whose implementer runs, and
+// task b, which needs a and so is the one task that merges, waiting with a step of the reviewer.
+// The driver then gives version 2 of that plan through register_plan's own checks and fact
+// (plan.Refusals, intake.PlanGiven, which the workflow judges, attestation among it): a as it was, waiting
+// b changed to a step of the implementer's role under a key of its own, whose agent the workflow
+// names `implementer-2` (record.NameAgents), and a new task c, which needs a and b and reviews
+// both. The pod was built without that slot: the daemon's runtime reads it as drift of the kind a
 // start waits on (runtime.DriftRoles), which drains, and the walk opens an update round over the
-// pod at once (planSlotsDrift). No build of this head names a numbered agent in a plan
-// (record.NameAgents, plan.Supported), so the driver writes the plan in force itself, as a later
-// build's register_plan would store it; from that write on, every act is the daemon's own. The
-// first round's read finds the unpushed work and keeps the pod (roundKeeps, keepPodForRound): the
-// round ends with no replacement. The role pushes in a later turn, which ends that keep
-// (pods.IdleDecline.Stands); the slot still lacking opens a second round, whose clean read lets
-// it replace the pod; the implementer resumes in its session in the new pod, which holds both
-// works.
+// pod at once (planSlotsDrift), while b and c still wait for a. From that version on, every act is the
+// daemon's own. The first round's read finds the unpushed work and keeps the pod (roundKeeps,
+// keepPodForRound): the round ends with no replacement. The role pushes in a later turn, which the
+// stand-in holds open after the push; the slot still lacking opens a second round, whose clean
+// read lets it replace the pod at its bound, in the middle of that turn. The daemon takes back the
+// task whose turn the replacement cut off (supervise's displaced) and sends it again to the
+// implementer, resumed in its session in the new pod, which holds both works.
 //
 // Each part records the task, the session, the pod and the open request before and after
 // (report.json in the evidence). Every step prints `== <name>`, what it read, and `ok <name>` or
@@ -72,14 +76,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The variables the script hands the driver beyond the ones role-profile-kind.sh hands its own.
@@ -108,9 +117,14 @@ const upgradeRouteConfigMap = "automatic-upgrade-route"
 // upgradeRepository is the repository the run's git server serves and the task is on.
 var upgradeRepository = ghrepo.MustParse("legion-e2e/automatic-upgrade")
 
+// upgradePlanDocument is the artifact id of the owner's plan document: a UUID, the only id
+// register_plan takes.
+const upgradePlanDocument = "5d0f3c8e-2b7a-4c91-8e46-a13f9b0d7c25"
+
 // TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newUpgradeRun(t)
 	defer r.writeReport()
@@ -171,7 +185,8 @@ type upgradeRun struct {
 	project, ptoken, stateDir, issue, ask string
 	implementer, controller               claim.Token
 	instructions, operatorTokenFile       string
-	envoyTokenFile, dispatchTokenFile     string
+	envoyTokenFile                        string
+	broker                                kindBroker
 	apiSocket, streamSocket               *os.File
 	apiPort, streamPort                   int
 	cfg                                   config.Config
@@ -302,7 +317,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -324,7 +339,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", evidence: r.evidence, work: r.work, host: r.host, bind: r.bind, envoyToken: envoyToken}
 	r.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.envoyTokenFile = r.tools.secretFile("envoy-token", envoyToken)
-	r.dispatchTokenFile = r.tools.secretFile("dispatch-token", "automatic-upgrade-dispatch-"+upgradeHex(t, 8))
+	r.broker = kindBrokerFromEnv(t)
 	r.instructions = filepath.Join(r.work, "instructions.md")
 	writeProofFile(t, r.instructions, "Automatic upgrade proof: these are the deployment's instructions.\n")
 	r.report = upgradeReport{Control: r.control, Project: r.project, Issue: r.issue, Implementer: string(r.implementer), Ask: r.ask,
@@ -487,7 +502,7 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 		Dir: dir, Project: r.project, StateDir: r.stateDir, DSN: r.dsn, Bind: r.bind, AdvertiseHost: r.host,
 		Port: r.apiPort, WorkerStreamPort: r.streamPort, DaemonURL: "http://" + net.JoinHostPort(r.host, strconv.Itoa(r.apiPort)),
 		EnvoyURL: r.listener, DispatchURL: r.front.url, NatsURLs: []string{r.natsURL},
-		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, DispatchFile: r.dispatchTokenFile,
+		EnvoyTokenFile: r.envoyTokenFile, OperatorTokenFile: r.operatorTokenFile, Broker: r.broker,
 		Instructions: r.instructions, Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext,
 		RouteConfigMap: upgradeRouteConfigMap, GitBaseURL: r.origin.base, GitCAFile: r.origin.caFile,
 	})
@@ -506,9 +521,15 @@ func (r *upgradeRun) boot(s *upgradeStep, image string) {
 // seed records the task as the daemon's start path leaves it, in one transaction whose commit runs
 // its hooks (seedTransact): one root of its own tree in implementing, on an open pull request at
 // its own branch, its design gate approved (as Dispatch shows it too), holding a slot, its owner's
-// plan in force at version 1 (one task, running at its one step, the implementer's, whose agent is
-// the role's own name: the plan nameSecondImplementer writes the next version of), and its
-// implementer started on that step as a promoted member's phase worker is.
+// plan in force at version 1 (upgradePlan: task a running at its one step, the implementer's, whose
+// agent is the role's own name, and task b waiting on a, the plan nameSecondImplementer gives the
+// next version of), and its implementer started on a's step as a promoted member's phase worker
+// is. Task a takes its branch as a task's first start gives it (record.Store.AssignTaskBranch):
+// the issue's own, which the pull request is on and every push of the run goes to. The issue
+// stands in implementing on the rows the daemon computes it from (seedIssueAt), and the
+// implementer starts on the issue the store reads back: a release rereads that standing to find
+// the step that takes work, and arms the claim's backstop only for such a step
+// (outbox.armBackstops).
 func (r *upgradeRun) seed(s *upgradeStep) {
 	t := r.t
 	ctx := context.Background()
@@ -516,18 +537,18 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 	r.board.show(r.issue, workflow.PhaseStatus(phase.Implementing))
 	r.board.approve(artifact, 1, 1)
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: r.cfg, board: r.board, st: r.st, records: records, project: r.ptoken}
 	head := r.origin.head(r.origin.branch)
 	issue := record.Issue{
 		Key: r.issue, Repo: upgradeRepository.String(), DefaultBranch: r.origin.branch, GitHubRepo: upgradeRepository.String(),
-		Tree: r.issue, Project: r.project, Title: "automatic upgrade proof: " + r.issue, Phase: phase.Implementing, Generation: 1,
+		Tree: r.issue, Project: r.project, Title: r.taskTitle(), Phase: phase.Implementing, Generation: 1,
 		Status: workflow.PhaseStatus(phase.Implementing), DispatchStatus: workflow.PhaseStatus(phase.Implementing), Rank: "A",
 		LastDispatchSeq: 1, HandedOver: true,
 	}
 	approved := 1
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: r.issue, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
@@ -546,17 +567,43 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 		if err != nil {
 			return err
 		}
-		if err := records.PutPlan(ctx, tx,
-			record.PlanVersion{Issue: r.issue, Generation: issue.Generation, Version: 1, ArtifactID: "plan-" + r.issue, Source: record.PlanSourceOwner,
-				GivenBy: architect, GivenAt: time.Now()},
-			[]record.PlanTask{{Issue: r.issue, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: issue.Title,
-				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
-			[]record.PlanStep{{Issue: r.issue, Generation: issue.Generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
-				Type: record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type, Agent: claim.RoleAgentName(claim.RoleImplementer)}},
-		); err != nil {
+		given := r.upgradePlan(1)
+		version := record.PlanVersion{Issue: r.issue, Generation: issue.Generation, Version: given.Version, ArtifactID: given.ArtifactID,
+			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
+		var tasks []record.PlanTask
+		var steps []record.PlanStep
+		for _, task := range given.Tasks {
+			version.Added = append(version.Added, task.ID)
+			row := record.PlanTask{Issue: r.issue, Generation: issue.Generation, Task: task.ID, PlanVersion: given.Version, BlockText: task.Text,
+				Needs: task.Needs, State: record.TaskWaiting}
+			if len(task.Needs) == 0 {
+				row.State, row.Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			}
+			tasks = append(tasks, row)
+			for i, step := range task.Steps {
+				steps = append(steps, record.PlanStep{Issue: r.issue, Generation: issue.Generation, Task: task.ID, Position: i + 1, Role: step.Role,
+					Type: record.BuiltinDeployment.Roles[step.Role].Type, Agent: claim.RoleAgentName(claim.Role(step.Role))})
+			}
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		return startRoles(ctx, tx, records, engine, issue, []claim.Role{claim.RoleImplementer})
+		stored, err := records.Plan(ctx, tx, r.issue, issue.Generation)
+		if err != nil {
+			return err
+		}
+		running, ok := stored.TaskOf("a")
+		if !ok {
+			return fmt.Errorf("the plan of %s at generation %d holds no task a", r.issue, issue.Generation)
+		}
+		if _, err := records.AssignTaskBranch(ctx, tx, running.ID); err != nil {
+			return err
+		}
+		seeded, err := seedIssueAt(ctx, tx, records, issue, phase.Implementing)
+		if err != nil {
+			return err
+		}
+		return startRoles(ctx, tx, records, engine, seeded, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		s.fail("seed the task through the daemon's start path: %v", err)
 	}
@@ -825,16 +872,17 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 	}
 }
 
-// planSlot writes the plan in force of the task with a later step whose agent is the second
-// implementer, a slot the pod was built without, as a later build's register_plan would store
-// it, and waits for the update round the walk opens over the pod for it.
+// planSlot gives the next version of the owner's plan, whose waiting task b names a second
+// implementer agent, a slot the pod was built without, and waits for the update round the walk
+// opens over the pod for it.
 func (r *upgradeRun) planSlot(s *upgradeStep) {
 	if r.model.holding() == 0 {
 		s.fail("the implementer's turn of work 2 ended before the plan names the slot, so a release may have read the pod first")
 	}
 	agent := r.nameSecondImplementer(s)
-	// The push answers only a turn that opens once the first round's keep is on record.
-	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod2.UID, &r.part2Since)})
+	// The push answers only a turn that opens once the first round's keep is on record. That turn
+	// stays open after the push, so the second round's bound replaces the pod in the middle of it.
+	r.model.enqueue(upgradeAction{kind: "push", gate: r.declinedIn(r.pod2.UID, &r.part2Since), holdEnd: true})
 	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
 		round := r.round()
 		return round.Round == "pod:"+r.pod2.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
@@ -844,45 +892,51 @@ func (r *upgradeRun) planSlot(s *upgradeStep) {
 	s.note("the plan names %s, and the daemon opened the round %s: %s", agent, r.round1.Round, read)
 }
 
-// nameSecondImplementer writes the plan in force of the task again with one step more, after its
-// last: the implementer's role, under the second implementer agent's name, at a version one above
-// the one in force. It answers that name.
+// taskTitle is the issue's title, which is also the text of its plan's task a.
+func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r.issue }
+
+// upgradePlan is the owner's plan at version, as its document gives it. Version 1 holds task a,
+// whose one step is the implementer's, and task b, which needs a and so is the plan's one task that
+// merges, whose one step is the reviewer's, which attests a's work. Every later version keeps a,
+// changes b to a step of the implementer's role under a key of its own, and adds task c, which
+// needs a and b and so is the plan's one task that merges, whose one step is the reviewer's: once b
+// implements, c's reviewer attests the work of both (plan's unattestedTasks), so the workflow takes
+// such a version while a runs and b and c wait. The workflow names b's agent implementer-2
+// (record.NameAgents), since a's agent holds the role's own name, and c's agent reviewer, the name
+// version 1 gave b's agent, so implementer-2 is the one slot a later version adds.
+func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
+	reviewer := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
+	a := planmodel.Task{ID: "a", Text: r.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}}}
+	b := planmodel.Task{ID: "b", Text: "automatic upgrade proof: the work after " + r.issue, Needs: []string{"a"}, Steps: reviewer}
+	if version == 1 {
+		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
+	}
+	b.Steps = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
+	c := planmodel.Task{ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"}, Steps: reviewer}
+	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b, c}}
+}
+
+// nameSecondImplementer gives version 2 of the owner's plan (upgradePlan) as register_plan gives
+// it once its reads are made: the plan's checks (planmodel.Refusals, on the deployment the daemon
+// serves), then the fact under the route's own id, carrying version 1 as the plan in force the
+// route read (intake.HeldPlanOf), applied through the workflow, which judges it against the stored
+// plan, attestation among it, and names its agents. It answers the name of the new key's agent.
 func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	records := record.NewStore()
-	err := seedTransact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := records.Plan(ctx, tx, r.issue, r.generation)
-		if err != nil {
-			return err
-		}
-		if stored == nil {
-			return fmt.Errorf("the task has no plan at generation %d", r.generation)
-		}
-		task, err := stored.Task()
-		if err != nil {
-			return err
-		}
-		steps := slices.Clone(stored.Steps[task.Task])
-		at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Role == string(claim.RoleImplementer) })
-		if at < 0 {
-			return fmt.Errorf("the plan of %s runs no implementer step: %+v", r.issue, steps)
-		}
-		added := steps[at]
-		added.AgentKey, added.Agent = "", agent
-		for _, step := range steps {
-			added.Position = max(added.Position, step.Position+1)
-		}
-		version := stored.Version
-		version.Version++
-		version.GivenAt = time.Now()
-		tasks := slices.Clone(stored.Tasks)
-		for i := range tasks {
-			tasks[i].PlanVersion = version.Version
-		}
-		return records.PutPlan(ctx, tx, version, tasks, append(steps, added))
-	})
+	given, held := r.upgradePlan(2), r.upgradePlan(1)
+	if refused := planmodel.Refusals(given, r.cfg.Deployment()); len(refused) > 0 {
+		s.fail("register_plan's checks refuse version %d of the plan: %+v", given.Version, refused)
+	}
+	owner, err := claim.NewToken(r.ptoken, r.issue, claim.RoleArchitect)
 	if err != nil {
-		s.fail("write the plan that names %s: %v", agent, err)
+		s.fail("the token of the architect of %s: %v", r.issue, err)
+	}
+	fact := intake.PlanGiven{Issue: r.issue, Generation: r.generation, Plan: given, GivenBy: owner, Held: intake.HeldPlanOf(held)}
+	id := fmt.Sprintf("plan:%s:%d:%s:%d", r.issue, r.generation, given.ArtifactID, given.Version)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	result, err := intake.ApplyFact(context.Background(), r.st.Pool(), "api", id, fact, engine)
+	if err != nil || result.Refusal != nil {
+		s.fail("give version %d of the plan, which names %s: %+v (%v)", given.Version, agent, result.Refusal, err)
 	}
 	return agent
 }
@@ -930,7 +984,7 @@ func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
 }
 
 // secondRoundReplaces waits for the round the slot opens again once the keep has ended, and for
-// its replacement of the pod by one built with the slot.
+// its replacement of the pod by one built with the slot, which cuts off the push's turn.
 func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	var second upgradeRound
 	var replacement upgradePod
@@ -962,10 +1016,11 @@ func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1, r.work2}})
 }
 
-// resumedAfterRound waits for the implementer's first turn in the replacement pod, reads that it
-// is of the session it had and that the pod's workspace holds both works. A turn the daemon's own
-// resume does not open within eight minutes is opened by a task the operator delivers, which the
-// report records as a person's act letting the task continue.
+// resumedAfterRound waits for the implementer's first turn in the replacement pod, which the task
+// the replacement took back opens, and reads that it is of the session it had and that the pod's
+// workspace holds both works. A turn the daemon's own send does not open within eight minutes is
+// opened by a task the operator delivers, which the report records as a person's act letting the
+// task continue.
 func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 	find := func() *upgradeRequest {
 		for _, req := range r.model.since(r.replacedMark, "implementer") {
@@ -983,6 +1038,9 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 		turn = find()
 		return turn != nil, fmt.Sprintf("pods %+v, implementer %s", r.livePods(s), r.claimLine())
 	})
+	// The push's turn the stand-in holds is let go only now: its pod is gone, so its end can no
+	// longer reach the daemon and retire the task the replacement took back.
+	r.model.let()
 	if !turn.carries(r.commit1Call) {
 		s.fail("the implementer's turn in the replacement pod (%s) carries none of its earlier turns: it did not resume in its session", turn.file)
 	}

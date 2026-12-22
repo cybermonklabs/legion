@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "seed",
@@ -42,22 +44,22 @@ go_test(
         "gcpfake_test.go",
         "gcpstore_test.go",
         "main_test.go",
-        "oauthenv_test.go",
         "seed_live_test.go",
         "seed_test.go",
         "seededname_test.go",
         "store_contract_test.go",
     ],
+    # Its plain build runs the stores against fakes in the process, so it runs in the sandbox and
+    # Bazel can reuse its result. Its live tests, which start NATS containers through
+    # testcontainers, are seed_natslive_test's.
+    deadline = 1800,  # keep
     embed = [":seed"],
-    # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
@@ -81,5 +83,19 @@ go_test(
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/timestamppb",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# The tests of seed_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "seed_natslive_test",
+    of = "seed_test",
+    deadline = 1500,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

@@ -16,6 +16,7 @@ import {
   pressMenuItem,
   QUESTION,
   REWRITTEN,
+  releaseHeldRewrite,
   rewriteRule,
   SURFACES,
   type Surface,
@@ -73,9 +74,6 @@ import { asUser } from "./users";
  * The desktop reading-pane fixture at exactly 32rem also requires kind, provenance, state and
  * copy to share one header line before Rewrite and through the full badge cycle.
  */
-
-/** How long the stand-in holds each answer, so the badge is read while it says Rewriting…. */
-const HOLD_MS = 3_000;
 
 /** How far two readings of one box may differ, in px. */
 const SLACK = 0.5;
@@ -658,8 +656,8 @@ async function badgeOn(
       "the page's touch regime"
     ).toEqual({ coarse: true, copyBox: "44px", touchFloor: true, width: touchScreen.width });
   }
-  // Size the body as ask-header-reader does, without a host's max-width or flex sizing
-  // overriding it: the card's own ask body, or the card itself where it is one (the issue
+  // Size the body as `readHeader` (ask-header-geometry.ts) does, without a host's max-width or flex
+  // sizing overriding it: the card's own ask body, or the card itself where it is one (the issue
   // page's views). The normal readings below assert its content width, not this assignment.
   let expectedBodyWidth: number | undefined;
   if (bodyWidthRem !== undefined) {
@@ -785,13 +783,14 @@ async function badgeOn(
   // option's label, which the server must keep, so it refuses the rewrite without changing words.
   const broken: { options: { label: string }[] } = JSON.parse(await keptRewrite(seeded.askId));
   broken.options[1].label = "Move it first";
-  await setModelRules([rewriteRule(JSON.stringify(broken), { delayMs: HOLD_MS })]);
+  await setModelRules([rewriteRule(JSON.stringify(broken), { held: true })]);
   await pressRewrite(page, hand, seeded.askId, screen);
   await expect(badge).toHaveText("Rewriting…");
   const rewriting = await read("rewriting", at("Rewriting…"));
   await hand.frame.screenshot({ path: testInfo.outputPath(`${surface}-rewriting.png`) });
   expectBadgeInTopRow(at("Rewriting…"), before, rewriting);
   expectKeptBesideBadge(at("Rewriting…"), rewriting);
+  await releaseHeldRewrite();
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
   const failed = await read("failed", at("Rewrite failed"));
   expectBadgeInTopRow(at("Rewrite failed"), before, failed);
@@ -827,12 +826,13 @@ async function badgeOn(
   );
 
   // Rewrite again, the retry, which the stand-in now answers with a rewrite.
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: HOLD_MS })]);
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { held: true })]);
   await pressRewrite(page, hand, seeded.askId, screen);
   await expect(badge).toHaveText("Rewriting…");
   const retrying = await read("rewriting", at("Rewriting… again"));
   expectBadgeInTopRow(at("Rewriting… again"), before, retrying);
   expectKeptBesideBadge(at("Rewriting… again"), retrying);
+  await releaseHeldRewrite();
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
   await expect(hand.question).toContainText(REWRITTEN);
   const rewritten = await read("rewritten", at("Rewritten"));
@@ -879,8 +879,7 @@ async function badgeOn(
 }
 
 for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES]) {
-  // SLOW(>=2s): a seed, a page, and two rewrites the stand-in holds for 3 s each, the first
-  // refused, the card read in each of the badge's states.
+  // SLOW(>=2s): a seed, a page, and every state of the two rewrites, the first refused.
   test(`on the ${surface} the rewrite badge stands in the card's top row after who asked and when, and moves nothing in any of its states @phone`, async ({
     browser,
   }, testInfo) => {
@@ -893,7 +892,7 @@ for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES]) {
   });
 }
 
-// SLOW(>=2s): the reading-pane sequence includes two rewrites held for 3 s each and every badge state.
+// SLOW(>=2s): the reading-pane sequence reads every badge state through two rewrites.
 test("at exactly 32rem of reading-pane ask body the rewrite badge moves nothing in any of its states", async ({
   browser,
 }, testInfo) => {
@@ -912,7 +911,7 @@ test("at exactly 32rem of reading-pane ask body the rewrite badge moves nothing 
  *  where who asked and when are values that wrap, it takes most of a 32rem body's first line. */
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
-// SLOW(>=2s): the Dashboard sequence includes two rewrites held for 3 s each and every badge state.
+// SLOW(>=2s): the Dashboard sequence reads every badge state through two rewrites.
 test("at exactly 32rem of Dashboard ask body a long stamped asker title and the rewrite badge move nothing in any of its states", async ({
   browser,
 }, testInfo) => {

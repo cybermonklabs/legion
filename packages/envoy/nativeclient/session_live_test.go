@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsdial"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -575,7 +576,7 @@ func TestLibsVFrameIdentityCase5AFrameOfAnotherIdentityStartsOneTailRead(t *test
 	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
 	r.view(s, "the first tail answer", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
 	live, _, _ := r.subjects()
-	storage := r.cluster.Connect(t, 1, r.cluster.Storage)
+	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
 	foreign := republished(t, r.storedHeader("mbx-other", 1), r.mailbox, 100, 99, r.envelope(100))
 	if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(foreign.header), Data: foreign.data}); err != nil {
 		t.Fatalf("publish the foreign frame: %v", err)
@@ -616,7 +617,7 @@ func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	standIn := r.cluster.Connect(t, 0, r.cluster.Answerer)
+	standIn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	requests := &recorded[listenerwire.CatchupRetireRequest]{}
 	stream := r.writer.RegistrationStream()
 	if _, err := standIn.Subscribe(retire, func(msg *nats.Msg) {
@@ -714,7 +715,7 @@ func TestLibsVProtocolInjectedMessagesAreDroppedAndCounted(t *testing.T) {
 	wrongStream.header[native.HeaderNatsStream] = []string{"ENVOY_NOTIFICATIONS"}
 	withTTL := serviceFrame(t, stored, r.mailbox, 1, identity, "0123456789abcdef0123456789abcdef", 0, r.envelope(1))
 	withTTL.header[native.HeaderNatsTTL] = []string{native.FanoutCopyTTL}
-	storage := r.cluster.Connect(t, 0, r.cluster.Storage)
+	storage := r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
 	for _, frame := range []message{wrongStream, withTTL} {
 		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
 			t.Fatalf("publish a frame: %v", err)

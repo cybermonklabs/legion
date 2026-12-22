@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The root of TestHashGateSeedTakesDispatchVerdict, gated on its spec, and the document the
@@ -160,9 +161,9 @@ func newSeedRig(t *testing.T) *seedRig {
 	records := record.NewStore()
 	r := &seedRig{t: t, ctx: context.Background(), pool: pool, records: records, client: newSeedDispatch(t), recorded: &outboxFactHandler{},
 		clock: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: r.client,
-		handlers: []intake.Handler{engine, r.recorded}, now: func() time.Time { return r.clock }}
+		handlers: []intake.Handler{engine, r.recorded}, now: func() time.Time { return r.clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock }}
 	r.issue(seedRoot, "in_progress")
 	return r
 }
@@ -508,6 +509,10 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		registered := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 		pending := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: seedDoc, BasisArtifactID: basisDoc, BasisVersion: 1, Ask: "ask-1",
 			Generation: 1, RegisteredAt: registered}
+		// The root's step waits on that request at that registration: the executor reads nothing for
+		// a seed no step waits on (workflow.PendingBasisSeedWaits).
+		r.put(record.PendOnBasis(record.DesignGate{Issue: seedRoot, Step: record.DesignStepSpec, ArtifactID: seedDoc, LatestVersion: 2},
+			record.GateBasis{Issue: ancestor, ArtifactID: basisDoc, Version: 1, RegisteredAt: registered}, "ask-1"))
 		for _, fixture := range []string{"artifact-owed.json", "artifact.json"} {
 			r.client.answer(basisDoc, hashGateBody(t, fixture, ancestor, reviewed(12, reviewedAt, nil)))
 			r.run(seedRoot, pending)
@@ -637,7 +642,7 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 		}
 		pool, w := catchUpRig(t, &awaitingDispatch{issue: dispatch.Issue{Key: root, LastSeq: 20}, events: events}, 1)
 		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-			if err := records.PutIssue(ctx, tx, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 1, Artifact: seedDoc, Since: record.EventMark{Seq: 10}})); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 1, Artifact: seedDoc, Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 				return err
 			}
 			if err := openTreeTx(ctx, tx, "CAPTURE", root); err != nil {

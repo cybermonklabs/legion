@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,13 +112,15 @@ type mergeRequest struct {
 }
 
 // mergeReadAnswer is what one GET answered: the issue's links and the repository Dispatch resolves
-// the issue to, its results, a page of pull requests a commit is in, or one pull request.
+// the issue to, its results, a page of pull requests a commit is in, or one pull request, or, for
+// the known merge's pull request, that GitHub holds none (absent).
 type mergeReadAnswer struct {
 	links    []dispatch.IssueLink
 	resolved string
 	results  dispatch.IssueResults
 	page     githubrest.Page[mergeCommitPull]
 	pull     githubPullRequest
+	absent   bool
 }
 
 // mergeCommitPull is one pull request GitHub lists for a commit (GET
@@ -143,8 +147,10 @@ type mergeReader struct {
 // intake.MergeRead fact of the row's issue and generation, and the row finishes. A search that ends
 // with no answering candidate posts nothing: an unread merge is no merge. It saves its progress as
 // unread, and the row waits for a door's refresh. An ANSWERED issue's read of its known merge's
-// pull request (stage metadata) is judged the same way, and one that names another issue or merged
-// into another issue's branch ends the read unread too (nextMergeRequest).
+// pull request (stage metadata) is judged the same way. A read that does not confirm that merge
+// (GitHub answers no merge of the issue, holds no such pull request, or fails three times) never
+// answers with it, and ends unread or stopped where no other row of the record answers, as a
+// search does (nextMergeRequest).
 //
 // Every request takes the one database-wide slot (store.MergeReadSlot) and one attempt of the
 // daemon's pass (mergeReadPassCount). The attempt is reserved in the row's progress, committed on
@@ -185,14 +191,14 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	if progress.Reserved {
 		// An attempt whose answer no turn saved: it was sent, or may have been. It stays spent.
 		progress = mergeReadFailed(progress, errors.New("a request whose answer was never saved: the daemon stopped after it was reserved"), now, true)
-		return r.saveMergeRead(ctx, row, progress, now)
+		return r.saveMergeRead(ctx, row, payload, progress, now)
 	}
 	request, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress)
 	if done {
 		if merge.Merged() {
 			return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 		}
-		return r.saveMergeRead(ctx, row, progress, now)
+		return r.saveMergeRead(ctx, row, payload, progress, now)
 	}
 	if !progress.RetryAt.IsZero() && progress.RetryAt.After(now) {
 		return wait.Until(progress.RetryAt, fmt.Sprintf("the merge read of %s tries its stage again at %s", row.Issue, progress.RetryAt.Format(time.RFC3339)))
@@ -222,6 +228,11 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	}
 	r.mergeReads.spend(now)
 	sending, cancel := context.WithTimeout(ctx, mergeReadStageBound)
+	// The results stage is the one call of this read that Dispatch counts on the route a close read
+	// also calls, so an operator can tell the two apart in Dispatch's count of that route.
+	if request.stage == mergeStageResults {
+		r.log.Info("outbox merge read reads the issue's results", "row", row.ID, "issue", row.Issue)
+	}
 	answer, sendErr := reader.send(sending, payload.Issue, progress, request)
 	cancel()
 	slot.Release(ctx)
@@ -229,7 +240,7 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	if sendErr != nil {
 		progress = mergeReadFailed(progress, sendErr, now, false)
 		// A refresh whose read failed stays asked, and is tried again as its stage is.
-		return errors.Join(r.saveMergeRead(ctx, row, progress, now), mergeReadLimit(sendErr))
+		return errors.Join(r.saveMergeRead(ctx, row, payload, progress, now), mergeReadLimit(sendErr))
 	}
 	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
 	// A record that cannot be read leaves the attempt reserved, which the next turn counts
@@ -240,7 +251,7 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
 		return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 	}
-	return r.saveMergeRead(ctx, row, progress, now)
+	return r.saveMergeRead(ctx, row, payload, progress, now)
 }
 
 // peek says whether the pass has an attempt left at now, without spending it, and else when the
@@ -270,15 +281,14 @@ func mergeReadLimit(err error) error {
 }
 
 // answerMergeRead carries the newest merge the read found back as one intake.MergeRead fact of the
-// row's issue and generation, and the row finishes. No handler the outbox applies it with has a
-// case for a MergeRead, the workflow's included. A fact that does not apply leaves the progress
-// saved, and the row fails with the apply's error alone, so the outbox retries it as a failure and
-// never reads it as the save's wait.
+// row's issue and generation, and the row finishes: the workflow applies it under the fact lock.
+// A fact that does not apply leaves the progress saved, and the row fails with the apply's error
+// alone, so the outbox retries it as a failure and never reads it as the save's wait.
 func (r *outbox) answerMergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead, merge record.Merge, progress record.MergeReadProgress, now time.Time) error {
 	fact := intake.MergeRead{Issue: payload.Issue, Generation: payload.Generation, Merge: merge}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-read:%s:%d:%d", row.Issue, row.ID, progress.Attempts), fact, r.handlers...); err != nil {
 		applied := fmt.Errorf("apply the merge read of %s: %w", row.Issue, err)
-		if saved := r.saveMergeRead(ctx, row, progress, now); saved != nil && !errors.Is(saved, wait.ErrWaiting) {
+		if saved := r.saveMergeRead(ctx, row, payload, progress, now); saved != nil && !errors.Is(saved, wait.ErrWaiting) {
 			return errors.Join(applied, saved)
 		}
 		return applied
@@ -290,8 +300,11 @@ func (r *outbox) answerMergeRead(ctx context.Context, row record.OutboxRow, payl
 
 // saveMergeRead saves progress under the row's lease and answers when the row runs next: at once
 // after a turn that left work, when its stage's retry is due, and a day on for a read that is
-// unread or stopped.
-func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, progress record.MergeReadProgress, now time.Time) error {
+// unread or stopped, waiting on what merge-unread names (workflow.MergeUnreadCause). A read that
+// this save ends unread or stopped tells the workflow so once (tellMergeUnread), so the controller
+// hears of it at once, and the daily turn after that. payload is the row's payload as this turn
+// leased it.
+func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payload record.MergeRead, progress record.MergeReadProgress, now time.Time) error {
 	saved, err := checkpointMergeRead(ctx, func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return store.Transact(ctx, r.pool, write)
 	}, row, progress)
@@ -301,21 +314,31 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, progre
 	if !saved {
 		return fmt.Errorf("save the merge read of %s: %w", row.Issue, record.ErrOutboxLeaseLost)
 	}
+	if progress.State != "" {
+		r.tellMergeUnread(ctx, row, payload, progress)
+	}
 	switch {
 	case progress.State != "":
-		return wait.Until(now.Add(mergeReadParked), fmt.Sprintf("the merge read of %s is %s: %s", row.Issue, progress.State, mergeReadCause(progress)))
+		return wait.Until(now.Add(mergeReadParked), fmt.Sprintf("the merge read of %s is %s: %s", row.Issue, progress.State, workflow.MergeUnreadCause(progress)))
 	case !progress.RetryAt.IsZero():
 		return wait.Until(progress.RetryAt, fmt.Sprintf("the merge read of %s tries its %s stage again: %s", row.Issue, progress.Stage, progress.Cause))
 	}
 	return wait.Until(now.Add(mergeReadTurnGap), fmt.Sprintf("the merge read of %s goes on at its next turn", row.Issue))
 }
 
-// mergeReadCause is what an unread or stopped read waits on, in the words a log line takes.
-func mergeReadCause(progress record.MergeReadProgress) string {
-	if progress.State == mergeStateStopped {
-		return "its " + progress.Stage + " stage failed three times: " + progress.Cause
+// tellMergeUnread posts the read's end with no answer (intake.MergeUnread) where the row stood
+// still reading when this turn leased it (leased, the row's payload), so a read tells it once: a
+// read that was unread or stopped already, and only reads its links again, posts nothing. The
+// workflow applies it under the fact lock. A fact that fails to apply is logged, and the
+// controller's daily turn tells the controller instead (workflow's tellEachMergeUnread).
+func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, leased record.MergeRead, progress record.MergeReadProgress) {
+	if leased.Progress.State != "" {
+		return
 	}
-	return "no candidate answered with a merge that names the issue"
+	fact := intake.MergeUnread{Issue: leased.Issue, Generation: leased.Generation, Cause: workflow.MergeUnreadCause(progress)}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-unread:%s:%d:%d", row.Issue, row.ID, progress.Attempts), fact, r.handlers...); err != nil {
+		r.log.Error("outbox merge read could not tell that it found no merge; the daily turn tells it", "row", row.ID, "issue", row.Issue, "error", err)
+	}
 }
 
 // checkpointMergeRead writes progress over the row's progress in a transaction transact opens,
@@ -370,17 +393,25 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 //
 // An issue whose evidence is ANSWERED takes no candidate read: its known merge answers it, after
 // one ordinary read of its pull request where the merge lacks the base or the final head (stage
-// metadata), whose base is judged as a candidate's is (judgeCandidateBase). Where that read answers
-// that the pull request does not name the issue (record.MergeReadAnswer.Names: its branch names
-// another issue, or its merge went into another issue's branch), the known merge is no merge of
-// the issue, and the read ends unread with the zero Merge, as a search that ended with no answering
-// candidate does: it never answers with that merge. Otherwise the stages run in order: the issue's
-// links, its results, each merge commit's pull requests page by page, and each candidate. A read
-// that is unread or stopped makes a request only for a door's links refresh. A read at its results
-// stage whose progress keeps no resolved repository reads its links again first: every links read
-// keeps one (record.MergeReadProgress.Resolved), so such a read was saved before the links stage
-// kept it, and its results read would otherwise drop every basis in the repository Dispatch
-// resolves the issue to.
+// metadata), whose base is judged as a candidate's is (judgeCandidateBase). A merged answer that
+// names the issue (record.MergeReadAnswer.Names) gives the merge its base and final head. Any
+// other end of that read leaves the known merge unconfirmed: GitHub answered that the pull request
+// did not merge, that its branch names another issue or that its merge went into another issue's
+// branch, or that it holds no such pull request (a 404, send), or the stage stopped after its third
+// failed attempt. The known merge then never answers the read, and the read goes on as the search
+// of an issue with no proof of its merge does from its candidates: another row of the record that
+// answers ends it, and else it ends unread, so the workflow tells the controller what the record
+// lacks (workflow's tellMergeUnread). A door's refresh then reads the links, whose new candidates
+// are read, and a refresh of a read stopped at its metadata stage tries that read again
+// (applyMergeAnswer).
+//
+// Otherwise the stages run in order: the issue's links, its results, each merge commit's pull
+// requests page by page, and each candidate. A read that is unread or stopped makes a request only
+// for a door's links refresh. A read at its results stage whose progress keeps no resolved
+// repository reads its links again first: every links read keeps one
+// (record.MergeReadProgress.Resolved), so such a read was saved before the links stage kept it, and
+// its results read would otherwise drop every basis in the repository Dispatch resolves the issue
+// to.
 func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.MergeEvidence, progress *record.MergeReadProgress) (mergeRequest, record.Merge, bool) {
 	if evidence.Class() == record.MergeHistoryAnswered {
 		known := evidence.Merge
@@ -397,21 +428,20 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 			source = mergeSourceProduction
 		}
 		addMergeCandidate(progress, repo, known.Number, source)
-		progress.Stage = mergeStageMetadata
-		for i, candidate := range progress.Candidates {
-			if candidate.Number != known.Number || !strings.EqualFold(candidate.Repo, repo) {
-				continue
-			}
-			if candidate.Answer != nil && !candidate.Answer.Names {
-				progress.State = mergeStateUnread
-				return mergeRequest{}, record.Merge{}, true
-			}
-			if candidate.Answer != nil || progress.State == mergeStateStopped {
-				return mergeRequest{}, mergeWithMetadata(known, progress), true
-			}
-			return mergeRequest{stage: mergeStageMetadata, candidate: i}, record.Merge{}, false
+		at := slices.IndexFunc(progress.Candidates, func(candidate record.MergeReadCandidate) bool {
+			return candidate.Number == known.Number && strings.EqualFold(candidate.Repo, repo)
+		})
+		if at < 0 {
+			return mergeRequest{}, known, true
 		}
-		return mergeRequest{}, known, true
+		answer := progress.Candidates[at].Answer
+		switch {
+		case answer != nil && answer.Merged && answer.Names:
+			return mergeRequest{}, mergeWithMetadata(known, progress.Candidates[at]), true
+		case answer == nil && progress.State == "":
+			progress.Stage = mergeStageMetadata
+			return mergeRequest{stage: mergeStageMetadata, candidate: at}, record.Merge{}, false
+		}
 	}
 	seedMergeCandidates(recorded, evidence, progress)
 	if progress.State != "" {
@@ -453,29 +483,24 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 }
 
 // mergeWithMetadata is known, the merge an ANSWERED issue's record holds, with the fields its one
-// metadata read answered where the record lacks them, taken only from an answer that names the
-// issue (record.MergeReadAnswer.Names); it is known as it is where no such read answered.
-func mergeWithMetadata(known record.Merge, progress *record.MergeReadProgress) record.Merge {
-	for _, candidate := range progress.Candidates {
-		answer := candidate.Answer
-		if answer == nil || candidate.Number != known.Number || !answer.Merged || !answer.Names {
-			continue
-		}
-		if known.Head == "" {
-			known.Head = answer.Head
-		}
-		if known.Base == "" {
-			known.Base = answer.Base
-		}
-		if known.SHA == "" {
-			known.SHA = answer.SHA
-		}
-		if known.MergedAt.IsZero() {
-			known.MergedAt = answer.MergedAt
-		}
-		if known.Repo == "" {
-			known.Repo = candidate.Repo
-		}
+// metadata read answered where the record lacks them. candidate is the pull request nextMergeRequest
+// selected by repository and number, whose answer merged and names the issue.
+func mergeWithMetadata(known record.Merge, candidate record.MergeReadCandidate) record.Merge {
+	answer := candidate.Answer
+	if known.Head == "" {
+		known.Head = answer.Head
+	}
+	if known.Base == "" {
+		known.Base = answer.Base
+	}
+	if known.SHA == "" {
+		known.SHA = answer.SHA
+	}
+	if known.MergedAt.IsZero() {
+		known.MergedAt = answer.MergedAt
+	}
+	if known.Repo == "" {
+		known.Repo = candidate.Repo
 	}
 	return known
 }
@@ -554,8 +579,9 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 
 // judgeCandidateBase judges the pull request whose read request just answered, a candidate's or an
 // ANSWERED issue's known merge's (stage metadata): a merged pull request whose base is another
-// issue's branch is no merge of the issue, so it never answers the read, and its answer is kept as
-// one that does not (record.MergeReadAnswer.Names), with nothing more to store. The base is judged
+// issue's branch, or any join branch, is no merge of the issue, so it never answers the read, and
+// its answer is kept as one that does not (record.MergeReadAnswer.Names), with nothing more to
+// store. The base is judged
 // by engine's OtherIssueBase (workflow's Engine.OtherIssueBase), the one judge of that question,
 // which the merge itself records its answer by (record.PullRequest.MergedIntoIssueBase), over the
 // issue's default branch and the pull request's repository, in a read-only transaction of its own
@@ -586,7 +612,9 @@ func judgeCandidateBase(ctx context.Context, pool *store.Pool, engine *workflow.
 
 // send makes request's one GET: Dispatch's read of the issue or of its results, one page of the
 // pull requests GitHub lists for a merge commit (from its first page or the cursor progress saved,
-// a deferred redirect included), or GitHub's read of one pull request.
+// a deferred redirect included), or GitHub's read of one pull request. GitHub's 404 for the known
+// merge's pull request (stage metadata) is an answer, that GitHub holds no such pull request, so
+// the read takes it at once rather than as a failed attempt to try again (nextMergeRequest).
 func (m mergeReader) send(ctx context.Context, issue string, progress record.MergeReadProgress, request mergeRequest) (mergeReadAnswer, error) {
 	switch request.stage {
 	case mergeStageLinks:
@@ -637,6 +665,10 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 		}
 		var pull githubPullRequest
 		if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", candidate.Number), &pull); err != nil {
+			var refused *githubrest.Answer
+			if request.stage == mergeStageMetadata && errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+				return mergeReadAnswer{absent: true}, nil
+			}
 			return mergeReadAnswer{}, fmt.Errorf("read %s#%d: %w", candidate.Repo, candidate.Number, err)
 		}
 		return mergeReadAnswer{pull: pull}, nil
@@ -649,14 +681,16 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 // own repository as a candidate (linkOfIssue); the results add only the bases and candidates in
 // that same repository, each merge commit a check is compared with as a base and each merged
 // pull-request basis as a candidate; a page adds each pull request it lists and saves where the
-// next page is; a pull request's read is that candidate's answer.
+// next page is; a pull request's read is that candidate's answer, and a known merge's pull request
+// that GitHub does not hold answers that it neither merged nor names the issue.
 //
 // A links read answers every refresh the doors had asked when its turn began (RefreshesRead): one a
 // door asks while it runs stays asked. A links read a door's refresh asked of a read that ended
-// (unread or stopped) is new input only where it adds a candidate, or where the stage that stopped
-// was the links read itself, which it now answered. Then the read goes on at the stage it ended
-// at, its failures counted from zero. Otherwise the read stays as it ended: unchanged links reset
-// no failed stage and replay no completed read.
+// (unread or stopped) is new input only where it adds a candidate, where the stage that stopped
+// was the links read itself, which it now answered, or where the stage that stopped was the known
+// merge's metadata read, which merge-unread asks a person to answer with a link and which is tried
+// again. Then the read goes on at the stage it ended at, its failures counted from zero. Otherwise
+// the read stays as it ended: unchanged links reset no failed stage and replay no completed read.
 func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.MergeReadProgress, request mergeRequest, answer mergeReadAnswer) record.MergeReadProgress {
 	ended := progress.State != ""
 	if !ended {
@@ -677,7 +711,8 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 			}
 		}
 		linksStage := progress.Stage == "" || progress.Stage == mergeStageLinks
-		if ended && !added && !linksStage {
+		stoppedMetadata := progress.State == mergeStateStopped && progress.Stage == mergeStageMetadata
+		if ended && !added && !linksStage && !stoppedMetadata {
 			return progress
 		}
 		if ended {
@@ -717,7 +752,11 @@ func applyMergeAnswer(issue string, recorded ghrepo.Repository, progress record.
 			base.Done, progress.Cursor = true, ""
 		}
 	case mergeStageMetadata:
-		progress.Candidates[request.candidate].Answer = mergeAnswerOf(issue, answer.pull)
+		read := mergeAnswerOf(issue, answer.pull)
+		if answer.absent {
+			read = &record.MergeReadAnswer{}
+		}
+		progress.Candidates[request.candidate].Answer = read
 		progress.MetadataReads++
 	default:
 		progress.Candidates[request.candidate].Answer = mergeAnswerOf(issue, answer.pull)

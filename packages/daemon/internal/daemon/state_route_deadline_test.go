@@ -17,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -30,8 +32,8 @@ import (
 // does when a query of it is cut short, and what the production failure looked like from the
 // route — a read inside an open transaction that never came back. Released, it answers an empty
 // state, which is all the second read of the test needs. api.StateSource is an interface, so the
-// route takes this in the daemon's own source's place (daemon.go's source). Its observed view is
-// held and released the same way.
+// route takes this in the daemon's own source's place (daemon_state.go's source). Its observed view
+// is held and released the same way.
 type heldState struct {
 	held atomic.Bool
 }
@@ -134,7 +136,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 	// replaces that connection behind the test's back (daemonDSN).
 	watcher := isolatedOutboxPool(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
-	st, err := store.Open(context.Background(), daemonDSN(t, watcher, application))
+	st, err := testpg.OpenStore(context.Background(), daemonDSN(t, watcher, application))
 	if err != nil {
 		t.Fatalf("open the daemon's store: %v", err)
 	}
@@ -142,7 +144,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 
 	state := &heldState{}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		State: state, StateTransactions: st.Pool(), StateReadBound: bound, Log: quietLogger(),
+		State: state, StateTransactions: st.Pool(), StateReadBound: bound, OperatorToken: testOperatorToken, Log: quietLogger(),
 	}).Handler
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -151,7 +153,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 	for _, target := range stateTargets {
 		state.held.Store(true)
 		started := time.Now()
-		response, err := client.Get(server.URL + target)
+		response, err := operatorGet(context.Background(), client, server.URL+target)
 		if err != nil {
 			t.Fatalf("the held read of %s did not answer within the client's %s: %v", target, clientPatience, err)
 		}
@@ -177,7 +179,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 		// And the connection is back: the daemon's pool has exactly one, so a read that is served
 		// at all is served on the connection the held read gave up.
 		state.held.Store(false)
-		next, err := client.Get(server.URL + target)
+		next, err := operatorGet(context.Background(), client, server.URL+target)
 		if err != nil {
 			t.Fatalf("the read of %s after the held one: %v", target, err)
 		}

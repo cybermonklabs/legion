@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const inheritedP = "ses_native_predecessor"
@@ -154,7 +155,7 @@ func inheritedInject(t *testing.T, r *liveRig, seq uint64, request string) {
 		frame = message{header: h.Map(), data: stored.Data}
 	}
 	live, _, _ := r.subjects()
-	storage := r.cluster.Connect(t, 0, r.cluster.Storage)
+	storage := r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
 	if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
 		t.Fatal(err)
 	}

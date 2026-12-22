@@ -36,8 +36,9 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-// expiryOf is when raw, a platform identity token, lapses, read from its 'exp' unverified.
-func expiryOf(raw string) (time.Time, error) {
+// Expiry is when raw, a platform identity token, lapses, read from its 'exp' unverified, as a
+// service's Keeper reads the token its connection presented.
+func Expiry(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
 		return time.Time{}, err

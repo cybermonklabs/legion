@@ -86,6 +86,7 @@ func ranAs(t *testing.T, log string) []string {
 // wrapper's. A caller's own `-c core.hooksPath=<anywhere>` used to win, which is a push with no
 // pre-push hook and so no leak check at all.
 func TestTheGitWrappersHooksPathOutranksTheCallersOwn(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
@@ -119,6 +120,7 @@ func TestTheGitWrappersHooksPathOutranksTheCallersOwn(t *testing.T) {
 // The pin that keeps hooks off for every other command is the runtime's, and this wrapper leaves
 // it alone.
 func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
@@ -141,6 +143,7 @@ func TestTheGitWrapperPassesANonPushThroughByteForByte(t *testing.T) {
 // (packages/daemon/cmd/legion/git_test.go). Here the stand-in is legion, and the real git is not
 // run at all.
 func TestTheGitWrapperHandsACommitToLegionGit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
 	script := wrapperCopy(t, dir, "git", [2]string{
@@ -165,6 +168,7 @@ func TestTheGitWrapperHandsACommitToLegionGit(t *testing.T) {
 // with the wrapper's hooks path in front of the subcommand and without the `--no-verify` after it.
 // Every other command reaches the real git byte for byte. Neither of the last two runs legion.
 func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
+	t.Parallel()
 	for _, tc := range fixturegit.Subcommands() {
 		t.Run(strings.Join(tc.Args, " "), func(t *testing.T) {
 			dir := t.TempDir()
@@ -210,6 +214,8 @@ func TestTheGitWrapperRoutesEachCommandByItsSubcommand(t *testing.T) {
 // subcommand. The arguments alone would pass through a rebuild as well, so the run is also held to
 // 10 s: without a rebuild it takes milliseconds, and the rebuild the wrapper made before took four
 // minutes in a pod.
+//
+//nolint:paralleltest // its 10 s performance assertion distinguishes passing 20,000 arguments through from rebuilding their list, and parallel load can consume that bound.
 func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebuild(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "argv")
@@ -246,6 +252,7 @@ func TestTheGitWrapperPassesTwentyThousandArgumentsOfANonPushThroughWithoutARebu
 // stays that value. `--shallow-file` takes the next word as its value, as git reads it: a wrapper
 // that read that value as the subcommand would run the push with no hooks path of its own.
 func TestTheGitWrapperPutsItsHooksPathAfterTheCallersGlobalOptions(t *testing.T) {
+	t.Parallel()
 	const hooksPath = "core.hooksPath=/opt/legion/githooks"
 	repo := filepath.Join(t.TempDir(), "repo")
 	gitDir := filepath.Join(repo, ".git")
@@ -321,6 +328,7 @@ func ranMarked(t *testing.T, log string) (string, []string) {
 // them, the negations, which name no program, and a commit and a status whose arguments only read
 // as one reach their tool with no mark. A mark the caller set stays as the caller set it.
 func TestTheGitWrapperMarksAPushThatCanNameItsReceivePack(t *testing.T) {
+	t.Parallel()
 	const hooksPath = "core.hooksPath=/opt/legion/githooks"
 	// program is the shape that both reviews of dispatch://INFRA-3309's spec measured writing to a
 	// path other than the local URL the hook got.
@@ -397,6 +405,7 @@ func noVerifySpellings() []string {
 // refuses each, and taking one out would turn a push git refuses, with its own status and text,
 // into one it makes.
 func TestTheGitWrapperTakesEverySpellingOfNoVerifyOutOfAPush(t *testing.T) {
+	t.Parallel()
 	const hooksPath = "core.hooksPath=/opt/legion/githooks"
 	takenOut := []string{"--no-veri", "--no-verif", "--no-verify"}
 	for _, spelling := range noVerifySpellings() {
@@ -508,6 +517,7 @@ func (r gitPushRig) remoteRefs(t *testing.T) string {
 // the hook and land the push unchecked. Driving the real git over every prefix of `no-verify` and
 // `--no-verify=1` also catches any newer git that comes to accept one more spelling.
 func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
+	t.Parallel()
 	for _, spelling := range noVerifySpellings() {
 		t.Run(spelling, func(t *testing.T) {
 			rig := newGitPushRig(t)
@@ -536,6 +546,7 @@ func TestEverySpellingGitReadsAsNoVerifyStillRunsTheHook(t *testing.T) {
 // Negations (`--no-receive-pack`, `--no-e`) name no program and leave the mark unset. Driving the
 // real git catches every prefix git accepts rather than hard-coding one release's ambiguity cut.
 func TestEverySpellingGitReadsAsReceivePackOrExecMarksThePush(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name     string
 		args     func(program string) []string
@@ -700,6 +711,7 @@ func assertRefused(t *testing.T, out string, err error, says string) {
 // goes to legion jj, here a stand-in that runs the real jj with the line the wrapper hands it, the
 // git wrapper's layers included, and no step (passingLegion).
 func TestTheJJWrapperReadsTheConfigurationThePushWouldUse(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	// A configuration file naming another git, for the --config-file spelling.
 	configFile := filepath.Join(f.dir, "another.toml")
@@ -761,6 +773,7 @@ func TestTheJJWrapperReadsTheConfigurationThePushWouldUse(t *testing.T) {
 // and 0.46.0-sami): a case whose plain jj no longer says it fails as a stale expectation, not as
 // the wrapper's fault.
 func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	repo := f.repo("repo")
 	empty := t.TempDir()
@@ -818,6 +831,7 @@ func TestTheJJWrapperPrintsJJsOwnErrorForAPushItCannotRead(t *testing.T) {
 // the push with nothing, which jj then reports as a failed push; that failure is the stand-in's,
 // and what this test reads is what reached it.
 func TestTheJJWrapperChecksAGerritUploadAsAPush(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	// A change to upload, made by the test's own jj, so the stand-in records the upload's git alone.
 	repo := f.repo("repo")
@@ -867,6 +881,7 @@ func TestTheJJWrapperChecksAGerritUploadAsAPush(t *testing.T) {
 // subcommand read the configuration of the directory it ran in, and let `jj git push -R <a
 // repository whose own configuration names another git>` through to that git.
 func TestTheJJWrapperReadsTheRepositoryNamedAfterTheSubcommand(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	// named is the repository whose own configuration each case sets, and clean sets nothing. The
 	// pushes run in the fixture's directory, which is no repository, so a wrapper that missed the
@@ -914,6 +929,7 @@ func TestTheJJWrapperReadsTheRepositoryNamedAfterTheSubcommand(t *testing.T) {
 // repository's own configuration as a role could write it. Whatever the wrapper does about it,
 // refuse the push or run it through the git wrapper, the other git must never run.
 func TestTheJJWrapperKeepsACommandScopedGitOffThePush(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	otherLog := filepath.Join(f.dir, "other-argv")
 	other := logging(t, filepath.Join(f.dir, "other-git"), otherLog)
@@ -979,6 +995,7 @@ func TestTheJJWrapperKeepsACommandScopedGitOffThePush(t *testing.T) {
 // jj says to those two is plain jj's, which each of their cases runs first: a case whose plain jj
 // no longer says it fails as a stale expectation, not as the wrapper's fault.
 func TestTheJJWrapperKeepsTheCallersConfigurationOnThePushUnderItsOwnGit(t *testing.T) {
+	t.Parallel()
 	f := newJJWrapper(t)
 	otherLog := filepath.Join(f.dir, "other-argv")
 	other := logging(t, filepath.Join(f.dir, "other-git"), otherLog)
@@ -1092,6 +1109,7 @@ func passingLegion(t *testing.T, path string) string {
 // git.executable-path naming another git, is refused in the shared check's words and with its
 // status, and legion is never run.
 func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -1256,6 +1274,7 @@ func TestTheJJWrapperHandsAPushToLegionJJ(t *testing.T) {
 // then put after `status`, a deeper level than the caller's own `--config`, so jj dropped the
 // caller's: `jj --config <a template> st` ran without it.
 func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -1435,6 +1454,7 @@ func TestTheJJWrapperChecksThePushJJWouldMake(t *testing.T) {
 // itself, with the scoped git: the remote then holds the bookmark, so the test can see another git
 // push.
 func TestTheJJWrapperRunsEveryPushThroughTheGitWrapper(t *testing.T) {
+	t.Parallel()
 	jj := fixturegit.CompiledJJ(t)
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")

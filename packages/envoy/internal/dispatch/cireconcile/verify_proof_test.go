@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -142,13 +143,26 @@ func (h *harness) requireProofRequestGone(request contracts.CIVerifyRequest) {
 	})
 }
 
-// Each ERROR names a request revision. Current and unproved successor requests retain their
-// ten-minute ERRORs; only the retired request is required to have none after its stop.
+// Each ERROR names a request revision. An unproved successor request Dispatch does not hold
+// retains its ten-minute ERRORs; only the retired request is required to have none after its stop.
 func (h *harness) proofEpisodeErrors(revision uint64) int {
 	h.t.Helper()
 	count := 0
 	for _, line := range logtest.JSONLines(h.t, h.loopLogs.String()) {
 		if line["level"] == "ERROR" && line["request"] != nil && number(h.t, line, "request") == int(revision) {
+			count++
+		}
+	}
+	return count
+}
+
+// proofEpisodeHolds counts the listener's lines of a look at request revision that found
+// Dispatch's hold of it (listenerVerifyHeld), which take the place of its ten-minute ERRORs.
+func (h *harness) proofEpisodeHolds(revision uint64) int {
+	h.t.Helper()
+	count := 0
+	for _, line := range logtest.JSONLines(h.t, h.loopLogs.String()) {
+		if line["msg"] == listenerVerifyHeld && number(h.t, line, "request") == int(revision) {
 			count++
 		}
 	}
@@ -206,7 +220,7 @@ type proofPullTimeout struct {
 }
 
 func (p proofPullTimeout) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != namedPullPath {
+	if githubtest.Path(request.URL.Path) != namedPullPath {
 		return p.base.RoundTrip(request)
 	}
 	ctx, cancel := p.clock.WithTimeout(request.Context(), githubapp.RequestTimeout)

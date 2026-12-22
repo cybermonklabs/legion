@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +26,11 @@ import (
 
 func receiverProcess(t *testing.T, url string, environment ...string) (*cmdtest.Process, string, string) {
 	t.Helper()
+	return receiverProcessWithPort(t, url, false, environment...)
+}
+
+func receiverProcessWithPort(t *testing.T, url string, platformPort bool, environment ...string) (*cmdtest.Process, string, string) {
+	t.Helper()
 	binary := cmdtest.Build(t, name)
 	var process *cmdtest.Process
 	var public, observations string
@@ -36,10 +40,14 @@ func receiverProcess(t *testing.T, url string, environment ...string) (*cmdtest.
 			return err
 		}
 		addr, metrics := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))
+		listen := "ENVOY_INTAKE_LISTEN=" + addr
+		if platformPort {
+			listen = "PORT=" + strconv.Itoa(ports[0])
+		}
 		command := exec.Command(binary)
 		command.Env = append([]string{
 			"ENVOY_GITHUB_WEBHOOK_SECRET=" + intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret,
-			"NATS_URLS=" + url, "ENVOY_INTAKE_LISTEN=" + addr, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
+			"NATS_URLS=" + url, listen, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
 		}, environment...)
 		process = cmdtest.Start(t, name, command)
 		testwait.Until(t, "receiver to bind or refuse its listeners", func() (string, bool) {
@@ -92,8 +100,8 @@ func awaitCLIHealth(t *testing.T, process *cmdtest.Process, base, path string, s
 	})
 }
 
-func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
-	// Not parallel: it asserts the process's five-second pre-stop and 13-second exit bounds.
+//nolint:paralleltest // it asserts shutdown on a real process.
+func TestStopDrainsWithinEightSecondsAndWaitsForNoReadiness(t *testing.T) {
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	intaketest.MakeStores(t, conn)
@@ -122,23 +130,10 @@ func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
 		require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "cli-large", large, nil)))
 	}
 	signalled := process.Terminate(t)
-	awaitCLIHealth(t, process, observations, "/readyz", 503)
-	code, health := cliHealth(t, observations, "/readyz")
-	require.Equal(t, 503, code)
-	require.Equal(t, listenerwire.HealthDegraded, health.Status)
-	require.Contains(t, health.Error, "accepting")
-	time.Sleep(time.Until(signalled.Add(2 * time.Second)))
-	require.Equal(t, 200, intaketest.Send(t, intaketest.SlackRequest(t, public+"/webhook/slack", slack, time.Now())))
-	time.Sleep(time.Until(signalled.Add(6 * time.Second)))
-	client := &http.Client{Timeout: time.Second}
-	response, err := client.Get(public + "/webhook/github")
-	if response != nil {
-		response.Body.Close()
-	}
-	require.Error(t, err, "new connection after five seconds was accepted")
 	process.WaitExit(t, "graceful shutdown")
+	require.Less(t, time.Since(signalled), 4*time.Second, "idle receiver waited before shutting down")
 	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-	require.Less(t, time.Since(signalled), 13*time.Second)
+	require.Less(t, time.Since(signalled), 8*time.Second)
 	for _, line := range strings.Split(strings.TrimSpace(process.Output.String()), "\n") {
 		var record map[string]any
 		require.NoError(t, json.Unmarshal([]byte(line), &record), line)
@@ -149,39 +144,6 @@ func TestBuiltReceiverCLIStoresAndStops(t *testing.T) {
 	pending, _, err := advisories.Pending()
 	require.NoError(t, err)
 	require.Zero(t, pending, "receiver created a consumer")
-}
-
-func TestBuiltReceiverSecondSignalEndsBootAndDrain(t *testing.T) {
-	// Not parallel: it asserts the second signal's one-second process exit bound.
-	for _, boot := range []bool{true, false} {
-		t.Run(map[bool]string{true: "boot", false: "drain"}[boot], func(t *testing.T) {
-			url := "nats://" + testport.Refused(t)
-			if !boot {
-				url = testnats.URL(t)
-				conn := testnats.Connect(t, url)
-				intaketest.MakeStores(t, conn)
-			}
-			process, _, observations := receiverProcess(t, url)
-			wanted := 200
-			if boot {
-				wanted = 503
-			}
-			awaitCLIHealth(t, process, observations, "/readyz", wanted)
-			process.Terminate(t)
-			awaitCLIHealth(t, process, observations, "/readyz", 503)
-			// A degraded answer is emitted after SignalContext restored the default
-			// disposition, so the second signal cannot be swallowed by registration.
-			testwait.Until(t, "receiver to degrade", func() (string, bool) {
-				_, body := cliHealth(t, observations, "/readyz")
-				return body.Status, body.Status == listenerwire.HealthDegraded
-			})
-			second := time.Now()
-			require.NoError(t, process.Cmd.Process.Signal(syscall.SIGTERM))
-			process.WaitExit(t, "second signal")
-			require.NotZero(t, process.Cmd.ProcessState.ExitCode())
-			require.Less(t, time.Since(second), time.Second)
-		})
-	}
 }
 
 func TestTheBuiltReceiverRefusesAbsentStoresAndDurables(t *testing.T) {

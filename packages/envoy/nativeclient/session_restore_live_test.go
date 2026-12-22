@@ -20,7 +20,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -590,14 +589,7 @@ func TestLibsVRestoreMoveARolledBackOrLostPositionPassesHandledCopiesAsRepeats(t
 	})
 	t.Run("missing", func(t *testing.T) {
 		t.Parallel()
-		// The service answers the restarted session's registration from the registration in force,
-		// whose saved pair it places under the mailbox identity now only where ENVOY_MAILBOXES was
-		// created more than S, catch-up's clock skew, before the pair. The rig creates the stream
-		// about a second before the pair, so under the default S of five minutes it answers
-		// unavailable for ever. The service, the servers and the test share one clock, so S is 0
-		// here: this row proves the client's repeats after a lost position, and the strict
-		// registration-pair test proves catch-up's answer under the default S.
-		r := newLiveRig(t, true, catchup.ClockSkewSetting+"=0s")
+		r := newLiveRig(t, true)
 		r.position()
 		host := r.durableHost()
 		ps := []publication{newPublication(1), newPublication(2)}
@@ -992,7 +984,7 @@ func TestLibsVRestoreMoveARetiredOrUnknownReturnRegistersWithTheFollowsAndShowsO
 				t.Fatalf("the registration again carries the follows %q, want the host's %q", request.Topics, follows)
 			}
 			head := r.headInForce(r.ctx)
-			if head.Change.Kind != listenerwire.CatchupChangeRegistration || head.Registration.Seq == nil || *head.Registration.Seq != v.RegistrationSeq || !slices.Equal(head.Follows, headFollows(t, follows...)) {
+			if head.Change.Kind != listenerwire.CatchupChangeRegistration || head.Registration.ContextRetirementPair == nil || head.Registration.Seq != v.RegistrationSeq || !slices.Equal(head.Follows, headFollows(t, follows...)) {
 				t.Fatalf("the service holds the head %+v, want the registration the session reads under, %d, following %q", head, v.RegistrationSeq, follows)
 			}
 		})

@@ -1,6 +1,7 @@
-// Package subjectforms holds the readers of the message names the rename that put a project into
-// them moves, for a caller outside this module: an issue event's name carries its key in either
-// form, and a role lane's name its role in either form.
+// Package subjectforms holds, for a caller outside this module, the readers of message names that
+// internal/contracts keeps: an issue event's name carries its key in either form, and a role
+// lane's name its role in either form, since the rename that put a project into them; and a
+// reader of GitHub's lane filters out the copies of CI deliveries.
 //
 // It exists because the Legion daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it
@@ -33,4 +34,14 @@ func IssueEventKey(subject string) (key string, legacy, ok bool) {
 // project the name says.
 func CanonicalRole(role string) (project, name string, legacy bool) {
 	return contracts.CanonicalRole(role)
+}
+
+// GithubEventStreamsKind is the kind token of cipher's Event Streams subjects.
+const GithubEventStreamsKind = contracts.GithubEventStreamsKind
+
+// GithubFiltersWithoutCI is contracts.GithubFiltersWithoutCI: the filter subjects of a reader of
+// every GitHub subject under prefix, a repository's subject prefix, but the copies of CI
+// deliveries (notifications.github.<owner>.<repo>.ci.>).
+func GithubFiltersWithoutCI(prefix string) []string {
+	return contracts.GithubFiltersWithoutCI(prefix)
 }

@@ -37,12 +37,12 @@ import (
 // variable), which stay serial and run before the rest. go test's default of GOMAXPROCS would run
 // hundreds at once on a dev box, each with a database and pools of its own (storetest.Open),
 // past the connections testlimits.ServerConnections sizes the test server for, and under the race
-// detector past the memory envoy-go-race-docs allows its binary (RACE_MEM_LIMIT_KB).
+// detector past the memory the package's race targets reserve (resources:memory in BUILD.bazel).
 //
 // Six was chosen before testcleanup.Add, when three runs at eight under the race detector on
-// 4 vCPU peaked at 7.0, 7.7 and 7.9 GB of the step's 8 GB RACE_MEM_LIMIT_KB, most of it memory
-// that finished tests held. Since that fix, runs at six peak at 4.77 to 5.31 GB (the build-cluster
-// soak, legion-race-docssoak-*); eight has not been measured again.
+// 4 vCPU peaked at 7.0, 7.7 and 7.9 GB of the 8 GB the native race job then allowed, most of it
+// memory that finished tests held. Since that fix, runs at six peak at 4.77 to 5.31 GB (the
+// build-cluster soak, legion-race-docssoak-*); eight has not been measured again.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const docsTestParallelism = 6
@@ -131,15 +131,21 @@ func TestAProcessStartedAsAHeapPeerStartsNoCopy(t *testing.T) {
 }
 
 // A copy started with heapPeerChildEnv=1 runs as a heap peer: with no server configuration in its
-// environment it says so on a line of stderr and exits 1. Its stderr may hold lines the Go runtime
-// writes as well (GODEBUG=checkfinalizers=1 writes its queue there first), so the test looks for
-// that line among them. The peer does not read -h. In a build without TestMain, the testing package
-// reads -h before any test runs, prints its own flag usage and exits 0, so this test fails there by
-// name and its copy starts no copy of its own.
+// environment it says so on a line of stderr and exits 1. The copy runs with no GODEBUG: a setting
+// that traces each collection there (checkfinalizers, gctrace) makes the runtime write its line in
+// pieces after the world restarts, while the program runs, so the peer's own line can land inside
+// it ("checkfinalizers: queue: heap peer: ..."), and the test, which reads the peer's line and none
+// of the runtime's, would miss it. Other runtime lines still may come first, so the test looks for
+// that line among them. The peer does not read -h. In a build without TestMain, the testing
+// package reads -h before any test runs, prints its own flag usage and exits 0, so this test fails
+// there by name and its copy starts no copy of its own.
 func TestACopyStartedAsAHeapPeerRunsAsThePeer(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(heapPeerCopy(t), "-h")
-	cmd.Env = append(withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv), heapPeerChildEnv+"=1")
+	cmd.Env = append(
+		withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv, "GODEBUG"),
+		heapPeerChildEnv+"=1",
+	)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -458,9 +464,11 @@ func createProjectDocument(t *testing.T, database *store.Store, markdown string)
 	return artifactID
 }
 
+// genRandomSuffix makes an artifact slug unique: a test can make hundreds of documents on one issue
+// in one database, where a slug that repeats fails the insert on artifacts_ref_key_key.
 func genRandomSuffix(t testing.TB) string {
 	t.Helper()
-	var value [4]byte
+	var value [16]byte
 	if _, err := rand.Read(value[:]); err != nil {
 		t.Fatalf("random suffix: %v", err)
 	}

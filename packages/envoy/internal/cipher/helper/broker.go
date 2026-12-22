@@ -230,6 +230,13 @@ type Broker struct {
 	// read the published install before the rest of installCredential runs. No production caller
 	// sets it.
 	testInstalled func()
+	// testRefreshLoopStarts, when set, runs as refreshLoop starts, before it reads its signals or
+	// arms its first wait. testRefreshLoopWaits, when set, runs each time the loop is about to wait
+	// for its next wake-up, the first included, before it reads any. testRefreshDue, when set, runs
+	// when the loop's timer has fired, before the refresh or settlement it fires takes credMu. They
+	// exist so a test can hold the loop's goroutine where a busy scheduler may leave it, and read
+	// the loop's state there. No production caller sets them.
+	testRefreshLoopStarts, testRefreshLoopWaits, testRefreshDue func()
 	// expiryWarning is how long before the credential's expiry the helper warns that no refresh
 	// has moved it; zero means a day. Only tests shorten it.
 	expiryWarning time.Duration
@@ -274,6 +281,10 @@ type Broker struct {
 	// signalsOnce makes signals, the refresh loop's wake-ups (refreshSignals).
 	signalsOnce sync.Once
 	signals     refreshSignals
+	// rescheduleTaken records that refresh or settleRefused took an install's reschedule
+	// (takeAttemptReschedule). The refresh loop swaps it after the attempt and resets its schedule
+	// for that install before it reads the attempt's outcome.
+	rescheduleTaken atomic.Bool
 }
 
 // SignIns is the people signed in on this box, as the Broker asks about them:
@@ -758,7 +769,8 @@ func (b *Broker) CredentialInstalled() <-chan struct{} {
 // channel this install does not close.
 //
 // It returns the credential it replaced, if any, and stops that credential's expiry watch.
-// It starts the new credential's expiry watch and tells the refresh loop to reschedule.
+// It starts the new credential's expiry watch and tells the refresh loop to reschedule. The caller
+// holds credMu: a take of that reschedule (takeReschedule) relies on every install holding it.
 func (b *Broker) installCredential(cred *machineCredential, issued *loginState) *machineCredential {
 	b.stateMu.Lock()
 	old := b.cred.Swap(cred)
@@ -1148,6 +1160,9 @@ func (b *Broker) Start(ctx context.Context) error {
 			b.unsaveFile(installed, saveErr)
 		}
 	}
+	// The install above asked the refresh loop for a reschedule that first accounts for. Taking
+	// it here, under credMu, leaves the ask of every install after it for the loop to read.
+	b.takeReschedule()
 	b.credMu.Unlock()
 	if refusal == "" {
 		b.logger().Info("the helper resumed the machine login it kept", "credential_id", f.CredentialID,
@@ -1241,6 +1256,28 @@ func (b *Broker) refreshSignals() refreshSignals {
 		b.signals = refreshSignals{reschedule: make(chan struct{}, 1), refused: make(chan *machineCredential, 1)}
 	})
 	return b.signals
+}
+
+// takeReschedule takes the reschedule an install asked the refresh loop for, if one is pending,
+// for a caller whose own wait already accounts for that install, and reports whether it took one.
+// The caller holds credMu, which every install holds, so it takes no ask of an install that came
+// after the one it accounts for.
+func (b *Broker) takeReschedule() bool {
+	select {
+	case <-b.refreshSignals().reschedule:
+		return true
+	default:
+		return false
+	}
+}
+
+// takeAttemptReschedule is takeReschedule for the refresh loop's attempts, refresh and
+// settleRefused: a reschedule it takes is recorded in rescheduleTaken, so the loop resets its
+// schedule for that install as it does for a reschedule it reads.
+func (b *Broker) takeAttemptReschedule() {
+	if b.takeReschedule() {
+		b.rescheduleTaken.Store(true)
+	}
 }
 
 // wakeRefused hands cred, just dropped for a 401 LAUNCHER_INVALID, to the refresh loop; a
@@ -1354,18 +1391,27 @@ func (b *Broker) nextRefresh(every time.Duration) time.Duration {
 // refresh that reached the broker and each install of a credential, and waits sched's answer after
 // each refresh that failed (retrySchedule). A credential a launcher call's refusal dropped is
 // settled at once (settleRefused), and retried the same way until it is. It ends with ctx.
+//
+// A reschedule pending when it waits is read like any other. Start took the one its own install
+// asked for (takeReschedule), and refresh and settleRefused take any that is pending as they
+// finish, under credMu, and record it (takeAttemptReschedule): every install holds credMu, so
+// that install's credential is the one they handled. The loop then resets its schedule for the
+// install, as for a reschedule it reads, and sets its next wait from their outcome. A pending
+// reschedule is thus an install no wait accounts for yet, such as a login that installed before
+// this goroutine first ran.
 func (b *Broker) refreshLoop(ctx context.Context, first time.Duration, sched retrySchedule) {
+	if b.testRefreshLoopStarts != nil {
+		b.testRefreshLoopStarts()
+	}
 	every := b.refreshEveryOrDefault()
 	sig := b.refreshSignals()
-	// An install before the loop started asked for a reschedule first already accounts for.
-	select {
-	case <-sig.reschedule:
-	default:
-	}
 	timer := b.clock().NewTimer(first)
 	defer timer.Stop()
 	var settle *machineCredential
 	for {
+		if b.testRefreshLoopWaits != nil {
+			b.testRefreshLoopWaits()
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -1380,6 +1426,9 @@ func (b *Broker) refreshLoop(ctx context.Context, first time.Duration, sched ret
 			continue
 		case <-timer.C():
 		}
+		if b.testRefreshDue != nil {
+			b.testRefreshDue()
+		}
 		var err error
 		if settle != nil {
 			err = b.settleRefused(ctx, settle)
@@ -1388,13 +1437,13 @@ func (b *Broker) refreshLoop(ctx context.Context, first time.Duration, sched ret
 				// refreshed and saved like any other, at the retry below.
 				settle = nil
 			}
-			// settleRefused's install asked for a reschedule the retry below replaces.
-			select {
-			case <-sig.reschedule:
-			default:
-			}
 		} else {
 			err = b.refresh(ctx)
+		}
+		// The install whose reschedule the attempt took resets the schedule before the attempt's
+		// outcome is read, so an outcome the broker did not answer still leaves unknown set.
+		if b.rescheduleTaken.Swap(false) {
+			sched.reset()
 		}
 		timer.Reset(sched.after(err, func() time.Duration { return b.nextRefresh(every) }))
 	}
@@ -1532,10 +1581,14 @@ func (b *Broker) removeRefusedFile() {
 // swapped in, and the failed save removes the machine file at once (unsaveFile) and is returned:
 // until a save lands, every later refresh retries only the save (retrySave), never another token
 // request. Holding no credential (a launcher refusal may have dropped it meanwhile), it does
-// nothing and returns errNoOutcome, which the loop must not read as a settled refresh.
+// nothing and returns errNoOutcome, which the loop must not read as a settled refresh. It takes
+// any reschedule pending as it finishes (takeAttemptReschedule): that install's credential is the
+// one it handled, and the loop resets its schedule for it before it reads this refresh's outcome.
 func (b *Broker) refresh(ctx context.Context) error {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
+	// Runs before the unlock, so it takes no reschedule of an install after this refresh.
+	defer b.takeAttemptReschedule()
 	cred := b.cred.Load()
 	if cred == nil {
 		return errNoOutcome
@@ -1577,10 +1630,14 @@ func (b *Broker) refresh(ctx context.Context) error {
 // working and the refresh loop retries its save, and the save's error is returned. Once a newer
 // login holds the file it does nothing; any other error is the refresh's whose outcome it did not
 // learn, for the loop to retry. While cred is the unsaved login, it first retries only its save
-// and makes no token request until that save lands.
+// and makes no token request until that save lands. It takes any reschedule pending as it
+// finishes (takeAttemptReschedule), its own install's or a newer login's, and the loop resets its
+// schedule for that install before it reads this settlement's outcome.
 func (b *Broker) settleRefused(ctx context.Context, cred *machineCredential) error {
 	b.credMu.Lock()
 	defer b.credMu.Unlock()
+	// Runs before the unlock, so it takes no reschedule of an install after this settlement.
+	defer b.takeAttemptReschedule()
 	if b.cred.Load() != nil {
 		return nil
 	}
@@ -1764,8 +1821,8 @@ func isLauncherInvalid(err error) bool {
 // ended the login (settleRefused). In identity mode there is no refresh loop and no file: the
 // trade loop is what holds the credential, so the drop wakes it instead
 // (cipherclient.Client.Wake) and it trades again at once. Without that wake the helper would
-// answer NO_CREDENTIAL to every register and sign until the loop's own renewal came round — ten
-// minutes at a 900 s token, fifty-five at an hour's.
+// answer NO_CREDENTIAL to every register and sign until the loop's own renewal came round, at half
+// the token's life: seven and a half minutes at a 900 s token, thirty at an hour's.
 func (b *Broker) clearOnInvalid(ctx context.Context, cred *machineCredential, err error) error {
 	if !isLauncherInvalid(err) {
 		return err

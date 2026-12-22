@@ -18,18 +18,22 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names job, between it and publish, checks what that build hands
-publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body, and claude_envoy_names the two plugins' packed
-builds too.
-A names job runs no dependency code, and publish runs a package's release only when its names job
-succeeded. The publish job holds the credentials and runs no dependency code: only
+from it anyway. For packages with a names job, that job checks the artifacts between build and
+publish for private names: rendered changelog entries and, for the scanned plugins, the tarballs.
+The Pi Legion tarball includes public upstream text that the committed rules mistake for a private
+name. `check-private-names.sh` allows the audited matches in six files of the bundled
+compound-engineering package only while their bytes match. An update that changes one of the six
+files fails `pi_legion_names` until a person approves a new inventory in the script. That
+exception does not apply to the deployment's term list.
+A names job runs no dependency code. Publishing Pi Envoy requires a successful build without
+a skip result; publishing the other packages also requires their names jobs to pass.
+The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the four build jobs together; for their names
+So a release waits for a runner five times: for the four build jobs together; for three names
 jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
 worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
 job that built what it publishes, a names job holds the term list no build job may, the image
@@ -119,14 +123,13 @@ what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
 Two checks cover the paths the daemon build reads. packages/daemon/cmd/legion/release_list_test.go
-(TestTheReleaseListNamesWhatLegionIsBuiltFrom, in daemon-go) runs that command for each target
-and fails naming each package the list misses, with the targets that link it, or that no target
-links any longer. It fails too naming each module file the build reads that no listed path
-covers: the go.mod of each first-party module it links, and go.work. ci.yaml's lint job holds the
-list to what the release builds legion from (.github/scripts/check-legion-release-paths.sh) on
-every change from which Bazel reaches the targets of its go_notices step gate (the `lint/go-notices`
-pattern set in `.github/ci/configurations.json`), and runs it after the go-notices restore of the module
-cache: it reads the step that
+(TestTheReleaseListNamesWhatLegionIsBuiltFrom, a test of the daemon's Bazel targets) runs that
+command for each target and fails naming each package the list misses, with the targets that link
+it, or that no target links any longer. It fails too naming each module file the build reads that
+no listed path covers: the go.mod of each first-party module it links, and go.work. The Bazel test
+`//.github/scripts:check_legion_release_paths` holds the list to what the release builds legion
+from (.github/scripts/check-legion-release-paths.sh), in a test leg wherever a change reaches its
+data, which hold legion's Go, the release scripts and release.yaml: it reads the step that
 expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
 and the files git reads them as, so it also holds go.work, the release scripts and the target list,
 which no `go list` names. The check's header says which program it asks each question of, and
@@ -294,7 +297,7 @@ fold-notes prints says whether there were any.
 The Claude Code plugin, @sjawhar/claude-envoy, built and published as the two Oh My Pi plugins
 are. The difference is what it packs: the plugin's own tree carries no built file, so this job
 builds dist/ and legion/ with packages/claude-envoy/scripts/verify-build.sh — the one
-statement of what the published plugin must hold, which ci.yaml runs on every pull request —
+statement of what the published plugin must hold, which a test leg of ci.yaml runs wherever a change reaches it —
 puts that checked build into the checkout and packs it with the rest of the package.
 It also packs the Codex CLI plugin, @sjawhar/codex-envoy, from that same checked
 dist/ and at the same version: the two hosts' plugin rules cannot both hold in one package
@@ -381,13 +384,12 @@ If the script cannot read the archive or verify its pinned digest, it refuses th
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
-A package's first step runs when its build released and its names job succeeded, and each later
-step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
-`!cancelled()`). So a private name in a package's changelog entries, or a failed step, stops
-the rest of its own package and no other: one package's failure never holds back another
-whose build released (legion, which links the two Oh My Pi plugins, waits for both, and
-codex-envoy waits for claude_envoy_names too, as below). Each
-package starts from the run's commit (`git checkout --force --detach
+A package's first publish step runs when its build released and, for packages with a names job,
+that job succeeded. Each later step runs when the one before it in the same package succeeded
+(`steps.<id>.outcome`, under `!cancelled()`). A failed artifact check or publish step stops the
+rest of its own package. One package's failure never holds back another whose build released,
+except that Legion waits for both Oh My Pi plugins because it links them, and Codex Envoy also
+waits for `claude_envoy_names`. Each package starts from the run's commit (`git checkout --force --detach
 "$GITHUB_SHA"` and `git clean -ffdx`, in its hand-over check), and nothing of a release is
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
 `tagged` finds a tag only on HEAD. So no package's steps move main, and a re-run of this job
@@ -517,19 +519,16 @@ or replaces its image under the rule in
 
 ## Why the worker image call declares every scope worker-image.yaml names
 
-No `secrets:`: the called workflow reads the cache secrets only in the Bazel steps of ci.yaml's
-calls, which pass the three cache secrets by name and which this call skips, and otherwise
-reads only GITHUB_TOKEN, which it receives automatically; `inherit` would hand every secret the
-run can read to a job that runs a PR-authored Dockerfile. This job's permissions must cover
-every scope `.github/workflows/worker-image.yaml#permissions:` blocks declare, even for the
-`attest` job this call skips: its workflow-level
-block, which applies to the build (packages: write, actions: read and checks: write for the
-ci-ok report its build receives on ci.yaml's merge-group and daily calls,
-.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run, id-token:
-write for the Bazel cache of those calls' Bazel steps,
-.github/ci-notes/ci-caches.md#the-remote-cache, and attestations:
-read for its kept step's read of the image's attestations on a release build), and the block its `attest` job
+No `secrets:`: the called workflow reads only GITHUB_TOKEN, which it receives automatically;
+`inherit` would hand every secret the run can read to a job that runs a PR-authored Dockerfile.
+This job's permissions must cover every scope `.github/workflows/worker-image.yaml#permissions:`
+blocks declare, even for the `attest` job this call skips: its workflow-level block, which
+applies to the build (contents: read, packages: write, and attestations: read for its kept
+step's read of the image's attestations on a release build), and the block its `attest` job
 declares for itself (id-token and attestations: write, for the image's GitHub attestation).
+The call grants actions: read and checks: write as well, which worker-image.yaml declared for the
+ci-ok report its build ran while ci.yaml called it, and declares no longer: GitHub refuses a caller
+that grants less than the called workflow declares, never one that grants more.
 worker_image_release needs contents: write for `gh release edit`, which writes the release note.
 It needs packages: write for the legion version tag on ghcr.io.
 
@@ -583,7 +582,7 @@ its source ref and this run's commit as its source digest, from a GitHub-hosted 
 with no such attestation fails that step, and the steps after it, which carry no `if:`, do not
 run, so no version tag and no release section names it. `attestations: read` is the scope that
 read takes. release-push.test.sh reads the job's `needs`, its `if:` and its steps out of this
-workflow and runs the verify step against a stub gh.
+workflow, runs the verify step against a stub gh, and runs the tag step against a stub docker.
 
 It runs no build and no dependency code, only the runner's own `docker buildx imagetools`,
 release-push.sh, gh and the pinned login action, so the scopes it holds never meet the
@@ -602,9 +601,24 @@ The runner's own docker buildx runs imagetools, so this job sets up no BuildKit 
 --prefer-index=false makes the tag a carbon copy of the single manifest the build pushed,
 where the default would wrap it in a new index of another digest; the read-back in this step's `run:` (`docker buildx imagetools inspect`) fails
 the job unless the tag names exactly the digest the release note and the attestation name.
+A registry can answer `not found`, or the digest a tag named before, for a moment after it writes
+the tag, so the step reads the tag up to six times, after waits of 1, 2, 4, 8 and 16 seconds, and
+fails unless one of those reads names that digest; it writes the tag once.
 
 ## What the release's worker image section holds
 
 The release's body gets one "## Worker image" section, naming the digest the version tag
 points at now. release-section replaces a section that heading already holds, which is what
 a whole-run rerun of this image needs, and says there why the write is a replace.
+release-section writes the whole body back over what it read. The publish job wrote legion's
+"## Changelog" section into that body first, and set its `legion_changelog` output to that
+content's `release-push.sh section-sha256` before the write, so the output is there even when
+the write reports a failure after GitHub took it. Where the output is set, the step passes
+`--after '## Changelog' <that digest>`: a read GitHub answers with a body whose changelog section
+is missing or not that content is read again, up to six reads with waits of 1, 2, 4, 8 and 16
+seconds between them, and the step fails rather than write a body without the changelog or with
+an older one. Where the output is empty and `legion_build`'s `notes` output is anything but
+`false` (`true` when it rendered notes), the publish job's changelog step failed or never ran, or
+the outputs did not arrive, so what the body should hold is unknown: the step fails and writes
+nothing, and a re-run of the publish job, then of this job, writes both sections. It writes with
+no `--after` only where `notes` is `false`: no changelog was rendered.

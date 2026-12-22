@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A route's own status write says who asked for it (Requester), and the person who asked through
@@ -22,13 +24,11 @@ import (
 func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	counted := testpg.ForProject(pool)
 	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1", Phase: phase.Done,
-			Generation: 1, Status: "done", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	}); err != nil {
-		t.Fatalf("record ACME-1: %v", err)
-	}
+	// ACME-1 stands done, as its close leaves it.
+	recordtest.Seed(t, pool, record.Issue{Key: "ACME-1", Tree: "ACME-1", Project: "ACME", Title: "ACME-1",
+		Generation: 1, Status: "done", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
 	var seen []DispatchIssue
 	recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		seen = append(seen, fact.(DispatchIssue))
@@ -52,7 +52,7 @@ func TestAnOwnWriteSaysWhoAsked(t *testing.T) {
 		view := ObservedIssue(written)
 		view.Delivered = &event
 		seen = nil
-		if _, err := ApplyFact(ctx, pool, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
+		if _, err := ApplyFact(ctx, counted, "api", "own-write-"+string(rune('a'+i)), view, recorder); err != nil {
 			t.Fatalf("apply %s: %v", tc.name, err)
 		}
 		if len(seen) != 1 || seen[0].Requester != tc.requester || seen[0].PersonActor != tc.person {

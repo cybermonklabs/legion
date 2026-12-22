@@ -59,6 +59,25 @@ func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 	}
 }
 
+func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
+	t.Parallel()
+	body := githubtest.ReadFixture(t, "installations-suspended.json")
+	handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/installation" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	})
+	response := agentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET app-installation: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := decodeStrict[appInstallationResponse](t, response); got.Installed {
+		t.Fatalf("app-installation = %+v, want installed false", got)
+	}
+}
+
 // Dispatch with no App key cannot ask GitHub, which is no answer about the repository.
 func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	t.Parallel()
@@ -117,9 +136,6 @@ func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 // its body, read from the whole body (gitHubErrorText), so a message of a few kilobytes reaches
 // gitHubReason whole, past githubapp.ShownBody's bound: gitHubReason's cut is the bound that acts
 // on it, and the 502 names the start of the message and says it was cut, never the message whole.
-// The lookup words every other refusal by its status and its body (githubapp's installation
-// lookup, StatusText), which ShownBody bounds, so a rate limit is the refusal whose message
-// reaches the cut.
 func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
 	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*gitHubReasonBytes)

@@ -49,12 +49,12 @@ func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T)
 			t.Fatalf("get the %d-byte session's interest: %v", len(sessionID), err)
 		}
 	}
-	if _, err := registry.Remove(context.Background(), "ses_elsewhere", nil, releasedByItsProcess); err != nil {
+	if _, err := registry.Remove(context.Background(), "ses_elsewhere", nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("remove a session while an unreadable claim is stored: %v", err)
 	}
 
 	isAlive := func(sessionID string) bool { return sessionID == "ses_live" }
-	if sweep, err := registry.Reap(func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, interestLastWrite(registry), 0); err != nil || sweep != (InterestSweep{Reaped: 2}) {
+	if sweep, err := registry.Reap(t.Context(), func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, interestLastWrite(registry), 0); err != nil || sweep != (InterestSweep{Reaped: 2}) {
 		t.Fatalf("Reap = %+v, %v; want both earlier sessions' interests deleted", sweep, err)
 	}
 	if _, err := registry.ReapRoleClaims(context.Background(), isAlive, 0, 0); err != nil {
@@ -159,7 +159,7 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	t.Run("the interest reaper skips an interest it cannot delete", func(t *testing.T) {
 		t.Parallel()
 		registry, rawInterests, _ := open(t, interest("ses:bad"), interest("ses_live"), interest("ses_gone"))
-		if sweep, err := registry.Reap(func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, interestLastWrite(registry), 0); err != nil || sweep != (InterestSweep{Reaped: 1}) {
+		if sweep, err := registry.Reap(t.Context(), func(sessionID string) (bool, error) { return isAlive(sessionID), nil }, interestLastWrite(registry), 0); err != nil || sweep != (InterestSweep{Reaped: 1}) {
 			t.Fatalf("Reap = %+v, %v; want ses_gone's interest deleted and ses:bad's skipped", sweep, err)
 		}
 		if got, want := keys(t, rawInterests), []string{"ses:bad", "ses_live"}; !slices.Equal(got, want) {
@@ -172,7 +172,7 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	t.Run("removing a session skips a claim it cannot read", func(t *testing.T) {
 		t.Parallel()
 		registry, _, _ := open(t, claim("bad:role", "ses_leaving"), claim("reviewer", "ses_leaving"), interest("ses_leaving"))
-		if _, err := registry.Remove(context.Background(), "ses_leaving", nil, releasedByItsProcess); err != nil {
+		if _, err := registry.Remove(context.Background(), "ses_leaving", nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("remove a session while a claim is stored under bad:role: %v", err)
 		}
 		assertRoleHolder(t, registry, "reviewer", "")

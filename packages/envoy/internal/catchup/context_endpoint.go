@@ -16,9 +16,6 @@ func (e *contextServiceError) Error() string { return e.word }
 
 func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Context, *bus.ServiceRequest) error {
 	return func(ctx context.Context, req *bus.ServiceRequest) error {
-		if req.Reply() == "" {
-			return nil
-		}
 		sid, cid, ok := sessionContext(req.Subject(), verb)
 		if !ok || len(req.Data()) == 0 || len(req.Data()) > native.ContextPartRequestMaxBytes {
 			return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
@@ -76,6 +73,13 @@ func (s *Service) contextEndpoint(verb listenerwire.CatchupVerb) func(context.Co
 			if change == "" {
 				return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
 			}
+			if challenged := (*challengedError)(nil); errors.As(err, &challenged) {
+				body, err = native.EncodeContextChallenge(challenged.challenge)
+				if err != nil {
+					return err
+				}
+				return req.Respond(body, nil)
+			}
 			var rule *contextRuleError
 			if !errors.As(err, &rule) && !errors.As(err, &refused) {
 				s.logger.Warn("catch-up answers a context change unavailable", "subject", req.Subject(), "change", change, "error", err)
@@ -105,7 +109,7 @@ func (s *Service) singleContextChange(ctx context.Context, sid, cid string, verb
 		if refusal := topicRefusal(sid, request.Topics); refusal != nil {
 			return request.Change, nil, refusal
 		}
-		result, err := s.register(ctx, sid, cid, request)
+		result, err := s.register(ctx, sid, cid, request, nil)
 		if err != nil {
 			return request.Change, nil, err
 		}

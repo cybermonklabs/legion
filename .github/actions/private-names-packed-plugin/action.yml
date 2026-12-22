@@ -1,18 +1,20 @@
-name: Check a packed Claude Code or Codex plugin for private names
+name: Check a packed plugin for private names
 description: >-
   The private-name check of a packed plugin, over the tarball's own bytes. It takes the one
   tarball of the package the package input selects, sjawhar-claude-envoy (the Claude Code plugin,
-  the default) or sjawhar-codex-envoy (the Codex CLI plugin), from the directory the calling job
-  packed it into, or from the artifact another job uploaded it as, and refuses a source that holds
-  no single such tarball. It lays out at the repository path packages/claude-envoy, below a
-  directory of its own for that package under the runner's temporary directory, the Claude
-  tarball's dist/ and legion/, or the Codex tarball's whole package/ tree, every file that package
-  ships, and runs .github/scripts/check-private-names.sh over what it laid out, with that
-  directory as its scan root (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path
-  from its scan root, and the vendored NATS client's exception is a path,
-  packages/claude-envoy/dist/envoy-channel.js, so each package sits at that path below it: the
-  Codex package's dist/envoy-channel.js is the same bundle, and no other file of either gains the
-  exception.
+  the default), sjawhar-codex-envoy (the Codex CLI plugin), or sjawhar-pi-legion (an Oh My Pi
+  plugin), from the directory the calling job packed it into, or from the artifact
+  another job uploaded it as, and refuses a source that holds no single such tarball. It lays out
+  the Claude tarball's dist/ and legion/, or each other tarball's whole package/ tree, below a
+  directory of its own for that package under the runner's temporary directory, and runs
+  .github/scripts/check-private-names.sh with that directory as its scan root
+  (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root.
+  The vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js,
+  so Claude and Codex sit at packages/claude-envoy below that root: Codex's dist/envoy-channel.js
+  is the same bundle. Pi Legion sits at its own repository path. Six files of the
+  compound-engineering package below packages/pi-legion/node_modules/compound-engineering
+  keep their listed matches of the company's capitalized word only while each file's whole
+  bytes are the audited ones. Neither exception excuses a term of the list.
   Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
   of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
   scripts/build.ts copies those skills from the community packages' pinned releases in
@@ -26,31 +28,30 @@ description: >-
   caller holds it and public-only where it does not. It runs that shell script, tar and mkdir and
   nothing else, so it brings no dependency code into the job that calls it
   (.github/scripts/check-release-credentials.sh reads these steps).
-  ci-job-claude-envoy.yaml's claude-envoy job calls it with directory, over the Claude tarball it
-  has just packed, public-only, since a pull request's own workflow files run it; release.yaml's
-  claude_envoy_names calls it with artifact and the list over the Claude tarball and, as its last
-  step, with package codex-envoy over the Codex tarball, from the release Environment. Each keeps
-  its own needs, conditions, permissions and checkout.
+  release.yaml's claude_envoy_names calls it with artifact and the list from the release
+  Environment. It checks the Claude tarball, then the Codex tarball with package codex-envoy.
+  pi_legion_names calls it the same way with package pi-legion. No caller passes directory.
+  Each caller keeps its own needs, conditions, permissions and checkout.
 
 inputs:
   package:
     description: >-
       The package whose tarball is checked: claude-envoy, the Claude Code plugin's
       sjawhar-claude-envoy tarball, whose dist/ and legion/ are checked but for the community
-      skills the description names, or codex-envoy, the Codex CLI plugin's sjawhar-codex-envoy
-      tarball, every file of which is checked.
+      skills the description names, or codex-envoy or pi-legion, whose
+      sjawhar-<package> tarball is checked in full.
     required: false
     default: claude-envoy
   artifact:
     description: >-
       The name of the artifact that holds the packed tarball, for a job that did not pack it
-      (release.yaml's claude_envoy_names, for both tarballs). Give this or directory, not both.
+      (release.yaml's names jobs). Give this or directory, not both.
     required: false
     default: ""
   directory:
     description: >-
-      The directory that holds the packed tarball, for the job that packed it
-      (ci-job-claude-envoy.yaml's claude-envoy job). Give this or artifact, not both.
+      The directory that holds the packed tarball, for a job that packed it
+      itself. Give this or artifact, not both.
     required: false
     default: ""
   private-name-terms:
@@ -62,10 +63,10 @@ inputs:
     default: ""
   public-only:
     description: >-
-      yes for a job that runs a pull request's own workflow files, which holds no private-name
-      terms and no release credential, and at most the three cache secrets ci.yaml passes: the
-      check runs the rules it spells on any event and fails if it is handed a term list
-      (PRIVATE_NAME_PUBLIC_ONLY, .github/scripts/check-private-names.sh's header).
+      yes for a job that holds no private-name terms and no release credential, such as one that
+      runs a pull request's own workflow files: the check runs the rules it spells on any event and
+      fails if it is handed a term list (PRIVATE_NAME_PUBLIC_ONLY, .github/scripts/check-private-names.sh's
+      header).
     required: false
     default: "no"
 
@@ -80,24 +81,23 @@ runs:
 
     # The tarball's files go below this action's own tree for the package (a job that checks both
     # packages scans each tarball alone), never into the checkout, where the job that packed the
-    # tarball holds the build tree the pack read: of the Claude plugin the two directories its
-    # build writes, less each role's superpowers/skills and compound-engineering/skills (the
-    # description says why), of the Codex plugin the whole package/ tree npm is handed.
+    # tarball holds the build tree the pack read. Only Claude leaves out community skills, for
+    # the reason in the description.
     - name: Lay the packed files out at their repository path
       shell: bash
       env:
         PACKAGE: ${{ inputs.package }}
         ARTIFACT: ${{ inputs.artifact }}
         DIRECTORY: ${{ inputs.directory }}
-        TREE: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree/packages/claude-envoy
+        TREE: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree/packages/${{ inputs.package == 'codex-envoy' && 'claude-envoy' || inputs.package }}
       run: |
         case $PACKAGE in
           claude-envoy)
             members=(package/dist package/legion)
             left_out=(--wildcards --exclude='package/legion/roles/*/superpowers/skills'
               --exclude='package/legion/roles/*/compound-engineering/skills') ;;
-          codex-envoy) members=(package) left_out=() ;;
-          *) echo "::error::give the action package claude-envoy or codex-envoy: it was given '$PACKAGE'"; exit 1 ;;
+          codex-envoy|pi-legion) members=(package) left_out=() ;;
+          *) echo "::error::give the action package claude-envoy, codex-envoy or pi-legion: it was given '$PACKAGE'"; exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
           artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/$PACKAGE/artifact source_name="the $ARTIFACT artifact" ;;
@@ -111,12 +111,8 @@ runs:
         fi
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
-    # Over packages/claude-envoy, from the tree's root, the scan root, so each path the check
-    # reports and matches is the repository path the vendored client's exception names: the tree
-    # holds only what the step above laid out for this package. With a path argument the check
-    # reads no git repository there, and find lists every file below it, a dot directory's
-    # (.codex-plugin) included. By the script's path behind $GITHUB_WORKSPACE, the one form of it
-    # check-release-credentials.sh classes as no dependency code wherever a step runs.
+    # The script's path behind $GITHUB_WORKSPACE is the form check-release-credentials.sh
+    # recognizes as running no dependency code.
     - name: Check the packed files name nothing private
       shell: bash
       working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree
@@ -124,5 +120,6 @@ runs:
         PRIVATE_NAME_SCAN_ROOT: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree
         PRIVATE_NAME_TERMS: ${{ inputs.private-name-terms }}
         PRIVATE_NAME_PUBLIC_ONLY: ${{ inputs.public-only }}
+        SCAN_PATH: packages/${{ inputs.package == 'codex-envoy' && 'claude-envoy' || inputs.package }}
       run: |
-        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy
+        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$SCAN_PATH"

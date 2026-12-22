@@ -28,12 +28,21 @@
 // The route table is read for a type alone, which the compiler erases, so it builds no edge a
 // bundler would follow; the API's constants module builds no schema either, and `go-blank.ts`
 // imports nothing.
-import type { paths } from "./dispatch-api.generated";
+import type { GraphNode, paths } from "./dispatch-api.generated";
 import { SEARCH_RESULT_KINDS } from "./dispatch-api-constants";
 import { goTrimSpace } from "./go-blank";
 
 /** Ask urgency levels the Dispatch server accepts, in ascending order. */
 export const ASK_URGENCIES = ["low", "med", "high", "blocking"] as const;
+
+export const ISSUE_COMPONENTS_MODES = ["inherit", "explicit", "none"] as const;
+
+/** Who a node the reasoning tools write is for: every reader of its project, or its author alone
+ *  (graphstore's VisibilityProject and VisibilityAuthor). */
+export const NODE_VISIBILITIES = ["project", "author"] as const satisfies readonly NonNullable<
+  GraphNode["visibility"]
+>[];
+export type NodeVisibility = (typeof NODE_VISIBILITIES)[number];
 
 /**
  * Longest one block of a comment, comment edit, message, broadcast or ask part may be, in UTF-16
@@ -225,9 +234,9 @@ export function uploadStoredName(name: string): string {
 /**
  * The extension that decides the type `dispatch artifact` sends an upload as, or undefined for a
  * name with none, read once from the end of the name Dispatch stores (`uploadStoredName`), in time
- * linear in its length, because the name is the writer's own argument and AskGate reads it on the
- * session's thread. A last part of the digits 0 to 9 alone is a version or a date rather than a
- * type, so it is cut and the part before it read: `rows.jsonl.1` reads as `jsonl`, `x.md.1` as `md`,
+ * linear in its length, because the name is the writer's own argument. A last part of the digits
+ * 0 to 9 alone is a version or a date rather than a type, so it is cut and the part before it
+ * read: `rows.jsonl.1` reads as `jsonl`, `x.md.1` as `md`,
  * and `Plan v1.2` as none. Any other last part is the extension when it holds only Unicode
  * letters, marks and digits, `_`, `-` and `+` (`gz` in x.tar.gz, `jsonl_`, `данные`), and at most
  * 32 of them; else the name has none: `x.`, `notes.md/`, `Dr. Smith's notes`, `notes v2. draft`.
@@ -268,9 +277,7 @@ const MARKDOWN_EXTENSION = /^(md|markdown)$/i;
  * path; and `path` for a name with no extension, sent as the path's type. Dispatch stores a
  * `text/markdown` upload as a document and any other as its bytes, so the name says the kind
  * wherever it has an extension: `--name cases.txt --path cases.md` stores a file (INFRA-4071
- * R15). Inline content goes only under a `markdown` or a `path` name (artifactProblem), and
- * AskGate reviews an upload by the same reading (`uploadIsDocument`,
- * packages/envoy-client/src/askgate-marker.ts).
+ * R15). Inline content goes only under a `markdown` or a `path` name (artifactProblem).
  */
 export function uploadTypeFrom(name: string): "markdown" | "name" | "path" {
   const extension = uploadExtensionOf(name);
@@ -354,3 +361,13 @@ export const STEP_TASK_PATTERN = new RegExp(`^[a-z0-9][a-z0-9-]{0,${STEP_TASK_MA
 /** STEP_TASK_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
  *  `contracts.StepTaskRule`. */
 export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, starting with a letter or a digit, at most ${STEP_TASK_MAX} bytes`;
+
+/** The form of a whole commit id as GitHub and git name one: lowercase hexadecimal, 40 digits in a
+ *  repository whose objects are named in SHA-1 and 64 in one named in SHA-256. Generated into Go as
+ *  `contracts.CommitIDPattern`, which envoy's `commitid.Valid` holds every Dispatch route, reader
+ *  and writer of a commit to; the tools a client calls refuse a commit outside it first. */
+export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** COMMIT_ID_PATTERN's rule in words, which the refusal of either side gives: generated into Go as
+ *  `contracts.CommitIDRule`, envoy's `commitid.Words`. */
+export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";

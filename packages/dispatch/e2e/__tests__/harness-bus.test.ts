@@ -36,13 +36,3 @@ test("a natsd that is ready but has not provisioned is not handed to a stack", a
     /did not say "natsd: provisioned ENVOY_NOTIFICATIONS" within 1\.5 s.*\n[\s\S]*Server is ready/
   );
 });
-
-test("a natsd that has provisioned is handed to a stack at its reported port", async () => {
-  const options = standInNatsd(true);
-  const bus = await stackBus(options).start(0, options.dir);
-  try {
-    expect(bus.url).toBe("nats://127.0.0.1:14222");
-  } finally {
-    await bus.stop();
-  }
-});

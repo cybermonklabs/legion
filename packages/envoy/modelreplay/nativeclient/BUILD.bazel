@@ -1,5 +1,8 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# The replay runs the declared Quint, as modelreplay/deliverypromise's deliverypromise_test does:
+# with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME to its pinned evaluator.
+# block-network: Quint fetches an evaluator it cannot find, and that read must fail here.
 go_test(
     name = "nativeclient_test",
     srcs = [
@@ -13,6 +16,8 @@ go_test(
     data = [
         "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
     ],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",

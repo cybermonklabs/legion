@@ -4,7 +4,8 @@ import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
 import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread, seedTwelve, THREAD_SESSION } from "./inbox-threads";
+import { replyRowId, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -24,7 +25,7 @@ import { asUser } from "./users";
 test("the drawer's own bar filters the drawer alone, and the Inbox page keeps its list", async ({
   browser,
 }) => {
-  await seedTwelve();
+  await seedThirteen();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -40,14 +41,14 @@ test("the drawer's own bar filters the drawer alone, and the Inbox page keeps it
     const drawer = page.getByTestId("inbox-drawer");
     await expect(drawer).toBeVisible();
     const drawerRows = drawer.locator("[data-inbox-row]");
-    await expect(drawerRows).toHaveCount(12);
+    await expect(drawerRows).toHaveCount(13);
 
     // The drawer's row has one filter trigger, and the panel it opens is portalled to the body.
     await openFilterPanel(page, drawer);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" });
     await options.getByRole("option", { name: /^Agent message, / }).click();
-    await expect(drawerRows).toHaveCount(3);
+    await expect(drawerRows).toHaveCount(4);
     // The drawer's pick is its own: the address under it never moved.
     await expect(page).toHaveURL(/\/agents$/);
 
@@ -114,6 +115,9 @@ async function clampedParts(turn: Locator): Promise<string[]> {
 }
 
 // It is no stubbed row either: it carries `@phone`, and the `iphone` project runs none.
+// SLOW(>=2s): it seeds an issue and a thread with a forty-line reply, signs in, loads the Inbox and
+// then the Agents page with the Inbox drawer open, reads the whole reply in each and walks every
+// element of it for a clamp.
 test("a long reply shows whole in the reading pane and on a card @phone", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -131,7 +135,7 @@ test("a long reply shows whole in the reading pane and on a card @phone", async 
     await expectWholeReply(inboxPane(page).locator("[data-inbox-thread-body]"));
 
     await openAgents(page);
-    await page.keyboard.press("i");
+    await pressOnceTheShellListens(page, "i");
     const drawer = page.getByRole("dialog", { name: "Inbox" });
     await expect(drawer).toBeVisible();
     await expectWholeReply(

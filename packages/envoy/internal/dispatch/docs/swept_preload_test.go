@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // offeredRendering takes weak pointers to what the preload stored for room on service holds of its
@@ -83,16 +84,14 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
 	select {
 	case <-reading:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's load never read the store, so nothing here is tested")
+	case err := <-loaded:
+		t.Fatalf("the room's load returned (%v) without reading the store, so nothing here is tested", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the room's load never read the store by the test's give-up, so nothing here is tested")
 	}
 
 	cold := dialSocketAsync(t, server.URL, artifactID)
-	select {
-	case <-offered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the cold socket never offered its read while the room loaded, so nothing here is tested")
-	}
+	testwait.Receive(t, "the cold socket to offer its read while the room loads", offered)
 	finish = func() *gws.Conn {
 		t.Helper()
 		letLoad()
@@ -121,9 +120,9 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 // store (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing; the test
 // takes weak pointers to the offer's tree and rendering while the offer is stored, lets the load
 // finish, keeps the socket open, and after two collections both are gone.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC) to see the swept offer's tree and rendering go.
 func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC) to see the swept
-	// offer's tree and rendering go.
 	service, artifactID, finish := heldLoadWithOfferedPreload(t)
 	treeHeld, renderingHeld := offeredRendering(t, service, artifactID)
 

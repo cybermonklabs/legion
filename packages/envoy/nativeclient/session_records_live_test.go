@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // The position-record cases of libs-v-merged-view-go, which takes libs-v-merged-view-ts's cases,
@@ -437,7 +438,7 @@ func (r *liveRig) registrationCommits() int {
 	r.t.Helper()
 	commits := 0
 	for _, record := range r.writer.Records(liveSession, r.ctx) {
-		if head := record.Value; head != nil && head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.Seq == nil {
+		if head := record.Value; head != nil && head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.ContextRetirementPair == nil {
 			commits++
 		}
 	}
@@ -517,7 +518,7 @@ func TestLibsVProtocolAFrameOfAnotherSessionsMailboxIsDroppedAndCountedAndMovesN
 	frames[0].header[native.HeaderGapFirstSeq] = []string{native.FormatSequence(seq)}
 	live, _, _ := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
-	storage := r.cluster.Connect(t, 1, r.cluster.Storage)
+	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
 	for _, f := range frames {
 		if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(f.header), Data: f.data}); err != nil {
 			t.Fatalf("publish a frame of another session's mailbox: %v", err)
@@ -793,14 +794,7 @@ func TestLibsVMergedViewARegistrationAgainKeepsMailboxSeqAndTheSourcePair(t *tes
 // again.
 func TestLibsVMergedViewARetriedRegistrationKeepsReadSeq(t *testing.T) {
 	t.Parallel()
-	// The retry after the held commit answer is answered from the registration the first attempt
-	// committed, whose pair the retry did not capture; catch-up places such a saved pair under the
-	// mailbox identity now only where ENVOY_MAILBOXES was created more than S, catch-up's clock skew,
-	// before the pair. The rig creates the stream about a second before the pair, so under the
-	// default S of five minutes it answers unavailable for ever. The service, the servers and the
-	// test share one clock, so S is 0 here: this test proves the client's retry and read_seq, and the
-	// strict registration-pair test proves catch-up's answer under the default S.
-	r := newLiveRig(t, true, catchup.ClockSkewSetting+"=0s")
+	r := newLiveRig(t, true)
 	seqs := []uint64{r.store(1), r.store(2)}
 	register := serviceSubject(t, listenerwire.CatchupVerbRegister, r.ctx)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -151,8 +152,9 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // other "Publish Violation" or "Subscription Violation" in the hub's, and no read of the stream's
 // store that went unanswered. A call the grant lacks fails the test naming the refused subject,
 // from both logs.
+//
+//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	// Not parallel: its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string
@@ -203,10 +205,10 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
-	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
+	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
 
 	first := connect("first")
-	if _, err := OpenConsumers(ctx, first, pool, spec); err != nil {
+	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers under the auth service's daemon grant: %v\n%s", err, refusals())
 	}
 	for _, name := range names {
@@ -216,7 +218,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 	first.Conn().Close()
 
-	consumers, err := OpenConsumers(ctx, connect("restarted"), pool, spec)
+	consumers, err := OpenConsumers(ctx, connect("restarted"), testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers on a new connection, over the consumers the first made: %v\n%s", err, refusals())
 	}

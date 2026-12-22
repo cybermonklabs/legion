@@ -1,7 +1,7 @@
 package admit
 
 // The owed pass's rest after a pass whose commit's outcome the store could not say
-// (store.ErrCommitOutcomeUnknown), measured on a real PostgreSQL: through a proxy that cuts a
+// (pg.ErrCommitOutcomeUnknown), measured on a real PostgreSQL: through a proxy that cuts a
 // fact's commit (testdb.CommitFaults), and through a commit a deferred trigger holds in progress on
 // the server. Such a pass's hooks, admission's report of it among them, wait for the store's answer
 // while the fact turn is handed on, so the owed pass applied next takes the fact lock as the bound
@@ -23,17 +23,19 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// outcomeFactMatch is the SQL every fact's transaction sends (intake.SerializeFacts), which each
-// fault is armed on.
-const outcomeFactMatch = "legion.apply_fact"
+// outcomeFactMatch is the SQL every fact's transaction sends (treelock.Take's exclusive barrier,
+// legion_take_exclusive), which each fault is armed on.
+const outcomeFactMatch = "legion_take_exclusive"
 
 // outcomeRoot is the recorded root whose renames owe the passes of these tests.
 const outcomeRoot = "LEGION-101"
@@ -41,16 +43,18 @@ const outcomeRoot = "LEGION-101"
 // second is the clock's reading n seconds after fixedNow.
 func second(n int) time.Time { return fixedNow.Add(time.Duration(n) * time.Second) }
 
-// sharedTurn is the direct pool under the faulted pool's fact turn (store.Pool.FactTurn): a fact
-// applied on it waits for the turn of a fact applied through the proxy, as two facts of the
+// sharedTurn is the direct pool under the faulted pool's fact gate (store.Pool.FactGate): a fact
+// applied on it waits for the gate of a fact applied through the proxy, as two facts of the
 // daemon's one pool wait for each other, and reaches the database past the proxy, so it commits
 // while the proxy refuses every connection and the first fact's hooks still wait for the store.
 type sharedTurn struct {
-	*pgxpool.Pool
+	*store.Pool
 	turns *store.Pool
 }
 
-func (p sharedTurn) FactTurn(ctx context.Context) (func(), error) { return p.turns.FactTurn(ctx) }
+func (p sharedTurn) FactGate(ctx context.Context, exclusive bool) (func(), error) {
+	return p.turns.FactGate(ctx, exclusive)
+}
 
 // outcomeRig is one cloned database carrying every migration, reached as intake's factFaultRig
 // reaches its own: direct, on which the facts that must commit apply, and faulted, the daemon's
@@ -74,13 +78,14 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	dsn := testpg.Clone(t, "legion_admit_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	direct := openOutcomePool(t, dsn)
-	faulted := store.NewPool(openOutcomePool(t, proxied))
+	faulted := testpg.ForProject(openOutcomePool(t, proxied)).(*store.Pool)
+	shared := testpg.ForProject(direct).(*store.Pool)
 	admission := quiet(t, 1)
 	clock := clocktest.New(fixedNow)
 	admission.now = clock.Now
 	logs := &testlog.Buffer{}
 	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
-	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: direct, turns: faulted}, fault: fault,
+	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: shared, turns: faulted}, fault: fault,
 		admission: admission, timer: timed(admission), clock: clock, logs: logs}
 	seedWaiting(t, direct, outcomeRoot, "A")
 	return r
@@ -88,7 +93,7 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 
 func openOutcomePool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
-	config, err := store.PoolConfig(dsn)
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatalf("configure a pool: %v", err)
 	}
@@ -118,7 +123,7 @@ func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...)
+		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), source, id, fact, handlers...)
 		done <- err
 	}()
 	return done
@@ -197,8 +202,8 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	testdb.Met(t, fired)
 	r.clock.Set(second(2))
 	owed := applying(r.shared, "owed-pass", "owed-after-the-tick", intake.OwedPass{}, r.admission)
-	if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the tick whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+	if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the tick whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if err := testwait.Receive(t, "the owed pass to return", owed); err != nil {
 		t.Fatalf("the owed pass after the tick = %v, want nil", err)
@@ -243,8 +248,8 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
-			if err := intake.SerializeFacts(ctx, tx); err != nil {
+		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.faulted), func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}
 			_, err := r.admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
@@ -253,7 +258,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	}()
 	testdb.Met(t, fired)
 	r.clock.Set(second(2))
-	if err := testwait.Receive(t, "recovery with unknown commit", recovery); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "recovery with unknown commit", recovery); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("recovery returned %v, want unknown commit outcome", err)
 	}
 	applyOwedPass(t, r.shared, r.admission, time.Time{})
@@ -279,8 +284,8 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	first := applying(r.faulted, "owed-pass", "owed-outcome-unknown", intake.OwedPass{}, r.admission)
 	testdb.Met(t, fired)
-	if err := testwait.Receive(t, "the first owed pass to return", first); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the owed pass whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+	if err := testwait.Receive(t, "the first owed pass to return", first); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the owed pass whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	r.owe(t, r.direct, 3)
 	r.wantCounts(t, "after an event that owed while the first owed pass's report waited", 2, 0)
@@ -321,7 +326,7 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutBeforeCommit)
 	tick := r.tick("tick-cut-before-commit")
 	testdb.Met(t, fired)
-	if err := testwait.Receive(t, "the tick to return", tick); err == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "the tick to return", tick); err == nil || errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the tick whose commit never reached the server = %v, want the error of a transaction the store says did not commit", err)
 	}
 	r.wantPasses(t, "after the tick that did not commit")
@@ -479,8 +484,8 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			tick := r.tick("tick-still-committing", gateWrite{pid: &pid})
 			gate.waitBlockedBy(t, "the tick's commit to wait at the commit gate", pid.Load, gate.pid)
 			r.fault.Refuse(true)
-			if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-				t.Fatalf("the tick whose commit was still in progress = %v, want store.ErrCommitOutcomeUnknown", err)
+			if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+				t.Fatalf("the tick whose commit was still in progress = %v, want pg.ErrCommitOutcomeUnknown", err)
 			}
 			r.wantPasses(t, "when the tick returned")
 
@@ -551,7 +556,8 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 
 			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-			err := store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+			// The fact joins a transaction the runner opened, as every production join does.
+			err := store.TransactScoped(context.Background(), r.faulted, "the outer transaction", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.NewStore().MarkProcessed(ctx, tx, "test", "the-outer-transaction"); err != nil {
 					return err
 				}
@@ -569,8 +575,8 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 				return err
 			})
 			testdb.Met(t, fired)
-			if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-				t.Fatalf("the outer transaction whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+			if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+				t.Fatalf("the outer transaction whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 			}
 
 			r.clock.Set(second(2))

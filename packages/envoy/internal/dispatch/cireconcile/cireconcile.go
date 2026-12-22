@@ -1,5 +1,6 @@
 // Package cireconcile fills Envoy's CI records in from GitHub's own answers, for the heads an event
-// says may be behind GitHub, and for no other.
+// or the listener says may be behind GitHub and the current heads whose record the CI bucket
+// expired, and for no other.
 //
 // The listener records a check run and a check suite from the webhook GitHub sends it, and the
 // Legion daemon reads the settlement those records produce. A webhook that reaches no record
@@ -28,7 +29,11 @@
 //     included (openHeadsQuery): a held head whose end webhook was lost reaches its record within
 //     a round, which each pass's bound and RequestPace hold to about what the listing pass spent.
 //     A process that does not know reads the unread heads alone (knowsTheLastHour). No pass clears
-//     the stamps of other heads.
+//     the stamps of other heads. A head whose record the CI bucket expired while its pull request
+//     stays open at that commit is read again once its row's deadline passes
+//     (ci_record_expires_at, checkExpired), and a head whose read brings no record marks the issues
+//     that hold its pull request (markHead), so the check states settler withdraws a state it
+//     computed from the record that is gone. No pass reads a former head of a pull request.
 //     The pass runs beside the older listener once no listener's webhook has written a mark the
 //     bucket holds in the last hour (MarkWindow), and so an hour after a rollback of the marking
 //     listener, whatever marks that listener left in the bucket and however often Dispatch
@@ -50,14 +55,19 @@
 // lost, or one opened before the App was installed, has no row or no head move, so no pass takes
 // that head up until the pull request's next event.
 //
-// An object read from GitHub maps through contracts.GithubCIObservation, the mapping the webhook's
-// own body goes through. Reads write with a cistore writer, which binds the listener's bucket and
-// creates none (cistore.OpenWriter), so one record per head is shared by both processes.
+// A check run or check suite read from GitHub maps through githubCheckRunObservation or
+// githubCheckSuiteObservation (heads.go) into contracts.NormalizeCIObservation, the normalization
+// the webhook's own mapping, contracts.GithubCIObservation, ends in. Both mappings take each field
+// they read of a check from the same field, and the typed ones write an id in decimal
+// (restGitHubID) and a time in RFC 3339 (restGitHubTime), which for GitHub's ids and its
+// whole-second UTC times is the text the webhook's mapping writes. Reads write with a cistore
+// writer, which binds the listener's bucket and creates none (cistore.OpenWriter), so one record
+// per head is shared by both processes.
 //
 // Where the token a read holds for a repository holds Commit statuses, it reads the commit
 // statuses of the head as well. Each status in success, failure or error is mapped through
-// contracts.GithubStatusObservation and recorded, and a pending one is not. GitHub refusing a
-// head's statuses costs that head its statuses alone.
+// githubRepoStatusObservation into contracts.NormalizeStatusObservation and recorded, and a
+// pending one is not. GitHub refusing a head's statuses costs that head its statuses alone.
 //
 // GitHub budgets the App, not a process, so a pass reads as GitHub asks a poller to: serially, one
 // request after another, with RequestPace between two of them; and the shared rate limits every
@@ -79,14 +89,15 @@
 // each listing moves on past the runs it finished, or once a day from the 72 days a run can hold a
 // fresh report (CIResultsSweepReach, CIResultsSweepInterval): the 30 days GitHub lets a run be
 // re-run, the 35 a re-run can then last and the 7 its report is kept. A later pass goes on with a
-// sweep from where it stopped. The pass reads each completed run whose latest attempt no read is
-// recorded of with the reader of CI-results runs (delivery.CIResults), at most
-// CIResultsReadsPerPass of them, under the same bound, pace and limits. Ahead of any sweep, a
-// process's first listing of each workflow lists the runs of its recent window
-// (Reconciler.recentSince and recentUntil, readRecentRuns), and moves neither a watermark nor a
-// sweep's position. The heads leave the runs a fifth of the pass's bound (CIResultsShare), and the
-// heads they left are taken up in what the runs leave of it, so heads that outlast a bound never
-// keep the runs from being read.
+// sweep from where it stopped. A run GitHub has held queued for more than a day with no job
+// (CIResultsQueueLimit, abandonedRun) counts as finished, so it holds neither the watermark nor a
+// sweep. The pass reads each completed run whose latest attempt no read is recorded of with the
+// reader of CI-results runs (delivery.CIResults), at most CIResultsReadsPerPass of them, under the
+// same bound, pace and limits. Ahead of any sweep, a process's first listing of each workflow lists
+// the runs of its recent window (Reconciler.recentSince and recentUntil, readRecentRuns), and moves
+// neither a watermark nor a sweep's position. The heads leave the runs a fifth of the pass's bound
+// (CIResultsShare), and the heads they left are taken up in what the runs leave of it, so heads
+// that outlast a bound never keep the runs from being read.
 //
 // A process's first pass reads the records of the heads it takes up from the CI bucket alone
 // before it takes up any, logs what the bucket holds of them, asks GitHub for the heads' CI
@@ -116,6 +127,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -156,7 +168,11 @@ const (
 type Reconciler struct {
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing (unreadHeads, stampRead, leaveUnread),
-	// and reads a requested head's row (openHead, hasPullRow). That row proves no currentness.
+	// keeps when each head's record expires (ci_record_expires_at, checkExpired), reads the head a
+	// read or verify request names (headStanding), takes the lock of a pull request's head across
+	// the final check and the write of a read (delivery.LockPullRequestHead), marks the issues
+	// that hold a pull request whose state a read cannot bring (markHead), and reads whether a
+	// requested pull request has a row at all (hasPullRow), which proves no currentness.
 	Pool *store.Pool
 	// GitHub reads each head's check objects and its own pull request, as the App the listener's
 	// webhook is of (R5: no credential of its own).
@@ -230,6 +246,12 @@ type Reconciler struct {
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
 	passClock clock.Clock
+	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
+	// Reconciler but a test's.
+	hooks *passHooks
+	// recordAge is the bucket's MaxAge as the running pass read it (recordAge). Only Pass touches
+	// it, and each pass starts it afresh.
+	recordAge recordAge
 
 	// verifyFailed is the heads the verify loop could not answer a verify request of, by head
 	// (pullHead.key), each with the episode and revision it failed at, how often in a row that
@@ -245,10 +267,10 @@ type Reconciler struct {
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
-	// headWaits is the heads the pass left to read again on purpose: a head whose read
-	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
-	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head
-	// it stamped, which its round reads again in turn (waits.go). markedAt is the newest time a
+	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
+	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
+	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
+	// markedAt is the newest time a
 	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
 	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
 	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the
@@ -263,6 +285,12 @@ type Reconciler struct {
 	markCursor   cistore.MarksCursor
 	servedAt     time.Time
 	servingSince time.Time
+	// givenUp is the heads a pass gave up for good (giveUp) whose stamp and mark did not commit,
+	// each with when: the next pass that takes such a head up gives it up again with no read of
+	// GitHub, whose refusal no read mends. A head is forgotten once its give-up commits, and
+	// verifyForget after that time where no pass has taken it up since (forgetGivenUp). It is in
+	// memory alone, and only Pass touches it.
+	givenUp map[headKey]time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). startRead says
@@ -278,6 +306,11 @@ type Reconciler struct {
 	// recent window (recentSince, recentUntil) has finished (readRecentRuns). It is in memory
 	// alone, so a process's first pass sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
+	// queuedJobs is what each listing of the jobs of an attempt GitHub held queued past
+	// CIResultsQueueLimit answered (abandonedRun): a job, no job, or 404. It holds only such
+	// attempts, a handful, in memory alone, so a process lists each one's jobs once and names each
+	// abandoned one once. Only Pass touches it.
+	queuedJobs map[specresults.RunKey]jobsAnswer
 	// recentSince and recentUntil are the window of creation times this process's recent listings
 	// list (readRecentRuns), every one of them, a retry in a later pass included.
 	//
@@ -358,7 +391,7 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 }
 
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
-// githubapp.Client.request records GitHub's own limit in the shared ledger itself, so the pass
+// githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
 // records nothing here; scope is what the request was budgeted under, which a limit GitHub
 // answered with rather than one already held does not carry. The stop ends the limit's wait after
 // the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a

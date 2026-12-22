@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -32,12 +33,14 @@ const (
 
 // listingBoard is a Dispatch whose project listing answers listing, and whose event log of each
 // listed issue is an empty page, since the listing leaves out of admission a listed issue whose
-// log it reads and Dispatch fails to serve (listedWrite). Every other call is unavailable, as a
-// Dispatch whose dependencies are down answers (checkWakeDispatch): what the boot's other calls of
-// Dispatch get is not what this test is about.
+// log it reads and Dispatch fails to serve (listedWrite). It answers the calls only a daemon on
+// dispatch_token_broker makes (answersWhoami), which workflowConfig's is: without the whoami the
+// boot's credential probe waits until the test's wait runs out. Every other call is unavailable,
+// as a Dispatch whose dependencies are down answers (checkWakeDispatch): what the boot's other
+// calls of Dispatch get is not what this test is about.
 func listingBoard(t *testing.T, listing []map[string]any) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		key, events := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/issues/"), "/events")
 		var body any
@@ -55,7 +58,7 @@ func listingBoard(t *testing.T, listing []map[string]any) string {
 		if err := json.NewEncoder(w).Encode(body); err != nil {
 			t.Errorf("write Dispatch %s: %v", r.URL.Path, err)
 		}
-	}))
+	})))
 	t.Cleanup(server.Close)
 	return server.URL
 }
@@ -102,7 +105,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		listedIssue(readmitted, "backlog", "", 3, true),
 	})
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -130,7 +133,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 		closed.LingerUntil = &lingers
 		parent := root
 		for _, write := range []record.Issue{closed, issue(child, root, &parent, phase.Done, 3, "done", "V"), issue(readmitted, readmitted, nil, phase.Admitted, 8, "todo", "W")} {
-			if err := records.PutIssue(ctx, tx, write); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, write, write.Phase); err != nil {
 				return err
 			}
 		}

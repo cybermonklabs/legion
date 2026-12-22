@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -29,8 +30,8 @@ const PROJECT = "MENTION";
 /** The role the comment mentions. */
 const TARGET = "role:legion-infra-infra-1-architect";
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the state directory
-// once the `describe` below has ended, and hands the stack's to a removal it does not wait for.
+// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
+// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
@@ -53,6 +54,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const argv = ["comment", "--issue", issue, "--body", body, "--mention", mention];
       const child = Bun.spawn([process.execPath, ENTRY, ...argv], {
         env: {
+          ...bunCacheOff,
           PATH: SHELL_PATH,
           HOME: directories.state,
           DISPATCH_STATE_DIR: directories.state,

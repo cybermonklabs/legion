@@ -32,6 +32,7 @@ import {
   WriteBoundError,
   WriteDiscardedError,
 } from "./keyed-write";
+import type { WritePick } from "./write-groups";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "./write-storage";
 import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
 
@@ -1597,6 +1598,52 @@ test("a sign-out out holds its person's writes until Dispatch answers it", async
     expect(writes.rows()).toEqual([]);
   });
 });
+
+// A sign-out that waits its turn and is discarded signed no one out, so every write of its
+// person it held goes on, as after a refused one. The app's sign-out never waits so: it has no
+// line, and a take-up of what a reload kept does not hold it back either, since it joins its
+// line at once (`Writes.run`). So this one is pressed on the line of alice's status change, which
+// keeps failing at the connection: the sign-out waits behind it and holds it, and alice discards
+// the sign-out.
+test("a sign-out discarded while it waits its turn lets the writes it held go on", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    let attempts = 0;
+    const failing = () => {
+      attempts += 1;
+      return Promise.reject(dropped());
+    };
+    void statusWrite(writes, failing, { target: "issue:CORE-1" }).catch(() => {});
+    await settle();
+    const signOut = writes
+      .run({
+        detail: null,
+        endsWithSession: true,
+        kind: plainWrite,
+        label: "Sign out",
+        presentation: "indicator",
+        request: sends.answer({ method: "POST", path: "/auth/logout" }, async () => ({ ok: true })),
+        target: "issue:CORE-1",
+      })
+      .catch((error: unknown) => error);
+    await settle();
+    const held = attempts;
+    await tick(10_000);
+    expect(attempts, "the sign-out did not hold the status change").toBe(held);
+    const waiting = writes.rows().find((write) => write.label === "Sign out");
+    expect([waiting?.status, waiting?.sent]).toEqual(["queued", false]);
+
+    expect(writes.discard(waiting?.id ?? 0)).toBe(true);
+    expect(await signOut).toBeInstanceOf(WriteDiscardedError);
+    await tick(2_000);
+    expect(
+      attempts,
+      "the status change stayed held after its person's sign-out was discarded"
+    ).toBeGreaterThan(held);
+    expect(writes.rows().map((write) => write.label)).toEqual(["CORE-1 set to done"]);
+  });
+});
+
 // A hold let go because its tab went, while Dispatch still named the person
 // (`releaseUnsettled`), is not the end of that sign-out: the gone tab's own request may still
 // reach Dispatch after this page's read did. A lapse within `KEYED_SEND_ATTEMPT_MS` of that
@@ -3307,4 +3354,119 @@ test("a kept refusal its kind reads as one only of an older build's request is t
       for (const tab of tabs) tab.close();
     }
   });
+});
+
+// A reader of one subject hears of the writes of that subject alone, and reads them alone: a
+// change of another write tells it nothing and leaves it the same array of its own.
+test("a reader of one subject is told of the changes of its subject's writes alone, and reads them in press order", async () => {
+  const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
+  /** What refuses each write's attempt, by label, held until the row refuses it. */
+  const refusers = new Map<string, (refusal: Error) => void>();
+  const press = (label: string, subject: string): Promise<unknown> => {
+    const answer = Promise.withResolvers<unknown>();
+    refusers.set(label, answer.reject);
+    return writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label,
+        method: "PATCH",
+        presentation: "indicator",
+        subject,
+        write: attemptOf(patch, () => answer.promise),
+      })
+      .catch((refusal: unknown) => refusal);
+  };
+  let toldOfA = 0;
+  let toldOfEvery = 0;
+  const stopA = writes.subscribe(() => {
+    toldOfA += 1;
+  }, [{ subject: "a" }]);
+  const stopEvery = writes.subscribe(() => {
+    toldOfEvery += 1;
+  });
+  try {
+    const pressedB = press("B", "b");
+    expect(toldOfA).toBe(0);
+    expect(toldOfEvery).toBeGreaterThan(0);
+    expect(writes.picked({ subject: "a" })).toEqual([]);
+    void press("A1", "a");
+    void press("A2", "a");
+    const ofA = writes.picked({ subject: "a" });
+    expect(ofA.map(({ label }) => label)).toEqual(["A1", "A2"]);
+    const toldBefore = toldOfA;
+    expect(toldBefore).toBeGreaterThan(0);
+
+    refusers.get("B")?.(verdict);
+    expect(await pressedB).toBe(verdict);
+    expect(writes.picked({ subject: "b" })).toMatchObject([{ label: "B", status: "refused" }]);
+    expect(toldOfA).toBe(toldBefore);
+    expect(writes.picked({ subject: "a" })).toBe(ofA);
+
+    refusers.get("A1")?.(verdict);
+    await settle();
+    expect(toldOfA).toBeGreaterThan(toldBefore);
+    expect(writes.picked({ subject: "a" }).map(({ label, status }) => [label, status])).toEqual([
+      ["A1", "refused"],
+      ["A2", "sending"],
+    ]);
+  } finally {
+    stopA();
+    stopEvery();
+    writes.clear();
+  }
+});
+
+/** A kind whose writes the store holds by the name their record carries (`WriteKind.named`). */
+const namedWrite = defineWriteKind<{ readonly name: readonly string[] }>({
+  kept: (value): value is { readonly name: readonly string[] } =>
+    typeof value === "object" && value !== null && "name" in value,
+  name: "test-named",
+  named: ({ name }) => name,
+});
+
+// A write its kind names sits by that name and under each prefix of it. A new name moves it, and
+// tells the readers of the prefix it left and of the prefix it joined, once each.
+test("a reader of a name's prefix reads each write named under it, and hears of one that moves in or out", async () => {
+  const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
+  const refused = [["x", "1"], ["x", "2"], ["y"]].map((name) =>
+    writes
+      .run({
+        detail: { name },
+        kind: namedWrite,
+        label: name.join("/"),
+        method: "PATCH",
+        presentation: "indicator",
+        write: attemptOf(patch, () => Promise.reject(verdict)),
+      })
+      .catch((refusal: unknown) => refusal)
+  );
+  expect(await Promise.all(refused)).toEqual([verdict, verdict, verdict]);
+  const labels = (pick: WritePick) => writes.picked(pick).map(({ label }) => label);
+  expect({
+    any: labels({ under: [] }),
+    named: labels({ named: ["x", "1"] }),
+    x: labels({ under: ["x"] }),
+    y: labels({ under: ["y"] }),
+  }).toEqual({ any: ["x/1", "x/2", "y"], named: ["x/1"], x: ["x/1", "x/2"], y: ["y"] });
+  const told = { x: 0, y: 0 };
+  const stopX = writes.subscribe(() => {
+    told.x += 1;
+  }, [{ under: ["x"] }]);
+  const stopY = writes.subscribe(() => {
+    told.y += 1;
+  }, [{ under: ["y"] }]);
+  try {
+    const [moved] = writes.picked({ named: ["x", "1"] });
+    writes.amend(moved?.id ?? 0, namedWrite, () => ({ name: ["y", "1"] }));
+    expect({ told, x: labels({ under: ["x"] }), y: labels({ under: ["y"] }) }).toEqual({
+      told: { x: 1, y: 1 },
+      x: ["x/2"],
+      y: ["x/1", "y"],
+    });
+  } finally {
+    stopX();
+    stopY();
+    writes.clear();
+  }
 });

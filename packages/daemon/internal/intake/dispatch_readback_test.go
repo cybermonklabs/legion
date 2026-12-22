@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -96,20 +97,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 			requireAsked(t, d, 1, 0, 0)
 		})
 	}
-
-	t.Run("an issue.updated Dispatch does not store", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "issue-updated")
-		r := newReadBack(t)
-		r.feed.marker = marker
-		d := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
-		r.requireReads(t, pair.asked())
-		r.requireNothingPrepared(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		r.requireNotStoredLine(t, notStoredWant{subject: pair.subject, eventID: pair.eventID(), read: true, issue: pair.key, seq: pair.seq})
-		requireAsked(t, d, 1, 0, 0)
-	})
 
 	// The issue.updated delivered decodes to a fact; the event Dispatch stores under its id is a
 	// comment on no ask, which decodes to none.
@@ -232,10 +219,10 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 
 // A Dispatch fact already recorded is not read again: a second delivery of one stored event makes
 // no read and runs no handler, not even its ReadFact, and its line, its stream position and a
-// replay of it keep the bookkeeping of a duplicate. Another project's event and an event that
-// decodes to no fact make no read either. A recorded id is a duplicate on any subject: the same
-// event delivered again on another issue's subject makes no read, prepares and applies nothing,
-// and writes the duplicate line, naming that subject, and no not-stored line.
+// replay of it keep the bookkeeping of a duplicate. Another project's event makes no read
+// either. A recorded id is a duplicate on any subject: the same event delivered again on another
+// issue's subject makes no read, prepares and applies nothing, and writes the duplicate line,
+// naming that subject, and no not-stored line.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {
@@ -276,19 +263,6 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
 		d := r.deliver(r.message("notifications.dispatch.issue.OTHER-1.issue.updated", pair.envelope, 10, readBackStored))
-		r.requireReads(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		requireAsked(t, d, 1, 0, 0)
-	})
-
-	t.Run("an event that decodes to no fact", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "comment-created-ask-reply")
-		envelope := editedEnvelope(t, pair.envelope, func(event map[string]any) { delete(object(t, event, "payload"), "ask_id") })
-		r := newReadBack(t)
-		r.feed.store(pair.key, pair.id, pair.event)
-		d := r.deliver(r.message(pair.subject, envelope, 10, readBackStored))
 		r.requireReads(t)
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
@@ -341,7 +315,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			} else {
 				missing.ReadDispatchProjectEvent = nil
 			}
-			if _, err := OpenConsumers(ctx, js, pool, missing); err == nil || !strings.Contains(err.Error(), field) {
+			if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), missing); err == nil || !strings.Contains(err.Error(), field) {
 				t.Errorf("OpenConsumers without %s = %v, want a refusal naming that field", field, err)
 			}
 			if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
@@ -349,7 +323,7 @@ func TestOpenConsumersRefusesASpecWithNoReaderOfDispatchEvents(t *testing.T) {
 			}
 		})
 	}
-	if _, err := OpenConsumers(ctx, js, pool, spec); err != nil {
+	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); err != nil {
 		t.Errorf("OpenConsumers of the same spec with a reader: %v, want the consumers opened", err)
 	}
 	if _, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project)); err != nil {

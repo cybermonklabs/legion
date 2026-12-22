@@ -40,6 +40,29 @@ type ChainReader interface {
 
 var errNoChainReader = errors.New("catchup: no chain reader is bound")
 
+// SweepWatermarkReader reads the sweep watermark of a role mailbox subject from the role service's
+// catch-up endpoint: the sequence at or below which the role service committed to delete, before it
+// deleted anything there.
+type SweepWatermarkReader interface {
+	ReadSweepWatermark(ctx context.Context, roleSubject string) (uint64, error)
+}
+
+var errNoSweepWatermarkReader = errors.New("catchup: no sweep-watermark reader is bound")
+
+// sweepWatermark is roleSubject's sweep watermark as the bound reader answers it. With no reader
+// bound it answers errNoSweepWatermarkReader, never 0, so a role predecessor that only the
+// watermark explains stays unexplained and its read answers unavailable.
+func (s *Service) sweepWatermark(ctx context.Context, roleSubject string) (uint64, error) {
+	if s.sweepWatermarks == nil {
+		return 0, errNoSweepWatermarkReader
+	}
+	watermark, err := s.sweepWatermarks.ReadSweepWatermark(ctx, roleSubject)
+	if err != nil {
+		return 0, fmt.Errorf("read the sweep watermark of %s: %w", roleSubject, err)
+	}
+	return watermark, nil
+}
+
 func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error) {
 	if s.chain == nil {
 		return nil, errNoChainReader
@@ -84,14 +107,18 @@ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error)
 	return rows, nil
 }
 
+// progressKey is a predecessor's progress key as read at the leader: its name and subject, its last
+// revision, whether it holds no value (no message or a delete marker), and the value it holds under
+// the identity read.
 type progressKey struct {
 	name    string
 	subject string
 	last    uint64
+	empty   bool
 	value   listenerwire.CatchupPredecessorProgress
 }
 
-func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity string) (progressKey, error) {
+func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string) (progressKey, error) {
 	name, err := native.PredecessorProgressKey(sid, cid, pred)
 	if err != nil {
 		return progressKey{}, err
@@ -100,15 +127,16 @@ func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity str
 	if err != nil {
 		return progressKey{}, err
 	}
-	msg, err := s.store.LastBySubject(ctx, positionsStream, subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return progressKey{name: name, subject: subject}, nil
-	}
+	msg, read, err := s.readKey(ctx, conn, positionsStream, subject, ReadMissKey)
 	if err != nil {
 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
 	}
+	if read == keyUnlisted {
+		return progressKey{name: name, subject: subject, empty: true}, nil
+	}
 	key := progressKey{name: name, subject: subject, last: msg.Sequence}
-	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+	if read == keyMarker {
+		key.empty = true
 		return key, nil
 	}
 	value, err := listenerwire.DecodeCatchup[listenerwire.CatchupPredecessorProgress](msg.Data)
@@ -123,11 +151,13 @@ func (s *Service) readProgress(ctx context.Context, sid, cid, pred, identity str
 }
 
 // An unacknowledged write may already be durable. Reading its revision again avoids overwriting
-// progress another replica committed while this replica waited for the acknowledgement.
-func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (bool, error) {
+// progress another replica committed while this replica waited for the acknowledgement. A key that
+// holds no value is written through the guard (createIfAbsent): a value it finds is read again as a
+// refused write's is, and a record the leader cannot read is an error.
+func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (bool, error) {
 	var unconfirmed *listenerwire.CatchupPredecessorProgress
 	for {
-		key, err := s.readProgress(ctx, sid, cid, pred, identity)
+		key, err := s.readProgress(ctx, conn, sid, cid, pred, identity)
 		if err != nil {
 			return false, err
 		}
@@ -143,15 +173,22 @@ func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity s
 		if err != nil {
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err = s.store.UpdateKey(attempt, native.PositionsBucket, key.name, data, key.last)
-		cancel()
+		write := func(ctx context.Context, expected uint64) (uint64, error) {
+			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			defer cancel()
+			return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
+		}
+		if key.empty {
+			_, err = s.createIfAbsent(ctx, conn, positionsStream, key.subject, kindProgress, write)
+		} else {
+			_, err = write(ctx, key.last)
+		}
 		switch {
 		case err == nil:
 			return true, nil
 		case ctx.Err() != nil:
 			return false, ctx.Err()
-		case errors.Is(err, bus.ErrWrongLastSequence):
+		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
 		case errors.Is(err, bus.ErrUnacknowledged):
 			unconfirmed = &next
 		default:
@@ -160,7 +197,7 @@ func (s *Service) changeProgress(ctx context.Context, sid, cid, pred, identity s
 	}
 }
 
-func (s *Service) storeProgress(ctx context.Context, sid, cid, identity string, chain []ChainRow, report native.ProgressReport) error {
+func (s *Service) storeProgress(ctx context.Context, conn *bus.Client, sid, cid, identity string, chain []ChainRow, report native.ProgressReport) error {
 	states := make(map[string]PredecessorState, len(chain))
 	for _, row := range chain {
 		states[row.Predecessor] = row.State
@@ -170,7 +207,7 @@ func (s *Service) storeProgress(ctx context.Context, sid, cid, identity string, 
 			continue
 		}
 		var capped bool
-		changed, err := s.changeProgress(ctx, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+		changed, err := s.changeProgress(ctx, conn, sid, cid, entry.Session, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
 			capped = entry.LastSeq > value.SentThrough
 			target := min(entry.LastSeq, value.SentThrough)
 			if target <= value.Progress {
@@ -189,8 +226,8 @@ func (s *Service) storeProgress(ctx context.Context, sid, cid, identity string, 
 	return nil
 }
 
-func (s *Service) raiseSentThrough(ctx context.Context, sid, cid, pred, identity string, seq uint64) error {
-	_, err := s.changeProgress(ctx, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
+func (s *Service) raiseSentThrough(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, seq uint64) error {
+	_, err := s.changeProgress(ctx, conn, sid, cid, pred, identity, func(value listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool) {
 		if value.SentThrough >= seq {
 			return value, false
 		}
@@ -200,12 +237,15 @@ func (s *Service) raiseSentThrough(ctx context.Context, sid, cid, pred, identity
 	return err
 }
 
+// inheritance is one request's walk of its session's predecessors: conn is the connection the walk
+// reads and writes the stores on.
 type inheritance struct {
 	sid, cid     string
 	identity     string
 	tail         uint64
 	requestID    string
 	scope        contextScope
+	conn         *bus.Client
 	visibilities visibilities
 }
 
@@ -216,11 +256,11 @@ type predecessor struct {
 }
 
 func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainRow) (*predecessor, error) {
-	progress, err := s.readProgress(ctx, in.sid, in.cid, row.Predecessor, in.identity)
+	progress, err := s.readProgress(ctx, in.conn, in.sid, in.cid, row.Predecessor, in.identity)
 	if err != nil {
 		return nil, err
 	}
-	return &predecessor{row: row, progress: progress, floors: &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}}}, nil
+	return &predecessor{row: row, progress: progress, floors: &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn}}, nil
 }
 
 func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame) (bool, error) {
@@ -238,18 +278,14 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	if err != nil || frame.Sequence <= floor {
 		return false, err
 	}
-	visibility, err := s.originVisibility(ctx, &in.visibilities, item.OriginProject)
-	if err != nil {
-		return false, fmt.Errorf("read the visibility of project %s: %w", item.OriginProject, err)
-	}
-	return in.scope.permits(item.OriginProject, item.OriginSubject, visibility), nil
+	return s.permitted(ctx, in.conn, &in.visibilities, in.scope, item.OriginProject, item.OriginSubject)
 }
 
 func (s *Service) nextCopy(ctx context.Context, in *inheritance, p *predecessor, from uint64) (bus.SubjectMessage, bool, bool, error) {
 	if from > in.tail {
 		return bus.SubjectMessage{}, false, false, nil
 	}
-	msg, err := s.store.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
+	msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
 	if errors.Is(err, bus.ErrNoMessage) || err == nil && msg.Sequence > in.tail {
 		return bus.SubjectMessage{}, false, false, nil
 	}
@@ -294,7 +330,7 @@ func (s *Service) applyProgress(ctx context.Context, sid, cid string, report nat
 	if len(report) == 0 {
 		return nil
 	}
-	taken, err := s.captureTail(ctx)
+	taken, err := s.captureTail(ctx, s.store)
 	if err != nil {
 		return err
 	}
@@ -302,5 +338,5 @@ func (s *Service) applyProgress(ctx context.Context, sid, cid string, report nat
 	if err != nil {
 		return err
 	}
-	return s.storeProgress(ctx, sid, cid, taken.identity, chain, report)
+	return s.storeProgress(ctx, s.store, sid, cid, taken.identity, chain, report)
 }

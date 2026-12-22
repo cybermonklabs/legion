@@ -8,6 +8,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // An issue fact of an issue the workflow records nothing of, at or below the applied sequence of
@@ -78,9 +80,10 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 					}
 				}
 				if row.recorded {
-					return records.PutIssue(ctx, tx, record.Issue{Key: row.key, Tree: row.key, Project: "LEGION", Title: row.key, Phase: phase.Admitted,
+					return recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: row.key, Tree: row.key, Project: "LEGION", Title: row.key, Phase: phase.Admitted,
 						Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "A", LastDispatchSeq: 5, Repo: "acme/widgets",
 						DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+
 				}
 				return nil
 			}); err != nil {
@@ -95,7 +98,7 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 				}
 				return Result{}, nil
 			})
-			result, err := ApplyFact(ctx, pool, "dispatch", "fact-of-"+row.key, row.fact, recorder)
+			result, err := ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "fact-of-"+row.key, row.fact, recorder)
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -124,7 +127,7 @@ func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
 	ctx := context.Background()
 	const key = "LEGION-912"
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Admitted,
+		if err := recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Admitted,
 			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 5, Repo: "acme/widgets",
 			DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
 			return err
@@ -143,7 +146,7 @@ func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
 		handed = append(handed, fact)
 		return Result{}, nil
 	})
-	if _, err := ApplyFact(ctx, pool, "api", "own-write-of-"+key, view, recorder); err != nil {
+	if _, err := ApplyFact(ctx, testpg.ForProject(pool), "api", "own-write-of-"+key, view, recorder); err != nil {
 		t.Fatalf("ApplyFact of the recorded issue's view: %v", err)
 	}
 	if len(handed) != 1 || handed[0].(DispatchIssue).Observed || handed[0].(DispatchIssue).Seq != 6 {

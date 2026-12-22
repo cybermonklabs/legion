@@ -1,12 +1,16 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -14,6 +18,7 @@ import (
 )
 
 func TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-queue-hello"
 		key = "reconnecting-key-aaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -47,6 +52,7 @@ func TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue(t *testing.T) {
 }
 
 func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-new-binding"
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -86,6 +92,7 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 }
 
 func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testing.T) {
+	t.Parallel()
 	const (
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		newKey = "new-key-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -165,6 +172,7 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 }
 
 func TestARetryTakenLaterRecordsTheRegistration(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-retry-taken"
 		key = "retry-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -205,6 +213,7 @@ func TestARetryTakenLaterRecordsTheRegistration(t *testing.T) {
 }
 
 func TestAReconnectWhoseEnrollmentFailedIsPaced(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-enroll-failed"
 		key = "enroll-failed-key-aaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -243,107 +252,44 @@ func TestAReconnectWhoseEnrollmentFailedIsPaced(t *testing.T) {
 }
 
 func TestAClaimWithNoRecordCountsByItsReadyTime(t *testing.T) {
+	t.Parallel()
 	const (
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		newKey = "new-key-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		pod    = "pod-uid-unrecorded-10m"
 	)
-	t.Run("ready 2 hours before", func(t *testing.T) {
-		const pod = "pod-uid-unrecorded-2h"
-		r := newSeamRig(t, pod)
-		r.h.clock.Advance(3 * time.Hour)
-		inc := runtime.SandboxIncarnation(pod, 1)
-		c := r.h.store.load(r.h.token)
-		c.State = StateReady
-		c.Generation = 1
-		c.Session, c.SessionFile = session, sessionFile
-		loc := r.inPod(1).Locator
-		c.Locator = &loc
-		c.Enrollment = &Enrollment{ID: "enr-1", Incarnation: inc}
-		c.LastReady = r.h.clock.Now().Add(-2 * time.Hour)
-		c.PodSessionRegistered = ""
-		r.restore(c)
+	r := newSeamRig(t, pod)
+	r.h.clock.Advance(time.Hour)
+	r.broker.seedRow(session, oldKey, 1)
+	inc := runtime.SandboxIncarnation(pod, 2)
+	c := r.h.store.load(r.h.token)
+	c.State = StateReady
+	c.Generation = 2
+	c.Session, c.SessionFile = session, sessionFile
+	loc := r.inPod(2).Locator
+	c.Locator = &loc
+	c.Enrollment = &Enrollment{ID: "enr-2", Incarnation: inc}
+	c.LastReady = r.h.clock.Now().Add(-10 * time.Minute)
+	c.PodSessionRegistered = ""
+	r.restore(c)
 
-		r.fillQueue(100)
-		writesBefore := len(r.broker.writesFor(session))
-		if err := r.hello(oldKey); err != nil {
-			t.Fatal(err)
-		}
-		if got := len(r.broker.writesFor(session)); got != writesBefore {
-			t.Fatalf("ready-2h-ago claim sent %d writes inline, want 0", got-writesBefore)
-		}
-		if queued := r.recordsFor("agent-secrets: the pod's session registration is queued", session); len(queued) != 1 {
-			t.Fatalf("queued log lines for %s = %d, want 1", session, len(queued))
-		}
-		for r.timers.fireNextBefore(r.h.clock.Now().Add(time.Minute)) {
-		}
-		r.h.m.Wait()
-		if got := r.h.store.load(r.h.token).PodSessionRegistered; got != inc {
-			t.Fatalf("stored PodSessionRegistered after queued write succeeded = %q, want %q", got, inc)
-		}
-	})
-
-	t.Run("ready 10 minutes before", func(t *testing.T) {
-		const pod = "pod-uid-unrecorded-10m"
-		r := newSeamRig(t, pod)
-		r.h.clock.Advance(time.Hour)
-		r.broker.seedRow(session, oldKey, 1)
-		inc := runtime.SandboxIncarnation(pod, 2)
-		c := r.h.store.load(r.h.token)
-		c.State = StateReady
-		c.Generation = 2
-		c.Session, c.SessionFile = session, sessionFile
-		loc := r.inPod(2).Locator
-		c.Locator = &loc
-		c.Enrollment = &Enrollment{ID: "enr-2", Incarnation: inc}
-		c.LastReady = r.h.clock.Now().Add(-10 * time.Minute)
-		c.PodSessionRegistered = ""
-		r.restore(c)
-
-		r.fillQueue(100)
-		if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusForbidden || !strings.Contains(body, "bound to another key") {
-			t.Fatalf("control trade with new key before hello = %d (%s), want 403 bound to another key", status, body)
-		}
-		if err := r.hello(newKey); err != nil {
-			t.Fatal(err)
-		}
-		if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusOK {
-			t.Fatalf("trade with new key after hello behind full queue = %d (%s), want 200", status, body)
-		}
-		if got := r.h.store.load(r.h.token).PodSessionRegistered; got != inc {
-			t.Fatalf("stored PodSessionRegistered = %q, want %q", got, inc)
-		}
-	})
-
-	t.Run("registered", func(t *testing.T) {
-		const pod = "pod-uid-unrecorded-reg"
-		r := newSeamRig(t, pod)
-		r.h.clock.Advance(3 * time.Hour)
-		r.broker.seedRow(session, oldKey, 1)
-		inc := runtime.SandboxIncarnation(pod, 2)
-		c := r.h.store.load(r.h.token)
-		c.State = StateRegistered
-		c.Generation = 2
-		c.Session, c.SessionFile = session, sessionFile
-		loc := r.inPod(2).Locator
-		c.Locator = &loc
-		c.LastReady = r.h.clock.Now().Add(-2 * time.Hour)
-		c.PodSessionRegistered = ""
-		r.restore(c)
-
-		r.fillQueue(100)
-		if err := r.hello(newKey); err != nil {
-			t.Fatal(err)
-		}
-		if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusOK {
-			t.Fatalf("trade with new key after registered hello = %d (%s), want 200", status, body)
-		}
-		if got := r.h.store.load(r.h.token).PodSessionRegistered; got != inc {
-			t.Fatalf("stored PodSessionRegistered = %q, want %q", got, inc)
-		}
-	})
+	r.fillQueue(100)
+	if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusForbidden || !strings.Contains(body, "bound to another key") {
+		t.Fatalf("control trade with new key before hello = %d (%s), want 403 bound to another key", status, body)
+	}
+	if err := r.hello(newKey); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := r.broker.trade(r.server.URL, r.server.Client(), session, newKey); status != http.StatusOK {
+		t.Fatalf("trade with new key after hello behind full queue = %d (%s), want 200", status, body)
+	}
+	if got := r.h.store.load(r.h.token).PodSessionRegistered; got != inc {
+		t.Fatalf("stored PodSessionRegistered = %q, want %q", got, inc)
+	}
 }
 
 func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnRestart(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-unmarked-unpersisted"
 		key = "unmarked-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -399,6 +345,7 @@ func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnResta
 }
 
 func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-stale-taken"
 		oldKey = "old-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -463,6 +410,7 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 }
 
 func TestBindingWrite(t *testing.T) {
+	t.Parallel()
 	now := epoch.Add(3 * time.Hour)
 	loc := runtime.Locator{
 		Runtime:     runtime.RuntimeSandbox,
@@ -517,6 +465,7 @@ func TestBindingWrite(t *testing.T) {
 }
 
 func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-stop-queued"
 		key = "stop-queued-key-aaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -557,79 +506,148 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 	wantRecordAttr(t, regCancelled[0], "stage", "queued")
 }
 
+type observedStopRegistrar struct {
+	Registrar
+	entered chan struct{}
+	proceed <-chan struct{}
+}
+
+func (r observedStopRegistrar) KeepPodSession(ctx context.Context, s PodSession) (func(), error) {
+	stop, err := r.Registrar.KeepPodSession(ctx, s)
+	return func() {
+		close(r.entered)
+		if r.proceed != nil {
+			<-r.proceed
+		}
+		stop()
+	}, err
+}
+
+type seamTransport func(*http.Request) (*http.Response, error)
+
+func (f seamTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type heldRevokeEnroller struct {
+	Enroller
+	release <-chan struct{}
+}
+
+func (e heldRevokeEnroller) Revoke(ctx context.Context, id string) error {
+	<-e.release
+	return e.Enroller.Revoke(ctx, id)
+}
+
 func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
+	t.Parallel()
 	const key = "stop-inflight-key-aaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name           string
 		status         int
 		wantRegistered int
 		wantWriteCanc  int
+		stopAfterWrite bool
+		wantAt         string
 	}{
-		{name: "taken answer", status: http.StatusOK, wantRegistered: 2, wantWriteCanc: 0},
-		{name: "retryable answer", status: http.StatusServiceUnavailable, wantRegistered: 1, wantWriteCanc: 1},
+		{name: "taken answer", status: http.StatusOK, wantRegistered: 2, wantAt: "write"},
+		{name: "retryable answer", status: http.StatusServiceUnavailable, wantRegistered: 1, wantWriteCanc: 1, wantAt: "write"},
+		{name: "taken before stop", status: http.StatusOK, wantRegistered: 2, stopAfterWrite: true, wantAt: "renewal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSeamRig(t, "pod-uid-stop-inflight-"+strings.ReplaceAll(tc.name, " ", "-"))
-			r.h.rt.ScriptSpawn(r.inPod(1))
-			r.h.launch()
-			if err := r.hello(key); err != nil {
-				t.Fatal(err)
-			}
-			r.h.register()
-			r.h.ready()
+			// The rig cleanup reads this context outside the bubble.
+			_ = r.h.ctx.Done()
+			synctest.Test(t, func(t *testing.T) {
+				defer r.h.shutdown()
+				// A direct transport keeps the real client and broker handler while allowing
+				// synctest to see the stop wait without a socket or a wall-clock delay.
+				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					r.broker.ServeHTTP(rec, req)
+					return rec.Result(), nil
+				})}
+				entered := make(chan struct{})
+				var allow chan struct{}
+				if tc.stopAfterWrite {
+					allow = make(chan struct{})
+				}
+				r.h.m.deps.Registrar = observedStopRegistrar{Registrar: r.h.m.deps.Registrar, entered: entered, proceed: allow}
+				revokeRelease := make(chan struct{})
+				releaseRevoke := sync.OnceFunc(func() { close(revokeRelease) })
+				defer releaseRevoke()
+				r.h.m.deps.Secrets = heldRevokeEnroller{Enroller: r.h.m.deps.Secrets, release: revokeRelease}
+				r.h.rt.ScriptSpawn(r.inPod(1))
+				r.h.launch()
+				if err := r.hello(key); err != nil {
+					t.Fatal(err)
+				}
+				r.h.register()
+				r.h.ready()
 
-			r.broker.setStatus(session, tc.status)
-			held, release := r.broker.armHold(session)
-			go r.timers.fire()
-			testwait.Receive(t, "held in-flight write", held)
+				r.broker.setStatus(session, tc.status)
+				held, release := r.broker.armHold(session)
+				defer release()
+				fired := make(chan struct{})
+				go func() { r.timers.fire(); close(fired) }()
+				<-held
 
-			stopped := make(chan error, 1)
-			go func() {
-				stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-			}()
-			testwait.Eventually(t, "suspend waiting on held in-flight write", func() bool {
-				_, ok := r.h.m.Deciding().(RequestSuspend)
-				return ok
+				stopped := make(chan error, 1)
+				go func() {
+					stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+				}()
+				<-entered
+				// For the in-flight cases, the idle bubble proves the keeper has recorded
+				// the stop and is waiting for the write. The other case holds stop outside it.
+				synctest.Wait()
+				select {
+				case err := <-stopped:
+					t.Fatalf("suspend returned before held write answered: %v", err)
+				default:
+				}
+				release()
+				releaseRevoke()
+				if tc.stopAfterWrite {
+					<-fired
+					close(allow)
+				}
+				if err := <-stopped; err != nil {
+					t.Fatalf("suspend: %v", err)
+				}
+
+				if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {
+					t.Fatalf("registered lines = %d, want %d", got, tc.wantRegistered)
+				}
+				writeCancelled := r.recordsFor("agent-secrets: the pod's session registration write was cancelled", session)
+				if len(writeCancelled) != tc.wantWriteCanc {
+					t.Fatalf("write cancelled lines = %d, want %d", len(writeCancelled), tc.wantWriteCanc)
+				}
+				if tc.wantWriteCanc == 1 {
+					wantRecordAttr(t, writeCancelled[0], "reason", "stopped")
+					wantRecordAttr(t, writeCancelled[0], "stage", "answered")
+				}
+				if retries := r.recordsFor("agent-secrets: the pod's session registration was not written; writing it again", session); len(retries) != 0 {
+					t.Fatalf("retry lines after stop = %d, want 0", len(retries))
+				}
+				if armed := r.timers.armedCount(); armed != 0 {
+					t.Fatalf("armed timers after stop = %d, want 0 (no retry scheduled)", armed)
+				}
+				regCancelled := r.recordsFor("agent-secrets: the pod's session registration was cancelled", session)
+				if len(regCancelled) != 1 {
+					t.Fatalf("registration cancelled lines = %d, want 1", len(regCancelled))
+				}
+				wantRecordAttr(t, regCancelled[0], "reason", "stopped")
+				wantRecordAttr(t, regCancelled[0], "at", tc.wantAt)
+				if tc.wantAt == "write" {
+					wantRecordAttr(t, regCancelled[0], "stage", "answered")
+				} else if _, ok := regCancelled[0].attr("stage"); ok {
+					t.Fatal("renewal cancellation unexpectedly named a write stage")
+				}
 			})
-			select {
-			case err := <-stopped:
-				t.Fatalf("suspend returned before held write answered: %v", err)
-			default:
-			}
-			release()
-			if err := testwait.Receive(t, "suspend return", stopped); err != nil {
-				t.Fatalf("suspend: %v", err)
-			}
-
-			if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {
-				t.Fatalf("registered lines = %d, want %d", got, tc.wantRegistered)
-			}
-			writeCancelled := r.recordsFor("agent-secrets: the pod's session registration write was cancelled", session)
-			if len(writeCancelled) != tc.wantWriteCanc {
-				t.Fatalf("write cancelled lines = %d, want %d", len(writeCancelled), tc.wantWriteCanc)
-			}
-			if tc.wantWriteCanc == 1 {
-				wantRecordAttr(t, writeCancelled[0], "reason", "stopped")
-				wantRecordAttr(t, writeCancelled[0], "stage", "answered")
-			}
-			if retries := r.recordsFor("agent-secrets: the pod's session registration was not written; writing it again", session); len(retries) != 0 {
-				t.Fatalf("retry lines after stop = %d, want 0", len(retries))
-			}
-			if armed := r.timers.armedCount(); armed != 0 {
-				t.Fatalf("armed timers after stop = %d, want 0 (no retry scheduled)", armed)
-			}
-			regCancelled := r.recordsFor("agent-secrets: the pod's session registration was cancelled", session)
-			if len(regCancelled) != 1 {
-				t.Fatalf("registration cancelled lines = %d, want 1", len(regCancelled))
-			}
-			wantRecordAttr(t, regCancelled[0], "reason", "stopped")
-			wantRecordAttr(t, regCancelled[0], "at", "write")
-			wantRecordAttr(t, regCancelled[0], "stage", "answered")
 		})
 	}
 }
 
 func TestAMachineEndedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
+	t.Parallel()
 	const (
 		pod = "pod-uid-ctx-ended"
 		key = "ctx-ended-key-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

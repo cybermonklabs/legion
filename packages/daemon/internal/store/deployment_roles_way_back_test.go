@@ -22,8 +22,6 @@ import (
 
 // deploymentRolesWayBackSource is the operator's outbox cleanup procedure.
 // Read its SQL directly so the behavioral test executes the operator's statements, not a copy.
-//
-//ci:reads docs/rollbacks/20261130141605_deployment_roles.md deploymentRolesWayBack reads its fenced SQL for TestTheDeploymentRolesWayBackLeavesWhatTheReleaseBeforeReads
 const deploymentRolesWayBackSource = "../../../../docs/rollbacks/20261130141605_deployment_roles.md"
 
 func deploymentRolesWayBack(t *testing.T) string {
@@ -77,7 +75,7 @@ func tokenRoleBeforeTheRoles(token string) bool {
 
 // mergeForwardBeforeTheRoles is record.MergeForwardMessage as the release before declares it: every
 // field of this release's shape but Checks, which the release before does not decode. The way back
-// to it strips `checks` from the queued rows first (docs/kubernetes.md, "Rolling back the release
+// to it strips `checks` from the queued rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md, "Rolling back the release
 // that names the checks a merge forward waits on").
 type mergeForwardBeforeTheRoles struct {
 	Role        claim.Role              `json:"role"`

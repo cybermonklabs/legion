@@ -15,7 +15,7 @@ func inheritedOffer(r *rig) nativeclient.SendInherited {
 	r.t.Helper()
 	id := r.subscribe()
 	return one[nativeclient.SendInherited](r.t, r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
-		RequestID: id, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.view().ReadSeq, TailAt: r.now, PredecessorMail: true},
+		RequestID: id, Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: r.view().ReadSeq, TailAt: r.now, PredecessorMail: true, Registration: tailRegistration(streamA, r.now)},
 	}}))
 }
 

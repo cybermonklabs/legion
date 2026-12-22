@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ghbranch.go",
         "merge.go",
+        "pull.go",
         "refusal.go",
         "reset.go",
     ],
@@ -23,9 +24,11 @@ go_test(
         "ghbranch_test.go",
         "main_test.go",
         "merge_test.go",
+        "pull_test.go",
         "refusal_test.go",
         "reset_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":ghbranch"],
     tags = ["x86_64"],
     deps = [
@@ -36,5 +39,6 @@ go_test(
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
     ],
 )

@@ -81,12 +81,7 @@ import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
-import {
-  useFieldTextarea,
-  useQuoteIntake,
-  useQuotePlacement,
-  withQuote,
-} from "../threads/quote-reply";
+import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -178,6 +173,7 @@ import {
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
+import { heldText } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -200,6 +196,7 @@ import {
   unedited,
   waitsBesideComment,
 } from "./send-request";
+import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
@@ -262,7 +259,9 @@ function ComposerDiscardQuestion({
 }
 
 /** While Send refuses, the line under it says why - on screen, for a reader with no pointer to
- *  hover it - and once the draft can go, how to send it. */
+ *  hover it. A draft that can go leaves the line empty: how to send is on the help page, not on
+ *  the box. The empty line keeps one line's height, so a one-line reason - the empty draft's, as
+ *  a send lands - does not grow the box, which would move a page scrolled past it. */
 function ComposerSendHint({
   footId,
   footTone,
@@ -273,8 +272,8 @@ function ComposerSendHint({
   readonly submitReason: string | undefined;
 }): ReactNode {
   return (
-    <p className={`text-xs ${footTone}`} id={footId}>
-      {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
+    <p className={`min-h-[1lh] text-xs ${footTone}`} id={footId}>
+      {submitReason}
     </p>
   );
 }
@@ -427,10 +426,8 @@ export interface OutlineAnswers {
 }
 
 /** What the issue page's box is named by, in its host's words: the form, the field by what it
- *  writes, the list of who the write is delivered to, and the field's description, which says
- *  what the line's keys do. */
+ *  writes, and the list of who the write is delivered to. */
 export interface OutlineNames {
-  readonly description: string;
   readonly field: { readonly ask: string; readonly comment: string; readonly edit: string };
   readonly form: string;
   readonly targets: string;
@@ -572,9 +569,8 @@ export interface OutlineLook {
   /** The kinds the line writes; none while it has a target, which takes a comment, or while the
    *  issue is closed. */
   readonly kinds: readonly OutlineKind[];
-  /** What the form, the field and the list of who the write is delivered to are named by, and
-   *  what the field's description says of its keys, in the host's words (`OutlineNames`). With
-   *  none, the composer's own names, and the field has no description. */
+  /** What the form, the field and the list of who the write is delivered to are named by, in
+   *  the host's words (`OutlineNames`). With none, the composer's own names. */
   readonly names?: OutlineNames;
   /** The words the reference picker in the line draws (`RefPickerWords`). With none, the
    *  picker's own. */
@@ -934,7 +930,7 @@ export function MentionComposer({
       edit !== undefined &&
       held.status === "refused" &&
       offeredBesideComment(held.request, held.refusal)
-        ? offerRefused(held.draft.draft)
+        ? offerRefused(heldText(held))
         : replaceDraft(held.draft.draft),
   });
   const inInbox = outgoing.inboxThreadId !== undefined;
@@ -1011,28 +1007,25 @@ export function MentionComposer({
    *  with the request that supplied them - where the reader did not type it, so their next edit
    *  is measured from here (`previousBody`). */
   const replaceDraft = useCallback((draft: Draft) => {
+    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
+    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
     setBody(draft.body);
     previousBody.current = draft.body;
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
   /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
-   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+   *  the empty line under them once the field holds them (`useQuotePlacement`). The composer
+   *  records them as it records a draft it puts in the field, not as the reader's edit
+   *  (`onBodyChange`), so the reader's next edit is measured from here. */
   const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
   const insertQuote = useCallback(
-    (blocks: readonly string[]) => {
-      const quoted = withQuote(previousBody.current, blocks);
-      if (quoted === null) return;
-      previousBody.current = quoted.text;
-      followedBlocks.current = followEdit(
-        followedBlocks.current,
-        quoted.text,
-        undefined,
-        undefined
-      );
-      setBody(quoted.text);
-      placeQuote(quoted);
-    },
+    (blocks: readonly string[]) =>
+      placeQuote(blocks, (quoted) => {
+        previousBody.current = quoted;
+        followedBlocks.current = followEdit(followedBlocks.current, quoted, undefined, undefined);
+        setBody(quoted);
+      }),
     [placeQuote]
   );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
@@ -1095,6 +1088,11 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
+  // Filled by `DraftPills` while it is mounted: a press that begins in the composer holds the
+  // pills as they are drawn until its click has run, so a References section drawn meanwhile does
+  // not move an upload's Retry and Send from under the pointer. Boxes that draw no pills leave
+  // this empty and do nothing on a press.
+  const pillsHold = useRef<(() => void) | undefined>(undefined);
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
   // pick, or a reply that moves the message to another channel - the live draft takes the new
@@ -1264,7 +1262,7 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
-  const appendToField = useAppendToField(setBody, previousBody);
+  const appendToField = useAppendToField(field, setBody, previousBody);
   // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -1751,6 +1749,7 @@ export function MentionComposer({
       // arms the form's hand-off on a press as a held send does.
       heldSend={heldSend || inInbox}
       outlined={outlined}
+      pillsHold={pillsHold}
       pressCapture={submitPress}
       submit={submit}
     >
@@ -1796,6 +1795,7 @@ export function MentionComposer({
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
           pills={pills}
+          pillsHold={pillsHold}
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
@@ -2127,13 +2127,13 @@ function OutlineControls({
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
           body={body}
-          description={outline.names?.description}
           fieldRef={field}
           held={sending}
           issueKey={pickerIssue}
           label={bodyLabel}
           labelHidden
           look={pageComposer.field}
+          newlineKey="Shift+Enter"
           onChange={onBodyChange}
           onDrop={homes.drop}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
@@ -2164,6 +2164,10 @@ function OutlineControls({
             kinds={outline.kinds}
             onKindChange={onKindChange}
           />
+          {/* Send names the line that already says its reason: the line under the box
+              (`outlineReason`), or the line a press drew (`pressedReason`). Until a press, and
+              once the draft changes the reason, no line says it, so Send keeps the reason on a
+              hidden line of its own (`RefusableButton`). */}
           <RefusableButton
             busy={controls.sendBusy}
             look="page-send"
@@ -2172,7 +2176,9 @@ function OutlineControls({
             refusalShownBy={
               outlineReason !== undefined && submitReason === outlineReason
                 ? controls.footId
-                : pressedReasonId
+                : pressedReason === undefined
+                  ? undefined
+                  : pressedReasonId
             }
             type="submit"
             wordsMark={controls.sendMark}
@@ -2182,7 +2188,7 @@ function OutlineControls({
         </div>
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
-          as its description: empty, and off screen, until that press. */}
+          as its description from that press on: empty, and off screen, until then. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
         id={pressedReasonId}
@@ -2353,6 +2359,7 @@ function ComposerControls({
   kindSwitch,
   optionLabelFields,
   pills,
+  pillsHold,
   replacement,
   replacementField,
   replyQuote,
@@ -2374,6 +2381,7 @@ function ComposerControls({
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
+  readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactElement | false;
@@ -2478,7 +2486,6 @@ function ComposerControls({
       <ComposerFoot
         compact={compact}
         footId={controls.footId}
-        footTone={tones.foot}
         held={controls.sending}
         hint={
           <ComposerSendHint
@@ -2488,6 +2495,7 @@ function ComposerControls({
           />
         }
         pills={pills}
+        pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}

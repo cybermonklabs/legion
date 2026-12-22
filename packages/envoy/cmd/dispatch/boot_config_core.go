@@ -9,15 +9,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/principal"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -44,11 +50,13 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
+		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
 		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
 		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
+		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")
@@ -71,11 +79,20 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
+	if err := largeFileStorageRefusal(boot.LargeFileStorage); err != nil {
+		return bootConfig{}, err
+	}
 	var err error
+	if boot.GitHubLink, err = readGitHubLink(env); err != nil {
+		return bootConfig{}, err
+	}
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
 		}
+	}
+	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
+		return bootConfig{}, err
 	}
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
@@ -106,13 +123,44 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.APIV1End, err = apiV1End(env); err != nil {
 		return bootConfig{}, err
 	}
-	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
+	if boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL"); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// largeFileStorageVariable is the setting that names where the deployment keeps a file larger than
+// an upload may be (bootConfig.LargeFileStorage).
+const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
+
+// largeFileStorageMaxBytes bounds DISPATCH_LARGE_FILE_STORAGE, so the refusal that ends with it
+// stays one line of about 300 bytes.
+const largeFileStorageMaxBytes = 200
+
+// largeFileStorageRefusal is why value, DISPATCH_LARGE_FILE_STORAGE trimmed, refuses the boot, or
+// nil: one that is not UTF-8, one that holds a control character (a line break, a terminal escape,
+// NUL), or one longer than largeFileStorageMaxBytes, any of which the refusal of an upload would
+// carry into every answer, and the CLI print to the agent's terminal as written. The refusal names
+// the setting and the length, never the value.
+func largeFileStorageRefusal(value string) error {
+	switch {
+	case !utf8.ValidString(value):
+		return fmt.Errorf("%s is not UTF-8 text", largeFileStorageVariable)
+	case strings.IndexFunc(value, unicode.IsControl) >= 0:
+		return fmt.Errorf("%s holds a control character; it must be one line of text with none", largeFileStorageVariable)
+	case len(value) > largeFileStorageMaxBytes:
+		return fmt.Errorf("%s holds %d bytes; it may hold at most %d", largeFileStorageVariable, len(value), largeFileStorageMaxBytes)
+	}
+	return nil
 }
 
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL
@@ -175,6 +223,45 @@ func gitHubAPIBaseRefusal(raw string) error {
 	return nil
 }
 
+// defaultGitHubWebOrigin is GitHub's own web origin, where a link start sends a browser unless
+// DISPATCH_GITHUB_WEB_ORIGIN names another.
+const defaultGitHubWebOrigin = "https://github.com"
+
+// readGitHubLink is how the boot takes the GitHub account link's settings (routes.GitHubLink): the
+// App's client id, DISPATCH_APP_CLIENT_ID trimmed, the one the App's JWT names; its OAuth client
+// secret, DISPATCH_GITHUB_LINK_CLIENT_SECRET trimmed; the GitHub web origin,
+// DISPATCH_GITHUB_WEB_ORIGIN as weborigin.Parse writes it, GitHub's own when unset or blank; and
+// the one callback the App registers, DISPATCH_GITHUB_LINK_CALLBACK_URL trimmed, empty when
+// unset. A web origin that is no origin, and a callback that is no absolute http(s) URL or that
+// holds a user, a query or a fragment, refuse the start, naming the setting and never quoting a
+// credential the value could hold. The client secret is never quoted.
+func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
+	link := routes.GitHubLink{
+		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
+		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
+		WebOrigin:    defaultGitHubWebOrigin,
+		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
+		origin, err := weborigin.Parse(raw)
+		if err != nil {
+			return routes.GitHubLink{}, fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err)
+		}
+		link.WebOrigin = origin.String()
+	}
+	if link.CallbackURL != "" {
+		const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
+		if err := credentialURLRefusal(setting, "the GitHub App's callback", link.CallbackURL); err != nil {
+			return routes.GitHubLink{}, err
+		}
+		parsed, err := url.Parse(link.CallbackURL)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return routes.GitHubLink{}, fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(link.CallbackURL))
+		}
+	}
+	return link, nil
+}
+
 // parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
 // setting, so a refusal says which variable to fix.
 func parsePort(name, raw string) (int, error) {
@@ -217,16 +304,20 @@ func apiV1End(env settingValues) (time.Time, error) {
 	return end, nil
 }
 
-// searchFillOff reads DISPATCH_SEARCH_FILL: on, or unset, starts the keyword fill, and off defers
-// it. Any other value refuses the boot, naming the variable.
-func searchFillOff(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_SEARCH_FILL"); value {
+// fillOff reads a background fill's switch once at boot, the setting name: DISPATCH_SEARCH_FILL for
+// the keyword fill, DISPATCH_TEXT_TREE_FILL for the display tree fill. On or unset starts the fill
+// at its saved cursor. Off takes no hold and starts no writer; boot logs the fill's deferred line
+// (searchFillDeferredLine with searchFillTableRows, or textTreeFillDeferredLine). Any other value
+// refuses boot, naming the variable. Present-time search does not read the keyword fill's tables.
+// Search at a cut uses Store.TextVersionsAt and requires the fill to reach the cut (api.search).
+func fillOff(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
 	case "", "on":
 		return false, nil
 	case "off":
 		return true, nil
 	default:
-		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 
@@ -312,4 +403,23 @@ func listenAddress(env settingValues) (string, error) {
 		return "", err
 	}
 	return net.JoinHostPort(host, port), nil
+}
+
+func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, error) {
+	pacing := api.DefaultMeaningVectorsPacing
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
+		duty, err := strconv.ParseFloat(raw, 64)
+		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw)
+		}
+		pacing.Duty = duty
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
+		rate, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || rate <= 0 {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
+		}
+		pacing.WALBytesPerSecond = rate
+	}
+	return pacing, nil
 }

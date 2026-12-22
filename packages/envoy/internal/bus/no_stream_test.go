@@ -206,7 +206,9 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits to
+	// the shared wait's give-up; the bound a row asserts is the one its own call carries.
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -732,11 +734,12 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 }
 
 // The stored path's send again after a reconnect starts under the loop's rule, read once the
-// reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send
-// closes the client's connection and answers that it closed, sendStored dials a new one, and the
-// deadline turns 99 ms away only once the new one is in place: the call fails with the first send's
-// answer, nothing is sent again and nothing is stored. A rule read before the reconnect, while the
-// deadline was still an hour away, sends again and stores the message.
+// reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send, made
+// under a message id so that it may be sent again, closes the client's connection and answers the
+// loss of that connection, sendStored dials a new one (Reconnected), and the deadline turns 99 ms
+// away only once the new one is in place: the call fails with the first send's answer, nothing is
+// sent again and nothing is stored. A rule read before the reconnect, while the deadline was still
+// an hour away, sends again and stores the message.
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
@@ -754,15 +757,16 @@ func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *te
 	client.js = publisher
 	client.mu.Unlock()
 	ctx := &afterReconnectDeadline{Context: context.Background(), client: client, first: first}
-	ack, err := client.sendStored(ctx, &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`)}, nats.Context(ctx))
+	msg := &nats.Msg{Subject: offSubjectEnvelope.Topic, Data: []byte(`{}`), Header: nats.Header{nats.MsgIdHdr: []string{"reconnect-near-deadline"}}}
+	ack, err := client.sendStored(ctx, msg)
 	client.mu.Lock()
 	replaced := client.Conn != first
 	client.mu.Unlock()
 	if !replaced {
 		t.Fatal("sendStored dialed no new connection, so this row holds nothing")
 	}
-	if !errors.Is(err, nats.ErrConnectionClosed) || ack.Resent {
-		t.Fatalf("a publish whose reconnect brought its deadline within 99 ms = %+v, %v, want nats.ErrConnectionClosed and no send again", ack, err)
+	if !errors.Is(err, ErrRequestLostWithConnection) || ack.Resent {
+		t.Fatalf("a publish whose reconnect brought its deadline within 99 ms = %+v, %v, want ErrRequestLostWithConnection and no send again", ack, err)
 	}
 	if ctx.near.Load() == 0 {
 		t.Fatal("the deadline was never read after the reconnect, so the rule was not read where this row holds it")

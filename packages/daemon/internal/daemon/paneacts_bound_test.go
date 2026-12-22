@@ -50,8 +50,9 @@ func boundRowState(t *testing.T) string {
 // package's (TestARunAsThePaneUserEndsAtItsBound), and the gate as the boot and each launch run
 // it, which ends at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound and
 // TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound.
+//
+//nolint:paralleltest // it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
-	// Not parallel: it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 	ctx := context.Background()
 	acts := []struct {
 		name string
@@ -81,6 +82,13 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 				t.Fatal(err)
 			}
 			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{}, paneuser.Lines{})
+		}},
+		{"the outbox removes an issue and its task copies", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
+			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return newPaneActs(pane, nil, "").RemoveIssue(ctx, located, &sync.Mutex{}, paneuser.Lines{})
 		}},
 		{"the outbox reads why a workspace needs provisioning", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")
@@ -196,9 +204,9 @@ printf '%s\n' '{"kind":"done"}'
 // lock, its act and a second provision of the same repository only to its op's bound: the stopped
 // act then fails naming the op and the bound, its helper is gone, the lock is free again, and the
 // second provision, which waited for the lock, takes it and finishes.
+//
+//nolint:paralleltest // the stopped act's op has a bound of its own (paneusertest.Bound), and the second act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
-	// Not parallel: the stopped act's op has a bound of its own (paneusertest.Bound), and the
-	// second act, started once the first holds the lock, has the product's.
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)
@@ -221,15 +229,17 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 		finished <- err
 	}()
 
-	err := testwait.ReceiveWithin(t, paneusertest.RowBound+paneusertest.Past, "the stopped helper's act's answer",
-		"it holds the store lock past its op's bound", first)
+	// An act that holds the store lock past its op's bound holds it for ever: its helper is
+	// stopped. testwait.Receive catches that.
+	err := testwait.Receive(t, "the stopped helper's act's answer", first)
 	var bound *paneuser.BoundError
 	if !errors.As(err, &bound) || bound.Op != paneuser.OpWorkspace || bound.Bound != paneusertest.RowBound {
 		t.Fatalf("the stopped helper's act answered %v, want the end of its bound of %s", err, paneusertest.RowBound)
 	}
 	stopped.Gone(t)
-	if err := testwait.ReceiveWithin(t, paneusertest.Past, "the second provision's answer",
-		"it waits for a store lock the stopped act should have let go", finished); err != nil {
+	// A second provision whose lock the stopped act never let go waits the workspace op's four
+	// hours, past testwait.Receive's bound, which catches it.
+	if err := testwait.Receive(t, "the second provision's answer", finished); err != nil {
 		t.Fatalf("the second provision of the repository failed: %v", err)
 	}
 	if !store.free() {
@@ -248,13 +258,12 @@ func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {
 	waiting := paneusertest.StandIn(t, boundRowAccount(t), asksForTheLockAndWaits)
 	ctx, stop := context.WithTimeout(context.Background(), paneusertest.RowBound)
 	defer stop()
-	answered := make(chan error, 1)
-	go func() {
+	// An act that waits for the store lock past its context's end waits for ever: the row holds
+	// the lock until the act has answered. paneusertest.Ended catches that, with testwait.Receive.
+	err := paneusertest.Ended(t, paneuser.OpWorkspace, func() error {
 		_, err := PaneAct(ctx, waiting.Switch, paneuser.OpWorkspace, paneuser.WorkspaceRequest{Act: paneuser.ActRemove}, PaneAnswers{Store: store})
-		answered <- err
-	}()
-	err := testwait.ReceiveWithin(t, paneusertest.RowBound+paneusertest.Past, "the act's answer",
-		"it waits for the store lock past its context's end", answered)
+		return err
+	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the act answered %v, want the end of its context", err)
 	}

@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -16,30 +18,64 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// recordedPullRequestOf is the pull request of task of key as the record reads it whole, nil for
+// none.
+func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *record.PullRequest {
+	t.Helper()
+	var pr *record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
+		return err
+	})
+	return pr
+}
+
 // heldChild is the wait rig's tree, in a project that runs no production check, with its child
-// LEGION-209 held from admitted with its task stopped, holding tasks, and its pull request #43 open
-// on its own branch: the root stands in implementing, and the root's architect holds its claim as
-// session-architect. Task a is the plan's task that merges, stopped at no act, as the owner's stop
-// leaves a task that never ran, on the child's own branch, so #43 is its own pull request; any
-// other task stands on legion/LEGION-209.<id>.
+// LEGION-209 held with its task stopped, holding tasks, and its pull request #43 open
+// (heldChildIn).
 func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 	t.Helper()
-	rig := newWaitRig(t, "")
+	return heldChildIn(newWaitRig(t, ""), tasks...)
+}
+
+// heldChildIn is heldChild on rig: the root stands in implementing, and the root's architect holds
+// its claim as session-architect. tasks are given in the order they started, and each task that
+// started holds the branch its start gave it: the child's own for the first, which no task stopped
+// before its first step held then, and legion/LEGION-209.<id> for each after it. A task that never
+// ran holds none. Task a is the plan's task that merges, and #43 is its own pull request: on the
+// branch its start gave it, or, where a never ran, on the child's own branch, which a takes at its
+// first start where it needs no other task (record.StoredPlan.TaskOfBranch).
+func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
+	t := rig.t
+	t.Helper()
 	rig.seedRoot(phase.Implementing, "in_progress")
 	parent := waitRoot
 	seedIssue(t, rig.pool, record.Issue{Key: waitChild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
 		Generation: waitGeneration, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
 	seedTasks(t, rig.pool, waitChild, waitGeneration, tasks...)
+	merges, first := claim.IssueBranch(waitChild), true
 	for _, task := range tasks {
+		if !task.place.Started() {
+			continue
+		}
 		branch := claim.IssueBranch(waitChild)
-		if task.id != "a" {
+		if !first {
 			branch += "." + task.id
 		}
+		first = false
 		seedTaskBranch(t, rig.pool, waitChild, task.id, branch)
+		if task.id == "a" {
+			merges = branch
+		}
 	}
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
-		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, Failing: []string{}})
+		Branch: merges, Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedArchitectClaim(t, rig.pool, waitRoot)
 	return rig
 }
@@ -51,6 +87,52 @@ func heldMergedChild(t *testing.T, tasks ...planTask) *waitRig {
 	rig := heldChild(t, tasks...)
 	rig.mergeChild()
 	return rig
+}
+
+// heldChildAfterReplan is the wait rig's tree with its child LEGION-209 where the daemon's own facts
+// leave a child whose one task ran on its own branch, was stopped, and was then made to need a new
+// task: the root stands in implementing, and the root's architect holds its claim as
+// session-architect. The owner's version 1 gives the child one task, a, which the child's first step
+// starts on the child's own branch (startReady), where #43 opens as a's own pull request. The owner
+// stops a, and version 2 makes a need a new task, b: a waits at no act and keeps its branch, which no
+// write of a stop, a move or a version clears, and b starts on legion/LEGION-209.b. leaveB then
+// leaves b at its step, not done, and the owner stops a where it waits. The child stands held from
+// admitted with its task stopped, at in_progress, the status a's start wrote.
+func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
+	t.Helper()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Admitted, "todo")
+	seedArchitectClaim(t, rig.pool, waitRoot)
+	a := givenTask(t, "Build the widget.", "implementer", "tester")
+	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, a)))
+	firstStep(t, rig.pool, rig.engine, waitChild)
+	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
+		UpdatedAt: rig.now})
+	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	a.Needs = []string{"b"}
+	b := givenTask(t, "Build the part.", "implementer", "tester")
+	b.ID = "b"
+	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, a, b)))
+	leaveB(rig)
+	mustTake(t, "the owner's stop of a where it waits", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
+	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
+	if a, b := tasks["a"], tasks["b"]; a.Branch != claim.IssueBranch(waitChild) || b.Branch != claim.IssueBranch(waitChild)+".b" {
+		t.Fatalf("after the re-plan a holds %q and b %q, want a on %s and b on its own branch: the fixture's premise", a.Branch, b.Branch,
+			claim.IssueBranch(waitChild))
+	}
+	if pr := recordedPullRequestOf(t, rig.pool, waitChild, "a"); pr == nil || pr.Number != waitChildNumber {
+		t.Fatalf("a's own pull request after the re-plan = %+v, want #%d: the fixture's premise", pr, waitChildNumber)
+	}
+	return rig
+}
+
+// mergeInRun is GitHub's merge of #43 at the rig's clock. The child's run started at its first step,
+// on that clock, after waitMergedAt, and a merge GitHub made before the run started is no merge of
+// that run (madeInRun), so mergeChild's merge at waitMergedAt would leave the child's work unmerged.
+func mergeInRun(rig *waitRig) {
+	rig.t.Helper()
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: rig.now})
 }
 
 // stoppedBeforeItsFirstStep is the child's one task, a, stopped before its first step went out.
@@ -202,7 +284,7 @@ func TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfIts
 	if ended := rig.stored(waitChild).Ended; ended != nil {
 		t.Fatalf("the stored wait's end = %+v, want none: change %d merged nothing of its own", ended, waitGeneration)
 	}
-	staysHeld(rig, "the done")
+	staysHeld(rig, phase.Admitted, "todo", "the done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "stays held with its task stopped: its next change has merged no pull request of its own.") {
 		t.Fatalf("the set-back = %q, want it to say that the child stays held while its next change has merged no pull request of its own", notice.Reason)
@@ -308,14 +390,14 @@ func echoStatusWrites(rig *waitRig, shown string, seq int64) string {
 	return shown
 }
 
-// staysHeld fails the test unless the child still stands held from admitted for its stopped task, at
-// the status todo, with no row for close-wait.md, no read of its checks and no testing written:
-// nothing after stood it in verifying.
-func staysHeld(rig *waitRig, after string) {
+// staysHeld fails the test unless the child still stands held from from for its stopped task, at
+// status, the one it showed before, with no row for close-wait.md, no read of its checks and no
+// testing written: nothing after stood it in verifying.
+func staysHeld(rig *waitRig, from phase.Phase, status, after string) {
 	rig.t.Helper()
-	rig.stands(waitChild, phase.Held, "todo")
-	if hold := rig.issue(waitChild).Hold; hold == nil || hold.From != phase.Admitted || hold.Reason != record.HoldTaskStopped {
-		rig.t.Fatalf("%s's hold after %s = %+v, want it held from admitted for its stopped task", waitChild, after, hold)
+	rig.stands(waitChild, phase.Held, status)
+	if hold := rig.issue(waitChild).Hold; hold == nil || hold.From != from || hold.Reason != record.HoldTaskStopped {
+		rig.t.Fatalf("%s's hold after %s = %+v, want it held from %s for its stopped task", waitChild, after, hold, from)
 	}
 	for _, kind := range []string{"close_wait_publish", "close_read"} {
 		if got := rig.rows(waitChild, kind); got != 0 {
@@ -333,7 +415,7 @@ func staysHeld(rig *waitRig, after string) {
 func TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
-	staysHeld(rig, "its merge")
+	staysHeld(rig, phase.Admitted, "todo", "its merge")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 	if got := noticesOfKind(t, rig.pool, waitChild, "pr-merged"); len(got) != 1 {
 		t.Fatalf("pr-merged notices on %s = %+v, want one", waitChild, got)
@@ -369,7 +451,7 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 		t.Fatalf("seed the implementer claim of %s: %v", waitChild, err)
 	}
 	doneBy(rig, "session-implementer")
-	staysHeld(rig, "the implementer's done")
+	staysHeld(rig, phase.Admitted, "todo", "the implementer's done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 	want := "Session session-implementer set " + waitChild + " to done, and the daemon set it back." + heldDoneSetBack
 	if notice := setBack(rig, waitChild); notice.Reason != want {
@@ -397,7 +479,7 @@ func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	// seedArchitectClaimIn records the claim under the session ses.
 	seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking, "")
 	doneBy(rig, "ses")
-	staysHeld(rig, "its own architect's done")
+	staysHeld(rig, phase.Admitted, "todo", "its own architect's done")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 	want := []record.StatusWrite{record.ReassertStatusWrite("todo", "done", 2)}
 	if got := statusWrites(t, rig.pool, waitChild); !slices.Equal(got, want) {
@@ -410,24 +492,156 @@ func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 }
 
 // The owning architect's done on a merged child held with its task stopped while another task of its
-// plan is not done leaves the child held, where its tasks put it: task a, which merges and needs b,
-// stays stopped, and so does b, at its implementer's step. The set-back tells the architect why the
-// child stays held and names b.
+// plan is not done leaves the child held, where its tasks put it (heldChildAfterReplan): #43, a's own
+// pull request on the child's own branch, merges; task a, which merges and needs b, stays stopped at
+// no act, and so does b, at its implementer's step. The set-back tells the architect why the child
+// stays held and names b.
 //
-// The fault it catches is a move into verifying that ends only the task that merges, under which the
-// child, read where its tasks put it, stands held over a stored wait and a read of its checks (its
-// control: stoppedMergeVerifies without its read of the plan's other tasks).
+// The fault it catches is a move into verifying that ends only the task that merges while another
+// task is stopped (its control: stoppedMergeVerifies counting a stopped task as done, under which the
+// done's move into verifying fails, since the take of the merge leaves the child held).
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen(t *testing.T) {
 	t.Parallel()
-	merges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskStopped}
-	needed := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskStopped, place: stepPlace(1)}
-	rig := heldMergedChild(t, merges, needed)
+	rig := heldChildAfterReplan(t, func(rig *waitRig) {
+		mustTake(t, "the owner's stop of b", rig.fact(ownersStop(t, rig.issue(waitChild), "b")))
+	})
+	mergeInRun(rig)
 	architectsDone(rig)
-	staysHeld(rig, "the done")
+	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the done")
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	assertTask(t, tasks, "a", record.TaskStopped, record.TaskPlace{})
 	assertTask(t, tasks, "b", record.TaskStopped, stepPlace(1))
 	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "stays held with its task stopped: its plan holds tasks that are not done: b.") {
 		t.Fatalf("the set-back = %q, want it to say that the child stays held while b is not done", notice.Reason)
 	}
+}
+
+// The owning architect's done on a merged child held with its task stopped stands it in verifying
+// though task b of its plan is not done, where b stands as merged: the child stands as in the
+// attestation case (heldChildAwaitingAttestation), with b's own pull request, #45 on the child's own
+// branch that b's start gave it, which b's run names; #45 then merged, so no return can change b
+// and it holds neither a task that needs it nor the merge. #43 merges, and the done stands the child
+// in verifying with b passed.
+//
+// The fault it catches is the stopped merge's read of the plan's other tasks counting b as open,
+// under which the child stays held for a task nothing can return.
+func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAwaitingAttestation(t, true)
+	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
+	rig.mergeChild()
+	architectsDone(rig)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
+}
+
+// The owning architect's done on a merged child held with its task stopped while another task stands
+// held at its step for a failed claim leaves the child held, where its tasks put it
+// (heldChildAfterReplan): the claim of b's agent fails, which holds b at its implementer's step, and
+// the owner stops a where it waits. #43 merges, and the done leaves a stopped at no act and b held.
+// The set-back tells the architect why the child stays held and names b.
+//
+// The fault it catches is a move into verifying that ends only the task that merges while another
+// task is held (its control: stoppedMergeVerifies counting a held task as done).
+func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAfterReplan(t, func(rig *waitRig) {
+		step := planStandingOf(t, rig.pool, rig.engine, waitChild, waitGeneration).plan.Steps["b"][0]
+		mustTake(t, "the failure of b's agent's claim", rig.fact(failedClaimOf(t, waitChild, claim.RoleImplementer, step.Agent)))
+	})
+	mergeInRun(rig)
+	architectsDone(rig)
+	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the done")
+	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
+	assertTask(t, tasks, "a", record.TaskStopped, record.TaskPlace{})
+	assertTask(t, tasks, "b", record.TaskHeld, stepPlace(1))
+	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "stays held with its task stopped: its plan holds tasks that are not done: b.") {
+		t.Fatalf("the set-back = %q, want it to say that the child stays held while b is not done", notice.Reason)
+	}
+}
+
+// The owning architect's done on a merged child held with its task stopped while another task of its
+// plan has passed its steps and waits for its attestation, neither done nor left, leaves the child
+// held, where its tasks put it (heldChildAwaitingAttestation). #43 merges, and the done leaves a
+// stopped and b passed. The set-back tells the architect why the child stays held and names b.
+//
+// The fault it catches is a move into verifying that ends only the task that merges while another
+// task has passed but is not done (its control: stoppedMergeVerifies without its read of the plan's
+// other tasks, under which the done stands the child in verifying at status testing).
+func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskAwaitsItsAttestation(t *testing.T) {
+	t.Parallel()
+	rig := heldChildAwaitingAttestation(t, false)
+	rig.mergeChild()
+	architectsDone(rig)
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "the done")
+	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
+	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+	assertTask(t, tasks, "b", record.TaskPassed, stepPlace(1))
+	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "stays held with its task stopped: its plan holds tasks that are not done: b.") {
+		t.Fatalf("the set-back = %q, want it to say that the child stays held while b is not done", notice.Reason)
+	}
+}
+
+// heldChildAwaitingAttestation is the held child whose run takes task attestations: task b's own
+// step passed, so b stands passed on the child's own branch, waiting for the run's final
+// attestation, its run naming #45, its own pull request there, open, where bOpened says so. Task a,
+// which merges and needs b, started after it on a branch of its own, its join ended on b's passed
+// head, its implementer's step ran with #43 as its own pull request, and its owner stopped it there.
+// Its rows are written through the store in the daemon's order.
+func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
+	t.Helper()
+	pool := attestationPool(t)
+	// The child's run started at its first phase, before either step ran, as a run of this release
+	// starts (record.Store.MarkRunStarted), so it takes task attestations.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
+	})
+	needed := planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)}
+	merges := planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning,
+		place: stepPlace(1)}
+	rig := heldChildIn(newWaitRigOn(t, pool, ""), needed, merges)
+	assertAttestationRun(t, pool, waitChild, waitGeneration)
+	ran := waitMergedAt.Add(-time.Hour)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		// a's start waited for the join of b, which ended on b's passed head (the workflow's taskJoined).
+		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, waitChild, waitGeneration, "a", "joined-a", map[string]string{"b": "head-b"}); err != nil {
+			return err
+		}
+		if err := records.SetJoinResult(ctx, tx, waitChild, waitGeneration, "a", nil, false); err != nil {
+			return err
+		}
+		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
+	})
+	// a's arrival at its implementer's step showed the child in implementing's status, which its stop
+	// leaves as it was.
+	child := rig.issue(waitChild)
+	child.Status, child.DispatchStatus = PhaseStatus(phase.Implementing), PhaseStatus(phase.Implementing)
+	seedIssue(t, pool, child)
+	if bOpened {
+		// A run names the own pull request its branch holds at its start (record.Store.StartRun).
+		seedPR(t, pool, ownPullRequestOfB(record.PullRequestOpen))
+	}
+	// The ended run of a's step names #43, by which the done reads the child's merge
+	// (record.Store.MergeRunPullRequestRow), and b's ended run is the entry its attestation read takes.
+	for _, task := range []planTask{needed, merges} {
+		seedRunAt(t, pool, waitChild, waitGeneration, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: 1},
+			agentClaim(t, waitChild, task.agents[0]), record.RunEntry{Entry: 1}, ran, false)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.StopTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "a"), "the owner stopped it")
+	})
+	standAsRows(t, pool, waitChild)
+	return rig
+}
+
+// ownPullRequestOfB is #45, task b's own pull request on the child's own branch, which b's start
+// gave it (heldChildAwaitingAttestation), at head-b, in state.
+func ownPullRequestOfB(state record.PullRequestState) record.PullRequest {
+	return record.PullRequest{State: state, Issue: waitChild, Repo: waitRepo, Number: 45, Branch: claim.IssueBranch(waitChild), Base: "main",
+		HeadSHA: "head-b", Failing: []string{}}
 }

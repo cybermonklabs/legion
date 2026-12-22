@@ -22,9 +22,6 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 	if !ok {
 		return refuse(badRequest())
 	}
-	if req.Reply() == "" {
-		return listenerwire.CatchupInheritedAnswer{}, false
-	}
 	storeCtx, cancel := context.WithTimeout(ctx, requestWait)
 	err := s.applyProgress(storeCtx, sid, cid, request.Progress)
 	cancel()
@@ -42,7 +39,7 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.Request, "error", err)
 		return refuse(badRequest())
 	}
-	if s.storeRequest(ctx, queueSubject(sid, cid), sid+"."+cid+"."+request.Request, data) {
+	if s.queueRequest(ctx, sid, cid, request.Request, data) {
 		return listenerwire.CatchupInheritedAnswer{}, false
 	}
 	return refuse(unavailableRefusal())
@@ -66,7 +63,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		return native.InheritedReadAnswer{}, err
 	}
 	for {
-		taken, err := s.captureTail(ctx)
+		taken, err := s.captureTail(ctx, s.store)
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
@@ -82,14 +79,18 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		rows := chain[start:]
 		s.hooks.tailCaptured(ctx, queued, taken.tail)
-		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.Request, scope: scope}
+		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.Request, scope: scope, conn: s.store}
 		readCtx, cancel := context.WithDeadline(ctx, readBound)
 		entries, err := s.selectInherited(readCtx, in, rows)
 		cancel()
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
-		if s.identityChanged(ctx, taken.identity) {
+		changed, err := s.identityChanged(ctx, taken.identity)
+		if err != nil {
+			return native.InheritedReadAnswer{}, err
+		}
+		if changed {
 			continue
 		}
 		listed := make([]native.PredecessorSeq, len(rows))
@@ -112,7 +113,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 			if entry.last == 0 {
 				continue
 			}
-			if err := s.raiseSentThrough(ctx, sid, cid, entry.session, taken.identity, entry.last); err != nil {
+			if err := s.raiseSentThrough(ctx, s.store, sid, cid, entry.session, taken.identity, entry.last); err != nil {
 				return native.InheritedReadAnswer{}, fmt.Errorf("raise the sent_through of %s before its frames: %w", entry.session, err)
 			}
 		}

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-catchup` serves nothing until Dispatch's `/healthz`, at the new optional setting
+  `ENVOY_CATCHUP_DISPATCH_HEALTH_URL`, reports `native_removal.step` on and fan-out's readiness
+  entry, read through `fanoutready`, shows its partitions owned. An unset or unanswering address, an
+  answer other than 200, turn-on pending, and a body with no `native_removal` or no `step` read as
+  off. A replica reads both facts once its stores exist and again every 5 seconds until both hold,
+  holding no endpoint subscription, answering no `$SRV.PING.envoy-catchup` and taking no request,
+  retirement or collection pass meanwhile, and logs each fact that fails; once both hold it serves
+  with no restart and reads neither again. `/readyz` does not wait for either fact, and
+  `envoy_catchup_start_waiting` is 1 while the replica waits. `catchup.Config` gains `Step` and
+  `Ownership`, which `cmd/catchup` leaves to the program's own readers.
+time: 2026-12-22T09:00:00Z
+custom:
+    Issue: INFRA-8632

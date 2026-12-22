@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "publish",
     srcs = [
@@ -22,10 +24,11 @@ go_library(
 
 go_test(
     name = "publish_test",
-    srcs = [
-        "parallel_rule_test.go",
-        "stored_live_test.go",
-    ],
+    srcs = ["stored_live_test.go"],
+    deadline = 600,  # keep
+    # Every test file of the package is //go:build natslive, so the target is the natslive build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
     deps = [
         ":publish",
         "//packages/envoy/internal/bus",
@@ -37,7 +40,6 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",

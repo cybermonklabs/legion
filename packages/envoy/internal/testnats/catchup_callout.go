@@ -1,0 +1,321 @@
+//go:build unix
+
+package testnats
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/natscred"
+)
+
+// catchupCalloutQueue is the queue group of the callout's responders, one on each member, so the
+// members' requests are answered once.
+const catchupCalloutQueue = "catchup-callout"
+
+// catchupServiceAccount is the subject of the rig's token: catch-up's ServiceAccount, as a
+// projected Kubernetes token names it.
+const catchupServiceAccount = "system:serviceaccount:envoy:catchup"
+
+// CatchupAnswerMode is how a catch-up cluster's callout answers a dial as
+// natscred.CatchupAnswerUser (CatchupCallout.SetAnswerMode).
+type CatchupAnswerMode int32
+
+const (
+	// AnswerCapped admits the user until the earlier of the token's expiry and the request's iat
+	// plus AnswerLife, or until the token's expiry alone while AnswerLife is 0.
+	AnswerCapped CatchupAnswerMode = iota
+	// AnswerNoExpiry admits the user with no expiry.
+	AnswerNoExpiry
+	// AnswerLongExpiry admits the user until the request's iat plus AnswerLife plus one minute.
+	AnswerLongExpiry
+	// AnswerSilent answers no request, of any user.
+	AnswerSilent
+	// AnswerRefused refuses every dial as the answering user.
+	AnswerRefused
+)
+
+// CatchupCalloutRequest is one authorization request a catch-up cluster's callout read.
+type CatchupCalloutRequest struct {
+	// User and Token are the request's CONNECT user and password, and Name its connection's name.
+	User, Name, Token string
+	// IssuedAt is the request's iat, the member's clock when it sent the request.
+	IssuedAt time.Time
+	// Admitted reports whether the callout admitted the user.
+	Admitted bool
+}
+
+// CatchupCallout is the auth callout of a catch-up cluster (CatchupClusterConfig.Callout), which
+// the test process runs as the callout's service user. It admits a CONNECT as
+// natscred.CatchupStoreUser or natscred.CatchupAnswerUser whose password is the cluster's token
+// (CatchupCluster.TokenFile), placing the user in CatchupStoreAccount with CatchupStorageGrant or
+// CatchupAnswererGrant, and refuses every other request: every other user of the cluster is
+// static and never reaches it. A storage user expires with the token, an answering user as its
+// mode says.
+type CatchupCallout struct {
+	// AnswerLife is the most an answering user lives from its request's iat (AnswerCapped,
+	// AnswerLongExpiry): a test's stand-in for the sending life L.
+	AnswerLife time.Duration
+
+	mode     atomic.Int32
+	mu       sync.Mutex
+	requests []CatchupCalloutRequest
+	watchers []chan CatchupCalloutRequest
+}
+
+// SetAnswerMode sets how the callout answers each later dial as the answering user.
+func (c *CatchupCallout) SetAnswerMode(mode CatchupAnswerMode) { c.mode.Store(int32(mode)) }
+
+// Requests are the authorization requests the callout read, in the order it read them.
+func (c *CatchupCallout) Requests() []CatchupCalloutRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.requests)
+}
+
+// Watch takes each request the callout reads from now on, for a test that holds a channel quiet
+// (testwait.Quiet); a request it has no room for is dropped from it, though Requests keeps it.
+func (c *CatchupCallout) Watch() <-chan CatchupCalloutRequest {
+	watcher := make(chan CatchupCalloutRequest, 1024)
+	c.mu.Lock()
+	c.watchers = append(c.watchers, watcher)
+	c.mu.Unlock()
+	return watcher
+}
+
+func (c *CatchupCallout) record(request CatchupCalloutRequest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.requests = append(c.requests, request)
+	for _, watcher := range c.watchers {
+		select {
+		case watcher <- request:
+		default:
+		}
+	}
+}
+
+// answerExpiry is when an answering user admitted under mode expires, from its request's iat and
+// tokenExpiry, the expiry of the token it presented; zero is none.
+func (c *CatchupCallout) answerExpiry(mode CatchupAnswerMode, iat, tokenExpiry time.Time) time.Time {
+	switch mode {
+	case AnswerNoExpiry:
+		return time.Time{}
+	case AnswerLongExpiry:
+		return iat.Add(c.AnswerLife + time.Minute)
+	}
+	if capped := iat.Add(c.AnswerLife); c.AnswerLife > 0 && capped.Before(tokenExpiry) {
+		return capped
+	}
+	return tokenExpiry
+}
+
+// serve answers the members' authorization requests until the test ends: a connection on each
+// member as the callout's service user, in one queue group, so each member's requests are taken by
+// its own responder, and by another's while its own reconnects.
+func (c *CatchupCallout) serve(t testing.TB, cluster *CatchupCluster) {
+	t.Helper()
+	issuer, err := nkeys.FromSeed([]byte(cluster.keys.IssuerSeed))
+	if err != nil {
+		t.Fatalf("read the catch-up callout's issuer: %v", err)
+	}
+	xkey, err := nkeys.FromCurveSeed([]byte(cluster.keys.XKeySeed))
+	if err != nil {
+		t.Fatalf("read the catch-up callout's curve key: %v", err)
+	}
+	reconnect := func(o *natsgo.Options) error {
+		o.AllowReconnect, o.MaxReconnect = true, -1
+		return nil
+	}
+	for i, server := range cluster.Servers {
+		conn, err := AwaitConnectSeed(t, server.URL(), cluster.keys.ServiceSeed, reconnect, natsgo.Name("catchup-callout"))
+		if err != nil {
+			t.Fatalf("connect the catch-up callout to member %s: %v", cluster.Name(i), err)
+		}
+		t.Cleanup(conn.Close)
+		if _, err := conn.QueueSubscribe("$SYS.REQ.USER.AUTH", catchupCalloutQueue, func(msg *natsgo.Msg) {
+			c.answer(msg, cluster, issuer, xkey)
+		}); err != nil {
+			t.Fatalf("subscribe the catch-up callout on member %s: %v", cluster.Name(i), err)
+		}
+		if err := conn.FlushWithContext(Context(t)); err != nil {
+			t.Fatalf("flush the catch-up callout's subscription on member %s: %v", cluster.Name(i), err)
+		}
+	}
+}
+
+// answer answers msg, one authorization request, as the callout's mode says, sealed to the
+// member's curve key when the member sent one.
+func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer, xkey nkeys.KeyPair) {
+	serverXKey := msg.Header.Get("Nats-Server-Xkey")
+	data := msg.Data
+	if serverXKey != "" {
+		opened, err := xkey.Open(data, serverXKey)
+		if err != nil {
+			return
+		}
+		data = opened
+	}
+	claims, err := jwt.DecodeAuthorizationRequestClaims(string(data))
+	if err != nil {
+		return
+	}
+	request := CatchupCalloutRequest{
+		User: claims.ConnectOptions.Username, Name: claims.ConnectOptions.Name, Token: claims.ConnectOptions.Password,
+		IssuedAt: time.Unix(claims.IssuedAt, 0),
+	}
+	mode := CatchupAnswerMode(c.mode.Load())
+	if mode == AnswerSilent {
+		c.record(request)
+		return
+	}
+	token, tokenExpiry := cluster.token()
+	var (
+		grant   Grant
+		expires time.Time
+		refusal string
+	)
+	switch {
+	case request.Token != token || !time.Now().Before(tokenExpiry):
+		refusal = "the password is not the catch-up cluster's live token"
+	case request.User == natscred.CatchupStoreUser:
+		grant, expires = CatchupStorageGrant(), tokenExpiry
+	case request.User == natscred.CatchupAnswerUser && mode == AnswerRefused:
+		refusal = "the catch-up callout refuses every answering dial"
+	case request.User == natscred.CatchupAnswerUser:
+		grant, expires = CatchupAnswererGrant(), c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
+	default:
+		refusal = "the user is no kind of catch-up's"
+	}
+	request.Admitted = refusal == ""
+	c.record(request)
+	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
+	response.Audience = claims.Server.ID
+	if request.Admitted {
+		user := jwt.NewUserClaims(claims.UserNkey)
+		// In configuration mode the account a user's audience names is the account it joins.
+		user.Audience = CatchupStoreAccount
+		user.Name = request.User
+		if !expires.IsZero() {
+			user.Expires = expires.Unix()
+		}
+		user.Pub.Allow.Add(grant.Publish.Allow...)
+		user.Pub.Deny.Add(grant.Publish.Deny...)
+		user.Sub.Allow.Add(grant.Subscribe.Allow...)
+		user.Sub.Deny.Add(grant.Subscribe.Deny...)
+		if response.Jwt, err = user.Encode(issuer); err != nil {
+			return
+		}
+	} else {
+		response.Error = refusal
+	}
+	encoded, err := response.Encode(issuer)
+	if err != nil {
+		return
+	}
+	out := []byte(encoded)
+	if serverXKey != "" {
+		if out, err = xkey.Seal(out, serverXKey); err != nil {
+			return
+		}
+	}
+	_ = msg.Respond(out)
+}
+
+// catchupToken is a token in a projected ServiceAccount token's form, a JWT whose payload names
+// catch-up's ServiceAccount and expires at expiry, which natscred reads as a token it presents; its
+// signature is random, since the rig's callout compares the token whole.
+func catchupToken(t testing.TB, expiry time.Time) string {
+	t.Helper()
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatalf("make a catch-up token: %v", err)
+	}
+	header, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
+	if err != nil {
+		t.Fatalf("make a catch-up token: %v", err)
+	}
+	payload, err := json.Marshal(map[string]any{"sub": catchupServiceAccount, "iat": time.Now().Unix(), "exp": expiry.Unix()})
+	if err != nil {
+		t.Fatalf("make a catch-up token: %v", err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode(header) + "." + encode(payload) + "." + encode(random)
+}
+
+// writeToken writes token to path in place of what it held, so a reader reads the old token or the
+// new one, never a part of either.
+func writeToken(t testing.TB, path, token string) {
+	t.Helper()
+	next := path + ".next"
+	if err := os.WriteFile(next, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the catch-up token: %v", err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		t.Fatalf("write the catch-up token: %v", err)
+	}
+}
+
+// RenewToken writes a fresh token, expiring TokenLife from now, into TokenFile in place of the
+// token it held, as the kubelet rewrites a projected token; the callout admits only the new one
+// from then on, and connections the old one admitted keep the users they have.
+func (c *CatchupCluster) RenewToken(t testing.TB) {
+	t.Helper()
+	expiry := time.Now().Add(c.tokenLife)
+	token := catchupToken(t, expiry)
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	writeToken(t, c.tokenFile, token)
+	c.liveToken, c.tokenExpiry = token, expiry
+}
+
+// token is the cluster's live token and when it expires.
+func (c *CatchupCluster) token() (string, time.Time) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.liveToken, c.tokenExpiry
+}
+
+// TokenFile is the path of the file that holds the cluster's live token, the projected token
+// catch-up's program reads at each CONNECT (catchup.NATSTokenFileSetting).
+func (c *CatchupCluster) TokenFile() string { return c.tokenFile }
+
+// Callout is the cluster's auth callout, which a test switches between modes mid-test.
+func (c *CatchupCluster) Callout() *CatchupCallout { return c.callout }
+
+// ConnectCatchup is a connection to member's client URL as user, a catch-up kind's CONNECT user,
+// with the cluster's live token as its password and opts after those, closed when the test ends.
+// It waits for the member's answer as AwaitConnectSeed does, and fails the test on a refusal.
+func (c *CatchupCluster) ConnectCatchup(t testing.TB, member int, user string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	token, _ := c.token()
+	conn, err := AwaitConnectSeed(t, c.Servers[member].URL(), "", append([]natsgo.Option{natsgo.UserInfo(user, token)}, opts...)...)
+	if err != nil {
+		t.Fatalf("connect to member %s as %s with the cluster's token: %v", c.Name(member), user, err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// ReloadCallout reloads member with its configuration and one more static user that may do
+// nothing: nats-server takes a change of the static users on a reload as a change of what its
+// callout decides on, and closes every connection the callout admitted on that member
+// (calloutInputsChanged, reloadAuthorization), as a hub reload that changes its users does, and
+// each such client then dials again. It refuses a reload that changes the auth_callout block
+// itself, so the extra user is no auth user of the callout's.
+func (c *CatchupCluster) ReloadCallout(t testing.TB, member int) error {
+	t.Helper()
+	_, extra := User(t)
+	return c.ReloadMember(t, member, c.authorization(t, c.config, extra))
+}

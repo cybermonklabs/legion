@@ -6,10 +6,12 @@ services:
   # set, so this server reaches only the fake listener Playwright starts. It presents the suite's
   # stand-in identity token (packages/dispatch/e2e/fake-listener-account-token) to that listener,
   # which checks no bearer: a Dispatch with no identity refuses every send, to a session: route and
-  # to a role: route alike. The acceptance service builds its own image, so the recipe needs none
-  # of the production service's variables.
+  # to a role: route alike. The acceptance service builds its own image, the dispatchd-test stage of
+  # the Envoy Dockerfile: the testhooks build of the server, which acts on the DISPATCH_TEST_*
+  # settings below, under a local name no release publishes. So the recipe needs none of the
+  # production service's variables.
   postgres-acceptance:
-    image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
     network_mode: host
     # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
     # The command-line settings apply to both new and existing volumes. pg_textsearch's segment
@@ -31,12 +33,19 @@ services:
       start_period: 5s
 
   dispatch-acceptance:
-    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
+    image: legion-dispatchd-test:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG (see deploy/README.md)}
     build:
       context: ../../../..
       dockerfile: packages/envoy/docker/Dockerfile
+      target: dispatchd-test
+      # The browser suite's test build of the dashboard, the one that
+      # packages/dispatch/package.json's build:web:test makes: the rows read the page's query
+      # activity (packages/dispatch/e2e/traffic.ts), which only a build made with
+      # DISPATCH_TEST_HOOKS=1 reads out.
+      args:
+        DISPATCH_TEST_HOOKS: "1"
     network_mode: host
-    entrypoint: ["/usr/local/bin/envoy-dispatch"]
+    entrypoint: ["/out/dispatchd-test"]
     depends_on:
       postgres-acceptance:
         condition: service_healthy

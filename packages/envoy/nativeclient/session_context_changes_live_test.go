@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // The change cases of libs-v-merged-view-go on the live rig (session_live_test.go). The first test
@@ -122,13 +122,7 @@ func held(w *testnats.Withheld) bool {
 func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *testing.T) {
 	t.Parallel()
 	token, topics, authority := largeRegistration(t)
-	// The retry after the lost commit answer is answered from the registration it committed, whose
-	// pair another request saved; catch-up places a saved pair under the mailbox identity now only
-	// where ENVOY_MAILBOXES was created more than S, its clock skew, before the pair, and the rig
-	// creates the stream about a second before it. The service, the servers and the test share one
-	// clock, so S is 0 here: this test proves the change's parts and its one change id, and the
-	// strict registration-pair test proves catch-up's answer under the default S.
-	r := newLiveRigForToken(t, token, true, catchup.ClockSkewSetting+"=0s")
+	r := newLiveRigForToken(t, token, true)
 	tail := r.store(1)
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	tap := newWireTap()
@@ -221,10 +215,10 @@ func TestLibsVMergedViewChangesALargeRegistrationRecoversOnTheRealService(t *tes
 	manifestHeld.Release()
 	await("the commit's answer lost", func([]wireMessage) bool { return held(lostCommit) })
 	committed := r.writer.Head(liveSession, r.ctx)
-	if committed.Value == nil || committed.Value.Registration.Seq == nil || committed.Value.Registration.ID != change {
+	if committed.Value == nil || committed.Value.Registration.ContextRetirementPair == nil || committed.Value.Registration.ID != change {
 		t.Fatalf("the service holds %+v after the lost commit answer, want the registration of change %s", committed, change)
 	}
-	registration := *committed.Value.Registration.Seq
+	registration := committed.Value.Registration.Seq
 	before := len(wire())
 	r.clock.Advance(sessionPeriods.CatchupAnswer)
 	await("the manifest sent again after the lost commit", func(sent []wireMessage) bool { return len(sent) > before })
@@ -339,13 +333,13 @@ func TestLibsVMergedViewChangesBareAnswersAndServiceErrorsOnNATS(t *testing.T) {
 	r.position()
 	identity, tail := r.writer.MailboxIdentity(), r.writer.MailboxTail()
 	tailSubject, readSubject := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx), serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
-	answerer := r.cluster.Connect(t, 0, r.cluster.Answerer)
+	answerer := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	requests := make(chan *nats.Msg, 8)
 	if _, err := answerer.Subscribe(native.CatchupPrefix+"*.session."+liveSession+".*", func(msg *nats.Msg) {
 		switch msg.Subject {
 		case tailSubject:
 			if req, ok := decoded[listenerwire.CatchupTailRequest](t, msg); ok {
-				respond(t, msg, listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: identity, TailSeq: tail, TailAt: time.Now()}})
+				respond(t, msg, listenerwire.CatchupTailAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupTailResult{MailboxStreamID: identity, TailSeq: tail, TailAt: time.Now(), Registration: tailRegistration(identity, time.Now())}})
 			}
 		case readSubject:
 			if req, ok := decoded[listenerwire.CatchupCatchupRequest](t, msg); ok {

@@ -26,16 +26,17 @@ import (
 )
 
 // StreamStatus answers a stream's identity, configuration metadata, stored bytes, creation,
-// first and last sequences, largest message and per-message TTL setting, as the leader's STREAM.INFO
-// says them, with no subjects for an empty filter and the message count of each subject under a filter
-// (wildcards allowed), the subjects outside it left out; a stream that does not exist is
-// ErrNoStream, and a filter a read cannot filter on is refused before anything is sent.
+// first and last sequences, largest message, per-message TTL setting and whether it denies deletes,
+// as the leader's STREAM.INFO says them, with no subjects for an empty filter and the message count
+// of each subject under a filter (wildcards allowed), the subjects outside it left out; a stream
+// that does not exist is ErrNoStream, and a filter a read cannot filter on is refused before
+// anything is sent.
 func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing.T) {
 	t.Parallel()
 	const stream = "STATUS_MAILBOXES"
 	client, js := streamOn(t, testnats.URL(t), jetstream.StreamConfig{
 		Name: stream, Subjects: []string{"mailbox.>"}, Storage: jetstream.MemoryStorage,
-		MaxMsgSize: 4096, AllowMsgTTL: true,
+		MaxMsgSize: 4096, AllowMsgTTL: true, DenyDelete: true,
 		Metadata: map[string]string{StreamIDMetadataKey: "stream-id-1", "owner": "catchup.internal.example"},
 	})
 	ctx := testwait.Context(t)
@@ -59,11 +60,11 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	}
 	want := StreamStatus{
 		ID: info.Config.Metadata[StreamIDMetadataKey], FirstSequence: first, LastSequence: last,
-		Bytes: info.State.Bytes, Metadata: info.Config.Metadata, MaxMessageSize: 4096, AllowsMessageTTL: true,
+		Bytes: info.State.Bytes, Metadata: info.Config.Metadata, MaxMessageSize: 4096, AllowsMessageTTL: true, DeniesDeletes: true,
 	}
 	if status.ID != want.ID || status.FirstSequence != want.FirstSequence || status.LastSequence != want.LastSequence ||
 		status.Bytes != want.Bytes || !maps.Equal(status.Metadata, want.Metadata) ||
-		status.MaxMessageSize != want.MaxMessageSize || status.AllowsMessageTTL != want.AllowsMessageTTL || status.Subjects != nil ||
+		status.MaxMessageSize != want.MaxMessageSize || status.AllowsMessageTTL != want.AllowsMessageTTL || status.DeniesDeletes != want.DeniesDeletes || status.Subjects != nil ||
 		!status.Created.Equal(created) {
 		t.Errorf("StreamStatus(%s) = %+v, want %+v created %s with no subjects", stream, status, want, created)
 	}
@@ -83,8 +84,8 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 	}
 
 	plain, _ := streamOn(t, testnats.URL(t), jetstream.StreamConfig{Name: "STATUS_PLAIN", Subjects: []string{"plain.>"}, Storage: jetstream.MemoryStorage})
-	if status, err := plain.StreamStatus(ctx, "STATUS_PLAIN", ""); err != nil || status.ID != "" || status.AllowsMessageTTL || status.MaxMessageSize > 0 || status.LastSequence != 0 || status.Bytes != 0 {
-		t.Errorf("StreamStatus of a stream with no identity, no TTLs, no message size and no stored bytes = %+v, %v", status, err)
+	if status, err := plain.StreamStatus(ctx, "STATUS_PLAIN", ""); err != nil || status.ID != "" || status.AllowsMessageTTL || status.DeniesDeletes || status.MaxMessageSize > 0 || status.LastSequence != 0 || status.Bytes != 0 {
+		t.Errorf("StreamStatus of a stream with no identity, no TTLs, deletes allowed, no message size and no stored bytes = %+v, %v", status, err)
 	}
 	if status, err := client.StreamStatus(ctx, "STATUS_NONE", ""); !errors.Is(err, ErrNoStream) {
 		t.Errorf("StreamStatus of a stream that does not exist = %+v, %v; want ErrNoStream", status, err)
@@ -96,8 +97,8 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 
 // ConsumerState answers a durable's acknowledgement wait, the count it has yet to deliver, and the
 // stream sequences of its last delivery and of its ack floor, beside how it delivers (pulled, with
-// an explicit acknowledgement and no filter here); a durable the stream does not hold is
-// ErrNoConsumer, and a stream that does not exist ErrNoStream.
+// an explicit acknowledgement, from the first message and with no filter here); a durable the
+// stream does not hold is ErrNoConsumer, and a stream that does not exist ErrNoStream.
 func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 	t.Parallel()
 	const stream = "STATE_QUEUE"
@@ -127,7 +128,12 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 
 	// The server counts a stored message as pending once its signal reaches the durable, which can
 	// come after the publish's acknowledgement, so the read is asked until it counts the third.
-	want := ConsumerState{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pending: 1, Delivered: second, AckFloor: first, Pull: true, AckExplicit: true}
+	want := ConsumerState{
+		ConsumerSettings: ConsumerSettings{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pull: true, AckExplicit: true, DeliverAll: true},
+		Pending:          1,
+		Delivered:        second,
+		AckFloor:         first,
+	}
 	testwait.Until(t, "ConsumerState to answer the durable's wait and positions", func() (string, bool) {
 		state, err := client.ConsumerState(ctx, stream, "worker")
 		if err != nil {

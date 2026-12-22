@@ -419,7 +419,7 @@ func scopeRetirement(t *testing.T) (*rig, nativeclient.SendRetirement) {
 	reg := one[nativeclient.SendRegistration](t, effects)
 	r.step(nativeclient.TailAnswer{Now: r.now, Context: r.sibling, Answer: listenerwire.CatchupTailAnswer{
 		RequestID: one[nativeclient.SendTail](t, effects).Request.RequestID,
-		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now},
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
 	}})
 	return r, one[nativeclient.SendRetirement](t, r.registered(r.sibling, reg, 8))
 }

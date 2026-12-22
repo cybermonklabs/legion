@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -35,8 +36,9 @@ const readerLimit = 32
 const rigSession = "ses_catchup_rig"
 
 // queuedReplies is the operator's reply prefix of the requests a test writes into the queue itself
-// (rig.queue), under its _INBOX_envoy. prefix, which the answering identity publishes on.
-const queuedReplies = operatorInbox + ".queued"
+// (rig.queue), under its _INBOX_envoy. prefix, which the answering identity publishes on: the queue's
+// runs answer it, and no endpoint's reply check sees it.
+const queuedReplies = "_INBOX_envoy.operator.catchup-test.queued"
 
 // newContext is a fresh context id: 64 lowercase hexadecimal characters, the form of a SHA-256.
 func newContext() string { return id.New() + id.New() }
@@ -58,9 +60,12 @@ func merged(requestID, identity string, readSeq uint64) listenerwire.CatchupCatc
 	return listenerwire.CatchupCatchupRequest{RequestID: requestID, MailboxStreamID: identity, ReadSeq: &readSeq}
 }
 
-// rig is a catch-up cluster with every store the service reads, made from their declarations,
-// a writer of stored state (catchuptest.Writer), and the operator's connection, on which the test
-// reads the stores and takes the answers of the requests it writes into the queue itself.
+// rig is a catch-up cluster with every store the service reads, made from their declarations, the
+// role service's bucket of role leases holding one lease, which the service never reads or writes,
+// so a rig fails its test when that bucket's stream ends the test with another first or last
+// sequence or message count than the lease left it, a writer of stored state (catchuptest.Writer),
+// and the operator's connection, on which the test reads the stores and takes the answers of the
+// requests it writes into the queue itself.
 type rig struct {
 	t        *testing.T
 	cluster  *testnats.CatchupCluster
@@ -69,6 +74,14 @@ type rig struct {
 	js       jetstream.JetStream
 	// queued records each answer on queuedReplies, in arrival order.
 	queued *recorder[queuedAnswer]
+	// replicas is every replica the rig started, shared by each rig on makes of it.
+	replicas *replicaSet
+}
+
+// replicaSet is the replicas a rig started, in the order it started them.
+type replicaSet struct {
+	mu  sync.Mutex
+	all []*replica
 }
 
 // rigConfig is what a rig holds beyond its defaults.
@@ -77,10 +90,19 @@ type rigConfig struct {
 	responseThreshold time.Duration
 	// daemonTokens are the Legion project tokens each given a daemon user in the store account.
 	daemonTokens []string
+	// dispatchIdentities are Dispatch's identities, each a machine id in the listener's spelling
+	// (bus.ListenerSpelling), each given a Dispatch user in the store account.
+	dispatchIdentities []string
 	// sessions are the sessions given a session user in the session account beside rigSession.
 	sessions []string
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
+	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm
+	// (testnats.CatchupClusterConfig.StoreRoom), for a test whose writes need more than most. A
+	// test's room is 1.5 times the largest size of its stores, sampled each second with the test
+	// alone, rounded up to 8 MiB; the margin covers growth between samples and the Raft logs, which
+	// nats-server compacts only at 8 MiB a group or on a timer.
+	storeRoom uint64
 }
 
 // queuedAnswer is an answer to a request the test wrote into the queue: the reply subject it came
@@ -94,9 +116,11 @@ type queuedAnswer struct {
 func newRig(t *testing.T, config rigConfig) *rig {
 	t.Helper()
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
-		ResponseThreshold: cmp.Or(config.responseThreshold, responseThreshold),
-		DaemonTokens:      config.daemonTokens,
-		SessionIDs:        append([]string{rigSession}, config.sessions...),
+		ResponseThreshold:  cmp.Or(config.responseThreshold, responseThreshold),
+		DaemonTokens:       config.daemonTokens,
+		DispatchIdentities: config.dispatchIdentities,
+		SessionIDs:         append([]string{rigSession}, config.sessions...),
+		StoreRoom:          config.storeRoom,
 	})
 	for _, store := range catchuptest.Stores() {
 		if config.store != nil {
@@ -104,12 +128,24 @@ func newRig(t *testing.T, config rigConfig) *rig {
 		}
 		catchuptest.Create(t, cluster, store)
 	}
-	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix(operatorInbox))
+	catchuptest.Create(t, cluster, catchuptest.RoleLeases())
+	operator := cluster.Connect(t, 0, cluster.Operator, natsgo.CustomInboxPrefix(natsgrant.OperatorInbox))
 	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}}
+	if _, err := js.Publish(testnats.Context(t), "$KV."+catchuptest.RoleLeasesBucket+".role.lease", []byte("held")); err != nil {
+		t.Fatalf("store a role lease: %v", err)
+	}
+	r := &rig{t: t, cluster: cluster, writer: catchuptest.NewWriter(t, cluster), operator: operator, js: js, queued: &recorder[queuedAnswer]{}, replicas: &replicaSet{}}
+	// Registered after the cluster's and the operator's cleanups, so it runs before they stop what
+	// it reads, and after every cleanup the test registers, its replicas' stops among them.
+	leased := r.roleLeases()
+	t.Cleanup(func() {
+		if state := r.roleLeases(); state != leased {
+			t.Errorf("the role leases' stream moved from %+v, where the rig left it after its lease, to %+v", leased, state)
+		}
+	})
 	if _, err := operator.Subscribe(queuedReplies+".>", func(msg *natsgo.Msg) {
 		body, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](msg.Data)
 		r.queued.add(queuedAnswer{subject: msg.Subject, body: body, err: err})
@@ -122,16 +158,19 @@ func newRig(t *testing.T, config rigConfig) *rig {
 	return r
 }
 
-// replica is one catch-up replica a rig started, whose two connections reach the cluster through a
-// proxy of their own that records every publish they send.
+// replica is one catch-up replica a rig started. Its answering and storage connections reach the
+// cluster through a proxy of their own, and its pinned connection through a second one
+// (Hooks.PinnedURLs); each proxy records every publish its connections send.
 type replica struct {
 	name    string
 	proxy   *testnats.Proxy
+	pinned  *testnats.Proxy
 	service *catchup.Service
 
 	mu sync.Mutex
-	// published is every subject the replica published on so far, in order.
-	published []string
+	// published is every subject the replica published on through proxy so far, and
+	// pinnedPublished every one through pinned, each in order.
+	published, pinnedPublished []string
 }
 
 // replicaConfig is what a replica runs with beyond the cluster's environment.
@@ -144,18 +183,26 @@ type replicaConfig struct {
 	histories catchup.ProfileHistory
 	chain     catchup.ChainReader
 	noChain   bool
+	// sweepWatermarks is the replica's reader of role mailbox subjects' sweep watermarks, none
+	// when nil.
+	sweepWatermarks catchup.SweepWatermarkReader
 	// logger takes the replica's lines, slog.Default() when nil.
 	logger *slog.Logger
 	// env is more of the program's environment, after the rig's.
 	env []string
+	// responseThreshold is the replica's R where its cluster's export shortens R below what New
+	// allows; zero keeps the settings'.
+	responseThreshold time.Duration
 }
 
-// start starts a replica named name whose connections reach member through a proxy of their own.
+// start starts a replica named name whose connections reach member through proxies of their own.
 func (r *rig) start(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
 	proxy := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	pinned := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	config.hooks.PinnedURLs = []string{pinned.URL()}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
-	service := catchuptest.StartWith(r.t, r.cluster, func(c *catchup.Config) {
+	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Now = config.now
 		c.Logger = config.logger
 		if config.chain != nil {
@@ -167,9 +214,29 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 		if config.histories != nil {
 			c.ProfileHistory = config.histories
 		}
+		c.SweepWatermarks = config.sweepWatermarks
 		catchup.SetHooks(c, config.hooks)
 	}, env...)
-	return &replica{name: name, proxy: proxy, service: service}
+	if config.responseThreshold != 0 {
+		catchup.SetResponseThresholdForTest(service, config.responseThreshold)
+	}
+	catchuptest.StartService(r.t, r.cluster, service)
+	p := &replica{name: name, proxy: proxy, pinned: pinned, service: service}
+	r.replicas.mu.Lock()
+	r.replicas.all = append(r.replicas.all, p)
+	r.replicas.mu.Unlock()
+	return p
+}
+
+// proxies is both proxies of every replica the rig started.
+func (r *rig) proxies() []*testnats.Proxy {
+	r.replicas.mu.Lock()
+	defer r.replicas.mu.Unlock()
+	var proxies []*testnats.Proxy
+	for _, p := range r.replicas.all {
+		proxies = append(proxies, p.proxy, p.pinned)
+	}
+	return proxies
 }
 
 // on is r for the subtest t: its waits fail t, and its writer is a connection of t's own.
@@ -181,7 +248,8 @@ func (r *rig) on(t *testing.T) *rig {
 	return &sub
 }
 
-// subjects is every subject the replica published on so far, in the order its proxy read them.
+// subjects is every subject the replica published on its answering and storage connections so far,
+// in the order its proxy read them.
 func (p *replica) subjects(t *testing.T) []string {
 	t.Helper()
 	p.mu.Lock()
@@ -190,11 +258,22 @@ func (p *replica) subjects(t *testing.T) []string {
 	return slices.Clone(p.published)
 }
 
-// count counts the publishes of subject among the replica's subjects so far.
+// pinnedSubjects is every subject the replica published on its pinned connection so far, in the
+// order its proxy read them.
+func (p *replica) pinnedSubjects(t *testing.T) []string {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pinnedPublished = append(p.pinnedPublished, p.pinned.TakeSubjects(t)...)
+	return slices.Clone(p.pinnedPublished)
+}
+
+// count counts the publishes of subject among the replica's subjects so far, on all its
+// connections.
 func (p *replica) count(t *testing.T, subject string) int {
 	t.Helper()
 	n := 0
-	for _, published := range p.subjects(t) {
+	for _, published := range slices.Concat(p.subjects(t), p.pinnedSubjects(t)) {
 		if published == subject {
 			n++
 		}
@@ -275,6 +354,23 @@ func (r *rig) streamInfo(name string) *jetstream.StreamInfo {
 		r.t.Fatalf("read %s's information: %v", name, err)
 	}
 	return info
+}
+
+// roleLeasesLast is the last sequence of the role leases' stream, which the rig made.
+func (r *rig) roleLeasesLast() uint64 {
+	r.t.Helper()
+	return r.roleLeases().last
+}
+
+// roleLeasesState is the first and last sequences and the message count of the role leases'
+// stream: a write moves the last, and a purge or a delete the first or the count.
+type roleLeasesState struct{ first, last, msgs uint64 }
+
+// roleLeases is the role leases' stream's state now.
+func (r *rig) roleLeases() roleLeasesState {
+	r.t.Helper()
+	state := r.streamInfo("KV_" + catchuptest.RoleLeasesBucket).State
+	return roleLeasesState{first: state.FirstSeq, last: state.LastSeq, msgs: state.Msgs}
 }
 
 // durable is the queue's durable's information now.
@@ -578,31 +674,41 @@ func (c *client) framesOf(requestID string, end int) []delivery {
 	return frames
 }
 
-// tail asks the client's context's tail check.
+// tail asks the client's context's tail check. A tail check whose read is inconsistent, or whose
+// value has not landed within landing_wait, answers unavailable with a retry interval, which a
+// loaded test machine reaches; a library asks again, and so does tail, at most tailRetries times.
 func (c *client) tail() listenerwire.CatchupTailResult {
 	c.t.Helper()
 	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbTail), c.sid, c.ctx)
 	if err != nil {
 		c.t.Fatalf("the tail subject: %v", err)
 	}
-	requestID := newRequestID()
-	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: requestID})
-	if err != nil {
-		c.t.Fatalf("encode a tail request: %v", err)
+	for attempt := 0; ; attempt++ {
+		requestID := newRequestID()
+		body, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: requestID})
+		if err != nil {
+			c.t.Fatalf("encode a tail request: %v", err)
+		}
+		msg, err := c.conn.RequestWithContext(testnats.Context(c.t), subject, body)
+		if err != nil {
+			c.t.Fatalf("ask the tail check: %v", err)
+		}
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](msg.Data)
+		if err != nil {
+			c.t.Fatalf("the tail answer %q does not decode: %v", msg.Data, err)
+		}
+		if answer.RequestID == requestID && answer.Refusal != nil && answer.Refusal.Code == listenerwire.CatchupRefusalUnavailable && attempt < tailRetries {
+			continue
+		}
+		if answer.RequestID != requestID || answer.Result == nil {
+			c.t.Fatalf("the tail check answered %s for request %s, want its result", msg.Data, requestID)
+		}
+		return *answer.Result
 	}
-	msg, err := c.conn.RequestWithContext(testnats.Context(c.t), subject, body)
-	if err != nil {
-		c.t.Fatalf("ask the tail check: %v", err)
-	}
-	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](msg.Data)
-	if err != nil {
-		c.t.Fatalf("the tail answer %q does not decode: %v", msg.Data, err)
-	}
-	if answer.RequestID != requestID || answer.Result == nil {
-		c.t.Fatalf("the tail check answered %s for request %s, want its result", msg.Data, requestID)
-	}
-	return *answer.Result
 }
+
+// tailRetries bounds how many times tail asks again after an unavailable answer.
+const tailRetries = 2
 
 // caughtUp is what a client's catch-up following the library's rule ended with.
 type caughtUp struct {
@@ -622,11 +728,12 @@ type caughtUp struct {
 // request id from the durable cursor. It takes a frame only for the pending attempt and only when
 // the frame's Nats-Last-Sequence names the frame it took last, or the attempt's start cursor for its
 // first; a frame of the pending attempt that does not chain ends the attempt, takes no later answer
-// for it, and the client asks again from its durable cursor. It takes the first answer of the
-// pending attempt's request id: unavailable makes it ask again after its retry; a result whose last
-// frame is not the frame it took last, or that ended at the read bound, makes it ask again; any
-// other result ends the catch-up. Each answer is waited for until the test's deadline, past any R a
-// test sets.
+// for it, and the client asks again from its durable cursor. A message on the live subject that does
+// not decode with the contracts' frame decoder fails the test, as framesOf does, since no library
+// can take it. It takes the first answer of the pending attempt's request id: unavailable makes it
+// ask again after its retry; a result whose last frame is not the frame it took last, or that ended
+// at the read bound, makes it ask again; any other result ends the catch-up. Each answer is waited
+// for until the test's deadline, past any R a test sets.
 func (c *client) catchUp(cursor uint64) caughtUp {
 	c.t.Helper()
 	return c.catchUpBy(cursor, false, func(requestID string, from uint64) listenerwire.CatchupCatchupRequest { return own(requestID, from) })
@@ -661,7 +768,7 @@ func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID st
 					if c.lose != nil && c.lose(d) {
 						continue
 					}
-					if d.isFrame() && d.err == nil && d.frame.Kind == native.FrameKindCatchup && d.frame.CatchupRequestID == requestID {
+					if d.isFrame() && (d.err != nil || d.frame.Kind == native.FrameKindCatchup && d.frame.CatchupRequestID == requestID) {
 						from++
 						return d, true
 					}
@@ -673,6 +780,8 @@ func (c *client) catchUpBy(cursor uint64, toTail bool, request func(requestID st
 				return delivery{}, false
 			})
 			switch {
+			case d.isFrame() && d.err != nil:
+				c.t.Fatalf("a frame on %s does not decode with the contracts' decoder: %v (headers %v)", c.live, d.err, d.msg.Header)
 			case d.isFrame() && d.frame.LastSequence == last:
 				out.handled = append(out.handled, d.frame.Sequence)
 				last = d.frame.Sequence

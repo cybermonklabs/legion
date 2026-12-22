@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -273,7 +274,7 @@ func TestGitHubHandler(t *testing.T) {
 			wantRecorded:  1,
 		},
 		{
-			name:          "a finished Actions job on the default branch, of a run with no pull request, publishes its job topic and records nothing",
+			name:          "a finished Actions job on the default branch, of a run with no pull request, publishes its job topic and records no attributed observation",
 			method:        "POST",
 			body:          actionsJob,
 			delivery:      "d-job",
@@ -421,20 +422,23 @@ func TestGitHubHandler(t *testing.T) {
 
 // An alert pages on the `<source> publish failed` line, which says a publish did not complete and
 // may on a redelivery. An envelope refused as too large never will, so it is logged as a refusal
-// and pages no one, while a publish that failed still logs the failure.
+// and pages no one, while a publish that failed still logs the failure. Either line names, after
+// the error, the delivery, its event and the topic whose publish did not complete.
 func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 	var logged capturedLog
-	previous := log.Writer()
+	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
+	const named = ` delivery="d-log" event="push" topic=notifications.github.sjawhar.legion.push.branch.main`
 	for _, tc := range []struct {
 		name      string
 		err       error
 		want, not string
 	}{
-		{"a refusal", fmt.Errorf("publish: %w", bus.ErrTooLarge), "github publish refused:", "github publish failed"},
-		{"a failure", errors.New("nats: no response from stream"), "github publish failed:", "github publish refused"},
+		{"a refusal", fmt.Errorf("publish: %w", bus.ErrTooLarge), "github publish refused: publish: " + bus.ErrTooLarge.Error() + named, "github publish failed"},
+		{"a failure", errors.New("nats: no response from stream"), "github publish failed: nats: no response from stream" + named, "github publish refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
@@ -444,8 +448,8 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 			req.Header.Set("X-GitHub-Event", "push")
 			req.Header.Set("X-Hub-Signature-256", githubSign("s", push))
 			handler.ServeHTTP(httptest.NewRecorder(), req)
-			if got := logged.String(); !strings.Contains(got, tc.want) || strings.Contains(got, tc.not) {
-				t.Fatalf("log = %q, want a %q line and no %q line", got, tc.want, tc.not)
+			if got := logged.String(); !slices.Contains(strings.Split(strings.TrimSpace(got), "\n"), tc.want) || strings.Contains(got, tc.not) {
+				t.Fatalf("log = %q, want the line %q and no %q line", got, tc.want, tc.not)
 			}
 		})
 	}
@@ -454,8 +458,9 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 // Dispatch's redelivery sweep asks for a failed delivery again for 72 hours, under the same
 // X-GitHub-Delivery. The listener's alarms count `<action> refused` and `github publish failed`,
 // so each delivery logs that line at its first failure only and every redelivery's failure as
-// `redelivery <delivery>: …`, which no alarm counts, while the answer stays the same. Another
-// delivery that fails the same way logs the counted line again.
+// `redelivery <delivery>: …`, the same line behind that prefix, which no alarm counts, while the
+// answer stays the same. Another delivery that fails the same way logs the counted line again.
+// Each line names, after the error, its delivery, its event and, for a publish, its topic.
 func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
@@ -476,12 +481,14 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 		publisher         *mockPublisher
 		recorder          *mockRecorder
 		line              string
+		err               error
+		topic             string
 		status            int
 	}{
-		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", http.StatusUnprocessableEntity},
-		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", http.StatusServiceUnavailable},
-		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", http.StatusUnprocessableEntity},
-		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", http.StatusUnprocessableEntity},
+		{"a refused publish", "push", push, &mockPublisher{err: tooLarge}, &mockRecorder{}, "github publish refused", tooLarge, "notifications.github.sjawhar.legion.push.branch.main", http.StatusUnprocessableEntity},
+		{"a failed publish", "push", push, &mockPublisher{err: unavailable}, &mockRecorder{}, "github publish failed", unavailable, "notifications.github.sjawhar.legion.push.branch.main", http.StatusServiceUnavailable},
+		{"a refused CI record", "check_run", checkRun, &mockPublisher{}, &mockRecorder{err: tooLarge}, "github ci record refused", tooLarge, "", http.StatusUnprocessableEntity},
+		{"a refused CI suite record", "check_suite", checkSuite, &mockPublisher{}, &mockRecorder{suiteErr: tooLarge}, "github ci suite record refused", tooLarge, "", http.StatusUnprocessableEntity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged.Reset()
@@ -499,6 +506,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 			}
 			// The alarms' filters read the words after the line's date and time.
 			var counted, repeated []string
+			identities := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				words := strings.SplitN(line, " ", 3)
 				if len(words) < 3 {
@@ -509,13 +517,27 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 					counted = append(counted, rest)
 				case strings.HasPrefix(rest, "redelivery d-again: "+tc.line+": "):
 					repeated = append(repeated, rest)
+				case strings.HasPrefix(rest, `github delivery identity delivery="d-again" `):
+					identities["d-again"]++
+				case strings.HasPrefix(rest, `github delivery identity delivery="d-other" `):
+					identities["d-other"]++
 				default:
 					t.Fatalf("unexpected log line %q", line)
 				}
 			}
-			if len(counted) != 2 || len(repeated) != 1 {
-				t.Fatalf("log = %q, want %q logged for d-again's first failure and d-other's, and its redelivery's logged once as `redelivery d-again: …`",
-					logged.String(), tc.line)
+			want := func(delivery string) string {
+				line := fmt.Sprintf("%s: %v delivery=%q event=%q", tc.line, tc.err, delivery, tc.event)
+				if tc.topic != "" {
+					line += " topic=" + tc.topic
+				}
+				return line
+			}
+			if !slices.Equal(counted, []string{want("d-again"), want("d-other")}) || !slices.Equal(repeated, []string{"redelivery d-again: " + want("d-again")}) {
+				t.Fatalf("counted %q and repeated %q, want %q for d-again's first failure and d-other's, and %q once for d-again's redelivery",
+					counted, repeated, []string{want("d-again"), want("d-other")}, "redelivery d-again: "+want("d-again"))
+			}
+			if identities["d-again"] != 2 || identities["d-other"] != 1 {
+				t.Fatalf("identity lines = %v, want one per delivery", identities)
 			}
 		})
 	}
@@ -596,19 +618,26 @@ func TestAnOverLongGitHubDeliveryIsNeverRememberedAsAFailure(t *testing.T) {
 			}
 		}
 		// The alarms' filters read the words after the line's date and time.
-		var counted int
+		var counted, identities int
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			words := strings.SplitN(line, " ", 3)
 			if len(words) < 3 {
 				t.Fatalf("log line %q has no date and time", line)
 			}
-			if !strings.HasPrefix(words[2], "github publish refused: ") {
-				t.Fatalf("log line %q is not the counted line: nothing of an over-long delivery is remembered, so each of its failures logs that line", line)
+			switch {
+			case strings.HasPrefix(words[2], "github publish refused: "):
+				counted++
+			case strings.HasPrefix(words[2], fmt.Sprintf("github delivery identity delivery=%q ", delivery)):
+				identities++
+			default:
+				t.Fatalf("unexpected log line %q", line)
 			}
-			counted++
 		}
 		if counted != 2 {
 			t.Fatalf("log = %q, want both failures logged `github publish refused: …`", logged.String())
+		}
+		if identities != 2 {
+			t.Fatalf("identity lines = %d, want one per delivery", identities)
 		}
 	})
 }
@@ -712,6 +741,7 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 		rr := httptest.NewRecorder()
 		handler.ServeHTTP(rr, req)
 		var lines []string
+		identities, outcomes := 0, 0
 		for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 			if line == "" {
 				continue
@@ -720,7 +750,28 @@ func TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHa
 			if len(words) < 3 {
 				t.Fatalf("log line %q has no date and time", line)
 			}
-			lines = append(lines, words[2])
+			switch {
+			case strings.HasPrefix(words[2], fmt.Sprintf("github delivery identity delivery=%q ", guid)):
+				identities++
+			case strings.HasPrefix(words[2], fmt.Sprintf("github delivery outcome delivery=%q ", guid)):
+				outcomes++
+			case strings.HasPrefix(words[2], "github publish failed: "),
+				strings.HasPrefix(words[2], "redelivery "+guid+": github publish failed: "),
+				strings.HasPrefix(words[2], "github published "):
+				lines = append(lines, words[2])
+			default:
+				t.Fatalf("unexpected log line %q", line)
+			}
+		}
+		if identities != 1 {
+			t.Fatalf("delivery %s logged %d identity lines, want one", guid, identities)
+		}
+		wantOutcomes := 0
+		if rr.Code == http.StatusOK {
+			wantOutcomes = 1
+		}
+		if outcomes != wantOutcomes {
+			t.Fatalf("delivery %s logged %d outcome lines, want %d", guid, outcomes, wantOutcomes)
 		}
 		return rr.Code, lines
 	}
@@ -1223,8 +1274,10 @@ func TestLegionVerdictRunsNeverReachTheListenersRecord(t *testing.T) {
 }
 
 // A check run GitHub names no pull request for is attributed by its check suite's head branch:
-// the handler records it under the pull request refs/pull/<n>/head names, and records nothing for
-// a suite on any other branch. A verdict so attributed passes the verdict App's rule like any other.
+// the handler records it under the pull request refs/pull/<n>/head names, and makes no attributed
+// record for a suite on any other branch, which goes to the records held of its commit instead
+// (TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords). A verdict so attributed passes the
+// verdict App's rule like any other.
 func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 	const (
 		secret       = "s"
@@ -1303,10 +1356,10 @@ func TestGitHubHandlerAttributesACheckRunByItsSuiteHeadBranch(t *testing.T) {
 		{name: "an empty head branch", suite: map[string]any{"id": 900, "head_branch": ""}},
 		{name: "no check suite at all", suite: nil},
 	} {
-		t.Run("a run on "+head.name+" records nothing", func(t *testing.T) {
+		t.Run("a run on "+head.name+" records nothing attributed", func(t *testing.T) {
 			pub, rec := post(t, verdictAppID, checkRun(t, "unit-tests", "98765", head.suite))
 			if n := len(rec.calls) + len(rec.suiteCalls); n != 0 {
-				t.Fatalf("recorder calls = %d, want 0: %+v", n, rec.calls)
+				t.Fatalf("attributed recorder calls = %d, want 0: %+v", n, rec.calls)
 			}
 			if len(pub.published) != 0 {
 				t.Fatalf("published = %+v, want none", pub.published)

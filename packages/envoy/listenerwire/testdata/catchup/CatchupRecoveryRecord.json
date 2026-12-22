@@ -1,39 +1,132 @@
 {
   "type": "CatchupRecoveryRecord",
   "valid": [
-    {"name":"test-written notifications restore","value":"{\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40}"},
-    {"name":"test-written mailbox restore at zero","value":"{\"recovery_id\":\"mailbox-1\",\"previous_stream_id\":\"mail-old\",\"stream_id\":\"mail-new\",\"restored_through\":0}"},
-    {"name":"original identity-less fan-out snapshot","value":"{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":\"\",\"stream_id\":\"fan-new\",\"restored_through\":7}"},
-    {"name":"omitted previous identity retains reader compatibility","value":"{\"recovery_id\":\"fanout-1\",\"stream_id\":\"fan-new\",\"restored_through\":7}","encoded":"{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":\"\",\"stream_id\":\"fan-new\",\"restored_through\":7}"},
-    {"name":"null previous identity retains reader compatibility","value":"{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":null,\"stream_id\":\"fan-new\",\"restored_through\":7}","encoded":"{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":\"\",\"stream_id\":\"fan-new\",\"restored_through\":7}"},
-    {"name":"graphic Unicode letters marks numbers punctuation symbols","value":"{\"recovery_id\":\"é界́Ⅷ—😀\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740991}"},
-    {"name":"quotes backslashes and HTML remain byte-identical","value":"{\"recovery_id\":\"\\\"\\\\<>&/\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"existing unknown-field and whitespace compatibility","value":" {\"future\":true,\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40} ","encoded":"{\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40}"}
+    {
+      "name": "test-written notifications restore",
+      "value": "{\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40}"
+    },
+    {
+      "name": "test-written mailbox restore at zero",
+      "value": "{\"recovery_id\":\"mailbox-1\",\"previous_stream_id\":\"mail-old\",\"stream_id\":\"mail-new\",\"restored_through\":0}"
+    },
+    {
+      "name": "original identity-less fan-out snapshot",
+      "value": "{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":\"\",\"stream_id\":\"fan-new\",\"restored_through\":7}"
+    },
+    {
+      "name": "omitted previous identity retains reader compatibility",
+      "value": "{\"recovery_id\":\"fanout-1\",\"stream_id\":\"fan-new\",\"restored_through\":7}",
+      "encoded": "{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":\"\",\"stream_id\":\"fan-new\",\"restored_through\":7}"
+    },
+    {
+      "name": "null previous identity retains reader compatibility",
+      "value": "{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":null,\"stream_id\":\"fan-new\",\"restored_through\":7}",
+      "encoded": "{\"recovery_id\":\"fanout-1\",\"previous_stream_id\":\"\",\"stream_id\":\"fan-new\",\"restored_through\":7}"
+    },
+    {
+      "name": "graphic Unicode letters marks numbers punctuation symbols",
+      "value": "{\"recovery_id\":\"é界́Ⅷ—😀\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740991}"
+    },
+    {
+      "name": "quotes backslashes and HTML remain byte-identical",
+      "value": "{\"recovery_id\":\"\\\"\\\\<>&/\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "existing unknown-field and whitespace compatibility",
+      "value": " {\"future\":true,\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40} ",
+      "encoded": "{\"recovery_id\":\"restore-1\",\"previous_stream_id\":\"original\",\"stream_id\":\"middle\",\"restored_through\":40}"
+    }
   ],
   "refused": [
-    {"name":"malformed JSON","value":"{"},
-    {"name":"not an object","value":"[]"},
-    {"name":"missing recovery id","value":"{\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"empty recovery id","value":"{\"recovery_id\":\"\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"ASCII whitespace","value":"{\"recovery_id\":\"two words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"Unicode no-break space","value":"{\"recovery_id\":\"two words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"Unicode next-line whitespace","value":"{\"recovery_id\":\"two\u0085words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"Unicode line separator","value":"{\"recovery_id\":\"two\u2028words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"zero-width format character","value":"{\"recovery_id\":\"word\u200b\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"BOM is not graphic","value":"{\"recovery_id\":\"word\ufeff\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"control character","value":"{\"recovery_id\":\"word\\n\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"lone surrogate","value":"{\"recovery_id\":\"\\ud800\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"invalid previous identity","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"bad identity\",\"stream_id\":\"new\",\"restored_through\":1}"},
-    {"name":"empty destination","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"\",\"restored_through\":1}"},
-    {"name":"missing destination","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"restored_through\":1}"},
-    {"name":"self link","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"same\",\"stream_id\":\"same\",\"restored_through\":1}"},
-    {"name":"missing restored_through","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\"}"},
-    {"name":"null restored_through","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":null}"},
-    {"name":"negative restored_through","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":-1}"},
-    {"name":"fractional restored_through","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1.5}"},
-    {"name":"exponent restored_through","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1e1}"},
-    {"name":"unsafe JSON integer","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740992}"},
-    {"name":"epoch on ordinary stream","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1}"},
-    {"name":"sync false on ordinary stream","value":"{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":false}"}
+    { "name": "malformed JSON", "value": "{" },
+    { "name": "not an object", "value": "[]" },
+    {
+      "name": "missing recovery id",
+      "value": "{\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "empty recovery id",
+      "value": "{\"recovery_id\":\"\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "ASCII whitespace",
+      "value": "{\"recovery_id\":\"two words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "Unicode no-break space",
+      "value": "{\"recovery_id\":\"two words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "Unicode next-line whitespace",
+      "value": "{\"recovery_id\":\"two\u0085words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "Unicode line separator",
+      "value": "{\"recovery_id\":\"two\u2028words\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "zero-width format character",
+      "value": "{\"recovery_id\":\"word\u200b\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "BOM is not graphic",
+      "value": "{\"recovery_id\":\"word\ufeff\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "control character",
+      "value": "{\"recovery_id\":\"word\\n\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "lone surrogate",
+      "value": "{\"recovery_id\":\"\\ud800\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "invalid previous identity",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"bad identity\",\"stream_id\":\"new\",\"restored_through\":1}"
+    },
+    {
+      "name": "empty destination",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"\",\"restored_through\":1}"
+    },
+    {
+      "name": "missing destination",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"restored_through\":1}"
+    },
+    {
+      "name": "self link",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"same\",\"stream_id\":\"same\",\"restored_through\":1}"
+    },
+    {
+      "name": "missing restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\"}"
+    },
+    {
+      "name": "null restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":null}"
+    },
+    {
+      "name": "negative restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":-1}"
+    },
+    {
+      "name": "fractional restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1.5}"
+    },
+    {
+      "name": "exponent restored_through",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1e1}"
+    },
+    {
+      "name": "unsafe JSON integer",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":9007199254740992}"
+    },
+    {
+      "name": "epoch on ordinary stream",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"epoch\":1}"
+    },
+    {
+      "name": "sync false on ordinary stream",
+      "value": "{\"recovery_id\":\"r\",\"previous_stream_id\":\"old\",\"stream_id\":\"new\",\"restored_through\":1,\"sync_completed\":false}"
+    }
   ]
 }

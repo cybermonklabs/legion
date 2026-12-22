@@ -16,18 +16,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child handed over from its lingering tree carries its merge (readmit's carry), and the
-// production check of that merge opens, and starts its first look, when the child closes in its
-// own tree (dispatch://INFRA-5910 D6 and the architect's decision of round 4: no merge opens a
-// check while the issue is in the workflow, and the issue's leave opens the check of the newest
-// merge of its set). LEGION-209, a child of the lingering LEGION-208, stands in merging at
-// generation 1: its own #42 merged, its link of acme/deploy#6990, open, holds its close, and no
-// check of #42's merge is open, so the linger's close has none to wait on and the child is handed
-// over. The hand-over admits it as its own tree at generation 2, carrying #42. Then the link is
-// removed in Dispatch, and the child closes on #42's merge.
+// A child handed over from its tree at the end of that tree's linger carries its merge (readmit's
+// carry), and the production check of that merge opens, and starts its first look, when the child
+// closes in its own tree (dispatch://INFRA-5910 D6 and the architect's decision of round 4: no
+// merge opens a check while the issue is in the workflow, and the issue's leave opens the check of
+// the newest merge of its set). LEGION-209, a child of LEGION-208, whose linger has ended, stands
+// in merging at generation 1: its own #42 merged, its link of acme/deploy#6990, open, holds its
+// close, and no check of #42's merge is open, so the linger's close has none to wait on and the
+// child is handed over. The hand-over admits it as its own tree at generation 2, carrying #42.
+// Then the link is removed in Dispatch, and the child closes on #42's merge.
 //
 // The fault it catches: a merge that opens a check while a link holds the close, which the child
 // carries over the hand-over at a lower generation, and a leave that then closes it as not run
@@ -40,16 +42,17 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil)
+		Linger: time.Hour, Clock: func() time.Time { return fixedNow }, ProductionCheckRole: claim.RoleTester, ProductionCheckBound: 48 * time.Hour}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+			seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 				Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-			records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+			seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 				Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", Base: "main",
 				HeadSHA: "head-42", MergeSHA: "merge-42", Generation: 1, State: record.PullRequestMerged}),
@@ -93,7 +96,7 @@ func TestAHandedOverChildsHeldCheckStartsItsFirstLookAtItsClose(t *testing.T) {
 	}
 	read := intake.CloseChecksRead{Issue: child, Generation: done.Generation, ReadAt: fixedNow.Add(time.Second),
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: child}}}
-	if result, err := intake.ApplyFact(context.Background(), pool, "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "close-read", read, engine, admission); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the read of %s's checks = %+v, %v", child, result.Refusal, err)
 	}
 	done = issue(t, pool, child)

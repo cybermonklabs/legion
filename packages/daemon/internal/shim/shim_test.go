@@ -25,14 +25,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -44,6 +42,10 @@ import (
 // speaks enough of OMP's RPC frames for the bridge to have something real on the other side of
 // its pipes.
 const fakeOMPEnv = "LEGION_SHIM_FAKE_OMP"
+
+// reapHelperEnv carries the plan for a re-executed test binary that runs one shim as a
+// subreaper. It inherits the test process's guarded PATH, not Bazel's initial PATH.
+const reapHelperEnv = "SHIM_REAPER_TEST_HELPER"
 
 const (
 	bootToken = "boot-token-for-the-pane"
@@ -59,9 +61,19 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
 	}
-	// The tests run real git and jj, in the shim's adoption (fixtureenv.MustGuard).
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && os.Getenv(reapHelperEnv) == "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		for _, name := range []string{"git", "go", "jj"} {
+			path, err := exec.LookPath(name)
+			if err != nil || !strings.HasPrefix(filepath.Clean(path), prefix) {
+				fmt.Fprintf(os.Stderr, "Bazel must provide %s from runfiles: resolved %q (%v)\n", name, path, err)
+				os.Exit(1)
+			}
+		}
+	}
+	// The tests run real git and jj, in the shim's workspace read (fixtureenv.MustGuard).
 	fixtureenv.MustGuard()
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // fakeOMPCopy is the path of this test binary, which a test runs as the fake OMP with fakeOMPEnv=1
@@ -116,9 +128,19 @@ func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	}
 }
 
+// The prompt messages the fake OMP ends with a prompt_result: no turn at all, a turn that ran to
+// completion, and a turn that ended in a provider error.
+const (
+	fakePromptNoTurn   = "fake: no turn"
+	fakePromptTurnRuns = "fake: the turn runs"
+	fakePromptTurnErrs = "fake: the turn errs"
+)
+
 // fakeOMP answers a prompt with OMP's own sequence — the ack, then the turn — records every line
 // it reads, and reports on its stdout what the tests need to see from inside the child: that it
-// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. With FAKE_OMP_SCRIPT it
+// started, that a SIGTERM reached it, and a burst of frames on SIGUSR1. A prompt's message picks
+// its turn: "hold" leaves the turn running, and fakePromptNoTurn, fakePromptTurnRuns and
+// fakePromptTurnErrs end the prompt with the prompt_result each names. With FAKE_OMP_SCRIPT it
 // also runs a script of frames once it is ready (runScript).
 func fakeOMP() int {
 	var mu sync.Mutex
@@ -214,8 +236,18 @@ func fakeOMP() int {
 		switch frame.Type {
 		case "prompt":
 			emit(fmt.Sprintf(`{"type":"response","id":%q,"command":"prompt","success":true}`, frame.ID))
+			if frame.Message == fakePromptNoTurn {
+				emit(fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":false,"status":"error","error":{"message":"no model","retryable":false}}`, frame.ID))
+				break
+			}
 			emit(`{"type":"agent_start"}`)
-			if frame.Message != "hold" {
+			switch frame.Message {
+			case "hold":
+			case fakePromptTurnRuns:
+				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"completed"}`, frame.ID))
+			case fakePromptTurnErrs:
+				emit(`{"type":"agent_end"}`, fmt.Sprintf(`{"type":"prompt_result","id":%q,"agentInvoked":true,"status":"error","error":{"message":"overloaded","httpStatus":529,"retryable":true}}`, frame.ID))
+			default:
 				emit(`{"type":"agent_end"}`)
 			}
 		case "fake_end_turn":
@@ -685,18 +717,6 @@ func (c *fakeClock) idle(t *testing.T) {
 	}
 }
 
-// spendBudget checks the command's one armed deadline, then ends its context on the fake.
-// The caller first waits for the jj invocation record, so startup cannot spend the budget.
-func (c *fakeClock) spendBudget(t *testing.T, d time.Duration) {
-	t.Helper()
-	if armed := c.AwaitArmed(t, "the command's budget", 1); len(armed) != 1 || !armed[0].Equal(c.Now().Add(d)) {
-		t.Fatalf("the shim armed %v, want the one command budget of %v from %v", armed, d, c.Now())
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.Advance(d)
-}
-
 // syncBuffer is the shim's log: what the pane shows.
 type syncBuffer struct {
 	testlog.Buffer
@@ -925,7 +945,7 @@ func (p *peer) readLine(t *testing.T) ([]byte, bool) {
 			return nil, false
 		}
 	}
-	// The read's deadline is the one every wait has: the moment the shared wait gives up.
+	// The read's deadline is the one a wait begun now has: the moment the shared wait gives up.
 	deadline, _ := testwait.Context(t).Deadline()
 	if err := p.conn.SetReadDeadline(deadline); err != nil {
 		t.Fatalf("set a read deadline: %v", err)
@@ -1333,6 +1353,49 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	})
 }
 
+// A shim that builds its workspace's CodeGraph index (Config.WarmCodegraph, an issue pod's) tells
+// its agent so in the agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv,
+// whose name the test spells out, as the role's command reads it): the role's `legion
+// working-copy` then builds the index of each task's working copy it makes, under the same guard.
+// A shim that builds none, a tmux pane's or the controller's, tells its agent nothing, even where
+// the environment the shim was started with already names the variable.
+func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
+	const told = "LEGION_WARM_CODEGRAPH"
+	for _, tc := range []struct {
+		name      string
+		warms     bool
+		inherited bool
+		want      string
+	}{
+		{name: "a shim that builds the index", warms: true, want: "1"},
+		{name: "a shim that builds none, started with the variable set", inherited: true, want: "unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := socketPath(t)
+			daemon := listen(t, path)
+			child := newOMP(t, "LEGION_WORKSPACE="+t.TempDir())
+			if tc.inherited {
+				child.env = append(child.env, told+"=1")
+			}
+			cfg := config(t, path, child)
+			if tc.warms {
+				cfg.WarmCodegraph = func(context.Context, procgroup.Starter, string, time.Time) {}
+			}
+			sh := run(t, cfg, newClock())
+			p := daemon.accept(t)
+			p.open(t)
+			value, set := child.environment(t)[told]
+			if !set {
+				value = "unset"
+			}
+			if value != tc.want {
+				t.Errorf("the agent was started with %s %q, want %q", told, value, tc.want)
+			}
+			sh.stop(t)
+		})
+	}
+}
+
 // The shim ends with its child, and the warm-up ends with the shim: the moment the child is told
 // to stop the warm-up's context is ended — the build it started stops on that, not at the child's
 // exit, so an agent that spends its whole grace ignoring SIGTERM costs the stop nothing more — and
@@ -1578,146 +1641,6 @@ func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
 	}
 }
 
-// fakeJJ writes a `jj` that records how it was run and then does what mode says, in a directory
-// of its own put first on PATH: the shim runs PATH's jj, the one the pane's own shell runs.
-func fakeJJ(t *testing.T) (record string) {
-	t.Helper()
-	record = filepath.Join(t.TempDir(), "jj-invocation")
-	bin := t.TempDir()
-	script := `#!/bin/sh
-printf '%s\n' "$@" >> "$FAKE_JJ_RECORD"
-printf 'JJ_USER=%s\nJJ_EMAIL=%s\n' "$JJ_USER" "$JJ_EMAIL" >> "$FAKE_JJ_RECORD"
-case "$FAKE_JJ_MODE" in
-fail) echo "Error: the working copy is stale" >&2; exit 3 ;;
-hang) exec sleep 30 ;;
-esac
-`
-	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
-		t.Fatalf("write the fake jj: %v", err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return record
-}
-
-// `adopt-working-copy` is answered by the shim itself: the one shared adoption command, run by
-// the jj on the shim's PATH on the workspace LEGION_WORKSPACE names — never the directory the
-// shim happens to run in — under the identity the daemon named and within its budget, and OMP
-// never sees the frame. A shim missing LEGION_WORKSPACE refuses, naming it (a PATH without jj is
-// TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH's case). A failure answers `ok: false`
-// with the command's report rather than taking the agent down.
-func TestAdoptWorkingCopyRunsTheSharedMetaeditAndAnswersTheDaemon(t *testing.T) {
-	useCommandBudget(t)
-	for _, tc := range []struct {
-		name        string
-		mode        string
-		noWorkspace bool
-		request     shimwire.AdoptWorkingCopy
-		ok          bool
-		errorHas    []string
-		ranJJ       bool
-	}{
-		{
-			name:    "a clean run",
-			request: shimwire.AdoptWorkingCopy{ID: "a1", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test", TimeoutMs: commandBudgetMillis(t)},
-			ok:      true,
-			ranJJ:   true,
-		},
-		{
-			name:     "jj fails",
-			mode:     "fail",
-			request:  shimwire.AdoptWorkingCopy{ID: "a2", JJUser: "u", JJEmail: "u@example.test", TimeoutMs: commandBudgetMillis(t)},
-			errorHas: []string{"Command failed (exit 3)", "jj log", "the working copy is stale"},
-			ranJJ:    true,
-		},
-		{
-			name:     "jj outlives the budget",
-			mode:     "hang",
-			request:  shimwire.AdoptWorkingCopy{ID: "a3", JJUser: "u", JJEmail: "u@example.test", TimeoutMs: 200},
-			errorHas: []string{"Command timed out after 0.2 s", "jj log"},
-			ranJJ:    true,
-		},
-		{
-			name:     "a request without an identity",
-			request:  shimwire.AdoptWorkingCopy{ID: "a4", TimeoutMs: commandBudgetMillis(t)},
-			errorHas: []string{"no jj identity"},
-		},
-		{
-			name:        "a shim with no LEGION_WORKSPACE",
-			noWorkspace: true,
-			request:     shimwire.AdoptWorkingCopy{ID: "a5", JJUser: "u", JJEmail: "u@example.test", TimeoutMs: commandBudgetMillis(t)},
-			errorHas:    []string{"LEGION_WORKSPACE is not set"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			record := fakeJJ(t)
-			path := socketPath(t)
-			daemon := listen(t, path)
-			child := newOMP(t)
-			cfg := config(t, path, child)
-			// The workspace is a directory of its own: not the test process's working
-			// directory, which is the shim's.
-			workspace := t.TempDir()
-			cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-				"FAKE_OMP_LOG="+child.log, "FAKE_JJ_RECORD="+record, "FAKE_JJ_MODE="+tc.mode)
-			if !tc.noWorkspace {
-				cfg.Env = append(cfg.Env, "LEGION_WORKSPACE="+workspace)
-			}
-			clock := newClock()
-			run(t, cfg, clock)
-			p := daemon.accept(t)
-			p.open(t)
-
-			p.send(t, tc.request)
-			if tc.mode == "hang" {
-				// Spend the budget only after jj records its invocation, its last
-				// act before hanging: the deadline ends a running jj, not one still starting.
-				testwait.Until(t, "the hanging jj to record how it was run", func() (string, bool) {
-					invocation, err := os.ReadFile(record)
-					return string(invocation), err == nil && strings.Contains(string(invocation), "JJ_EMAIL="+tc.request.JJEmail+"\n")
-				})
-				clock.spendBudget(t, time.Duration(tc.request.TimeoutMs)*time.Millisecond)
-			}
-			got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
-			if !ok || got.ID != tc.request.ID || got.OK != tc.ok {
-				t.Fatalf("the shim answered %#v, want a result for %s with ok=%v", got, tc.request.ID, tc.ok)
-			}
-			for _, want := range tc.errorHas {
-				if !strings.Contains(got.Error, want) {
-					t.Fatalf("the result's error %q does not mention %q", got.Error, want)
-				}
-			}
-
-			invocation, err := os.ReadFile(record)
-			if !tc.ranJJ {
-				if err == nil {
-					t.Fatalf("jj ran for a request the shim should have refused: %s", invocation)
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("jj never ran: %v", err)
-				}
-				identity := []string{"JJ_USER=" + tc.request.JJUser, "JJ_EMAIL=" + tc.request.JJEmail}
-				read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", workspace}, identity...)
-				metaedit := append([]string{"metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", workspace}, identity...)
-				want := read
-				if tc.ok {
-					// The fake prints no commit id: the working copy is undescribed, so it is re-authored.
-					want = append(read, metaedit...)
-				}
-				if got := strings.Join(want, "\n") + "\n"; string(invocation) != got {
-					t.Fatalf("jj ran as\n%s\nwant the read, then the shared metaedit, under the requested identity\n%s", invocation, got)
-				}
-			}
-
-			p.send(t, shimwire.GetState{ID: "after"})
-			p.next(t)
-			if got := frameTypes(child.received(t)); !reflect.DeepEqual(got, []string{shimwire.TypeGetState}) {
-				t.Fatalf("OMP read %v; adopt-working-copy is the shim's own", got)
-			}
-		})
-	}
-}
-
 // An older daemon still asks a pod's shim for the push check it ran before it replaced the pod,
 // in a frame of a type this shim no longer knows. The shim passes that line to OMP unchanged, as
 // it does every frame that is not its own. OMP refuses it as a command it does not know, and an
@@ -1744,464 +1667,6 @@ func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	}
 	if raw, ok := got[0].(shimwire.Raw); !ok || string(raw.JSON) != older {
 		t.Fatalf("OMP read %#v, want the older daemon's line unchanged: %s", got[0], older)
-	}
-}
-
-// No runtime tells a pane or a pod LEGION_JJ_PATH: its jj is the one on PATH, which every role's
-// plain `jj git push` runs, and the shim's adoption runs that same jj. A PATH without one refuses,
-// naming jj and the PATH it searched, never a variable no runtime sets.
-func TestAdoptWorkingCopyRunsTheJJOnPATHWithNoLEGIONJJPATH(t *testing.T) {
-	useCommandBudget(t)
-	for _, tc := range []struct {
-		name     string
-		jjOnPath bool
-		ok       bool
-	}{
-		{name: "the PATH's jj adopts the working copy", jjOnPath: true, ok: true},
-		{name: "a PATH without jj refuses, naming jj and the PATH"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// PATH is one directory of the test's own: no other jj (the image's, a devbox's) can
-			// answer the lookup, and nothing an adoption runs needs another directory (the fake OMP
-			// is os.Args[0], absolute; the fake jj's interpreter is /bin/sh).
-			bin := t.TempDir()
-			record := filepath.Join(t.TempDir(), "jj-invocation")
-			if tc.jjOnPath {
-				script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_JJ_RECORD\"\nprintf 'JJ_USER=%s\\nJJ_EMAIL=%s\\n' \"$JJ_USER\" \"$JJ_EMAIL\" >> \"$FAKE_JJ_RECORD\"\n"
-				if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
-					t.Fatalf("write the fake jj: %v", err)
-				}
-			}
-			t.Setenv("PATH", bin)
-			path := socketPath(t)
-			daemon := listen(t, path)
-			child := newOMP(t)
-			cfg := config(t, path, child)
-			workspace := t.TempDir()
-			cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-				"FAKE_OMP_LOG="+child.log, "FAKE_JJ_RECORD="+record, "LEGION_WORKSPACE="+workspace)
-			run(t, cfg, newClock())
-			p := daemon.accept(t)
-			p.open(t)
-
-			request := shimwire.AdoptWorkingCopy{ID: "path", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test", TimeoutMs: commandBudgetMillis(t)}
-			p.send(t, request)
-			got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
-			if !ok || got.ID != request.ID || got.OK != tc.ok {
-				t.Fatalf("the shim answered %#v, want a result for %s with ok=%v", got, request.ID, tc.ok)
-			}
-			invocation, err := os.ReadFile(record)
-			if !tc.ok {
-				if strings.Contains(got.Error, "LEGION_JJ_PATH") {
-					t.Fatalf("the refusal %q names LEGION_JJ_PATH, which no runtime sets", got.Error)
-				}
-				if !strings.Contains(got.Error, "jj") || !strings.Contains(got.Error, bin) {
-					t.Fatalf("the refusal %q does not name jj and the PATH searched (%s)", got.Error, bin)
-				}
-				if err == nil {
-					t.Fatalf("jj ran on a PATH without one: %s", invocation)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("the PATH's jj never ran: %v", err)
-			}
-			identity := []string{"JJ_USER=" + request.JJUser, "JJ_EMAIL=" + request.JJEmail}
-			read := append([]string{"log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", workspace}, identity...)
-			metaedit := append([]string{"metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", workspace}, identity...)
-			if want := strings.Join(append(read, metaedit...), "\n") + "\n"; string(invocation) != want {
-				t.Fatalf("the PATH's jj ran as\n%s\nwant the read, then the shared metaedit, under the requested identity\n%s", invocation, want)
-			}
-		})
-	}
-}
-
-// Every role of an issue shares one workspace, so a role that left its working copy described (the
-// implementer pushed @ as its commit) would have the next role's work land in that commit, authored
-// by the previous role's App. Before a task reaches the agent, the adoption starts the incoming role
-// on a fresh working copy of its own identity, leaving the described commit and its author as they
-// were; an undescribed working copy is only re-authored, which rewrites its author and nothing else:
-// it stays the change it was, holding what it held. Either way the adoption is one read of the
-// working copy and the one change it needs.
-//
-// An empty undescribed working copy the previous phase role left, as a `jj split` of its work into
-// a described commit leaves one, becomes the incoming phase role's, and the described commit under
-// it keeps its id and its author.
-func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t *testing.T) {
-	useCommandBudget(t)
-	jj := fixturegit.CompiledJJ(t)
-	for _, tc := range []struct {
-		name       string
-		leave      []string // what the previous role ran once README.md was written, nil for nothing
-		pushed     string   // the previous role's described commit before the adoption, "" for none
-		empty      bool     // whether the working copy the previous role left holds no change
-		reauthored bool     // whether the adoption re-authors that working copy rather than start a fresh one
-		ran        string
-	}{
-		{name: "a described working copy", leave: []string{"describe", "-m", "feat: the pushed change"}, pushed: "@", ran: "log\nnew\n"},
-		{name: "an undescribed working copy", reauthored: true, ran: "log\nmetaedit\n"},
-		{name: "an empty working copy a split left", leave: []string{"split", "-m", "feat: the pushed change", "README.md"}, pushed: "@-", empty: true, reauthored: true, ran: "log\nmetaedit\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// The test process's environment (a devbox's jj configuration, a pod's workspace and
-			// credential) must not reach the test.
-			home := t.TempDir()
-			workspace := t.TempDir()
-			jjAs := func(user string, args ...string) string {
-				t.Helper()
-				command := exec.Command(jj, append(args, "-R", workspace)...)
-				// -R names the repository, not a working directory: the helper runs in the
-				// workspace it reads, since jj searches upward from the directory it runs in for
-				// the closest .jj, and the test process stands in a real workspace in a pod.
-				command.Dir = workspace
-				command.Env = append(fixtureenv.Isolated(home), "JJ_USER="+user, "JJ_EMAIL="+user+"@example.test")
-				output, err := command.CombinedOutput()
-				if err != nil {
-					t.Fatalf("jj %v: %v\n%s", args, err, output)
-				}
-				return strings.TrimSpace(string(output))
-			}
-			// The init takes no -R and opens no workspace, so with no Dir jj would walk up from
-			// the test process's directory to the closest .jj and write that repository.
-			fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
-				Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
-			if err := os.WriteFile(filepath.Join(workspace, "README.md"), []byte("smoke\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if tc.leave != nil {
-				jjAs("implementer", tc.leave...)
-			}
-			var change string
-			if tc.reauthored {
-				change = jjAs("implementer", "log", "-r", "@", "--no-graph", "-T", "change_id")
-			}
-			var pushed string
-			if tc.pushed != "" {
-				pushed = jjAs("implementer", "log", "-r", tc.pushed, "--no-graph", "-T", "commit_id")
-			}
-			// The shim's jj, recording each command it runs: first on PATH, where the shim looks. It
-			// hands the real jj the PATH past its own directory, so a jj on PATH that is itself a
-			// wrapper looking jj up on PATH never finds this one again.
-			record := filepath.Join(t.TempDir(), "jj-commands")
-			bin := t.TempDir()
-			if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> "+shellprefix.Literal(record)+"\nPATH=\"${PATH#*:}\" exec "+shellprefix.Literal(jj)+" \"$@\"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-			path := socketPath(t)
-			daemon := listen(t, path)
-			child := newOMP(t)
-			cfg := config(t, path, child)
-			cfg.Env = append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-				"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
-			run(t, cfg, newClock())
-			p := daemon.accept(t)
-			p.open(t)
-			p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
-			if got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult); !ok || !got.OK {
-				t.Fatalf("the shim answered %#v, want a successful adoption", got)
-			}
-			if ran, err := os.ReadFile(record); err != nil || string(ran) != tc.ran {
-				t.Fatalf("the adoption ran jj %q (%v), want %q", ran, err, tc.ran)
-			}
-
-			author := jjAs("implementer", "log", "-r", "@", "--no-graph", "-T", `author.name() ++ "|" ++ description`)
-			if author != "tester|" {
-				t.Fatalf("the working copy after adoption is %q, want an undescribed commit authored by tester", author)
-			}
-			if tc.reauthored {
-				want := fmt.Sprintf("%s %t", change, tc.empty)
-				if got := jjAs("implementer", "log", "-r", "@", "--no-graph", "-T", `change_id ++ " " ++ empty`); got != want {
-					t.Fatalf("the re-authored working copy is %q (change id, empty), want %q: the change the previous role left, holding what it held", got, want)
-				}
-			}
-			if tc.pushed == "" {
-				return
-			}
-			parent := jjAs("implementer", "log", "-r", "@-", "--no-graph", "-T", `commit_id ++ " " ++ author.name() ++ " " ++ description.first_line()`)
-			if parent != pushed+" implementer feat: the pushed change" {
-				t.Fatalf("the adopted working copy's parent is %q, want the described commit %s kept, authored by implementer", parent, pushed)
-			}
-		})
-	}
-}
-
-// jj reads the repository of the directory it runs in as well as the one -R names, and migrates
-// that repository's legacy configuration (.jj/repo/config.toml) into the config home, writing a
-// config-id in its place. The shim's own directory is a repository of its own (in a pod, the
-// role's workspace; on a devbox, a checkout), so the adoption runs in the workspace it adopts and
-// leaves the repository the shim runs in as it was.
-func TestAdoptWorkingCopyLeavesTheRepositoryTheShimRunsInUntouched(t *testing.T) {
-	useCommandBudget(t)
-	jj := fixturegit.CompiledJJ(t)
-	home := t.TempDir()
-	initialize := func(dir string) {
-		t.Helper()
-		fixturegit.Isolated(t, home).Run(dir, append([]string{jj}, fixturegit.JJInit(dir, true)[1:]...)...)
-	}
-	decoy, workspace := t.TempDir(), t.TempDir()
-	initialize(decoy)
-	initialize(workspace)
-	// The decoy keeps its configuration as a jj before the per-repository config home did, the
-	// layout jj migrates on the first command that loads the repository.
-	if err := os.Remove(filepath.Join(decoy, ".jj", "repo", "config-id")); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(decoy, ".jj", "repo", "config.toml"), []byte("[ui]\ncolor = \"never\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	before := treeOf(t, decoy)
-	t.Chdir(decoy)
-
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
-	run(t, cfg, newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
-	if got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult); !ok || !got.OK {
-		t.Fatalf("the shim answered %#v, want a successful adoption", got)
-	}
-	after := treeOf(t, decoy)
-	var changed []string
-	for rel, was := range before {
-		if now, ok := after[rel]; !ok {
-			changed = append(changed, "removed "+rel)
-		} else if now != was {
-			changed = append(changed, "changed "+rel)
-		}
-	}
-	for rel := range after {
-		if _, ok := before[rel]; !ok {
-			changed = append(changed, "added "+rel)
-		}
-	}
-	if len(changed) > 0 {
-		slices.Sort(changed)
-		t.Fatalf("the adoption wrote the repository the shim runs in: %s", strings.Join(changed, ", "))
-	}
-}
-
-// treeOf is every path under root with its content: a file's bytes, a symlink's target, or "dir".
-func treeOf(t *testing.T, root string) map[string]string {
-	t.Helper()
-	tree := map[string]string{}
-	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		switch {
-		case info.Mode()&os.ModeSymlink != 0:
-			target, err := os.Readlink(path)
-			tree[rel] = "-> " + target
-			return err
-		case info.IsDir():
-			tree[rel] = "dir"
-			return nil
-		}
-		body, err := os.ReadFile(path)
-		tree[rel] = string(body)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
-}
-
-// A git lock an interrupted git or jj left in a running pod's workspace fails the adoption on
-// every write of what it locks, and the role that reads the failure removes nothing: the launcher
-// of the pod's roles container sweeps such a lock once no process of the container holds it open
-// and it is more than 15 minutes old (internal/launcher's gitLockSweep). The failure names the
-// lock and how long ago it was last written, says what that sweep does and how long it takes,
-// tells the role to run the command again, and says what holds under tmux, whether jj's own git
-// backend reported it (the index jj rewrites as it snapshots the working copy)
-// or a git command jj ran; and the lock stays.
-func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
-	useCommandBudget(t)
-	jj := fixturegit.CompiledJJ(t)
-	for _, tc := range []struct {
-		name string
-		// script is the PATH's jj, given the real jj and the lock.
-		script func(jj, lock string) string
-	}{
-		{"jj's own index write", func(jj, _ string) string {
-			return "#!/bin/sh\nPATH=\"${PATH#*:}\" exec " + shellprefix.Literal(jj) + " \"$@\"\n"
-		}},
-		{"a git jj ran", func(_, lock string) string {
-			return "#!/bin/sh\nprintf '%s\\n' " + shellprefix.Literal("fatal: Unable to create '"+lock+"': File exists.") + " >&2\nexit 1\n"
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			workspace := t.TempDir()
-			// The init takes no -R and opens no workspace, so with no Dir jj would walk up from
-			// the test process's directory to the closest .jj and write that repository.
-			fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
-				Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
-			// A file the adoption's first jj snapshots, so jj rewrites the git index.
-			if err := os.WriteFile(filepath.Join(workspace, "README.md"), []byte("smoke\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			lock := filepath.Join(workspace, ".git", "index.lock")
-			if err := os.WriteFile(lock, nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			written := time.Now().Add(-31 * time.Minute)
-			if err := os.Chtimes(lock, written, written); err != nil {
-				t.Fatal(err)
-			}
-			bin := t.TempDir()
-			if err := execfile.Write(filepath.Join(bin, "jj"), []byte(tc.script(jj, lock)), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-			path := socketPath(t)
-			daemon := listen(t, path)
-			child := newOMP(t)
-			cfg := config(t, path, child)
-			cfg.Env = append(fixtureenv.Isolated(home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-				"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
-			run(t, cfg, newClock())
-			p := daemon.accept(t)
-			p.open(t)
-			requested := time.Now()
-			p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
-			got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
-			answered := time.Now()
-			if !ok || got.OK {
-				t.Fatalf("the shim answered %#v, want a failed adoption", got)
-			}
-			for _, want := range []string{
-				"Command failed (exit 1)",
-				"The launcher of the issue's pod removes a git lock that no process of the pod holds open and that is more than 15 minutes old, and it looks again every minute.",
-				"Run the command again in about 16 minutes.",
-				"Under the tmux runtime nothing removes it",
-				"If the lock is still there after that time, tell the issue's architect.",
-			} {
-				if !strings.Contains(got.Error, want) {
-					t.Errorf("the result's error %q does not mention %q", got.Error, want)
-				}
-			}
-			lockAfter, err := os.Lstat(lock)
-			if err != nil {
-				t.Fatalf("the lock after the failed adoption: %v, want it left in place", err)
-			}
-			if got := lockAfter.ModTime(); got.Sub(written).Abs() > time.Second {
-				t.Errorf("the lock's mtime after the failed adoption is %v, want the planted time %v within a second", got, written)
-			}
-			wantGitLockAge(t, got.Error, lock, lockAfter.ModTime(), requested, answered)
-		})
-	}
-}
-
-// wantGitLockAge checks the note's path and whole-second age against the actual file mtime
-// and the request's two clock readings, so a slow command changes the expected age with it.
-func wantGitLockAge(t *testing.T, report, lock string, written, requested, answered time.Time) {
-	t.Helper()
-	_, note, ok := strings.Cut(report, "git lock "+lock+" was last written ")
-	if !ok {
-		t.Errorf("the failed adoption's reason %q does not name the retained git lock %s and its age", report, lock)
-		return
-	}
-	ageWords, _, ok := strings.Cut(note, " ago and blocks this command.")
-	if !ok {
-		t.Errorf("the git lock note %q has no complete age and blocking sentence", note)
-		return
-	}
-	age, err := time.ParseDuration(ageWords)
-	if err != nil || ageWords != age.Round(time.Second).String() {
-		t.Errorf("the git lock age %q is not a Go duration rounded to a second: %v", ageWords, err)
-		return
-	}
-	youngest := requested.Sub(written).Round(time.Second)
-	oldest := answered.Sub(written).Round(time.Second)
-	if age < youngest || age > oldest {
-		t.Errorf("the git lock age %s is outside [%s, %s], the file's age when the request was sent and answered", ageWords, youngest, oldest)
-	}
-}
-
-// An adoption that fails answers its reason to the daemon on the connection it was asked on,
-// however much jj wrote to its standard error. The answer goes out as one line, and an error
-// longer than one line can hold would make an answer the writer refuses: the shim would close the
-// connection and send that line first again at each reconnect, so the role's stream would stay
-// down (ASVS v5.0.0-15.2.2). The answer keeps the start of the reason, which names the command and
-// its exit, and its end, where the note about a stale git lock goes, which tells the role what to
-// do; it says how many bytes were cut between. The connection then carries the next answer.
-func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testing.T) {
-	useCommandBudget(t)
-	workspace := t.TempDir()
-	lock := filepath.Join(workspace, ".git", "index.lock")
-	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(lock, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	written := time.Now().Add(-31 * time.Minute)
-	if err := os.Chtimes(lock, written, written); err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\n"+
-		"echo >&2\nprintf '%%s\\n' %s >&2\nexit 1\n", 2*shimwire.MaxFrameBytes, shellprefix.Literal("fatal: Unable to create '"+lock+"': File exists."))
-	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t)
-	cfg := config(t, path, child)
-	cfg.Env = append(fixtureenv.Isolated(t.TempDir()), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+workspace)
-	run(t, cfg, newClock())
-	p := daemon.accept(t)
-	p.open(t)
-	requested := time.Now()
-	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt", JJUser: "tester", JJEmail: "tester@example.test", TimeoutMs: commandBudgetMillis(t)})
-	got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
-	answered := time.Now()
-	if !ok || got.ID != "adopt" || got.OK {
-		t.Fatalf("the shim answered %#v, want the failed adoption", got)
-	}
-	// The shim keeps at most 4 KiB of a reason, the words that say how many bytes it cut among
-	// them (shimwire.CutAnswerError).
-	if len(got.Error) > shimwire.MaxAnswerErrorBytes {
-		t.Fatalf("the failed adoption's reason has %d bytes, want it cut to at most %d", len(got.Error), shimwire.MaxAnswerErrorBytes)
-	}
-	for _, want := range []string{
-		"Command failed (exit 1)",
-		"the working copy is stale",
-		" bytes cut] ",
-		"Run the command again in about 16 minutes.",
-	} {
-		if !strings.Contains(got.Error, want) {
-			t.Errorf("the failed adoption's reason %.300q ... %.300q does not say %q", got.Error, got.Error[max(len(got.Error)-300, 0):], want)
-		}
-	}
-	lockAfter, err := os.Lstat(lock)
-	if err != nil {
-		t.Fatalf("the lock after the failed adoption: %v, want it left in place", err)
-	}
-	if got := lockAfter.ModTime(); got.Sub(written).Abs() > time.Second {
-		t.Errorf("the lock's mtime after the failed adoption is %v, want the planted time %v within a second", got, written)
-	}
-	wantGitLockAge(t, got.Error, lock, lockAfter.ModTime(), requested, answered)
-	p.send(t, shimwire.GetState{ID: "after"})
-	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
-		t.Fatalf("the shim sent %#v, want OMP's answer to the get_state after the adoption on the same connection", answer)
 	}
 }
 
@@ -2335,6 +1800,69 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 	}
 }
 
+// The daemon sends a task under one delivery id for as long as the task waits. So the shim
+// forgets a delivery once OMP's result says its prompt ran no turn, or that its turn ended in an
+// error: the daemon's next send of that id must reach OMP as a real prompt. A delivery whose turn
+// ran to its result stays, and a send of it again is answered from the record, the turn's start,
+// end and result replayed, so a daemon that missed that turn learns how it ended.
+func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	run(t, config(t, path, child), newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	ack := func(id string) shimwire.Response {
+		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
+	}
+	noTurn := func(id string) shimwire.PromptResult {
+		return shimwire.PromptResult{ID: id, Status: "error", Error: &shimwire.PromptError{Message: "no model"}}
+	}
+	erred := func(id string) shimwire.PromptResult {
+		return shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "error",
+			Error: &shimwire.PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}
+	}
+
+	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: fakePromptNoTurn})
+	p.expect(t, ack("r1"))
+	p.expect(t, noTurn("r1"))
+	// The next prompt goes behind the resend at once, so a resend the shim answers from its
+	// record shows as the next prompt's answer where the resend's own result should be.
+	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: fakePromptNoTurn})
+	p.send(t, shimwire.Prompt{ID: "r3", DeliveryID: "d2", Message: fakePromptTurnErrs})
+	p.expect(t, ack("r2"))
+	p.expect(t, noTurn("r2"))
+
+	p.expect(t, ack("r3"))
+	p.expect(t, shimwire.AgentStart{})
+	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, erred("r3"))
+	p.send(t, shimwire.Prompt{ID: "r4", DeliveryID: "d2", Message: fakePromptTurnRuns})
+	p.expect(t, ack("r4"))
+	p.expect(t, shimwire.AgentStart{})
+	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.PromptResult{ID: "r4", AgentInvoked: true, Status: "completed"})
+
+	p.send(t, shimwire.Prompt{ID: "r5", DeliveryID: "d2", Message: fakePromptTurnRuns})
+	p.send(t, shimwire.Prompt{ID: "r6", DeliveryID: "d3", Message: fakePromptNoTurn})
+	p.expect(t, ack("r5"))
+	p.expect(t, shimwire.AgentStart{DeliveryID: "d2"})
+	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.PromptResult{ID: "r5", AgentInvoked: true, Status: "completed"})
+	p.expect(t, ack("r6"))
+	p.expect(t, noTurn("r6"))
+
+	var prompts []string
+	for _, frame := range child.received(t) {
+		if prompt, ok := frame.(shimwire.Prompt); ok {
+			prompts = append(prompts, prompt.ID)
+		}
+	}
+	if !reflect.DeepEqual(prompts, []string{"r1", "r2", "r3", "r4", "r6"}) {
+		t.Fatalf("OMP was prompted with %v, want [r1 r2 r3 r4 r6]: d1 again after its result ran no turn, d2 again after its turn erred, and not after its turn ran", prompts)
+	}
+}
+
 // OMP chunks any frame over the plain-frame limit, so a longer line on its stdout is a broken
 // child: nothing honest can be forwarded from mid-line. The shim says so and ends the child
 // rather than bridging a stream it can no longer frame.
@@ -2409,7 +1937,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 }
 
 // jjRun runs one jj command in the workspace it reads, as every jj a test starts must
-// (docs/testing.md).
+// (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md).
 func jjRun(t *testing.T, home, dir string, args ...string) string {
 	t.Helper()
 	return workspaceCommand(t, home, dir, append([]string{"jj"}, args...))
@@ -2429,7 +1957,7 @@ func jjGit(t *testing.T, home, dir string, args ...string) string {
 // its own.
 //
 // home is the fixture's, and the shim under test is given the same one, so the two read one
-// configuration (docs/testing.md). It is outside the workspace: a fixture asserts on what the
+// configuration (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md). It is outside the workspace: a fixture asserts on what the
 // workspace holds, and a home under it would put jj's and git's own files into the very change
 // under test.
 func workspaceCommand(t *testing.T, home, dir string, args []string) string {

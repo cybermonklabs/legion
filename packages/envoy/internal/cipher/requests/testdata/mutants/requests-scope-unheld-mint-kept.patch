@@ -1,0 +1,16 @@
+# requests-scope-unheld-mint-kept: a token a release minted for its scope that nobody else holds (a reread dropped its mint) is marked
+# as one other releases hold, so it is never given back.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAScopeMintARereadDroppedIsGivenBack
+
+--- a/packages/envoy/internal/cipher/requests/machine_read.go
++++ b/packages/envoy/internal/cipher/requests/machine_read.go
+@@ -891,7 +891,7 @@
+ 		default:
+ 			// Minted for the scope, but neither held for it nor waited for: this release's
+ 			// alone, which it gives back as any value it minted.
+-			outcome = "miss"
++			from.scope, outcome = scopeMinted, "miss" // MUTANT: kept from the give-back.
+ 		}
+ 	} else {
+ 		token, err = mint(ctx, request)

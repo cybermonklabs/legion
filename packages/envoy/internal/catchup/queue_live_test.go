@@ -9,13 +9,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -109,6 +113,149 @@ func TestASecondRequestOfAContextIsRefusedWhileOneIsOutstanding(t *testing.T) {
 	if ran := runs.startedBy(second); len(ran) != 0 {
 		t.Errorf("the refused second request ran on %v", ran)
 	}
+}
+
+// The endpoint finds a held request that the queue's leader cannot read. A context's first request
+// runs held by Hooks, so its subject holds it, and the context sends a second, in three runs:
+//   - both of the leader's last-by-subject reads of the subject miss while the request stays
+//     stored: the second answers unavailable and counts reader queue, outcome persisting;
+//   - only the first read misses: the second answers the ordinary refusal of a held subject and
+//     counts outcome healed;
+//   - the first request's run, held until the refusal, is released before the reads and its
+//     acknowledgement removes the request between them: the subject is no longer listed, and
+//     nothing counts.
+func TestALeaderThatCannotReadAHeldRequestIsFoundAndCounted(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	firsts := []string{newRequestID(), newRequestID(), newRequestID()}
+	runs := newHeldRuns(heldOnly(firsts))
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
+	queueMisses := func() (healed, persisting int64) {
+		return readMisses(t, a.service, catchup.ReadMissQueue, catchup.ReadMissHealed), readMisses(t, a.service, catchup.ReadMissQueue, catchup.ReadMissPersisting)
+	}
+	var released sync.Map
+	release := func(id string) {
+		if _, done := released.LoadOrStore(id, true); !done {
+			runs.releaseRun(id)
+		}
+	}
+	type seamAnswer = func(int64, func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error)
+	// refused holds the first request of a context of its own, its run held, then sends a second
+	// with the subject's reads answered by answer, given the subject; it fails t unless the second
+	// is refused unavailable with its one-second retry, and answers how many of the subject's reads
+	// the seam met and how far each queue count moved.
+	refused := func(what, first string, answer func(subject string) seamAnswer) (reads, healed, persisting int64) {
+		t.Helper()
+		c := r.client(1, newContext())
+		c.send(own(first, 0))
+		runs.waitUntil(t, "the first request of "+what+" to run", func(_, _ map[string]int, started map[string][]string) bool {
+			return slices.Contains(started["a"], first)
+		})
+		subject := queueSubjectOf(c.ctx)
+		healedBefore, persistingBefore := queueMisses()
+		met, restore := keySeam(t, a, topology.CatchupRequestsStream, subject, nil, answer(subject))
+		second := newRequestID()
+		c.send(own(second, 0))
+		got, _ := c.answerOf(second)
+		restore()
+		refusedUnavailable(t, "the second request of "+what, second, got)
+		release(first)
+		firstAnswer, _ := c.answerOf(first)
+		resultOf(t, "the first request of "+what, first, firstAnswer)
+		healedAfter, persistingAfter := queueMisses()
+		return met.Load(), healedAfter - healedBefore, persistingAfter - persistingBefore
+	}
+
+	reads, healed, persisting := refused("the run whose reads both miss", firsts[0], func(string) seamAnswer { return missEvery })
+	if persisting != 1 || healed != 0 || reads != 2 {
+		t.Errorf("a held request both reads missed counted %d persisting and %d healed after %d reads, want 1 persisting after two reads", persisting, healed, reads)
+	}
+
+	reads, healed, persisting = refused("the run whose first read misses", firsts[1], func(string) seamAnswer { return missFirst })
+	if healed != 1 || persisting != 0 || reads != 2 {
+		t.Errorf("a held request the second read found counted %d healed and %d persisting after %d reads, want 1 healed after two reads", healed, persisting, reads)
+	}
+
+	var failed atomic.Pointer[error]
+	reads, healed, persisting = refused("the run acknowledged between the refusal and the reads", firsts[2], func(subject string) seamAnswer {
+		return removedAtFirst(func() error {
+			release(firsts[2])
+			ctx := testwait.Context(t)
+			for {
+				status, err := (&bus.Client{Conn: r.operator}).StreamStatus(ctx, topology.CatchupRequestsStream, subject)
+				if err != nil {
+					return err
+				}
+				if len(status.Subjects) == 0 {
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+		}, &failed)
+	})
+	if err := failed.Load(); err != nil {
+		t.Fatalf("wait for the first request's acknowledgement to remove it: %v", *err)
+	}
+	if healed != 0 || persisting != 0 || reads != 2 {
+		t.Errorf("a held request acknowledged before the reads counted %d healed and %d persisting after %d reads, want nothing counted after two reads", healed, persisting, reads)
+	}
+}
+
+// testQueueAge is the queue's MaxAge in TestARequestNoReplicaTakesLeavesItsSubjectWithinTheQueueAge,
+// in place of the declared hour.
+const testQueueAge = 2 * time.Second
+
+// queueExpiryTick is the longest a server takes to remove a request once its age has passed: a
+// stream's file store checks its oldest message's age when that message is due, and at least every
+// MaxAge or 2 seconds, the lesser, while it holds a message (nats-server's filestore.go,
+// resetAgeChk), so a check that ran a moment before the request was due is followed by one within
+// that span.
+const queueExpiryTick = 2 * time.Second
+
+// A request that no replica takes leaves its context's subject of the queue within the queue's
+// age, so the context's next attempt is stored. With the declared age shortened to testQueueAge
+// and no replica running, one request of a context empties the context's subject by its stored
+// time, testQueueAge and queueExpiryTick; a replica started then stores the context's next
+// attempt, runs it and answers it.
+func TestARequestNoReplicaTakesLeavesItsSubjectWithinTheQueueAge(t *testing.T) {
+	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+		// The test shortens the age the declaration sets: a declaration that sets none keeps none.
+		// nats-server refuses a duplicate window longer than the age, so the window shortens with it.
+		if store.Name() == topology.CatchupRequestsStream && store.Stream.MaxAge > 0 {
+			store.Stream.MaxAge, store.Stream.Duplicates = testQueueAge, testQueueAge
+		}
+	}})
+	ctx := newContext()
+	first := newRequestID()
+	r.queue(rigSession, ctx, own(first, 0))
+	stream, err := r.js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.CatchupRequestsStream, err)
+	}
+	stored, err := stream.GetLastMsgForSubject(testnats.Context(t), queueSubjectOf(ctx))
+	if err != nil {
+		t.Fatalf("read the stored request %s: %v", first, err)
+	}
+	due := stored.Time.Add(testQueueAge + queueExpiryTick)
+	if held := testwait.Until(t, "the context's subject of the queue to empty, or a reading after "+due.Format(time.RFC3339Nano), func() (bool, bool) {
+		readAt := time.Now()
+		_, err := stream.GetLastMsgForSubject(testnats.Context(t), queueSubjectOf(ctx))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return false, true
+		}
+		return true, err == nil && readAt.After(due)
+	}); held {
+		t.Fatalf("the context's subject of the queue still held the request %s stored at %s past %s, its age %s and one expiry tick %s later", first, stored.Time.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano), testQueueAge, queueExpiryTick)
+	}
+	r.start("a", 0, replicaConfig{})
+	next := newRequestID()
+	c := r.client(1, ctx)
+	c.send(own(next, 0))
+	answer, _ := c.answerOf(next)
+	resultOf(t, "the context's next attempt once its first request left the queue", next, answer)
 }
 
 // A retry of a stored request under its request id is a duplicate: the endpoint answers it
@@ -259,6 +406,51 @@ func TestQueuedRequestsRunInArrivalOrder(t *testing.T) {
 		_, _, started := runs.state()
 		if !slices.Contains(started[replica], id) {
 			t.Fatalf("freeing %s's one reader started %v, want the next stored request %s", replica, started[replica], id)
+		}
+	}
+	runs.releaseAll()
+	for i, id := range ids {
+		answer, _ := clients[i].answerOf(id)
+		resultOf(t, "a waiting request", id, answer)
+	}
+}
+
+// Below MaxAckPending, handing the oldest request back can let a later one run first.
+// Saturating both replicas would hide that reordering behind the durable's limit.
+func TestRequestsWaitingBehindOneBusyReplicaRunInArrivalOrder(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	runs := newHeldRuns(nil)
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
+	fillers := r.fillers(readerLimit)
+	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
+		return holding["a"] == readerLimit
+	})
+	const waiting = 5
+	ids := make([]string, waiting)
+	clients := make([]*client, waiting)
+	for i := range ids {
+		ids[i] = newRequestID()
+		clients[i] = r.client(i%3, newContext())
+		clients[i].send(own(ids[i], 0))
+		testwait.Until(t, "the request to be stored", func() (uint64, bool) {
+			msgs := r.requests().State.Msgs
+			return msgs, msgs == uint64(readerLimit+i+1)
+		})
+	}
+	for i, id := range ids {
+		runs.releaseRun(fillers[i])
+		runs.waitUntil(t, "one waiting request to take the freed reader", func(holding, _ map[string]int, started map[string][]string) bool {
+			seen := 0
+			for _, request := range started["a"] {
+				if slices.Contains(ids, request) {
+					seen++
+				}
+			}
+			return seen == i+1 && holding["a"] == readerLimit
+		})
+		_, _, started := runs.state()
+		if !slices.Contains(started["a"], id) {
+			t.Fatalf("freeing one reader started %v, want the next stored request %s", started["a"], id)
 		}
 	}
 	runs.releaseAll()
@@ -554,6 +746,16 @@ func TestARequestWithTheIdOfAnAcknowledgedRequestAnswersUnavailable(t *testing.T
 	again, _ := c.answerOf(id + "-again")
 	refusedUnavailable(t, "a request under the id of an acknowledged one", id, again)
 
+	replyPublishes := func() int {
+		n := 0
+		for _, subject := range a.subjects(t) {
+			if strings.HasPrefix(subject, "_R_.") {
+				n++
+			}
+		}
+		return n
+	}
+	repliesBefore := replyPublishes()
 	dropped := a.proxy.WithholdPublishAck(topology.CatchupRequestsStream, stored)
 	before := a.count(t, queueSubjectOf(ctx))
 	c.sendAs(id+"-dropped", own(id, 0))
@@ -563,6 +765,16 @@ func TestARequestWithTheIdOfAnAcknowledgedRequestAnswersUnavailable(t *testing.T
 		return sent, sent >= 2
 	})
 	dropped.Release()
+	testwait.Until(t, "the retried endpoint to finish", func() (int64, bool) {
+		n := catchup.HandlersRunning(a.service)
+		return n, n == 0
+	})
+	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatalf("flush the completed endpoint: %v", err)
+	}
+	if n := replyPublishes() - repliesBefore; n != 1 {
+		t.Fatalf("the completed used-id endpoint published %d answers after its store retry, want 1 unavailable answer", n)
+	}
 	retried, _ := c.answerOf(id + "-dropped")
 	refusedUnavailable(t, "a request under the id of an acknowledged one whose first store answer was dropped", id, retried)
 
@@ -629,10 +841,13 @@ func TestAFreshRequestWhoseStoreAnswerIsDroppedRunsAndAnswersItsStoredReply(t *t
 	}
 	// The endpoint's unavailable went to the request's reply subject, which the queue stored, so
 	// the run's answer is the second publish there.
-	testwait.Until(t, "the run's answer on the stored reply subject "+stored+" beside the endpoint's", func() (int, bool) {
-		n := a.count(t, stored)
-		return n, n == 2
-	})
+	r.idle(ctx)
+	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatalf("flush the completed run: %v", err)
+	}
+	if n := a.count(t, stored); n != 2 {
+		t.Fatalf("the acknowledged run published %d answers on %s including the endpoint's unavailable, want 2", n, stored)
+	}
 	got := c.catchUp(0)
 	if !slices.Equal(got.handled, []uint64{copied}) || got.cursor != copied {
 		t.Errorf("the next catch-up handled %v to cursor %d, want the copy %d", got.handled, got.cursor, copied)
@@ -644,21 +859,35 @@ func TestAFreshRequestWhoseStoreAnswerIsDroppedRunsAndAnswersItsStoredReply(t *t
 func TestAStoreLeftUnconfirmedFor10SecondsAnswersUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	id := newRequestID()
+	answering := make(chan string, 1)
 	release := make(chan struct{})
 	defer close(release)
 	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Answering: func(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
 		if request.Request.RequestID != id {
 			return
 		}
+		answering <- request.ReplySubject
 		select {
 		case <-release:
 		case <-ctx.Done():
 		}
 	}}})
 	c := r.client(1, newContext())
-	a.proxy.WithholdPublishAck(topology.CatchupRequestsStream, r.requests().State.LastSeq+1)
+	dropped := a.proxy.WithholdPublishAck(topology.CatchupRequestsStream, r.requests().State.LastSeq+1)
 	sent := time.Now()
 	c.send(own(id, 0))
+	testwait.Receive(t, "the endpoint's store acknowledgement to be held", dropped.Held())
+	stored := testwait.Receive(t, "the run to wait before answering", answering)
+	testwait.Until(t, "the unconfirmed endpoint to finish", func() (int64, bool) {
+		n := catchup.HandlersRunning(a.service)
+		return n, n == 0
+	})
+	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatalf("flush the completed endpoint: %v", err)
+	}
+	if n := a.count(t, stored); n != 1 {
+		t.Fatalf("the completed unconfirmed-store endpoint published %d answers on %s, want 1 unavailable answer", n, stored)
+	}
 	answer, _ := c.answerOf(id)
 	refusedUnavailable(t, "a request whose store stays unconfirmed", id, answer)
 	if waited := time.Since(sent); waited < 10*time.Second {
@@ -742,7 +971,10 @@ func TestARequestWhoseStoreIsDelayedPastQAnswersUnavailableWithNoRead(t *testing
 
 // A request whose reply mapping expires before its answer, under a response threshold R the test
 // shortens to 3 seconds, still has its answer published on the reply subject it was stored with,
-// and on no other subject; the session receives none.
+// and on no other subject: from the moment the run holds its answer, the replica publishes on no
+// subject but that one and JetStream's API, whose subjects no subscriber receives. The session
+// receives nothing, neither an answer nor a message on its live subject, since its mailbox holds no
+// copy to frame.
 func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *testing.T) {
 	const threshold = 3 * time.Second
 	r := newRig(t, rigConfig{responseThreshold: threshold})
@@ -762,7 +994,7 @@ func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *t
 		case <-hold.C:
 		case <-ctx.Done():
 		}
-	}}})
+	}}, responseThreshold: threshold})
 	c := r.client(1, newContext())
 	c.send(own(id, 0))
 	stored := testwait.Until(t, "the run to reach its answer", func() (string, bool) {
@@ -770,13 +1002,22 @@ func TestAnAnswerAfterItsReplyMappingExpiredGoesOnlyToItsStoredReplySubject(t *t
 		defer mu.Unlock()
 		return reply, reply != ""
 	})
-	testwait.Until(t, "the answer on the stored reply subject "+stored, func() (int, bool) {
-		n := a.count(t, stored)
-		return n, n == 1
-	})
+	held, heldPinned := len(a.subjects(t)), len(a.pinnedSubjects(t))
+	r.idle(c.ctx)
+	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
+		t.Fatalf("flush the acknowledged expired-mapping run: %v", err)
+	}
+	if n := a.count(t, stored); n != 1 {
+		t.Fatalf("the acknowledged expired-mapping run published %d answers on %s, want 1", n, stored)
+	}
 	testwait.Span(t, time.Second, "an answer the session's expired mapping still delivered would reach it within this span; nothing marks one that does not come")
-	if answers := c.answersOf(id); len(answers) != 0 {
-		t.Errorf("the session received %d answers after its reply mapping expired, want none", len(answers))
+	if log := c.log.all(); len(log) != 0 {
+		t.Errorf("the session received %d messages after its reply mapping expired, the first on %s, want none", len(log), log[0].msg.Subject)
+	}
+	for _, subject := range slices.Concat(a.subjects(t)[held:], a.pinnedSubjects(t)[heldPinned:]) {
+		if subject != stored && !strings.HasPrefix(subject, "$JS.") {
+			t.Errorf("once the run held its answer, the replica published on %s, which is neither the request's stored reply subject %s nor a JetStream API subject", subject, stored)
+		}
 	}
 	for _, subject := range a.subjects(t) {
 		if (strings.HasPrefix(subject, "_R_.") || strings.HasPrefix(subject, "_INBOX")) && subject != stored {
@@ -843,6 +1084,10 @@ func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneR
 	replicas := map[string]*replica{}
 	stopped := ""
 	reruns := map[string]string{}
+	cutAnswer := make(chan struct {
+		replica string
+		reply   string
+	}, 1)
 	hooks := func(name string) catchup.Hooks {
 		return catchup.Hooks{Answered: func(_ context.Context, request listenerwire.CatchupQueuedRequest) {
 			if request.Request.RequestID != id {
@@ -853,6 +1098,10 @@ func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneR
 			if stopped == "" {
 				stopped = name
 				replicas[name].proxy.Cut()
+				cutAnswer <- struct {
+					replica string
+					reply   string
+				}{name, request.ReplySubject}
 				return
 			}
 			reruns[name] = request.ReplySubject
@@ -866,6 +1115,10 @@ func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneR
 	}
 	c := r.client(2, ctx)
 	c.send(own(id, 0))
+	cut := testwait.Receive(t, "the replica to stop at the answer/acknowledgement boundary", cutAnswer)
+	if n := replicas[cut.replica].count(t, cut.reply); n != 1 {
+		t.Fatalf("the stopped replica published %d answers before acknowledging on %s, want 1", n, cut.reply)
+	}
 	answer, _ := c.answerOf(id)
 	result := resultOf(t, "the request whose replica stopped before its acknowledgement", id, answer)
 	if result.LastFrameSeq != copied {
@@ -982,7 +1235,7 @@ func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *tes
 		t.Errorf("the start under a durable whose AckWait is 11s returned %v, want a refusal naming the durable %s and its AckWait", err, topology.CatchupRequestsDurable)
 	}
 
-	atSum := (5*time.Minute + 2*5*time.Minute + 5*time.Minute + time.Minute).String()
+	atSum := (5*time.Minute + 2*contracts.ClockSkewBound + 5*time.Minute + time.Minute).String()
 	_, err = catchup.ReadSettings(catchuptest.Environ(t, cluster, catchup.ResponseThresholdSetting+"="+atSum))
 	if err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
 		t.Errorf("reading R %s, the default Q + 2S + D + 1 minute, returned %v, want a refusal naming %s", atSum, err, catchup.ResponseThresholdSetting)
@@ -991,7 +1244,7 @@ func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *tes
 	if err != nil {
 		t.Fatalf("read the default settings: %v", err)
 	}
-	values.ResponseThreshold = values.MaxQueueAge + 2*values.ClockSkew + values.ReadBound + time.Minute
+	values.ResponseThreshold = values.MaxQueueAge + 2*contracts.ClockSkewBound + values.ReadBound + time.Minute
 	if _, err := catchup.New(catchup.Config{Settings: values}); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
 		t.Errorf("making the service with R at Q + 2S + D + 1 minute returned %v, want a refusal naming %s", err, catchup.ResponseThresholdSetting)
 	}
@@ -1134,4 +1387,70 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 		cursor = copied
 	}
 	runs.releaseAll()
+}
+
+// Two sessions, and two contexts of one session, that choose one request id are each stored under
+// their own authenticated session and context and served from their own mailbox: another session
+// sends the id first, then the rig's session sends it on a context of the same id, and then on a
+// second context. Each run is held at its start, so the three requests stand in the queue together,
+// each in its duplicate window: each is stored on its context's subject under the Nats-Msg-Id
+// <session>.<context>.<request id>, which only a store keyed by the request subject's session and
+// context lets in beside the others, and once released each is answered with its own copy alone.
+func TestTwoSessionsSendingOneRequestIdAreEachServedFromTheirOwnMailbox(t *testing.T) {
+	const otherSession = "ses_takes_another_requests_id"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	id := newRequestID()
+	runs := newHeldRuns(heldOnly([]string{id}))
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
+	ctx := newContext()
+	type sender struct {
+		sid, ctx string
+		c        *client
+		copied   uint64
+	}
+	senders := []*sender{{sid: otherSession, ctx: ctx}, {sid: rigSession, ctx: ctx}, {sid: rigSession, ctx: newContext()}}
+	stream, err := r.js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", topology.CatchupRequestsStream, err)
+	}
+	for _, s := range senders {
+		s.c = r.clientOf(1, s.sid, s.ctx)
+		s.copied = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: s.sid, ContextID: s.ctx})
+		before := r.requests().State.LastSeq
+		s.c.send(own(id, 0))
+		seq := testwait.Until(t, "the request of "+s.sid+"."+s.ctx+" to be stored or answered", func() (uint64, bool) {
+			if len(s.c.answersOf(id)) != 0 {
+				return 0, true
+			}
+			last := r.requests().State.LastSeq
+			return last, last > before
+		})
+		if seq == 0 {
+			t.Fatalf("the request of %s.%s under the shared id was answered %+v before its run, want it stored beside the others", s.sid, s.ctx, s.c.answersOf(id))
+		}
+		msg, err := stream.GetMsg(testnats.Context(t), seq)
+		if err != nil {
+			t.Fatalf("read the stored request at %d of %s: %v", seq, topology.CatchupRequestsStream, err)
+		}
+		subject, msgID := topology.CatchupRequestsSubjectPrefix+s.sid+"."+s.ctx, s.sid+"."+s.ctx+"."+id
+		if got := msg.Header.Get(native.HeaderNatsMsgID); msg.Subject != subject || got != msgID {
+			t.Errorf("the request of %s.%s was stored on %s under the Nats-Msg-Id %q, want %s under %q", s.sid, s.ctx, msg.Subject, got, subject, msgID)
+		}
+	}
+	runs.releaseAll()
+	for _, s := range senders {
+		answer, at := s.c.answerOf(id)
+		if result := resultOf(t, "the request of "+s.sid+"."+s.ctx+" under the shared id", id, answer); result.LastFrameSeq != s.copied {
+			t.Fatalf("the request of %s.%s ended at %d, want its copy at %d", s.sid, s.ctx, result.LastFrameSeq, s.copied)
+		}
+		frames := s.c.framesOf(id, at)
+		if len(frames) == 0 {
+			t.Fatalf("the request of %s.%s was answered with no frame, want its copy at %d", s.sid, s.ctx, s.copied)
+		}
+		for _, d := range frames {
+			if d.frame.MailboxSession != s.sid || d.frame.MailboxContext != s.ctx || d.frame.Sequence != s.copied {
+				t.Fatalf("the request of %s.%s received another mailbox's frame: %+v", s.sid, s.ctx, d.frame)
+			}
+		}
+	}
 }

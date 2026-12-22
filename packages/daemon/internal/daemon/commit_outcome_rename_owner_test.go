@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,6 +60,7 @@ func (r *renameRig) work() map[string]int {
 func renameWriteOwner(t *testing.T) *ownerRig {
 	r := newRenameRig(t)
 	return &ownerRig{
+		db:      r.direct,
 		fault:   r.fault,
 		run:     func(*testing.T) error { return r.run() },
 		changed: func(t *testing.T) bool { return namedAll(storedRepositoryNames(t, r.direct, "LEGION-1"), renameTo) },
@@ -76,7 +78,7 @@ func renameWriteUnknown(t *testing.T) {
 		t.Errorf("the pass whose write's outcome the store cannot say = nil, want its failed write's line")
 	}
 	testdb.Met(t, fired)
-	if !strings.Contains(r.logs.String(), store.ErrCommitOutcomeUnknown.Error()) {
+	if !strings.Contains(r.logs.String(), pg.ErrCommitOutcomeUnknown.Error()) {
 		t.Errorf("the pass's log names no unknown outcome: %q", r.logs.String())
 	}
 	if work := r.work(); work["deletion lines"] != 0 || work["live record reads asked"] != 0 {

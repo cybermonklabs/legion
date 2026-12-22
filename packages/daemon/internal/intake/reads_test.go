@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // probeHandler is a handler that runs probe in its ReadFact, and in its Apply too where inApply is
@@ -41,8 +43,8 @@ func (h *probeHandler) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, err
 	return Result{}, nil
 }
 
-// tryFactLock tries, on a connection of raw of its own, the lock every fact applies under
-// (SerializeFacts). It lets the lock go again where it got it.
+// tryFactLock tries, on a connection of raw of its own, the lock every exclusive holder of the
+// project barrier takes (legion_take_exclusive). It lets the lock go again where it got it.
 func tryFactLock(ctx context.Context, raw *pgxpool.Pool) (bool, error) {
 	conn, err := raw.Acquire(ctx)
 	if err != nil {
@@ -89,8 +91,9 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	t.Run("the fact lock", func(t *testing.T) {
 		t.Parallel()
 		raw := migratedPool(t)
+		pool := testpg.ForProject(raw)
 		lock := func(ctx context.Context) (bool, error) { return tryFactLock(ctx, raw) }
-		handler := applyProbing(t, raw, "lock-in-read", lock, false)
+		handler := applyProbing(t, pool, "lock-in-read", lock, false)
 		if len(handler.read) != 1 {
 			t.Fatalf("ApplyFact ran ReadFact %d times, want once, before the fact's transaction", len(handler.read))
 		}
@@ -98,7 +101,7 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 			t.Fatalf("inside ReadFact another connection got the fact lock %t (%v), want true: the read ran under the fact lock", got.got, got.err)
 		}
 		t.Run("control: the same probe inside the transaction", func(t *testing.T) {
-			handler := applyProbing(t, raw, "lock-in-apply", lock, true)
+			handler := applyProbing(t, pool, "lock-in-apply", lock, true)
 			if len(handler.applied) != 1 || handler.applied[0].err != nil || handler.applied[0].got {
 				t.Fatalf("inside the fact's transaction the probe got %+v, want one run that did not get the fact lock", handler.applied)
 			}
@@ -106,11 +109,11 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 	t.Run("the pool's turn", func(t *testing.T) {
 		t.Parallel()
-		pool := store.NewPool(migratedPool(t))
+		pool := testpg.ForProject(migratedPool(t)).(*store.Pool)
 		takeTurn := func(ctx context.Context) (bool, error) {
 			bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), turnGuard)
 			defer cancel()
-			release, err := pool.FactTurn(bounded)
+			release, err := pool.FactGate(bounded, true)
 			if err != nil {
 				return false, err
 			}
@@ -133,9 +136,10 @@ func TestApplyFactReadsBeforeItsTransaction(t *testing.T) {
 	})
 	t.Run("a fact inside an open transaction reads nothing", func(t *testing.T) {
 		t.Parallel()
-		pool := store.NewPool(migratedPool(t))
+		pool := testpg.ForProject(migratedPool(t))
 		handler := &probeHandler{probe: func(context.Context) (bool, error) { return true, nil }}
-		if err := store.Transact(ctx, pool, func(ctx context.Context, _ pgx.Tx) error {
+		// A fact joins only a transaction the runner opened, as every production join does.
+		if err := store.TransactScoped(ctx, pool, "the open transaction", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
 			_, err := ApplyFact(ctx, pool, "test", "joined", DispatchConsumerPosition{AckFloorStream: 1}, handler)
 			return err
 		}); err != nil {

@@ -37,8 +37,8 @@ func requireCatchupFixedMetadata(t *testing.T, store topology.Store) {
 	if (store.Stream == nil) == (store.Bucket == nil) {
 		t.Fatalf("a fixed declaration sets a stream (%v) or a bucket (%v), not both or neither", store.Stream != nil, store.Bucket != nil)
 	}
-	if store.Owner != "INFRA-8632" || !strings.HasPrefix(store.Source, "dispatch://") || store.Limit != nil {
-		t.Fatalf("the fixed declaration of %s has owner %q, source %q and limit %v; want owner INFRA-8632, a dispatch:// source and no sized limit", store.Name(), store.Owner, store.Source, store.Limit)
+	if store.Owner != "dispatch://INFRA-8632" || !strings.HasPrefix(store.Source, "dispatch://") || store.Limit != nil {
+		t.Fatalf("the fixed declaration of %s has owner %q, source %q and limit %v; want owner dispatch://INFRA-8632, a dispatch:// source and no sized limit", store.Name(), store.Owner, store.Source, store.Limit)
 	}
 }
 
@@ -73,9 +73,10 @@ func TestCatchupFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 
 // ENVOY_CATCHUP_REQUESTS is a three-copy work queue on file storage on the per-context queue
 // subjects, discarding new, each subject holding one request and refusing a new one, with a
-// duplicate window of 25 minutes. Its one durable is an explicit-acknowledgement pull durable over
-// every queue subject from the first, holding 32 unacknowledged requests for each replica of the
-// service, with an acknowledgement wait of 10 seconds and unlimited delivery.
+// duplicate window of 25 minutes and an age of one hour. Its one durable is an explicit-
+// acknowledgement pull durable over every queue subject from the first, holding 32 unacknowledged
+// requests for each replica of the service, with an acknowledgement wait of 10 seconds and
+// unlimited delivery.
 func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	if topology.CatchupRequestsStream != "ENVOY_CATCHUP_REQUESTS" || topology.CatchupRequestsSubjects != topology.CatchupRequestsSubjectPrefix+"*.*" {
@@ -96,6 +97,7 @@ func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 				MaxMsgsPerSubject:    1,
 				DiscardNewPerSubject: true,
 				Duplicates:           25 * time.Minute,
+				MaxAge:               time.Hour,
 			}
 			if store.Stream == nil || !reflect.DeepEqual(*store.Stream, want) {
 				t.Fatalf("the queue's fixed settings are %+v, want %+v", store.Stream, want)
@@ -116,10 +118,24 @@ func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 			if len(store.Consumers) != 1 || !reflect.DeepEqual(store.Consumers[0].Config, durable) {
 				t.Fatalf("the queue's consumers are %+v, want the one durable %+v", store.Consumers, durable)
 			}
-			if consumer := store.Consumers[0]; consumer.Owner != "INFRA-8632" || !strings.HasPrefix(consumer.Source, "dispatch://") {
-				t.Fatalf("the queue's durable has owner %q and source %q, want owner INFRA-8632 and a dispatch:// source", consumer.Owner, consumer.Source)
+			if consumer := store.Consumers[0]; consumer.Owner != "dispatch://INFRA-8632" || !strings.HasPrefix(consumer.Source, "dispatch://") {
+				t.Fatalf("the queue's durable has owner %q and source %q, want owner dispatch://INFRA-8632 and a dispatch:// source", consumer.Owner, consumer.Source)
 			}
 		})
+	}
+}
+
+// The queue keeps a request at most one hour, above its duplicate window, so a request that no
+// replica takes leaves its context's one-message subject within the hour, and a store of the same
+// request id inside the window is still answered as a duplicate.
+func TestTheRequestsStreamKeepsARequestAtMostOneHourAboveItsDuplicateWindow(t *testing.T) {
+	t.Parallel()
+	stream := topology.CatchupRequestsFixedSettings(2).Stream
+	if stream.MaxAge != time.Hour {
+		t.Errorf("the queue keeps a request %s, want at most one hour", stream.MaxAge)
+	}
+	if stream.MaxAge <= stream.Duplicates {
+		t.Errorf("the queue keeps a request %s, which is not above its duplicate window %s", stream.MaxAge, stream.Duplicates)
 	}
 }
 

@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // settingState is a state projection that reads, through the route's own transaction, the
@@ -62,7 +62,7 @@ func TestTheStateRoutesStatementBoundEndsWithItsTransaction(t *testing.T) {
 	const bound = 2 * time.Second
 	watcher := isolatedOutboxPool(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
-	st, err := store.Open(context.Background(), daemonDSN(t, watcher, application))
+	st, err := testpg.OpenStore(context.Background(), daemonDSN(t, watcher, application))
 	if err != nil {
 		t.Fatalf("open the daemon's store: %v", err)
 	}
@@ -70,12 +70,12 @@ func TestTheStateRoutesStatementBoundEndsWithItsTransaction(t *testing.T) {
 
 	state := &settingState{}
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-		State: state, StateTransactions: st.Pool(), StateReadBound: bound, Log: quietLogger(),
+		State: state, StateTransactions: st.Pool(), StateReadBound: bound, OperatorToken: testOperatorToken, Log: quietLogger(),
 	}).Handler)
 	t.Cleanup(server.Close)
 	for _, target := range stateTargets {
 		state.bound, state.backend = "", 0
-		response, err := (&http.Client{Timeout: 20 * time.Second}).Get(server.URL + target)
+		response, err := operatorGet(context.Background(), &http.Client{Timeout: 20 * time.Second}, server.URL+target)
 		if err != nil {
 			t.Fatalf("GET %s: %v", target, err)
 		}

@@ -57,6 +57,16 @@ func (c *stateClock) advance(d time.Duration) {
 	c.offset += d
 }
 
+// hold stops a clock that follows the wall clock at the instant it reads now, so from then on it
+// moves only when the test advances it. A clock that already holds an instant keeps it.
+func (c *stateClock) hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() {
+		c.at = time.Now().Add(c.offset)
+	}
+}
+
 // streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
 // millisecond that UpdatedAt keeps.
 func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
@@ -111,7 +121,7 @@ func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	return &listenerDeps{client: client, registry: registry, sessions: sessions}, now
+	return holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions}), now
 }
 
 // register writes sessionID's registration as its plugin's heartbeat does, and answers the
@@ -381,7 +391,7 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 		t.Fatalf("session_max_age = %s, want the %s the bucket was opened with", got, time.Hour)
 	}
 
-	js, err := d.client.Conn.JetStream()
+	js, err := d.client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

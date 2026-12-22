@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,6 +49,9 @@ type Proxy struct {
 	// recordSubjects says ProxyRecordSubjects started the proxy, so each client's publishes are
 	// kept in subjects.
 	recordSubjects bool
+	// smallClientWindow is set by ProxySmallClientWindow: the proxy's sockets from its clients
+	// receive into a buffer of smallBuffer bytes.
+	smallClientWindow bool
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
@@ -58,8 +62,10 @@ type Proxy struct {
 	conns map[net.Conn]struct{}
 	// cut is set from Cut until Restore: every connection is closed as it is accepted.
 	cut bool
-	// refusedWhileCut counts the connections closed as they were accepted because the proxy was
-	// cut: each is one dial the network refused.
+	// accepted counts the client connections the listener took (accept), and refusedWhileCut
+	// those the proxy closed because it was cut as it took them or their server's end: each is one
+	// dial the network refused. Relayed is the one less the other.
+	accepted        int
 	refusedWhileCut int
 	// gate is nil while the proxy moves bytes, and open from Freeze until Restore: every read
 	// and every write of a relayed connection waits for it to close.
@@ -122,6 +128,18 @@ func ProxyRecordSubjects() ProxyOption {
 	return func(p *Proxy) { p.recordSubjects = true }
 }
 
+// ProxySmallClientWindow gives the proxy's sockets from its clients a receive buffer of smallBuffer
+// bytes, on the proxy's listener before any client dials and again on each socket the proxy
+// accepts. On Linux an accepted socket takes the listener's size, so the first window the proxy
+// offers a client is already that small (a TCP receiver does not take back a window it has
+// offered). gVisor gives an accepted socket its default size (1 MiB) whatever the listener's, so
+// there only the accept's setting holds, and the first window is the default's, about 64 KiB.
+// Once the proxy stops reading a client (Freeze), that client can put no more than the proxy's
+// receive buffer past the proxy's last read, besides what its own send buffer holds (FreezeWrite).
+func ProxySmallClientWindow() ProxyOption {
+	return func(p *Proxy) { p.smallClientWindow = true }
+}
+
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
 // loopback port and address of its own (testport.LoopbackIP), until the test ends. URL is the same
 // server through the proxy.
@@ -151,6 +169,12 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	}
 	for _, option := range options {
 		option(p)
+	}
+	if p.smallClientWindow {
+		if err := setSmallBuffer(listener.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+			_ = listener.Close()
+			t.Fatalf("give the NATS proxy's listener a %d-byte receive buffer: %v", smallBuffer, err)
+		}
 	}
 	go p.serve()
 	t.Cleanup(p.close)
@@ -532,12 +556,20 @@ func (p *Proxy) recorded() {
 }
 
 // serve relays each connection the proxy accepts until it closes, and numbers them in the order it
-// accepts them, from 1 (PullRequest.Conn).
+// accepts them, from 1 (PullRequest.Conn). With ProxySmallClientWindow it gives each accepted socket
+// a receive buffer of smallBuffer bytes again, and closes one whose buffer it cannot set, so its
+// client sees the connection fail rather than a window larger than the option promises.
 func (p *Proxy) serve() {
 	for number := 1; ; number++ {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
+		}
+		if p.smallClientWindow {
+			if err := setSmallBuffer(client.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+				_ = client.Close()
+				continue
+			}
 		}
 		go p.join(client, number)
 	}
@@ -546,7 +578,7 @@ func (p *Proxy) serve() {
 // join dials the server for client, the proxy's connection number, and relays the two into each
 // other, or closes client at once while the proxy is cut or when the dial fails.
 func (p *Proxy) join(client net.Conn, number int) {
-	if !p.track(client) {
+	if !p.accept(client) {
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -562,11 +594,26 @@ func (p *Proxy) join(client net.Conn, number int) {
 	p.relay(c, true)
 }
 
+// accept counts client, a connection the listener took, and tracks it, under the one lock that
+// also counts its refusal while the proxy is cut, so Relayed never reads a connection accepted and
+// not yet refused.
+func (p *Proxy) accept(client net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.accepted++
+	return p.trackLocked(client)
+}
+
 // track records conn as relayed and reports true, or closes it and reports false while the proxy
 // is cut or closed.
 func (p *Proxy) track(conn net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.trackLocked(conn)
+}
+
+// trackLocked is track for a caller that holds p.mu.
+func (p *Proxy) trackLocked(conn net.Conn) bool {
 	select {
 	case <-p.ctx.Done():
 		_ = conn.Close()
@@ -596,6 +643,15 @@ func (p *Proxy) refusedDials() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.refusedWhileCut
+}
+
+// Relayed is how many of its clients' connections the proxy has relayed: every one it accepted,
+// less each it refused while cut. A client's reconnects that a Cut refuses count none, and its
+// reconnect once restored counts one.
+func (p *Proxy) Relayed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted - p.refusedWhileCut
 }
 
 // proxyReadBuffer is the most one read of a relayed connection takes. With ProxyRate the reader

@@ -5,13 +5,22 @@ package catchup_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
+	natsserver "github.com/nats-io/nats-server/v2/server"
+
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -74,12 +83,99 @@ func TestFramesGoOnlyToTheLiveSubjectOfTheRequest(t *testing.T) {
 	}
 }
 
-// After a restore of ENVOY_MAILBOXES, a catch-up read covers restored copies whose stored
+// The session account takes catch-up's frames through the stream export the contracts declare,
+// listenerwire.CatchupSessionStreamExports, and through no other: on every member the store account
+// exports each subject of that list as a stream and no other subject as one, and the session
+// account imports each of them from the store account as a stream and imports no other stream. One
+// catch-up request then reaches the session user with one frame for each copy, each on
+// envoy.live.session.<sid>.<ctx>, which one of those imports carries.
+func TestTheSessionTakesFramesOnlyThroughTheDeclaredStreamExport(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	ctx := newContext()
+	live, err := native.SessionLiveSubject(rigSession, ctx)
+	if err != nil {
+		t.Fatalf("the live subject: %v", err)
+	}
+	declared := slices.Sorted(slices.Values(listenerwire.CatchupSessionStreamExports))
+	for i, server := range r.cluster.Servers {
+		var exports, imports []string
+		for _, export := range accountDetail(t, server, testnats.CatchupStoreAccount).Exports {
+			if export.Type == jwt.Stream {
+				exports = append(exports, string(export.Subject))
+			}
+		}
+		for _, imported := range accountDetail(t, server, testnats.CatchupSessionAccount).Imports {
+			if imported.Type != jwt.Stream {
+				continue
+			}
+			if imported.Account != testnats.CatchupStoreAccount || imported.Invalid {
+				t.Errorf("member %s's session account imports the stream %s from account %q (invalid %t), want it from the store account %s", r.cluster.Name(i), imported.Subject, imported.Account, imported.Invalid, testnats.CatchupStoreAccount)
+			}
+			imports = append(imports, string(imported.Subject))
+		}
+		slices.Sort(exports)
+		slices.Sort(imports)
+		if !slices.Equal(exports, declared) || !slices.Equal(imports, declared) {
+			t.Fatalf("member %s's store account exports the streams %q and its session account imports the streams %q, want each the declared stream exports %q", r.cluster.Name(i), exports, imports, declared)
+		}
+	}
+	if !slices.ContainsFunc(declared, func(subject string) bool { return natsserver.SubjectMatchesFilter(live, subject) }) {
+		t.Fatalf("no declared stream export of %q carries the live subject %s, so no import the rig renders takes a frame to the session", declared, live)
+	}
+	var copies []uint64
+	for range 3 {
+		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
+	}
+	c := r.client(1, ctx)
+	id := newRequestID()
+	c.send(own(id, 0))
+	answer, _ := c.answerOf(id)
+	resultOf(t, "the read", id, answer)
+	var framed []uint64
+	for _, f := range c.framesOf(id, -1) {
+		if f.msg.Subject != live {
+			t.Errorf("the frame of %d reached the session on %s, want its live subject %s", f.frame.Sequence, f.msg.Subject, live)
+		}
+		framed = append(framed, f.frame.Sequence)
+	}
+	if !slices.Equal(framed, copies) {
+		t.Errorf("the session received frames of %v, want one for each copy %v", framed, copies)
+	}
+}
+
+// accountDetail is server's own account of the account named account, as its monitoring endpoint
+// answers /accountz for it.
+func accountDetail(t *testing.T, server *testnats.Server, account string) *natsserver.AccountInfo {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.MonitorURL()+"/accountz?acc="+url.QueryEscape(account), nil)
+	if err != nil {
+		t.Fatalf("the /accountz request of %s: %v", account, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read member %s's /accountz of %s: %v", server.Name(), account, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("member %s answered /accountz of %s with %s %q (%v)", server.Name(), account, response.Status, body, err)
+	}
+	var accountz natsserver.Accountz
+	if err := json.Unmarshal(body, &accountz); err != nil || accountz.Account == nil {
+		t.Fatalf("member %s's /accountz of %s, %q, names no account (%v)", server.Name(), account, body, err)
+	}
+	return accountz.Account
+}
+
+// After a restore of ENVOY_MAILBOXES, recorded by a test-written recovery record that names the
+// previous identity and restored_through, a catch-up read covers restored copies whose stored
 // Envoy-Mailbox-Stream-Id names the old identity and copies written after the restore. The tail
-// answer names the current identity, and so does every frame, restored copies included; each frame
-// carries Nats-Stream ENVOY_MAILBOXES, the copy's mailbox subject, sequence and stored time,
-// Envoy-Frame catchup and the request id; Nats-Last-Sequence chains from the request's start cursor
-// through each previous frame; and the answer names the current identity and the last frame.
+// answer names the current identity and the record's restored_through, and every frame names the
+// current identity, restored copies included; each frame carries Nats-Stream ENVOY_MAILBOXES, the
+// copy's mailbox subject, sequence and stored time, Envoy-Frame catchup and the request id;
+// Nats-Last-Sequence chains from the request's start cursor through each previous frame; and the
+// answer names the current identity and the last frame.
 func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -95,13 +191,14 @@ func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
 	}
 	const restored = "restored-identity"
-	r.writer.SetMailboxIdentity(restored)
+	r.writer.RestoreMailboxes(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-restore", PreviousStreamID: old, StreamID: restored, RestoredThrough: copies[1]})
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
 	}
 	c := r.client(1, ctx)
-	if tail := c.tail(); tail.MailboxStreamID != restored {
-		t.Errorf("the tail answer names the identity %q, want the restored stream's %q", tail.MailboxStreamID, restored)
+	if tail := c.tail(); tail.MailboxStreamID != restored || tail.RestoredThrough == nil || *tail.RestoredThrough != copies[1] {
+		t.Errorf("the tail answer names the identity %q and restored_through %s, want the restored stream's %q and the recovery record's %d",
+			tail.MailboxStreamID, sequenceOrNone(tail.RestoredThrough), restored, copies[1])
 	}
 	got := c.catchUp(0)
 	if len(got.attempts) != 1 {
@@ -132,6 +229,14 @@ func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 	if got.result.MailboxStreamID != restored || got.result.LastFrameSeq != copies[len(copies)-1] {
 		t.Errorf("the answer names the identity %q and the last frame %d, want %q and %d", got.result.MailboxStreamID, got.result.LastFrameSeq, restored, copies[len(copies)-1])
 	}
+}
+
+// sequenceOrNone is the sequence seq names, or "none" where it names none.
+func sequenceOrNone(seq *uint64) string {
+	if seq == nil {
+		return "none"
+	}
+	return strconv.FormatUint(*seq, 10)
 }
 
 // Every frame of a catch-up read decodes with the contracts' frame decoder as a catch-up frame of

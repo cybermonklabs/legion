@@ -198,14 +198,14 @@ func newHandoverListener(t *testing.T) *handoverListener {
 	return l
 }
 
-// awaitSends waits up to 10 s for n sends to arrive, and fails the test with process's output when
-// they do not.
+// awaitSends waits for n sends to arrive, and names the process's output when the sends never
+// arrive.
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
 	t.Helper()
 	for range n {
 		select {
 		case <-l.arrived:
-		case <-time.After(10 * time.Second):
+		case <-testwait.Context(t).Done():
 			t.Fatalf("the mention's sends never all reached the listener:\n%s", process.Output.String())
 		}
 	}
@@ -451,8 +451,9 @@ const rollingSettle = 200 * time.Millisecond
 // The old process and its successor run at once, so the test reserves both slots before its first
 // start. It does not call t.Parallel: a successor that sweeps every rollingSweep would load the
 // Postgres server beside the parallel tests.
+//
+//nolint:paralleltest // a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
-	// Not parallel: a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)

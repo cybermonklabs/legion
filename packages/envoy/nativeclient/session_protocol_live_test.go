@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // The cases of libs-v-protocol-go on the live rig (session_live_test.go) that the frame-identity
@@ -426,7 +427,7 @@ func TestLibsVProtocolAgentInputComesOnlyFromTheStoredOrigin(t *testing.T) {
 	stored := r.storedHeader(r.writer.MailboxIdentity(), 3)
 	stored[native.HeaderOriginSubject] = append([]string{family}, stored[native.HeaderOriginSubject]...)
 	frame := republished(t, stored, r.mailbox, peer+1, peer, r.instructionBody(3))
-	storage := r.cluster.Connect(t, 1, r.cluster.Storage)
+	storage := r.cluster.ConnectCatchup(t, 1, natscred.CatchupStoreUser)
 	if err := storage.PublishMsg(&nats.Msg{Subject: live, Header: nats.Header(frame.header), Data: frame.data}); err != nil {
 		t.Fatalf("publish the frame with the publisher's origin: %v", err)
 	}
@@ -753,7 +754,7 @@ func TestLibsVProtocolAReplylessWatchAndAReplayWithAReplyAreBothTaken(t *testing
 		t.Fatal(err)
 	}
 	dispatch += ".dispatch"
-	standIn := r.cluster.Connect(t, 0, r.cluster.Answerer)
+	standIn := r.cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
 	if _, err := standIn.Subscribe(dispatch, func(msg *nats.Msg) {
 		controlMsg := &nats.Msg{Data: msg.Data}
 		if !bytes.Contains(msg.Data, []byte(`"watch"`)) {

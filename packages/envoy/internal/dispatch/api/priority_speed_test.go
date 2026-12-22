@@ -8,10 +8,8 @@
 // # One corpus, two tests
 //
 // A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. The corpus is therefore built once,
-// by whichever of the two runs first, and both sets of readings are taken over it in that run;
-// the other test reads its own out of what that run left here. Every number either test prints
-// is a reading taken against the one corpus, in the one run, minutes apart at most.
+// are two tests, so the second could not read the first's. Within one process of the test binary
+// they reuse the first set of readings taken whole over one corpus (speedCorpusReadings).
 //
 // # What these numbers are, and what they are not
 //
@@ -36,16 +34,13 @@
 // The priorities read is held to counts too (speedRequestWork): the statements the server sends
 // to answer it and the round trips they go in, as the traced pool it reads through sees them
 // (speedTrace), and the buffer accesses of each of those statements under both plans, counted as
-// the relation read's are, against a fixed ceiling for each read and plan. When it was timed
-// instead (the whole body under two seconds and under five times the listing, the summary under
-// 300 ms, the least of 21 runs each), how fast the server answered decided it: on a
-// box at a load near 1,000 the body read 3.10 times the listing (47.4 ms against 15.3 ms), and a
-// server that answered each statement of the body's batch 30 ms late, as a loaded one answers
-// them, put it at 8.26 times (135.9 ms against 16.5 ms, 2026-11-22), over the bound, though the
-// read did the same work in both. The Go side of the read, which was inside those times, is held
-// in what it allocates for each relation the store holds more (speedPriorityGrowth); the encoding
-// of its body, its fixed costs and any spill of a statement to temporary files are held by no
-// test.
+// the relation read's are, against a fixed ceiling for each read and plan. Those counts do not
+// move with the box's load; the read's times do. The times, the whole body under two seconds and
+// at most five times the listing and the summary under 300 ms, are held by
+// TestPrioritiesReadTimeOnTheClock alone, over a corpus of its own, in benchtime's timing lane,
+// which CI never opens (priority_speed_timing_test.go). The Go side of the read is held in what it
+// allocates for each relation the store holds more (speedPriorityGrowth); its body's encoding,
+// its fixed costs and any spill of a statement to temporary files are in no count.
 package api
 
 import (
@@ -65,7 +60,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // speedCustomPlans is how many runs of a prepared statement on one connection Postgres plans for
@@ -253,10 +247,9 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 //
 // The page is the heaviest the corpus holds: the chain as deep as the parent-depth cap, the
 // issue that states every priority the store holds, and the issues below both.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestAdvancesListingSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	reference := readings.advancesUnread
 	t.Log(reference.String())
@@ -331,12 +324,10 @@ func TestAdvancesListingSpeed(t *testing.T) {
 // whatever the store holds is held by no bound.
 //
 // Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes local blocks no count here reads; the timed bound took those
-// in, and no bound holds them now.
+// temporary files reads and writes temporary blocks, which no count here reads.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestPrioritiesReadSpeed(t *testing.T) {
-	// Not parallel: it counts allocations with testing.AllocsPerRun, which counts every goroutine of
-	// the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no
-	// lock.
 	readings := speedCorpusReadings(t)
 	paged := readings.pagedIssues
 	for _, read := range []speedRequestWork{paged, readings.prioritiesFull, readings.prioritiesLite} {
@@ -780,11 +771,15 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and any other stops the test rather than be written wrong. Each is written as pgx
-// sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys of
-// no ref= (issueListFiltersV2's $19) and a window it was given no bound of, and an empty list as
-// '{}'. A statement that takes no argument is named with no list.
+// strings, an empty list of numbers, a time, a string that may be absent and a JSON document are
+// every value the arguments of the reads counted here hold, and any other stops the test rather
+// than be written wrong. Each is written as pgx sends it: a nil list of strings, a nil time and a
+// nil string as null, as GET /api/v2/issues sends the keys of no ref= (issueListFiltersV2's $19)
+// and a window it was given no bound of, and the read of the caller's projects the person of a
+// caller who is none (access.Resolve, VisibleProjectsSQL's $1); an empty list as '{}'; and a
+// document as its text, as the read of a reference's target sends the credential its visibility
+// casts to jsonb (refs.VisibilityArg), where bytes that are no JSON document stop the test. A
+// statement that takes no argument is named with no list.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -819,6 +814,17 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				t.Fatalf("write %v as a literal: only the empty list is written", value)
 			}
 			literals = append(literals, "'{}'")
+		case *string:
+			if value == nil {
+				literals = append(literals, "null")
+				continue
+			}
+			literals = append(literals, quote(*value))
+		case []byte:
+			if !json.Valid(value) {
+				t.Fatalf("write %q as a literal: only a JSON document is written", value)
+			}
+			literals = append(literals, quote(string(value)))
 		case *time.Time:
 			if value == nil {
 				literals = append(literals, "null")
@@ -847,7 +853,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 		t.Fatalf("the page holds %d issues of %d, want %d of %d",
 			len(issues), total, speedCorpusPage, speedCorpusIssues)
 	}
-	rows := make(map[string]model.IssueSummary, len(issues))
+	rows := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		rows[issue.Key] = issue
 	}
@@ -883,7 +889,7 @@ func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, argume
 func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	t.Helper()
 	ctx := context.Background()
-	page := decodeBody[model.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
+	page := decodeBody[displaymodel.IssueSummaryPage](t, speedRequest(t, ctx, corpus, speedPagedListingTarget))
 	if len(page.Issues) != speedCorpusPage || page.Total != speedCorpusIssues {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)

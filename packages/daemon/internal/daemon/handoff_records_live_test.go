@@ -1,9 +1,9 @@
 //go:build e2e
 
 // The live proof's driver for the handoff records of sjawhar/legion#2354: a phase's handoff is a
-// record on the Dispatch issue, written with `dispatch handoff-write` under the worker's own
-// session, and a completion names it. scripts/e2e/handoff-records.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// record on the Dispatch issue, which the daemon writes from the report a worker's one completion
+// carries, under the session the worker's claim registered. scripts/e2e/handoff-records.sh builds
+// this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
 // Nothing of the record path is stood in for. Dispatch is the real server: this driver builds
 // packages/envoy's cmd/dispatch and runs it, as packages/dispatch/e2e/run-server.sh does, on a
@@ -11,14 +11,13 @@
 // and the CLI present; it stops it and starts it again on the same database and port for A10. The
 // daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
 // booted with dispatch_url at that server, so every Dispatch read and write it makes - the issue
-// list, its status writes and messages, and the read of the record a completion names - goes to
-// the real routes. The worker side is the real `dispatch` CLI
-// (packages/envoy-client/bin/dispatch.ts under bun) run as each claim's registered session, and
-// the daemon's own routes: registration, grants and POST /legion/v1/handoff/complete. The plugin
-// side a completion's commit comes from is the real `findHandoffReport`
-// (packages/pi-shared/src/handoff-record.ts), which the `completion head` step runs under bun
-// through scripts/e2e/completion-head.ts against this run's own Dispatch, as the pane's plugin
-// runs it.
+// list, its status writes and messages, and the record each completion's report becomes - goes to
+// the real routes. The worker side is the daemon's own routes (registration, grants and POST
+// /legion/v1/handoff/complete) and the real `dispatch` CLI (packages/envoy-client/bin/dispatch.ts
+// under bun) run as a claim's registered session, which writes A6's records, Dispatch's own, and
+// reads records back. The plugin side a completion's commit comes from is the real
+// `findHandoffReport` (packages/pi-shared/src/handoff-record.ts), which the `completion head`
+// step runs under bun through scripts/e2e/completion-head.ts, as the pane's plugin runs it.
 //
 // What is stood in for lies outside the records. The broker is a native nats-server the script
 // starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
@@ -56,6 +55,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -93,35 +94,38 @@ type handoffRecordsLive struct {
 	github   string
 	cliHome  string
 	// a6 is the issue A6 writes to, on Dispatch alone; a3 and a10 are in planning, a7 in testing,
-	// and renew implementing, the HANDOFF_NOT_NEW step's. headNamed and headNone are the
-	// `completion head` step's, on Dispatch alone too: the records of the first name a head, the
-	// records of the second name none.
+	// and renew implementing, on the pull request whose rounds the rounds step completes. headNamed
+	// and headNone keep completed runs so their reports cannot infer a completion phase from the
+	// issue's standing.
 	a6, a3, a7, renew, a10, headNamed, headNone string
 	// claimants is each claim's latest registered claimant (its latest launch's pane), by token.
 	claimants map[claim.Token]*handoffClaimant
-	// a10Existing is the record the A10 completion names while Dispatch is stopped.
-	a10Existing handoffWritten
+	// a10Report is the report of the planner's completion A10 sends with Dispatch stopped, and
+	// again once it is back.
+	a10Report string
 	// renewHead is the head GitHub shows renew's pull request at, the commit its implementer last
 	// pushed: the daemon refuses an implementer's completion at any other commit.
 	renewHead handoffRecordsHead
 }
 
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
-// A10 runs last, since it stops Dispatch under the daemon.
+// A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
+// completion last.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
 	r.step("a6-control-a-body-one-byte-over-the-cap-is-refused", r.a6OverCap)
-	r.step("a3-a-record-another-session-wrote-is-refused-at-completion", r.a3Refused)
-	r.step("a3-control-the-planners-own-record-moves-the-issue-to-implementing", r.a3Accepted)
-	r.step("a7-a-record-the-daemons-session-wrote-is-refused-the-tester-writes-it-again-and-the-reviewer-is-told-it", r.a7DaemonSessionRecord)
-	r.step("handoff-not-new-the-implementers-round-1-record-is-refused-in-round-2", r.notNew)
+	r.step("a3-a-planners-completion-with-no-report-is-refused", r.a3Refused)
+	r.step("a3-control-the-planners-completion-with-its-report-is-recorded-under-its-session", r.a3Accepted)
+	r.step("a7-the-testers-report-is-the-record-the-reviewers-task-carries", r.a7ReportReachesTheReviewer)
+	r.step("rounds-each-round-of-the-implementer-is-a-record-of-its-own", r.rounds)
 	r.step("completion head", r.completionHead)
-	r.step("a10-control-with-dispatch-up-the-first-write-succeeds", r.a10Up)
-	r.step("a10-with-dispatch-stopped-the-write-fails-and-the-completion-is-refused", r.a10Down)
-	r.step("a10-dispatch-restarted-the-retried-write-and-the-completion-land", r.a10Restarted)
+	r.step("a10-with-dispatch-stopped-the-completion-is-refused", r.a10Down)
+	r.step("a10-control-dispatch-restarted-the-same-completion-lands", r.a10Restarted)
+	r.step("retry-the-landed-completion-sent-again-changed-is-refused", r.retryChanged)
 }
 
 // newHandoffRecordsLive starts Dispatch, sets up its project, default repository and issues, seeds
@@ -180,19 +184,17 @@ func (r *handoffRecordsLive) boot() {
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
 }
 
-// setUpDispatch creates the issues. The workflow's issues are in progress and carry the legion
-// label, as a running daemon leaves them; A6's issue and the two the `completion head` step reads
-// are no Legion issues and sit in the backlog.
+// setUpDispatch creates the run's issues on Dispatch.
 func (r *handoffRecordsLive) setUpDispatch() {
 	r.t.Helper()
 	r.a6 = r.createIssue("A6: a 40 KB handoff round trip", "backlog", []string{})
-	r.a3 = r.createIssue("A3: the planner's handoff under another session", "in_progress", []string{"legion"})
-	r.a7 = r.createIssue("A7: a tester on a record the daemon's session wrote", "in_progress", []string{"legion"})
-	r.renew = r.createIssue("HANDOFF_NOT_NEW: the implementer's second round", "in_progress", []string{"legion"})
+	r.a3 = r.createIssue("A3: the planner's completion and its report", "in_progress", []string{"legion"})
+	r.a7 = r.createIssue("A7: the tester's report reaches the reviewer", "in_progress", []string{"legion"})
+	r.renew = r.createIssue("Rounds: the implementer's second round", "in_progress", []string{"legion"})
 	r.a10 = r.createIssue("A10: Dispatch stops under a completion", "in_progress", []string{"legion"})
 	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
 	// duplicate, so the step's two issues are titled apart.
-	r.headNamed = r.createIssue("completion head: records naming the commit their work was done against", "backlog", []string{})
+	r.headNamed = r.createIssue("completion head: reports naming the commit their work was done against", "backlog", []string{})
 	r.headNone = r.createIssue("the control for bodies carrying no such field", "backlog", []string{})
 }
 
@@ -259,11 +261,11 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range issues {
 			listed := r.dispatch.issue(s.key)
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: s.phase, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: listed.Rank,
 				LastDispatchSeq: listed.LastSeq,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 			if s.pr != 0 {
@@ -364,279 +366,305 @@ func (r *handoffRecordsLive) a6OverCap() {
 	r.note("GET /api/v1/issues/%s/handoffs still lists versions %d and %d", r.a6, listed[0].Version, listed[1].Version)
 }
 
-// Step A3. Another session writes the planner's handoff; the planner's completion naming that
-// record is refused 403 HANDOFF_SESSION_MISMATCH naming both sessions, and the issue stays in
-// planning.
+// Step A3. The planner's completion that carries no report is refused 400
+// HANDOFF_REPORT_REQUIRED, the issue stays in planning, and Dispatch holds no record of it.
 func (r *handoffRecordsLive) a3Refused() {
 	t := r.t
 	planner := r.claimant(claim.RolePlanner, r.a3, "ses_a3_planner")
-	const other = "ses_a3_another_session"
-	written := r.write(other, r.a3, "plan", r.smallBody(r.a3, "plan", "written by another session"))
-	r.note("handoff-write as %s: %s", other, written.line)
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", HandoffID: written.id, HandoffVersion: written.version})
-	if status != http.StatusForbidden || failure.Code != "HANDOFF_SESSION_MISMATCH" ||
-		!strings.Contains(failure.Error, other) || !strings.Contains(failure.Error, planner.session) {
-		t.Fatalf("the planner's completion naming %s's record = %d %+v, want 403 HANDOFF_SESSION_MISMATCH naming %s and %s",
-			other, status, failure, other, planner.session)
+	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned"})
+	if status != http.StatusBadRequest || failure.Code != "HANDOFF_REPORT_REQUIRED" {
+		t.Fatalf("the planner's completion with no report = %d %+v, want 400 HANDOFF_REPORT_REQUIRED", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s naming %s: %d %s: %s", planner.session, written.id, status, failure.Code, failure.Error)
+	r.note("POST /legion/v1/handoff/complete as %s with no report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
 	r.holdPhase(r.a3, phase.Planning)
+	if listed := r.dispatch.handoffs(r.a3); len(listed) != 0 {
+		t.Fatalf("after the refusal GET /api/v1/issues/%s/handoffs = %+v, want no record", r.a3, listed)
+	}
+	r.note("GET /api/v1/issues/%s/handoffs lists no record", r.a3)
 }
 
-// Step A3's control. The planner writes the handoff under its own session, and the same
-// completion naming that record moves the issue to implementing.
+// Step A3's control. The same completion carrying the planner's report is taken: the daemon
+// writes the report as version 1 of the issue's plan record, under the planner's registered
+// session and byte for byte, and the issue moves to implementing.
 func (r *handoffRecordsLive) a3Accepted() {
 	t := r.t
 	planner := r.claimants[r.token(r.a3, claim.RolePlanner)]
-	written := r.write(planner.session, r.a3, "plan", r.smallBody(r.a3, "plan", "written by the planner"))
-	r.note("handoff-write as %s: %s", planner.session, written.line)
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", HandoffID: written.id, HandoffVersion: written.version})
+	report := string(r.smallBody(r.a3, "plan", "the planner's report"))
+	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: report})
 	if status != http.StatusOK {
-		t.Fatalf("the planner's completion naming its own record = %d %+v, want 200", status, failure)
+		t.Fatalf("the planner's completion with its report = %d %+v, want 200", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s naming %s: %d", planner.session, written.id, status)
+	r.note("POST /legion/v1/handoff/complete as %s with its report: %d", planner.session, status)
 	got := r.waitPhase(r.a3, phase.Implementing)
 	r.note("read back: %s is in %s", r.a3, got.Phase)
+	r.recorded(r.a3, "plan", 1, planner.session, report)
 }
 
-// Step A7. A test record written under the daemon's own session, as the issues carry from before
-// handoffs moved to Dispatch, is refused at the tester's completion 403
-// HANDOFF_SESSION_MISMATCH; the tester reads it with `dispatch handoff-read`, writes it again
-// under its own session, and completes; and the reviewer the pass starts is told that record in
-// its task, the version its command reads, with the command that reads the phase's newest version.
-func (r *handoffRecordsLive) a7DaemonSessionRecord() {
+// Step A7. The tester's passing completion carries its report, which the daemon writes as version
+// 1 of the issue's test record under the tester's session; the reviewer the pass starts is
+// prompted with a task that names that version, the tester's session and the report itself
+// (workflow's startReport), and reads the same record back with `dispatch handoff-read`.
+func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
-	body := r.smallBody(r.a7, "test", "written under the daemon's session before handoffs moved to Dispatch")
-	// The seed goes to Dispatch's own route with the daemon's session as its actor, the author of
-	// the records the issues carry from before handoffs moved to Dispatch: the `dispatch` CLI is
-	// this harness's worker side and refuses a session id with a colon in it, which
-	// legion-daemon:<PROJECT> has, so that nothing speaks as the daemon by setting a variable.
-	daemonSession := dispatch.DaemonSession(r.a7)
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+r.a7+"/handoffs/test", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": daemonSession}, "body": string(body),
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("the write of %s's test handoff under %s = %d %s, want 201", r.a7, daemonSession, status, answer)
-	}
-	r.note("POST /api/v1/issues/%s/handoffs/test as session %s: %d", r.a7, daemonSession, status)
-	daemonRecord := r.dispatch.latest(r.a7, "test")
-	if daemonRecord.Author.Kind != "session" || daemonRecord.Author.ID != daemonSession || daemonRecord.Body != string(body) {
-		t.Fatalf("the test record of %s = %+v, want the body written under %s", r.a7, daemonRecord, daemonSession)
-	}
-	r.note("Dispatch's test record of %s: version %d (id %s) by session %s, the body written byte for byte", r.a7, daemonRecord.Version, daemonRecord.ID, daemonRecord.Author.ID)
-
-	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", HandoffID: daemonRecord.ID, HandoffVersion: daemonRecord.Version})
-	if status != http.StatusForbidden || failure.Code != "HANDOFF_SESSION_MISMATCH" ||
-		!strings.Contains(failure.Error, daemonSession) || !strings.Contains(failure.Error, tester.session) {
-		t.Fatalf("the tester's completion naming the daemon session's record = %d %+v, want 403 HANDOFF_SESSION_MISMATCH naming %s and %s",
-			status, failure, daemonSession, tester.session)
-	}
-	r.note("POST /legion/v1/handoff/complete as %s naming the daemon session's record: %d %s: %s", tester.session, status, failure.Code, failure.Error)
-	r.holdPhase(r.a7, phase.Testing)
-
-	meta, body := r.read(tester.session, r.a7, "test")
-	r.note("handoff-read as %s: %s", tester.session, meta)
-	rewritten := r.write(tester.session, r.a7, "test", body)
-	r.note("handoff-write as %s of the body it read: %s", tester.session, rewritten.line)
-	if again := r.dispatch.latest(r.a7, "test"); again.Body != daemonRecord.Body || again.Author.ID != tester.session {
-		t.Fatalf("the rewritten test record = %+v, want the same body under %s", again, tester.session)
-	}
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", HandoffID: rewritten.id, HandoffVersion: rewritten.version})
+	report := string(r.smallBody(r.a7, "test", "every criterion holds"))
+	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", Report: report})
 	if status != http.StatusOK {
-		t.Fatalf("the tester's completion naming its own record = %d %+v, want 200", status, failure)
+		t.Fatalf("the tester's passing completion with its report = %d %+v, want 200", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s naming %s (verdict pass): %d", tester.session, rewritten.id, status)
-	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
-	// phase task while another role of the issue is in a turn, since the two would share the
-	// working copy (supervise's sendPending), so the reviewer is prompted only once it has.
+	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict pass): %d", tester.session, status)
+	written := r.recorded(r.a7, "test", 1, tester.session, report)
+	// The tester's turn ends with its completion, as a worker's does.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	task := reviewer.awaitPrompt()
-	// The prompt names the record as an agent reads it: the command that reads the version the
-	// daemon accepted (handoffLine), the same command with no --version, which reads the newest, and
-	// that a newer version is a correction. internal/workflow holds the line's words
-	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads what it names.
-	read := fmt.Sprintf("dispatch handoff-read --issue %s --phase test", r.a7)
-	pinned := handoffLine(r.a7, "test", rewritten.version)
-	newest := slices.ContainsFunc(strings.Split(task.Message, read)[1:], func(rest string) bool { return !strings.HasPrefix(rest, " --version") })
-	if !strings.Contains(task.Message, pinned) || !newest || !strings.Contains(task.Message, "correction") {
-		t.Fatalf("the reviewer was prompted %q, want it to name %q, %q with no --version, and a newer version as a correction",
-			task.Message, pinned, read)
+	// internal/workflow holds the words of the task's handoff sentence
+	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads only the values
+	// the daemon fills into it: the command that reads the version it wrote, the session it wrote
+	// that version for and the report.
+	task := reviewer.awaitPrompt(handoffLine(r.a7, "test", written.Version))
+	if !strings.Contains(task.Message, tester.session) || !strings.Contains(task.Message, strings.TrimSpace(report)) {
+		t.Fatalf("the reviewer was prompted %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
 	}
 	r.note("the reviewer's shim was prompted: %q", task.Message)
-	meta, _ = r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(rewritten.version))
-	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", rewritten.version, rewritten.id)) || !strings.Contains(meta, tester.session) {
-		t.Fatalf("the reviewer's handoff-read says %q, want version %d (id %s) by %s", meta, rewritten.version, rewritten.id, tester.session)
+	meta, body := r.read(reviewer.session, r.a7, "test", "--version", strconv.Itoa(written.Version))
+	if !strings.Contains(meta, fmt.Sprintf("version %d (id %s)", written.Version, written.ID)) || !strings.Contains(meta, tester.session) || string(body) != report {
+		t.Fatalf("the reviewer's handoff-read printed %q and a body of %d bytes, want version %d (id %s) by %s and the report byte for byte",
+			meta, len(body), written.Version, written.ID, tester.session)
 	}
 	r.note("handoff-read as %s: %s", reviewer.session, meta)
 }
 
-// Step HANDOFF_NOT_NEW. The implementer completes round 1 naming its implement record; the tester
-// the daemon starts fails the round, which sends the issue back to implementing; the implementer's
-// round-2 completion naming its round-1 record is refused 409 HANDOFF_NOT_NEW, and naming a new
-// record moves the issue to testing again.
-func (r *handoffRecordsLive) notNew() {
+// Step rounds. The implementer's round-1 completion carries its report, which the daemon writes as
+// version 1 of the issue's implement record; the tester the daemon starts is prompted with that
+// version and report, and fails the round with a report of its own, which sends the issue back to
+// implementing; the implementer's round-2 completion, at its new head and with its new report, is
+// written as version 2, and the tester's next task names version 2 and carries that report.
+func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
-	first := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 1"))
-	r.note("handoff-write as %s: %s", implementer.session, first.line)
+	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
+	// reads it, so a round that read no task would end the earlier turn and leave its own running.
+	task := implementer.awaitPrompt()
+	r.note("the implementer's shim was prompted: %q", task.Message)
+	first := string(r.smallBody(r.renew, "implement", "round 1"))
 	r.renewHead.pushed("round-1-" + r.renew)
-	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, HandoffID: first.id, HandoffVersion: first.version})
+	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, Report: first})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-1 completion = %d %+v, want 200", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s naming %s: %d", implementer.session, first.id, status)
-	// The implementer's turn ends with its completion, as the tester's does below: the tester's
-	// task is held while another role of the issue is in a turn (supervise's sendPending).
+	r.note("POST /legion/v1/handoff/complete as %s with its round-1 report: %d", implementer.session, status)
+	r.recorded(r.renew, "implement", 1, implementer.session, first)
+	// The implementer's turn ends with its completion, as the tester's does below.
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
 	r.note("read back: %s is in testing", r.renew)
 
 	tester := r.claimant(claim.RoleTester, r.renew, "ses_renew_tester")
-	task := tester.awaitPrompt()
+	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 1), strings.TrimSpace(first))
 	r.note("the tester's shim was prompted: %q", task.Message)
-	test := r.write(tester.session, r.renew, "test", r.smallBody(r.renew, "test", "round 1 fails"))
-	r.note("handoff-write as %s: %s", tester.session, test.line)
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", HandoffID: test.id, HandoffVersion: test.version})
+	failed := string(r.smallBody(r.renew, "test", "round 1 fails"))
+	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", Report: failed})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's failing completion = %d %+v, want 200", status, failure)
 	}
+	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict fail): %d", tester.session, status)
+	r.recorded(r.renew, "test", 1, tester.session, failed)
 	tester.endTurn()
-	r.note("POST /legion/v1/handoff/complete as %s naming %s (verdict fail): %d", tester.session, test.id, status)
 	r.waitPhase(r.renew, phase.Implementing)
 	r.note("read back: %s is back in implementing", r.renew)
 	task = implementer.awaitPrompt()
 	r.note("the implementer's shim was prompted: %q", task.Message)
 
-	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-1-" + r.renew, HandoffID: first.id, HandoffVersion: first.version})
-	if status != http.StatusConflict || failure.Code != "HANDOFF_NOT_NEW" || !strings.Contains(failure.Error, first.id) {
-		t.Fatalf("the implementer's round-2 completion naming its round-1 record = %d %+v, want 409 HANDOFF_NOT_NEW naming %s", status, failure, first.id)
-	}
-	r.note("POST /legion/v1/handoff/complete as %s naming the round-1 record %s: %d %s: %s", implementer.session, first.id, status, failure.Code, failure.Error)
-	r.holdPhase(r.renew, phase.Implementing)
-
-	second := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 2"))
-	r.note("handoff-write as %s: %s", implementer.session, second.line)
+	second := string(r.smallBody(r.renew, "implement", "round 2"))
 	r.renewHead.pushed("round-2-" + r.renew)
-	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-2-" + r.renew, HandoffID: second.id, HandoffVersion: second.version})
+	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-2-" + r.renew, Report: second})
 	if status != http.StatusOK {
-		t.Fatalf("the implementer's round-2 completion naming its new record = %d %+v, want 200", status, failure)
+		t.Fatalf("the implementer's round-2 completion = %d %+v, want 200", status, failure)
 	}
+	r.note("POST /legion/v1/handoff/complete as %s with its round-2 report: %d", implementer.session, status)
+	r.recorded(r.renew, "implement", 2, implementer.session, second)
 	implementer.endTurn()
-	r.note("control: POST /legion/v1/handoff/complete as %s naming %s: %d", implementer.session, second.id, status)
 	r.waitPhase(r.renew, phase.Testing)
-	r.note("read back: %s is in testing again", r.renew)
+	task = tester.awaitPrompt(handoffLine(r.renew, "implement", 2), strings.TrimSpace(second))
+	r.note("read back: %s is in testing again; the tester's shim was prompted: %q", r.renew, task.Message)
 }
 
-// Step `completion head`. What a file-backed role's `handoff_complete` reports beside its summary
-// is the real `findHandoffReport` (packages/pi-shared/src/handoff-record.ts), run under bun by
-// scripts/e2e/completion-head.ts against this run's own Dispatch with this session's own
-// credential: for the tester, the planner and the reviewer alike, the completion it would send
-// carries the commit the newest record of that role's phase names under `head`, beside that
-// record's own id and version. The three read one issue, each the record of its own phase and
-// each naming a head of its own, so a report that read another phase's record would carry another
-// commit.
-//
-// The control is those same three against records naming no head - the body every other step of
-// this proof writes, and the body every role wrote before the head moved into the record: the
-// completion carries no commit at all, and the daemon refuses such a completion
-// HANDOFF_STALE_ENTRY when it is of an earlier phase entry, since it says nothing about a head.
+// Step completion head. The completion the real findHandoffReport builds from a report that names
+// a head carries that head as its commit, beside the report itself, for the tester, the planner
+// and the reviewer alike, each completing the phase the daemon names for its retained claim;
+// control: a report naming no head gives a completion with no commit at all, and a claim of
+// another issue gets no completion. Keeping both issues done distinguishes each claim's
+// completion phase from aggregate standing.
 func (r *handoffRecordsLive) completionHead() {
 	t := r.t
-	roles := []struct{ phase, word, role, session string }{
-		{"testing", "test", "tester", "ses_head_tester"},
-		{"planning", "plan", "planner", "ses_head_planner"},
-		{"reviewing", "review", "reviewer", "ses_head_reviewer"},
+	roles := []struct {
+		phase phase.Phase
+		word  string
+		role  claim.Role
+	}{
+		{phase.Testing, "test", claim.RoleTester},
+		{phase.Planning, "plan", claim.RolePlanner},
+		{phase.Reviewing, "review", claim.RoleReviewer},
 	}
+	named := r.completionHeadClaims(r.headNamed)
+	none := r.completionHeadClaims(r.headNone)
 	for _, each := range roles {
+		c := named[each.role]
 		head := headCommit(r.headNamed, each.word)
-		written := r.write(each.session, r.headNamed, each.word, headBody(r.headNamed, each.word, head))
-		r.note("handoff-write as %s: %s, its body naming head %s", each.session, written.line, head)
-		line, report := r.completionReport(each.session, r.headNamed, each.phase, each.role)
-		r.note("the completion findHandoffReport would send as the %s of %s in %s: %s", each.role, r.headNamed, each.phase, line)
-		if report.Commit == nil || *report.Commit != head {
-			t.Fatalf("the %s's completion of %s is %s, want its commit to be the head its %s record names, %s", each.role, r.headNamed, line, each.word, head)
-		}
-		if report.HandoffID != written.id || report.HandoffVersion != written.version {
-			t.Fatalf("the %s's completion of %s is %s, want it to name record %s version %d", each.role, r.headNamed, line, written.id, written.version)
+		body := headBody(r.headNamed, each.word, head)
+		line, report := r.completionReport(c, each.phase, body)
+		r.note("the completion findHandoffReport builds as the %s of %s completing %s from a report naming head %s: %s", each.role, r.headNamed, each.phase, head, line)
+		if report.Commit == nil || *report.Commit != head || report.Report == nil || *report.Report != string(body) {
+			t.Fatalf("the %s's completion of %s is %s, want its commit to be the head its %s report names, %s, beside the report itself", each.role, r.headNamed, line, each.word, head)
 		}
 	}
 	for _, each := range roles {
-		written := r.write(each.session, r.headNone, each.word, r.smallBody(r.headNone, each.word, "a record naming no head"))
-		r.note("control: handoff-write as %s: %s, its body naming no head", each.session, written.line)
-		line, report := r.completionReport(each.session, r.headNone, each.phase, each.role)
-		r.note("control: the completion findHandoffReport would send as the %s of %s in %s: %s", each.role, r.headNone, each.phase, line)
-		if report.Commit != nil || strings.Contains(line, "commit") {
-			t.Fatalf("the %s's completion of %s, whose %s record names no head, is %s, want no commit in it at all", each.role, r.headNone, each.word, line)
-		}
-		if report.HandoffID != written.id || report.HandoffVersion != written.version {
-			t.Fatalf("the %s's completion of %s is %s, want it to name record %s version %d", each.role, r.headNone, line, written.id, written.version)
+		c := none[each.role]
+		body := r.smallBody(r.headNone, each.word, "a report naming no head")
+		line, report := r.completionReport(c, each.phase, body)
+		r.note("control: the completion findHandoffReport builds as the %s of %s completing %s from a report naming no head: %s", each.role, r.headNone, each.phase, line)
+		if report.Commit != nil || strings.Contains(line, `"commit":`) || report.Report == nil || *report.Report != string(body) {
+			t.Fatalf("the %s's completion of %s, whose %s report names no head, is %s, want no commit in it at all, beside the report itself", each.role, r.headNone, each.word, line)
 		}
 	}
+	c := none[claim.RoleTester]
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + r.headNamed, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
+		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role),
+		r.bodyFile("cross-issue-report", r.smallBody(r.headNamed, "test", "a report of another issue's claim")))
+	if code != 1 || len(out.stdout) != 0 || !strings.Contains(string(out.stderr), "names no completionPhase for this claim") {
+		t.Fatalf("completion-head.ts on %s naming %s's claim exited %d: %s%s, want no report and the missing completionPhase refusal",
+			r.headNamed, r.headNone, code, out.stdout, out.stderr)
+	}
+	r.note("control: %s's claim cannot select a completion phase on %s: %s", r.headNone, r.headNamed, strings.TrimSpace(string(out.stderr)))
 }
 
-// Step A10's control. With Dispatch up, the planner's first write succeeds.
-func (r *handoffRecordsLive) a10Up() {
-	planner := r.claimant(claim.RolePlanner, r.a10, "ses_a10_planner")
-	r.a10Existing = r.write(planner.session, r.a10, "plan", r.smallBody(r.a10, "plan", "written with Dispatch up"))
-	r.note("handoff-write as %s with Dispatch up: %s", planner.session, r.a10Existing.line)
+func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]supervise.Claim {
+	r.t.Helper()
+	ctx := context.Background()
+	listed := r.dispatch.issue(key)
+	claims := make(map[claim.Role]supervise.Claim, 3)
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		// Matching Dispatch's status makes later issue events edits that preserve the done standing.
+		seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
+			Title: listed.Title, Generation: 1, Status: "done", DispatchStatus: listed.Status, Rank: listed.Rank,
+			LastDispatchSeq: listed.LastSeq,
+		}, phase.Reviewing)
+		if err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, r.records, seeded, phase.Done); err != nil {
+			return err
+		}
+		for _, role := range []claim.Role{claim.RoleTester, claim.RolePlanner, claim.RoleReviewer} {
+			run, err := recordtest.SeedEntry(ctx, tx, r.records, key, role, record.RunEntry{Entry: 1}, time.Time{})
+			if err != nil {
+				return err
+			}
+			session := "ses_head_" + strings.ToLower(key) + "_" + string(role)
+			c := supervise.Claim{
+				Token: run.Claim, Project: r.project, Tree: key, Issue: key, Role: run.Role,
+				Generation: 1, State: supervise.StateRetired, Session: session, SessionFile: handoffSessionFile(session),
+				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
+				PluginContract: api.DaemonAPIVersion(),
+			}
+			if err := r.st.PutClaimTx(ctx, tx, c); err != nil {
+				return err
+			}
+			claims[role] = c
+			r.note("%s's retained %s claim %s owns task %s, %s place %d run %d, entry %d",
+				key, role, c.Token, run.Ref.Task(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), run.Entry.Entry)
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
+	}
+	return claims
 }
 
-// Step A10. With the Dispatch process stopped, `dispatch handoff-write` exits non-zero naming the
-// connection failure, and the planner's completion naming the record that exists is refused 502
-// DISPATCH_READ_FAILED; the issue stays in planning.
+// Step A10. With the Dispatch process stopped, the planner's completion carrying its report is
+// refused 502 DISPATCH_WRITE_FAILED, since Dispatch took no record of it, and the issue stays in
+// planning.
 func (r *handoffRecordsLive) a10Down() {
 	t := r.t
-	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
+	planner := r.claimant(claim.RolePlanner, r.a10, "ses_a10_planner")
+	r.a10Report = string(r.smallBody(r.a10, "plan", "written once Dispatch answers"))
 	r.dispatch.stop()
 	r.note("stopped the Dispatch process (SIGINT); %s refuses connections", r.dispatch.base)
-	file := r.bodyFile("a10-retry", r.smallBody(r.a10, "plan", "written once Dispatch answers"))
-	out, code := r.cli(planner.session, "handoff-write", "--issue", r.a10, "--phase", "plan", "--body-file", file)
-	lower := strings.ToLower(out)
-	if code == 0 || !(strings.Contains(lower, "connect") || strings.Contains(lower, "refused")) {
-		t.Fatalf("handoff-write with Dispatch stopped exited %d: %q, want a non-zero exit naming the connection failure", code, out)
+	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: r.a10Report})
+	if status != http.StatusBadGateway || failure.Code != "DISPATCH_WRITE_FAILED" {
+		t.Fatalf("the completion with Dispatch stopped = %d %+v, want 502 DISPATCH_WRITE_FAILED", status, failure)
 	}
-	r.note("handoff-write with Dispatch stopped exited %d: %s", code, strings.TrimSpace(out))
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", HandoffID: r.a10Existing.id, HandoffVersion: r.a10Existing.version})
-	if status != http.StatusBadGateway || failure.Code != "DISPATCH_READ_FAILED" {
-		t.Fatalf("the completion with Dispatch stopped = %d %+v, want 502 DISPATCH_READ_FAILED", status, failure)
-	}
-	r.note("POST /legion/v1/handoff/complete naming %s: %d %s: %s", r.a10Existing.id, status, failure.Code, failure.Error)
+	r.note("POST /legion/v1/handoff/complete as %s with its report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
 	r.holdPhase(r.a10, phase.Planning)
 }
 
-// Step A10, Dispatch back. Dispatch restarted on the same database and port, the retried write
-// succeeds as version 2, the completion naming it is accepted and moves the issue to implementing,
-// and the issue's handoff list - what Conversation reads - holds it.
+// Step A10's control. Dispatch restarted on the same database and port, the same completion is
+// taken and moves the issue to implementing, and the issue's handoff list - what Conversation
+// reads - holds one plan record, version 1, written for the planner's session with the report.
 func (r *handoffRecordsLive) a10Restarted() {
 	t := r.t
 	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
 	r.dispatch.start()
 	r.note("started Dispatch again on the same database at %s", r.dispatch.base)
-	out, code := r.cli(planner.session, "handoff-write", "--issue", r.a10, "--phase", "plan", "--body-file", r.bodyFile("a10-retry", nil))
-	retried := parseWritten(t, out, code)
-	if retried.version != 2 {
-		t.Fatalf("the retried write is version %d, want 2", retried.version)
-	}
-	r.note("retried handoff-write as %s: %s", planner.session, retried.line)
-	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", HandoffID: retried.id, HandoffVersion: retried.version})
+	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: r.a10Report})
 	if status != http.StatusOK {
-		t.Fatalf("the retried completion = %d %+v, want 200", status, failure)
+		t.Fatalf("the same completion with Dispatch back = %d %+v, want 200", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete naming %s: %d", retried.id, status)
+	r.note("POST /legion/v1/handoff/complete as %s with the same report: %d", planner.session, status)
 	got := r.waitPhase(r.a10, phase.Implementing)
 	r.note("read back: %s is in %s", r.a10, got.Phase)
-	listed := r.dispatch.handoffs(r.a10)
-	if len(listed) != 2 || listed[0].ID != retried.id || listed[0].Author.ID != planner.session || listed[1].ID != r.a10Existing.id {
-		t.Fatalf("GET /api/v1/issues/%s/handoffs = %+v, want the retried record %s newest, then %s", r.a10, listed, retried.id, r.a10Existing.id)
-	}
-	for _, h := range listed {
+	r.recorded(r.a10, "plan", 1, planner.session, r.a10Report)
+	for _, h := range r.dispatch.handoffs(r.a10) {
 		r.note("GET /api/v1/issues/%s/handoffs: %s version %d (id %s) by %s %s at %s", r.a10, h.Phase, h.Version, h.ID, h.Author.Kind, h.Author.ID, h.CreatedAt)
 	}
+}
+
+// Step retry. The planner's A10 completion, taken, sent again with the same report, as a worker
+// whose answer was lost sends it, is answered 409 HANDOFF_ALREADY_RECORDED; sent again with
+// another report it is refused 409 HANDOFF_RETRY_CHANGED; neither writes a second record or moves
+// the issue.
+func (r *handoffRecordsLive) retryChanged() {
+	t := r.t
+	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
+	status, failure := planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: r.a10Report})
+	if status != http.StatusConflict || failure.Code != "HANDOFF_ALREADY_RECORDED" {
+		t.Fatalf("the taken completion sent again with its report = %d %+v, want 409 HANDOFF_ALREADY_RECORDED", status, failure)
+	}
+	r.note("control: POST /legion/v1/handoff/complete as %s with the same report again: %d %s: %s", planner.session, status, failure.Code, failure.Error)
+	changed := string(r.smallBody(r.a10, "plan", "the same completion with another report"))
+	status, failure = planner.complete(api.HandoffCompleteRequest{Summary: "planned", Report: changed})
+	if status != http.StatusConflict || failure.Code != "HANDOFF_RETRY_CHANGED" {
+		t.Fatalf("the taken completion sent again with another report = %d %+v, want 409 HANDOFF_RETRY_CHANGED", status, failure)
+	}
+	r.note("POST /legion/v1/handoff/complete as %s with another report: %d %s: %s", planner.session, status, failure.Code, failure.Error)
+	r.recorded(r.a10, "plan", 1, planner.session, r.a10Report)
+	r.holdPhase(r.a10, phase.Implementing)
+}
+
+// recorded requires that Dispatch holds version as the newest of key's records of word, and as
+// many records of word as that version counts, the newest written by the issue's daemon for
+// session (writtenForStep) with report as its body byte for byte, and answers it.
+func (r *handoffRecordsLive) recorded(key, word string, version int, session, report string) handoffRecord {
+	r.t.Helper()
+	latest := r.dispatch.latest(key, word)
+	of := 0
+	for _, h := range r.dispatch.handoffs(key) {
+		if h.Phase == word {
+			of++
+		}
+	}
+	if of != version || latest.Version != version || !writtenForStep(latest.Author.Kind, latest.Author.ID, latest.StepSession, key, session) ||
+		latest.Body != report {
+		r.t.Fatalf("Dispatch holds %d %s records of %s, the newest %+v; want version %d the newest of %d, written by %s for session %s, its body the report %q",
+			of, word, key, latest, version, version, dispatch.DaemonSession(key), session, report)
+	}
+	r.note("Dispatch's %s record of %s: version %d (id %s) of %d, written by %s for session %s, its body the report byte for byte (sha256 %s)",
+		word, key, latest.Version, latest.ID, of, latest.Author.ID, latest.StepSession, digest([]byte(latest.Body)))
+	return latest
 }
 
 // holdPhase holds that key is still in want, for liveSettle, as the refusal left it.
@@ -804,7 +832,11 @@ type cliShell struct {
 // answers both streams and the exit code.
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
 	s.t.Helper()
-	return s.run(extra, "bun", append([]string{program}, args...)...)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		s.t.Fatalf("the shell runs %s under bun: %v", program, err)
+	}
+	return s.run(extra, bun, append([]string{program}, args...)...)
 }
 
 // run runs `name args...` in the shell, with extra after the shell's own variables, where a
@@ -848,25 +880,33 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 }
 
 // completionHeadReport is the completion a `handoff_complete` would send, as
-// scripts/e2e/completion-head.ts prints the real findHandoffReport's answer: a report carrying no
-// commit prints no `commit` field at all, and Commit stays nil.
+// scripts/e2e/completion-head.ts prints the real findHandoffReport's answer: a completion carrying
+// no commit prints no `commit` field at all, and Commit stays nil.
 type completionHeadReport struct {
-	Commit         *string `json:"commit"`
-	HandoffID      string  `json:"handoffId"`
-	HandoffVersion int     `json:"handoffVersion"`
+	Commit *string `json:"commit"`
+	Report *string `json:"report"`
 }
 
-// completionReport runs scripts/e2e/completion-head.ts under bun as session, with issue in
-// LEGION_ISSUE as a pane carries it, and answers the one line it printed and the completion that
-// line holds: what the real findHandoffReport would have a completion of phase by role carry,
-// read from this run's own Dispatch.
-func (r *handoffRecordsLive) completionReport(session, issue, phase, role string) (string, completionHeadReport) {
+// completionReport is the completion c's pane would send for the report given, as
+// completion-head.ts prints it, after the daemon's record of c's issue, read for c, names want as
+// the phase c completes.
+func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phase, given []byte) (string, completionHeadReport) {
 	r.t.Helper()
-	out, code := r.bun(session, []string{"LEGION_ISSUE=" + issue},
-		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), phase, role)
+	path := "/legion/v1/issues/" + c.Issue + "/record?claim=" + string(c.Token)
+	status, body := r.d.request(http.MethodGet, path, nil, true)
+	var current api.Issue
+	if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
+		current.Key != c.Issue || current.Generation != c.ServingGeneration || current.Phase != phase.Done || current.CompletionPhase != want {
+		r.t.Fatalf("GET %s = %d %s, decode %v; want %s generation %d done with completionPhase %s",
+			path, status, body, err, c.Issue, c.ServingGeneration, want)
+	}
+	r.note("GET %s: issue %s generation %d stands in %s; this claim completes %s", path, current.Key, current.Generation, current.Phase, current.CompletionPhase)
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue, "LEGION_E2E_DAEMON_TOKEN_FILE=" + r.cfg.OperatorTokenFile},
+		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role),
+		r.bodyFile(c.Session+"-report", given))
 	line := strings.TrimSpace(string(out.stdout))
 	if code != 0 || line == "" {
-		r.t.Fatalf("completion-head.ts %s %s on %s exited %d: %s%s", phase, role, issue, code, out.stdout, out.stderr)
+		r.t.Fatalf("completion-head.ts %s %s on %s exited %d: %s%s", c.Token, c.Role, c.Issue, code, out.stdout, out.stderr)
 	}
 	var report completionHeadReport
 	if err := json.Unmarshal([]byte(line), &report); err != nil {
@@ -897,11 +937,11 @@ func (r *handoffRecordsLive) smallBody(issue, word, what string) []byte {
 	return []byte(fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": %q, \"proof\": [{\"criterion\": \"live\", \"observed\": %q}]}\n", word, issue, what, what))
 }
 
-// headBody is a handoff of issue's phase word as a file-backed role writes one now: smallBody's
+// headBody is a handoff report of issue's phase word as a file-backed role gives one: smallBody's
 // fields and `head`, the commit the work it reports was done against.
 func headBody(issue, word, head string) []byte {
 	return []byte(fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": %q, \"head\": %q, \"proof\": [{\"criterion\": \"live\", \"observed\": %q}]}\n",
-		word, issue, "worked against "+head, head, "the head this record names"))
+		word, issue, "worked against "+head, head, "the head this report names"))
 }
 
 // headCommit is the commit a record of word on issue names as its head: 40 lower-case hexadecimal
@@ -1158,9 +1198,9 @@ func handoffLine(key, word string, version int) string {
 	return fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", key, word, version)
 }
 
-// complete posts a completion for this claim with a grant minted for it now, as the `legion`
-// tool's handoff_complete does, and returns the status and the refusal, if any.
-func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
+// grant is a capability grant minted for this claim now, as its `legion` tool mints one per
+// operation.
+func (c *handoffClaimant) grant() string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/grants",
@@ -1172,8 +1212,16 @@ func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Fai
 	if err := json.Unmarshal(body, &granted); err != nil {
 		t.Fatalf("decode the grant of %s: %v", c.token, err)
 	}
-	req.GrantID = granted.GrantID
-	status, body = c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
+	return granted.GrantID
+}
+
+// complete posts a completion for this claim with a grant minted for it now, as the `legion`
+// tool's handoff_complete does, and returns the status and the refusal, if any.
+func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
+	t := c.r.t
+	t.Helper()
+	req.GrantID = c.grant()
+	status, body := c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
 	var failure api.Failure
 	if status != http.StatusOK {
 		if err := json.Unmarshal(body, &failure); err != nil {
@@ -1277,9 +1325,11 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 
 // handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
-	Title   string `json:"title"`
-	Rank    string `json:"rank"`
-	LastSeq int64  `json:"last_seq"`
+	Title             string `json:"title"`
+	Status            string `json:"status"`
+	Rank              string `json:"rank"`
+	LastSeq           int64  `json:"last_seq"`
+	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
 func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
@@ -1288,18 +1338,28 @@ func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 	return issue
 }
 
-// handoffRecord is a handoff as Dispatch's routes answer it.
+// handoffRecord is a handoff as Dispatch's routes answer it. StepSession is the step's session a
+// record the issue's daemon wrote as itself names (Dispatch's step_session), "" on a session's own.
 type handoffRecord struct {
-	ID        string `json:"id"`
-	IssueKey  string `json:"issue_key"`
-	Phase     string `json:"phase"`
-	Version   int    `json:"version"`
-	Body      string `json:"body"`
-	CreatedAt string `json:"created_at"`
-	Author    struct {
+	ID          string `json:"id"`
+	IssueKey    string `json:"issue_key"`
+	Phase       string `json:"phase"`
+	Version     int    `json:"version"`
+	Body        string `json:"body"`
+	CreatedAt   string `json:"created_at"`
+	StepSession string `json:"step_session"`
+	Author      struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"author"`
+}
+
+// writtenForStep says whether a handoff record of key is one the issue's daemon wrote as itself
+// for session's step: its author is the session of the daemon of key's project
+// (dispatch.DaemonSession), which only that daemon's broker token proves, and it names session as
+// its step_session.
+func writtenForStep(kind, author, stepSession, key, session string) bool {
+	return kind == "session" && author == dispatch.DaemonSession(key) && stepSession == session
 }
 
 // handoffs is GET /api/v1/issues/<key>/handoffs, newest first: what Conversation lists.
