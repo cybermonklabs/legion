@@ -49,7 +49,7 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	trace := &tracer{}
-	config.Tracer, config.DefaultQueryExecMode = trace, pgx.QueryExecModeDescribeExec
+	config.Tracer = trace
 	toCapable := false
 	config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		if toCapable {
@@ -123,7 +123,7 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			trace := &tracer{}
-			config.Tracer, config.DefaultQueryExecMode = trace, pgx.QueryExecModeDescribeExec
+			config.Tracer = trace
 			replacing := false
 			config.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				if replacing {
