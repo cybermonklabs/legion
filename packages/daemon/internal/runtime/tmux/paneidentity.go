@@ -47,10 +47,23 @@ const (
 
 // paneBrokerOwned are the variables that say how a pane trades at the secrets broker: those a broker
 // pane is told by the runtime, and those of the box's machine identity, which it is never told. No
-// operator's pane variable may name one under dispatch_token_broker (New).
+// operator's pane variable may name one under dispatch_token_broker (CheckBrokerPaneEnv).
 var paneBrokerOwned = []string{
 	cipherclient.BrokerURLVar, cipherclient.IdentityVar, paneRegistrarVar, cipherclient.KeyDirVar, shimwire.DispatchTokenBrokerVariable,
 	cipherclient.MachineTokenFileVar, cipherclient.MachineAudienceVar, cipherclient.PoolAudienceVar, cipherclient.PoolAccountVar,
+}
+
+// CheckBrokerPaneEnv refuses an operator's pane variables (runtime.tmux.pane_env) under
+// dispatch_token_broker when they name one of paneBrokerOwned: the runtime tells every Oh My Pi
+// pane how it trades at the secrets broker itself, and tells no pane the box's machine identity.
+// Boot's tmux read runs it, and so `legion config check` does, and New runs it again.
+func CheckBrokerPaneEnv(paneEnv map[string]string) error {
+	for _, name := range paneBrokerOwned {
+		if _, ok := paneEnv[name]; ok {
+			return fmt.Errorf("tmux runtime: runtime.tmux.pane_env names %s, which the runtime tells every Oh My Pi pane itself under dispatch_token_broker", name)
+		}
+	}
+	return nil
 }
 
 // paneCallBound bounds one registration write or release; paneRetryInitial and paneRetryMax bound
