@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   The daemon serves its series on `GET /metrics` and a profiler on `127.0.0.1`.
+  Unless the configuration sets `profiler_port`, the kernel chooses the profiler port. The daemon logs it at boot.
 time: 2026-12-11T04:54:57Z
 custom:
     Issue: INFRA-8377

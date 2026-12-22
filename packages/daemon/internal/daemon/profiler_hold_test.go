@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,13 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestOmittedProfilerPortLeavesAnotherDaemonsAPIPortAvailable(t *testing.T) {
+func TestNearbyDaemonsStartWithDefaultProfilers(t *testing.T) {
 	t.Parallel()
-	// The daemon fixture holds the API socket until a caller takes it. The
-	// profiler and the API use that same socket if the old default returns.
 	const host = "127.0.0.1"
-	apiPort := holdPortOn(t, host)
-	apiAddress := net.JoinHostPort(host, strconv.Itoa(apiPort))
+	firstPort, secondPort := holdNearbyAPIPorts(t)
+	first, second := testConfig(t), testConfig(t)
+	first.Port, second.Port = firstPort, secondPort
+	first.DaemonURL = "http://" + net.JoinHostPort(host, strconv.Itoa(firstPort))
+	second.DaemonURL = "http://" + net.JoinHostPort(host, strconv.Itoa(secondPort))
 	path := filepath.Join(t.TempDir(), "legion.yaml")
 	yaml := fmt.Sprintf(`project: DEMO
 state_dir: ./state
@@ -42,7 +44,7 @@ github_apps:
   implement: {app_id: "1", private_key: implement-test-key}
   review: {app_id: "2", private_key: review-test-key}
 nats_urls: [nats://127.0.0.1:4222]
-`, apiPort-2)
+`, firstPort)
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatalf("write legion.yaml: %v", err)
 	}
@@ -50,20 +52,43 @@ nats_urls: [nats://127.0.0.1:4222]
 	if err != nil {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
-	_, stop := startConfiguredProfiler(t.Context(), cfg.ProfilerPort, cfg.WorkerStreamPort, quietLogger(),
-		func(network, address string) (net.Listener, error) {
-			if address != apiAddress {
-				t.Errorf("profiler tried to listen on %s %s with profiler_port omitted", network, address)
-			}
-			return heldListen(network, address)
-		})
-	defer stop()
-
-	api, err := heldListen("tcp", apiAddress)
-	if err != nil {
-		t.Fatalf("profiler took the other daemon's API socket at %s: %v", apiAddress, err)
+	first.ProfilerPort = cfg.ProfilerPort
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.profilerListen = func(network, address string) (net.Listener, error) {
+		if address == "127.0.0.1:0" {
+			return net.Listen(network, address)
+		}
+		return heldListen(network, address)
 	}
-	defer api.Close()
+	startDaemon(t, first, o)
+	startDaemon(t, second, fakeRuntime(fake.NewRuntime(), &built{}))
+}
+
+// The second daemon's reserved socket is the one the former API port plus two
+// default would take. Keep both sockets held until the respective daemon binds.
+func holdNearbyAPIPorts(t *testing.T) (int, int) {
+	t.Helper()
+	const host = "127.0.0.1"
+	for range 20 {
+		first, err := net.Listen("tcp4", host+":0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := first.Addr().(*net.TCPAddr).Port
+		if port <= 65533 {
+			second, err := net.Listen("tcp4", net.JoinHostPort(host, strconv.Itoa(port+2)))
+			if err == nil {
+				return holdListener(t, host, first), holdListener(t, host, second)
+			}
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				_ = first.Close()
+				t.Fatal(err)
+			}
+		}
+		_ = first.Close()
+	}
+	t.Fatal("could not reserve two nearby API ports")
+	return 0, 0
 }
 
 func TestProfilerStartsOnlyAfterProjectHold(t *testing.T) {

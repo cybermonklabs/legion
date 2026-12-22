@@ -200,7 +200,7 @@ type Config struct {
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
-	// ProfilerPort is the loopback profiler's TCP port, or zero when the profiler is disabled.
+	// ProfilerPort is the loopback profiler's TCP port; zero lets the kernel choose.
 	ProfilerPort int
 
 	WorkerBootTimeout time.Duration

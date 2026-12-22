@@ -18,17 +18,23 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	addr, stop := startProfiler(ctx, 0, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
-	if addr == "" {
-		t.Fatal("profiler did not start")
+	logs := &syncBuffer{}
+	d := startDaemonLogging(t, testConfig(t), fakeRuntime(fake.NewRuntime(), &built{}),
+		slog.New(slog.NewJSONHandler(logs, nil)))
+	listen := loggedMessages(t, logs.String(), "profiler: listening")
+	if len(listen) != 1 {
+		t.Fatalf("daemon logged %d profiler listeners, want one", len(listen))
 	}
-	defer stop()
+	addr, _ := listen[0]["address"].(string)
+	if got := bootField(t, logs.String(), "profiler"); got != addr {
+		t.Fatalf("profiler address in startup status = %q, want %q", got, addr)
+	}
 
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -68,7 +74,7 @@ func TestProfilerListensOnLoopbackOnly(t *testing.T) {
 		t.Fatalf("GET root: status %d, want 404", response.StatusCode)
 	}
 
-	stop()
+	d.stop()
 	conn, err := net.DialTimeout("tcp", loopbackAddr, 5*time.Second)
 	if err == nil {
 		if err := conn.Close(); err != nil {

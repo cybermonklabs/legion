@@ -1680,7 +1680,7 @@ func TestWorkerStreamPortDefaultsToOnePastPort(t *testing.T) {
 	}
 }
 
-func TestProfilerPortIsDisabledWhenOmitted(t *testing.T) {
+func TestProfilerPortDefaultsToEphemeral(t *testing.T) {
 	for _, tc := range []struct {
 		name, config string
 	}{
@@ -1695,7 +1695,7 @@ func TestProfilerPortIsDisabledWhenOmitted(t *testing.T) {
 				t.Fatalf("Load: %v", err)
 			}
 			if cfg.ProfilerPort != 0 {
-				t.Errorf("ProfilerPort = %d, want 0 (disabled)", cfg.ProfilerPort)
+				t.Errorf("ProfilerPort = %d, want 0 (kernel chooses)", cfg.ProfilerPort)
 			}
 		})
 	}

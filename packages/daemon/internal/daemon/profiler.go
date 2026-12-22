@@ -45,9 +45,6 @@ func startProfiler(ctx context.Context, port int, log *slog.Logger, listen func(
 }
 
 func startConfiguredProfiler(ctx context.Context, port, worker int, log *slog.Logger, listen func(string, string) (net.Listener, error)) (string, func()) {
-	if port == 0 {
-		return "", func() {}
-	}
 	if port > 0 && port == worker {
 		log.Error("profiler: cannot listen", "address", fmt.Sprintf("127.0.0.1:%d", port), "error", "profiler port matches worker stream port")
 		return "", func() {}

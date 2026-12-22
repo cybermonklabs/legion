@@ -18,13 +18,16 @@ The first four GitHub installation IDs observed in one daemon run keep their own
 Metrics keep at most eight role names, including built-in and configured roles; the daemon logs each additional dropped name.
 Rate gauges omit installations labelled `other`, while request counters still include them.
 
-The profiler is disabled by default. To enable it, set `profiler_port` to a port from 1 to 65535 that differs from `port` and `worker_stream_port`.
-It listens only on `127.0.0.1`. If the profiler cannot bind, the daemon logs an error and continues without it.
-To reach it on a daemon pod, forward the configured port. For example, with `profiler_port: 13372`, run this command, then open `http://127.0.0.1:13372/debug/pprof/`:
+The profiler listens only on `127.0.0.1`. By default, the kernel chooses its port after the daemon binds its API and worker listeners.
+Set `profiler_port` to use a fixed port from 1 to 65535 that differs from `port` and `worker_stream_port`.
+If the profiler cannot bind, the daemon logs an error and continues without it.
+
+Find the port in the `profiler: listening` boot log or in the `profiler` field of the `legion daemon started` log.
+Forward that port from the daemon pod. For example, use local port 13372 and replace `<profiler-port>` with the port from the log:
 
 ```sh
-kubectl -n <namespace> port-forward pod/<daemon-pod> 13372:13372
+kubectl -n <namespace> port-forward pod/<daemon-pod> 13372:<profiler-port>
 ```
 
-Replace both port numbers with `profiler_port` if it is not 13372.
+Open `http://127.0.0.1:13372/debug/pprof/`. Check the log again after a restart if the port is not fixed.
 For example, run `go tool pprof http://127.0.0.1:13372/debug/pprof/heap` to inspect a heap profile.

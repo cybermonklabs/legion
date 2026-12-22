@@ -257,7 +257,12 @@ func holdPortAt(t *testing.T, host string, port int) int {
 	if err != nil {
 		t.Fatalf("hold the port %d (0 for a free one) on %s: %v", port, host, err)
 	}
-	port = listener.Addr().(*net.TCPAddr).Port
+	return holdListener(t, host, listener)
+}
+
+func holdListener(t *testing.T, host string, listener net.Listener) int {
+	t.Helper()
+	port := listener.Addr().(*net.TCPAddr).Port
 	address := net.JoinHostPort(host, strconv.Itoa(port))
 	heldPorts.Lock()
 	heldPorts.byAddress[address] = listener

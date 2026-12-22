@@ -406,8 +406,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	defer hold.release(ctx)
-	_, stopProfiler := startConfiguredProfiler(ctx, cfg.ProfilerPort, cfg.WorkerStreamPort, log, o.profilerListen)
-	defer stopProfiler()
 	plan.projectHold = hold
 	// The boot's budget for the steps after the open. The loops the boot starts take marks of their
 	// own, since they run beside each other (pg.Worker).
@@ -711,6 +709,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.stop()
 		st.Close()
 		return err
+	}
+	// Let the kernel choose the default profiler port after the API and worker
+	// listeners hold their sockets.
+	profilerAddr, stopProfiler := startConfiguredProfiler(ctx, cfg.ProfilerPort, cfg.WorkerStreamPort, log, o.profilerListen)
+	defer stopProfiler()
+	if profilerAddr != "" {
+		log.Info("profiler: listening", "address", profilerAddr)
 	}
 	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
 	if o.bootSupervisor != nil {
@@ -1022,6 +1027,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				"project", cfg.Project,
 				"address", listener.Addr().String(),
 				"workerStream", s.stream.Addr(),
+				"profiler", profilerAddr,
 				"runtime", cfg.Runtime.Name,
 				"admissionCap", cfg.AdmissionCap,
 				"migrationsApplied", applied,
