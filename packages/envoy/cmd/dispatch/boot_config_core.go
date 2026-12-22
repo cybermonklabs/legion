@@ -70,7 +70,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	}
 	var err error
 	boot.Admins, err = adminsSetting(env)
-	problems.invalid("DISPATCH_ADMINS", err)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")

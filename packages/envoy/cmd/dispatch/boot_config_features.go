@@ -212,7 +212,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	} else {
 		err = serviceSubjectShapes("DISPATCH_ACCESS_ACCOUNTS", accessAccounts)
 	}
-	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 
