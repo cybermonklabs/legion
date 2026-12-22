@@ -14,8 +14,9 @@ import (
 
 // TestReadTrustSourceRetriesAnInterruptedOpenAndFstat: an open and an fstat that each answer EINTR
 // twice before they succeed still read the file whole, after three calls each.
+//
+//nolint:paralleltest // swaps trustSourceOpen and trustSourceFstat
 func TestReadTrustSourceRetriesAnInterruptedOpenAndFstat(t *testing.T) {
-	// Not parallel: swaps trustSourceOpen and trustSourceFstat
 	path := writeLoginFile(t, "trust.pem", "the file's trust\n")
 	oldOpen, oldFstat := trustSourceOpen, trustSourceFstat
 	t.Cleanup(func() { trustSourceOpen, trustSourceFstat = oldOpen, oldFstat })
