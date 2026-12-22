@@ -3137,7 +3137,7 @@ If a deployment has no case that can expose a fault, the gate adds a case to the
 
 An evaluation prints one canonical JSON summary line.
 In Kubernetes, the gate requires `/dev/termination-log` and fails if it cannot write the line there.
-Local runs do not need that file, but cannot ignore an existing file that cannot be written.
+Local runs can proceed without a writable termination log.
 The full report goes to `--report`, or to standard output when no file is named.
 It lists cases where more than one App can serve a request.
 An unchanged ambiguous answer is not a grant change.

@@ -233,23 +233,15 @@ func TestPolicyGateRequiresAnOwnerTable(t *testing.T) {
 	}
 }
 
-func TestPolicyGateDefaultTerminationLogRefusesInaccessibleMount(t *testing.T) {
+func TestPolicyGateRequiresWritableTerminationLogInPod(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "termination-log")
-	if err := gateTerminationOpenError(path, os.ErrNotExist, false); err != nil {
-		t.Fatalf("absent local termination log: %v", err)
-	}
-	if err := gateTerminationOpenError(path, os.ErrPermission, false); err != nil {
-		t.Fatalf("local termination log absent under restricted /dev: %v", err)
-	}
-	if err := gateTerminationOpenError(path, os.ErrNotExist, true); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing pod termination log did not report the failed open: %v", err)
-	}
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := gateTerminationOpenError(path, os.ErrPermission, false); !errors.Is(err, os.ErrPermission) {
-		t.Fatalf("open of existing termination log did not report permission refusal: %v", err)
+	for _, openError := range []error{os.ErrNotExist, os.ErrPermission} {
+		if err := gateTerminationOpenError(openError, false); err != nil {
+			t.Errorf("optional local termination log: %v", err)
+		}
+		if err := gateTerminationOpenError(openError, true); !errors.Is(err, openError) {
+			t.Errorf("pod termination log open failure %v: got %v", openError, err)
+		}
 	}
 }
 

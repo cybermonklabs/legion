@@ -201,7 +201,7 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, req
 			if err := writeGateTermination(file, line); err != nil {
 				return err
 			}
-		} else if err := gateTerminationOpenError(termination, err, requireReceipt); err != nil {
+		} else if err := gateTerminationOpenError(err, requireReceipt); err != nil {
 			return err
 		}
 	} else if err := os.WriteFile(termination, line, 0o600); err != nil {
@@ -220,15 +220,10 @@ func writePolicyGateReport(stdout io.Writer, reportFile, termination string, req
 	return nil
 }
 
-func gateTerminationOpenError(path string, err error, required bool) error {
-	if !required && errors.Is(err, os.ErrNotExist) {
+func gateTerminationOpenError(err error, required bool) error {
+	// A command outside the pod contract can inherit a read-only mount from its launcher.
+	if !required && (errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)) {
 		return nil
-	}
-	if !required && errors.Is(err, os.ErrPermission) {
-		// A sandbox can deny the open even when it exposes no termination log.
-		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-			return nil
-		}
 	}
 	return fmt.Errorf("open the termination log: %w", err)
 }
