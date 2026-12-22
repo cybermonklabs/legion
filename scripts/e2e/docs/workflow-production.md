@@ -51,6 +51,7 @@ The deployment's instructions give each agent the fixture, and each spec gives i
   The person reads which defect task is waiting, moves the adopted issue under the enclosing one, captures `before`, and tells the enclosing architect to claim the waiting task.
 
 Each run records the operation's receipt on the adopted issue in Dispatch (`taken-in`, `taken-over` or `claimed`) and captures `transition`.
+For a subset, Dispatch records a reservation rather than updating the issue, so the driver waits for that reservation before releasing the shared implementer's handoff.
 It captures `end` when the adopted issue has merged, the tester has recorded passes, and the daemon's merge verification reports `repository_unreadable`.
 Scratch Dispatch has no GitHub App to compare those results against the merge, so a passing rehearsal does not say the issue reached `done`.
 
@@ -61,9 +62,10 @@ Staging checks that role's release with a proven credential and uses Dispatch's 
 ## The captures and the judge
 
 Each capture (`capture/<label>/`) holds the project's issues, the daemon's state, the operator's claims list, the sessions of each issue's architect, the operations' tool calls from the run's transcripts, and, for each issue the person filed, its Dispatch issue, events, step records, check results, attestations and role holders; `end` adds the run's pull requests with their commits.
-For a subset, `end/subset-agent-bindings.json` records the claimed plan steps from the daemon's own PostgreSQL store, read without writing it.
-The judge matches their operation, canonical block and assigned name to the actual claim token and session in each Dispatch step record.
-The full staging capture needs these same binding records; an operation identifier is not part of a worker's claim token.
+For a subset, `subset-receipts.json` holds the reservations from Dispatch's store, and `end/subset-agent-bindings.json` holds the claimed plan steps from the daemon's store.
+Both stores are read without writing them.
+The judge matches the reservation's operation, canonical block and assigned name to the actual claim token and session in each Dispatch step record.
+The full staging capture uses these same reservation and binding records.
 A source that does not answer leaves no file, and the judge names it.
 
 `judged` runs [`workflow-production-judge.ts`](../workflow-production-judge.ts) with `--rehearsal` on the captured prefix.

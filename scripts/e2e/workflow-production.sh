@@ -358,15 +358,36 @@ project_issues() {
   dispatch_get "issues?project=$project&limit=200" |
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
+scratch_psql() {
+  local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
+  if command -v docker >/dev/null; then
+    docker exec -i "$pg_container" psql "${args[@]}" -U legion -d "$1"
+  else
+    psql "${args[@]}" "$pg_url/$1?sslmode=disable"
+  fi
+}
+
+# A subset reserves tasks without updating the issue or emitting an issue.updated event.
+subset_receipts() {
+  scratch_psql dispatch <<'SQL'
+begin read only;
+select coalesce(json_agg(reservation order by created_at, receipt->>'operation'), '[]'::json)
+from (
+  select c.issue_key,
+         (select min(r.created_at) from task_reservations r where r.operation = c.operation) as created_at,
+         json_build_object('kind', 'subset', 'operation', c.operation, 'tree', c.tree,
+           'session', c.session, 'block_ids', c.block_ids, 'generation', c.generation) as receipt
+  from task_reservation_operations c
+  where c.issue_key = :'issue'
+) reservation;
+commit;
+SQL
+}
+
 # Dispatch records the worker's claim token, not the operation-bearing key on its plan step.
 # Read the binding from the daemon's own scratch store; neither this read nor the judge changes it.
 subset_agent_bindings() {
-  local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
-  if command -v docker >/dev/null; then
-    docker exec -i "$pg_container" psql "${args[@]}" -U legion -d legion
-  else
-    psql "${args[@]}" "$pg_url/legion?sslmode=disable"
-  fi <<'SQL'
+  scratch_psql legion <<'SQL'
 begin read only;
 select coalesce(json_agg(binding order by task, step), '[]'::json)
 from (
@@ -409,6 +430,7 @@ capture() {
   done
   printf '%s\n' "$sessions" >"$dir/architect-sessions.json"
   read_to "$dir/operations.json" operations
+  [ "$operation" != subset ] || read_to "$dir/subset-receipts.json" subset_receipts
   if [ "$1" = end ]; then
     read_to "$dir/pulls.json" run_pulls
     [ "$operation" != subset ] || read_to "$dir/subset-agent-bindings.json" subset_agent_bindings
@@ -457,8 +479,8 @@ waiting_subset_task() {
   printf -v "$2" '%s' "$selected"
 }
 subset_receipt_in() {
-  dispatch_events "$issue_adopted" | jq -e --arg block "$1" --arg tree "$issue_enclosing" '
-    any(.[]; .payload.taken_in | .kind == "subset" and .tree == $tree and .block_ids == [$block])' >/dev/null || rest
+  subset_receipts | jq -e --arg block "$1" --arg tree "$issue_enclosing" '
+    length == 1 and (.[0].receipt | .tree == $tree and .block_ids == [$block])' >/dev/null || rest
 }
 await_subset_claim() {
   until_true 3600 "the subset receipt for $1 on $issue_adopted" subset_receipt_in "$1"

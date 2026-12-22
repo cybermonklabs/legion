@@ -133,7 +133,7 @@ function capture(operation: Operation, omit?: string): string {
     "before/architect-sessions.json": sessions,
     "transition/architect-sessions.json": sessions,
     "transition/state.json": state,
-    [`transition/${adopted}/events.json`]: [active, receipt],
+    [`transition/${adopted}/events.json`]: subset ? [active] : [active, receipt],
     "end/state.json": state,
     "end/issues.json": summaries,
     "end/architect-sessions.json": sessions,
@@ -154,6 +154,14 @@ function capture(operation: Operation, omit?: string): string {
       : [],
     ...(subset
       ? {
+          "before/subset-receipts.json": [],
+          "end/subset-receipts.json": [
+            {
+              issue_key: adopted,
+              created_at: at(receiptAt),
+              receipt: receipt.payload.taken_in,
+            },
+          ],
           "end/subset-agent-bindings.json": [
             {
               operation: "op-example",
@@ -180,7 +188,9 @@ function capture(operation: Operation, omit?: string): string {
       },
     ],
     [`end/${adopted}/issue.json`]: { key: adopted, parent: enclosing, status: "done" },
-    [`end/${adopted}/events.json`]: [active, receipt, status(adopted, "done", 10)],
+    [`end/${adopted}/events.json`]: subset
+      ? [active, status(adopted, "done", 10)]
+      : [active, receipt, status(adopted, "done", 10)],
     [`end/${adopted}/steps.json`]: { issue: adopted, tasks },
     [`end/${adopted}/results.json`]: {
       issue: adopted,

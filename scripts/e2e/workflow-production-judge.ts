@@ -237,30 +237,37 @@ function timestamp(value: string | null | undefined, where: string): bigint {
   return BigInt(millis) * 1_000_000n + BigInt((fraction[1] ?? "").padEnd(9, "0").slice(3));
 }
 
-function receiptEvents(capture: Capture, snapshot: "before" | "end") {
+function operationReceipts(capture: Capture, snapshot: "before" | "end") {
   const { adopted, operation } = capture.run;
+  if (operation === "subset") {
+    return capture.read<{ issue_key: string; created_at: string; receipt: Receipt }[]>(
+      `${snapshot}/subset-receipts.json`,
+      "array"
+    );
+  }
   return issueEvents(capture, snapshot, adopted).flatMap((event) => {
     const receipt = event.payload?.taken_in;
     return event.type === "issue.updated" && receipt?.kind === receiptKinds[operation]
-      ? [{ event, receipt }]
+      ? [{ issue_key: event.issue_key, created_at: event.created_at, receipt }]
       : [];
   });
 }
 
 function operationReceipt(capture: Capture): string {
   const { adopted, enclosing, operation, claimed } = capture.run;
-  const receipts = receiptEvents(capture, "end");
+  const source = operation === "subset" ? "subset-receipts.json" : `${adopted}/events.json`;
+  const receipts = operationReceipts(capture, "end");
   const first = receipts[0];
-  requireEvidence(first, `end/${adopted}/events.json has no ${receiptKinds[operation]} receipt`);
+  requireEvidence(first, `end/${source} has no ${receiptKinds[operation]} receipt`);
   requireEvidence(
-    !receiptEvents(capture, "before").length,
-    `before/${adopted}/events.json already has a receipt`
+    !operationReceipts(capture, "before").length,
+    `before/${source} already has a receipt`
   );
   const architects = architectSessions(capture, "end", enclosing);
-  for (const { event, receipt } of receipts) {
+  for (const { issue_key, receipt } of receipts) {
     requireEvidence(
-      event.issue_key === adopted,
-      `a receipt in end/${adopted}/events.json names another issue`
+      issue_key === adopted && receipt?.kind === receiptKinds[operation],
+      `a receipt in end/${source} names the wrong issue or operation kind`
     );
     requireEvidence(
       isText(first.receipt.operation) && receipt.operation === first.receipt.operation,
@@ -332,7 +339,7 @@ function ownership(capture: Capture): string {
   const previous = architectSessions(capture, "before", adopted);
   requireEvidence(previous.length > 0, `${adopted} had no architect session before takeover`);
   type Claim = { issue: string; role: string; state: string; session: string };
-  const operationId = receiptEvents(capture, "end")[0]?.receipt.operation;
+  const operationId = operationReceipts(capture, "end")[0]?.receipt.operation;
   requireEvidence(isText(operationId), "the takeover receipt has no operation ID");
   const { claims } = capture.read<{ claims: Claim[] }>("end/claims.json");
   requireEvidence(Array.isArray(claims), "end/claims.json has no claim list");
@@ -493,9 +500,9 @@ function whoRanIt(capture: Capture): string {
   const { adopted, operation, claimed } = capture.run;
   const tasks = issueTasks(capture, "end", adopted);
   const end = tasks.flatMap((task) => task.steps);
-  const first = receiptEvents(capture, "end")[0];
-  requireEvidence(first, `end/${adopted}/events.json has no operation receipt`);
-  const receiptTime = timestamp(first.event.created_at, "the first receipt");
+  const first = operationReceipts(capture, "end")[0];
+  requireEvidence(first, `${adopted} has no captured operation receipt`);
+  const receiptTime = timestamp(first.created_at, "the first receipt");
   if (operation === "take-in") {
     requireEvidence(end.length > 0, `${adopted} has no end step records`);
     for (const step of end) {
@@ -888,7 +895,7 @@ function childRelease(capture: Capture): string {
   const { session, response } = capture.read<{ session: string; response: string }>(
     "transition/child-release-refusal.json"
   );
-  const receipt = receiptEvents(capture, "end")[0];
+  const receipt = operationReceipts(capture, "end")[0];
   requireEvidence(
     receipt &&
       session === receipt.receipt.session &&
@@ -908,7 +915,7 @@ function childRelease(capture: Capture): string {
     isText(person) &&
       released.length === 1 &&
       released[0].actor === person &&
-      timestamp(receipt.event.created_at, "take-in receipt") < refusedAt &&
+      timestamp(receipt.created_at, "take-in receipt") < refusedAt &&
       refusedAt < released[0].time,
     "the person who filed the issue did not release it once, after the architect's refused write"
   );
@@ -990,6 +997,12 @@ function dropClaims(capture: Capture): void {
   }
   for (const snapshot of ["transition", "end"] as const) {
     try {
+      if (capture.run.operation === "subset") {
+        const path = `${snapshot}/subset-receipts.json`;
+        capture.read(path, "array");
+        capture.files.set(path, []);
+        continue;
+      }
       const { adopted } = capture.run;
       const events = issueEvents(capture, snapshot, adopted);
       capture.files.set(
