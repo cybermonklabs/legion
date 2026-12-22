@@ -775,7 +775,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -812,7 +812,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // (docs/site/src/content/docs/dispatch/server/access-log.md). Each read of its own that failed and
 // left a check not known is named once, by a line of its own, once every check is answered
 // (comparisonReader.writeCauses).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
 		return issueCheckResults{}, nil, 0, err
@@ -868,6 +868,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			ctx = computation
 		}
 		reader = newComparisonReader(ctx, s, at, log)
+		reader.gateHeads = claims
 		ctx = delivery.WithReadScope(ctx, &reader.scope)
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)

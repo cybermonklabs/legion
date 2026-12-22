@@ -66,8 +66,9 @@ body: |-
   at the pull request's head and base branch under this build's rule in place of that history. A
   cold read's discoveries write no row of a pull request whose facts the read's last store of it
   already wrote, a read that recorded answers drops the expired records of answered commits once,
-  after its last record, and a read applies each commit's answer, in the order it planned them, once
-  that commit's fetch has landed, so its database work runs while later fetches are still under way.
+  after its last record, passing over a record another transaction holds, and a read applies each
+  commit's answer, in the order it planned them, once that commit's fetch has landed, so its
+  database work runs while later fetches are still under way.
 
   Each not-known answer of a results read at the present time now names its causes: the read writes
   one Info line, `dispatch: a results read answers not known for a read that failed`, for each

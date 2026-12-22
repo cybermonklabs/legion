@@ -103,11 +103,15 @@ const (
 			updated_at = now()`
 	// releaseBeforeStamp is its MarkPullRequestHeadChecked, at its rule 14.
 	releaseBeforeStamp = `update pull_request_heads set checked_at = $3, attribution_rule = 14 where repo = $1 and number = $2`
-	// releaseBeforeRecordAnswered is its RecordCommitPullAnswered's record.
+	// releaseBeforeRecordAnswered is its RecordCommitPullAnswered's record, $4 whether the writer
+	// found the repository renamed and $5 CommitPullSettledFor past the writer's clock.
 	releaseBeforeRecordAnswered = `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
-			set not_before = greatest(commit_pull_reads.not_before, excluded.not_before), answered = true`
+			set not_before = case
+				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
+				else greatest(commit_pull_reads.not_before, excluded.not_before)
+			end, answered = true`
 )
 
 // wholeReadRow is a head row as these tests read it: its attribution, its proof and its read.
@@ -320,19 +324,19 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	})
 	t.Run("RecordCommitPullAnswered", func(t *testing.T) {
 		now := time.Now()
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c931", now.Add(CommitPullSettledFor)); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c931", now.Add(CommitPullSettledFor), now, false); err != nil {
 			t.Fatal(err)
 		}
-		exec("the release before records c932", releaseBeforeRecordAnswered, "acme/widgets", "c932", now.Add(CommitPullSettledFor))
-		exec("the release before records c931 again", releaseBeforeRecordAnswered, "acme/widgets", "c931", now.Add(CommitPullSettledFor))
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c933", now.Add(CommitPullSettledFor)); err != nil {
+		exec("the release before records c932", releaseBeforeRecordAnswered, "acme/widgets", "c932", now.Add(CommitPullSettledFor), false, now.Add(CommitPullSettledFor))
+		exec("the release before records c931 again", releaseBeforeRecordAnswered, "acme/widgets", "c931", now.Add(CommitPullSettledFor), false, now.Add(CommitPullSettledFor))
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c933", now.Add(CommitPullSettledFor), now, false); err != nil {
 			t.Fatal(err)
 		}
 		answered, err := AnsweredCommitPulls(ctx, pool, []string{"c931", "c932", "c933"}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := map[[2]string]bool{{"acme/widgets", "c933"}: true}
+		want := map[[2]string]bool{{"acme/widgets", "c933"}: false}
 		if fmt.Sprint(answered) != fmt.Sprint(want) {
 			t.Errorf("the answered commit reads = %v, want only this build's own, %v: a settle the release before wrote holds no read off GitHub", answered, want)
 		}

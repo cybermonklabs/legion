@@ -451,7 +451,7 @@ A prior cell but 9f's two, which are recorded beside the head's, or a cell of th
 
 Each item below names a cold-read cell, then what it runs and what must hold.
 Each reads the main issue once with the head's packed client in `--json`, the answer phase included, at production's latency on each GitHub route `productionLatency` names, and, where `RESULTS_MANY_HEADS_PG_DELAY` is `on`, the default, its server reads its database through the delay proxy (["The delay proxy"](#the-delay-proxy)).
-Before its server starts, the cell moves every `commit_pull_reads` record past its settle and the `branch_commits` answers of the 48 commits of the `d-branch` checks past their five minutes, as production's were at the read the cells stand for.
+Before its server starts, the cell moves every `commit_pull_reads` record past its end, a long hold's as well as a settle's, and the `branch_commits` answers of the 48 commits of the `d-branch` checks past their five minutes, as production's were at the read the cells stand for.
 Each records five figures: its request line's `elapsed_ms`, `db_calls`, `db_ms` and `github_calls`, and the fake's peak in flight of each route.
 The fake's request counts by route are recorded beside `github_calls` and not compared with it, since a server loop running during the read (the redelivery sweep, the rate reading's boot pass) asks GitHub too.
 A head cell's read exits 0 inside the client's bound with a complete answer that the manifest's checks accept (`defaultAnswerProblems`), fetches no key twice and keeps `compare_history` at most 32 in flight, and `coldReadProblems` holds it to:

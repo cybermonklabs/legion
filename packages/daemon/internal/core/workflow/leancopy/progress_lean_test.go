@@ -259,7 +259,9 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.read_after_return_control",
 	"Workflow.Progress.Close.Cx.unreadableGate_control",
 	"Workflow.Progress.Close.Cx.cx_workNotStandingImpl",
-	"Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+	"Workflow.Progress.Close.Cx.cx_workNotStandingMain",
+	"Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins",
+	"Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
@@ -311,6 +313,14 @@ func TestLean_Progress_Close_Cx_cx_workNotStandingImpl(t *testing.T) {
 
 func TestLean_Progress_Close_Cx_cx_workNotStandingMain(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_workNotStandingMain")
+}
+
+func TestLean_Progress_Close_Cx_cx_mainUnjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mainUnjoined_rejoins")
+}
+
+func TestLean_Progress_Close_Cx_workNotStanding_unjoined_rejoins(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.workNotStanding_unjoined_rejoins")
 }
 
 var progressModProgressCloseCx2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx2",
@@ -1158,7 +1168,9 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
 	"Workflow.Progress.engineMove_releases",
-	"Workflow.Progress.heldByVerifying_releases")
+	"Workflow.Progress.heldByVerifying_releases",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict",
+	"Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1238,6 +1250,14 @@ func TestLean_Progress_engineMove_releases(t *testing.T) {
 
 func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict")
+}
+
+func TestLean_Progress_gitHubMerge_keepsNoConflict_witness(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.gitHubMerge_keepsNoConflict_witness")
 }
 
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",

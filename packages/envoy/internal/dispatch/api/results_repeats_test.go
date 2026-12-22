@@ -28,15 +28,16 @@ const (
 
 // mergedUpsertStatements is how many statements UpsertPullRequestHead sends to write a merged pull
 // request's row whose attribution a read completed, over the row stored for it: the transaction's
-// begin and commit, the row's lock, its stored spelling, the issue it credits before the write, the
-// attribution's candidates read again under the lock, the upsert, the batch that unparks the
-// owed link read, the lifetime's close, the merge's branch answer and the delivery row's issue.
-const mergedUpsertStatements = 11
+// begin and commit, the row's lock, the read of its head commit's holds (endCommitPullReads), its
+// stored spelling, the issue it credits before the write, the attribution's candidates read again
+// under the lock, the upsert, the batch that unparks the owed link read, the lifetime's close, the
+// merge's branch answer and the delivery row's issue.
+const mergedUpsertStatements = 12
 
 // The statements of a results read the tests below count, each by a part of its text.
 const (
 	upsertStatement     = "insert into pull_request_heads as stored"
-	sweepStatement      = "delete from commit_pull_reads where not_before <= $1"
+	sweepStatement      = "from commit_pull_reads where not_before <= $1 for update skip locked"
 	recordStatement     = "insert into commit_pull_reads ("
 	candidatesStatement = "as first_source"
 	plannedHeadsRead    = "head_sha = any($2::text[]) and state in ('open', 'merged')"
@@ -179,15 +180,17 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 	// heads, which the read makes again after planning and after the read-through clear its memos.
 	// githubCalls is the read's calls of GitHub, the repository's own and each commit's pull
 	// requests, before each of which the client reads the rate limit GitHub last gave it.
-	const readItself, githubCalls = 11, 1 + repeatsCommits
+	// eventsRead is the one read of whether GitHub's pull_request deliveries arrive
+	// (holdsUntilHeadMoves), which the first answer naming a pull request headed elsewhere makes.
+	const readItself, githubCalls, eventsRead = 11, 1 + repeatsCommits, 1
 	want := readItself + githubCalls + repeatsPulls*mergedUpsertStatements + 1 + repeatsPulls + 1 +
-		repeatsCommits + repeatsCommits + repeatsCommits
+		repeatsCommits + repeatsCommits + repeatsCommits + eventsRead
 	if len(statements) != want {
 		t.Errorf("the cold read sent %d statements, want %d: %d of the read itself, %d reads of the rate limit, "+
 			"%d upsert transactions of %d statements, 1 sweep, %d candidates statements, 1 planning read, %d walk reads, "+
-			"%d records and %d reads of the stored histories:\n\t%s",
+			"%d records, %d reads of the stored histories and %d read of whether pull_request deliveries arrive:\n\t%s",
 			len(statements), want, readItself, githubCalls, repeatsPulls, mergedUpsertStatements, repeatsPulls,
-			repeatsCommits, repeatsCommits, repeatsCommits, strings.Join(statementHeads(statements), "\n\t"))
+			repeatsCommits, repeatsCommits, repeatsCommits, eventsRead, strings.Join(statementHeads(statements), "\n\t"))
 	}
 	settled := rig.clock.Now().Add(delivery.CommitPullSettledFor)
 	rows, err := rig.database.Pool.Query(t.Context(), `select sha, not_before from commit_pull_reads where repo = $1`, parityRepo)

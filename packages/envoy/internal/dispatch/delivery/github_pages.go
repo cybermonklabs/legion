@@ -109,7 +109,7 @@ type callSlots struct {
 // Each GitHub call a delivery read on ctx makes for the computation through askGitHubPage or
 // askGitHub takes one of each for the length of that call alone (takeCallSlot): each try of a
 // page, and each one-call read: a branch compare (askGitHubCommitOnBranch), a holds compare
-// (Branches.CommitHolds) and a read of a repository's default branch (repositoryDefaultBranch).
+// (Branches.CommitHolds) and a read of a repository's default branch (readRepository).
 // The installation-token mints, installation lookups and grant reads its reads wait on take none,
 // nor does RepositoryHoldsCommit's read. So the delivery reads of one computation, side by side or
 // not, keep at most limit page tries and one-call reads in flight to GitHub; those of every

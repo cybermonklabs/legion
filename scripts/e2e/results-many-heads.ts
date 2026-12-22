@@ -2165,12 +2165,12 @@ function reconcileSeedSQL(manifest: Manifest): string {
 
 /** A cold-read cell's steps before its server starts, on its copy of the template
  *  (docs/results-many-heads.md, "The cold-read cells"). Every commit-pulls record moves past its
- *  settle, and each branch answer of the 48 commits off the default branch past its five minutes,
- *  as production's had at the read the cells stand for. 9k also credits the 41 merged pull
- *  requests of manifest.cold_read by title, which the head's migration leaves unproven and its
- *  read reads again through their commit lists, and has the fake serve each with a branch and a
- *  body that name no issue, so the title alone credits it. 9l requires the 48 branch answers its
- *  template's read wrote. */
+ *  end, a long hold's as well as a settle's, and each branch answer of the 48 commits off the
+ *  default branch past its five minutes, as production's had at the read the cells stand for. 9k
+ *  also credits the 41 merged pull requests of manifest.cold_read by title, which the head's
+ *  migration leaves unproven and its read reads again through their commit lists, and has the fake
+ *  serve each with a branch and a body that name no issue, so the title alone credits it. 9l
+ *  requires the 48 branch answers its template's read wrote. */
 async function prepareColdRead(cold: ColdRead, stack: Stack, manifest: Manifest): Promise<void> {
   const { off_branch_commits: offBranch, title_credited: credited } = manifest.cold_read;
   const own = manifest.own;
