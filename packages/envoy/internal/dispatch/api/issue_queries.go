@@ -1474,6 +1474,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 }
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	json.Unmarshal(nil, new(any))
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
