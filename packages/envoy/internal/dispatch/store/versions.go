@@ -20,7 +20,7 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 }
 
 // CheckRequiredVersions keeps identity checks for every migration, but omits
-// pending covering indexes from the schema prerequisites for an operator read.
+// pending optional indexes from the schema prerequisites for an operator read.
 func CheckRequiredVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionCheck, error) {
 	return checkVersions(ctx, databaseURL, true)
 }
@@ -55,7 +55,7 @@ func checkVersions(ctx context.Context, databaseURL string, requiredOnly bool) (
 }
 
 // UnappliedRequiredMigrations reports the required versions not recorded in tx's
-// snapshot. A store census needs their schema, not the optional covering indexes.
+// snapshot. A store census needs their schema, not the optional indexes.
 func UnappliedRequiredMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
 	if err != nil {

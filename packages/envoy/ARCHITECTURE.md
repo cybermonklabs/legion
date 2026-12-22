@@ -37,6 +37,9 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
+- Only required migrations gate readiness.
+  Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.

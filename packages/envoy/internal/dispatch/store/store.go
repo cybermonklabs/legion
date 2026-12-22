@@ -345,8 +345,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
 }
 
-// MigrateForServing checks every recorded version but leaves optional covering
-// indexes to MigrateDeferredIndexes once the HTTP server is ready.
+// MigrateForServing checks every recorded version but leaves optional indexes
+// to MigrateDeferredIndexes once the HTTP server is ready.
 func (s *Store) MigrateForServing(ctx context.Context) error {
 	migrations, err := s.loadSet(embeddedMigrations)
 	if err != nil {
@@ -355,18 +355,38 @@ func (s *Store) MigrateForServing(ctx context.Context) error {
 	return s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) })
 }
 
-// MigrateDeferredIndexes applies the covering-index migrations that serving does
-// not need. PostgreSQL can use the narrower indexes until these builds finish.
+// MigrateDeferredIndexes applies independent index migrations after startup.
+// A failed index stays pending and does not prevent a later index from building.
 func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 	migrations, err := s.loadSet(embeddedMigrations)
 	if err != nil {
 		return err
 	}
-	return s.applyPending(ctx, migrations, deferredIndexVersion)
+	recorded, err := s.prepareVersionTable(ctx, migrations)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, migration := range migrations {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		if !deferredIndexVersion(migration.Version) || recorded[migration.Version] {
+			continue
+		}
+		if err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
+			failures = append(failures, fmt.Errorf("apply migration %d: %w", migration.Version, err))
+			if ctx.Err() != nil {
+				break
+			}
+			slog.ErrorContext(ctx, "dispatch: deferred index migration failed", "migration", migration.Name, "error", err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func deferredIndexVersion(version int) bool {
-	return version == 20261221100612 || version == 20261221120305
+	return version == 20261221100612 || version == 20261221120305 || version == 20261221211037
 }
 
 // "INBOXIDX" serializes optional builds among runners that defer these versions
@@ -1082,6 +1102,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	exec := locking.ExecNonTransactional
 	if deferredIndexVersion(migration.Version) {
 		key, lockName, keyName = deferredIndexKey, "the deferred index advisory lock", "the deferred index key"
+		locking.WatchConn = s.searchIndexWatchConn
 		exec = locking.ExecNonTransactionalWaiting
 	}
 	if err := s.pollSessionKey(ctx, conn, key, lockName); err != nil {

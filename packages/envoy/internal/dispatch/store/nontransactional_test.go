@@ -260,6 +260,9 @@ func TestCoveringIndexMigrationKeepsItsBuildWhileItReportsAnOldSnapshot(t *testi
 	if strings.Contains(observed, "private text of the snapshot holder") {
 		t.Fatal("the live holder diagnosis exposed the statement's literal")
 	}
+	if acquired := store.Pool.Stat().AcquiredConns(); acquired != 2 {
+		t.Fatalf("the build and its lock watch must both use pooled connections; acquired %d, want 2", acquired)
+	}
 	if version := schemaVersion(t, store); version != 1 {
 		t.Fatalf("migration recorded version %d while the build was still blocked", version)
 	}
@@ -275,6 +278,34 @@ func TestCoveringIndexMigrationKeepsItsBuildWhileItReportsAnOldSnapshot(t *testi
 	}
 	if version := schemaVersion(t, store); version != 20261221100612 {
 		t.Fatalf("completed build recorded version %d, want 20261221100612", version)
+	}
+}
+
+func TestDeferredIndexesBuildTheSecondIndexAfterTheFirstFails(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openEmptyTestStore(t)
+	// This table has everything the dismissed index needs but no unread column.
+	if _, err := store.Pool.Exec(ctx, `create table user_threads (
+		login text, replied_at timestamptz, dismissed_at timestamptz, thread_id text,
+		project_key text, issue_key text, artifact_id text);
+		create table legion_current (value jsonb, field text)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MigrateDeferredIndexes(ctx); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("deferred migrations returned %v, want the unread index's missing column error", err)
+	}
+	if _, valid, found := indexValidity(t, store, "user_threads_dismissed_covering"); !found || !valid {
+		t.Fatal("failure of the unread build skipped the dismissed index")
+	}
+	var unread, dismissed bool
+	if err := store.Pool.QueryRow(ctx, `select
+		exists (select from schema_migrations where version = 20261221100612),
+		exists (select from schema_migrations where version = 20261221120305)`).Scan(&unread, &dismissed); err != nil {
+		t.Fatal(err)
+	}
+	if unread || !dismissed {
+		t.Fatalf("recorded unread=%t dismissed=%t; want only dismissed", unread, dismissed)
 	}
 }
 

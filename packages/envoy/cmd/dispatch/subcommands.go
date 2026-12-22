@@ -348,7 +348,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateForServing(ctx); err != nil {
 		fmt.Fprintf(out, "%s: migrate database: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false

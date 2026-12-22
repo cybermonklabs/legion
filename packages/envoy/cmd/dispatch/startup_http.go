@@ -280,7 +280,7 @@ func (state *startupState) serve() {
 	go func() {
 		defer close(deferredIndexesDone)
 		if err := database.MigrateDeferredIndexes(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("dispatch: apply deferred covering-index migrations", "error", err)
+			slog.Error("dispatch: apply deferred index migrations", "error", err)
 		}
 	}()
 	// The importer's flights outlive the ticker's context, so they are closed inside the

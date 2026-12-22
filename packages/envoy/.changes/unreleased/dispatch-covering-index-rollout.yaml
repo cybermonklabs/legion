@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  Dispatch serves while its unread and dismissed thread covering indexes build. A concurrent build
-  keeps waiting for its old snapshots instead of rebuilding the index from scratch, and logs the
-  blocking session, its redacted query and its transaction age. The worker that refreshes kept ask
+  Dispatch serves while its unread and dismissed thread indexes and Legion facts tree-walk index
+  build. Each build keeps waiting for its old snapshots instead of rebuilding from scratch, and
+  logs the blocking session, its redacted query and transaction age. A failed build does not skip
+  the other indexes. The worker that refreshes kept ask
   backlink counts now limits each counting transaction to one minute. After a timeout it counts
   one ask at a time so one slow ask cannot hold back the rest.
 time: 2026-12-22T15:05:15Z

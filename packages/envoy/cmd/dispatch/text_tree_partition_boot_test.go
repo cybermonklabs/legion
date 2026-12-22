@@ -21,7 +21,7 @@ func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations
-		where version in (20261221100612, 20261221120305)`); err != nil {
+		where version in (20261221100612, 20261221120305, 20261221211037)`); err != nil {
 		t.Fatal(err)
 	}
 	var output strings.Builder
@@ -31,6 +31,20 @@ func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
 		t.Fatalf("optional covering indexes blocked the dry run: %s", output.String())
 	}
 	opened.Pool.Close()
+	output.Reset()
+	opened, ok = openMigratedWithoutBlockSchema(ctx, "maintenance control", url, &output)
+	if !ok {
+		t.Fatalf("optional indexes blocked the maintenance command: %s", output.String())
+	}
+	opened.Pool.Close()
+	var optionalRecorded int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from schema_migrations
+		where version in (20261221100612, 20261221120305, 20261221211037)`).Scan(&optionalRecorded); err != nil {
+		t.Fatal(err)
+	}
+	if optionalRecorded != 0 {
+		t.Fatalf("maintenance command ran %d optional migrations", optionalRecorded)
+	}
 	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261222072730`); err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +63,29 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := testwait.Context(t)
-	database := storetest.Open(t)
+	database := storetest.OpenFrom(t, "Dispatch v40.50.0 schema before deferred indexes", func(url string) error {
+		db, err := store.Open(ctx, url)
+		if err != nil {
+			return err
+		}
+		defer db.Pool.Close()
+		if err := db.MigrateThrough(ctx, 20261221082654); err != nil {
+			return err
+		}
+		_, err = db.BuildSearchIndexes(ctx)
+		return err
+	})
+	// Name the startup bug immediately instead of waiting for its five-minute timeout.
 	if _, err := database.Pool.Exec(ctx, `
-		drop index user_threads_unread_covering, user_threads_dismissed_covering;
-		delete from schema_migrations where version in (20261221100612, 20261221120305)
+		create function require_deferred_tree_index() returns event_trigger language plpgsql as $$
+		begin
+			if current_query() ilike '%create index concurrently if not exists legion_current_tree_above%'
+				and current_setting('lock_timeout') <> '0' then
+				raise exception 'legion_current_tree_above still gates startup';
+			end if;
+		end $$;
+		create event trigger require_deferred_tree_index on ddl_command_start when tag in ('CREATE INDEX')
+			execute function require_deferred_tree_index();
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -90,17 +123,18 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "both covering indexes built and recorded", func() (int, bool) {
+	testwait.Until(t, "all three deferred indexes built and recorded", func() (int, bool) {
 		var built int
 		if err := database.Pool.QueryRow(ctx, `select count(*)
 			from (values (20261221100612, 'user_threads_unread_covering'),
-			             (20261221120305, 'user_threads_dismissed_covering')) as wanted(version, name)
+			             (20261221120305, 'user_threads_dismissed_covering'),
+			             (20261221211037, 'legion_current_tree_above')) as wanted(version, name)
 			join schema_migrations using (version)
 			join pg_index i on i.indexrelid = to_regclass(wanted.name)
 			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
 			t.Fatal(err)
 		}
-		return built, built == 2
+		return built, built == 3
 	})
 }
 
