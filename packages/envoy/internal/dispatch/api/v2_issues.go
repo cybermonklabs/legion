@@ -765,7 +765,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
+	issues, total, ok := s.readIssueListing(w, r, viewer, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}

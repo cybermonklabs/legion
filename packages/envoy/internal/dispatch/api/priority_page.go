@@ -501,7 +501,7 @@ func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, viewer
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false, false
 	}
-	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", nil)
+	issues, ok = s.finishIssueListing(w, r, viewer, issues, page != nil, "", nil)
 	if ok {
 		s.shapeComponentsReasons(r, issues)
 	}

@@ -531,20 +531,15 @@ func errIssueRepoTooDeep(key string) error {
 // issueSummaryQuery), the p0 checks of a write one issue (api's issuePriorityStandingQuery), and
 // every other read of issue rows the rows it reads (IssuePriorityJoin, IssuePriorityJoinOn); and
 // the listing's priority filter climbs from its own candidates through the same walk
-// (IssuePriorityTermsOver), so the rows a filter keeps and what they read can never disagree. The
-// reads that descend, from the issues a priority comes from down to the issues that take it, go
+// (IssuePriorityTermsOver).
+// Reads that descend, from the issues a priority comes from down to the issues that take it, go
 // through IssueInheritingDescent, whose stop is this walk's, an own priority, and whose bound is
 // this walk's cap: IssueInheritingDescendantRows, the issues whose resolved priority a write
 // moves, and delivery's openP0Descent, the open P0 issues. No read writes the rule a third way.
 //
-// It binds no visibility predicate, as IssueRepoTerms binds none. No issue read of this release
-// holds its reader to the projects it may see, so the priority of an issue above another is
-// nothing the reads that splice these terms do not already answer of that issue: J1's rule that
-// a reader who cannot see the project of the issue a priority comes from gets none is the read
-// rule of dispatch://INFRA-3862, which no issue read binds yet, and whichever of the two merges
-// second carries it. A rule of a write that reads these terms reads the chain whole, as J2 of
-// dispatch://INFRA-5793 says the walks that decide whether a write makes work P0 do: a writer who
-// cannot see a P0 issue's project still needs p0 to move or file work under it.
+// The walk does not bind project visibility. Issue responses can omit the value and key of a
+// source the caller cannot see. A write still reads the whole chain: a writer who cannot see a
+// P0 issue's project still needs P0 permission to move or file work under it.
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 // IssuePriorityTermsOver is IssuePriorityTerms' walk over subjects, any one-column term of issue

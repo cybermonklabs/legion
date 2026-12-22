@@ -26,12 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueRowAtCutSelect is issueRowWithProgressStatementAtCut's text with progress as the lateral that
-// counts the issue's children: issueRowSelect with the other arguments
-// issueRowWithProgressStatementAtCut passes it. requireTheRowAtCutArguments holds those arguments to
-// issueRowWithProgressStatementAtCut's.
+// issueRowAtCutSelect builds the detail read's row at a cut with the supplied child count.
+// The argument check keeps the historical oracle identical apart from that count.
 func issueRowAtCutSelect(progress string) string {
-	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
+	return issueRowSelect(`select $1::text as key`, issueDetailPriorityProject, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
 }
 
@@ -43,14 +41,11 @@ func issueRowAtCutSelect(progress string) string {
 // package's text.
 var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
-// requireTheRowAtCutArguments fails t unless issueRowAtCutSelect, given this change's children
-// count, is issueRowWithProgressStatementAtCut letter for letter, so main's row statement at a cut differs from
-// this change's in the children count alone.
+// requireTheRowAtCutArguments verifies the candidate uses the same row shape as its oracle.
 func requireTheRowAtCutArguments(t *testing.T) {
 	t.Helper()
-	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueRowWithProgressStatementAtCut {
-		t.Fatalf("issueRowAtCutSelect(issueProgressLateralAtCut) is not issueRowWithProgressStatementAtCut: " +
-			"the arguments issueRowWithProgressStatementAtCut passes issueRowSelect changed, so main's row statement at a cut is built from others")
+	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueDetailRowWithProgressAtCut {
+		t.Fatal("the historical oracle and detail row differ by more than the child count")
 	}
 }
 
@@ -86,7 +81,7 @@ var mainCutIssueChildren = issueChildrenSelect(
 
 var (
 	mainCutReads      = cutReadForm{children: mainCutIssueChildren, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}
-	candidateCutReads = cutReadForm{children: issueChildrenForViewerAtCut, row: issueRowWithProgressStatementAtCut, blocks: issueBlocksStatementAtCut}
+	candidateCutReads = cutReadForm{children: issueChildrenForViewerAtCut, row: issueDetailRowWithProgressAtCut, blocks: issueBlocksStatementAtCut}
 )
 
 // issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:

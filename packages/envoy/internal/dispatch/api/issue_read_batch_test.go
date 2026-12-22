@@ -602,7 +602,7 @@ func issueRowReadPath(key string) string {
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
 		access.VisibleProjectsSQL:   "access.VisibleProjectsSQL",
-		issueRowStatement:           "issueRowStatement",
+		issueDetailRow:              "issueDetailRow",
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
@@ -649,7 +649,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	if slices.Contains(batched, issueArtifactsStatement) {
 		t.Errorf("read %s ran the issue's artifact statement: %v", target, issueReadStatementNames(batched))
 	}
-	if want := []string{access.VisibleProjectsSQL, issueRowStatement, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
+	if want := []string{access.VisibleProjectsSQL, issueDetailRow, issueExternalLinksStatement}; len(trips) != 1 || !slices.Equal(batched, want) {
 		t.Errorf("read %s made the round trips %v, its batches holding %v; want one batch of %v",
 			target, trips, issueReadStatementNames(batched), issueReadStatementNames(want))
 	}

@@ -448,23 +448,16 @@ func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCal
 // the answer for one that does not exist under the same input, and with notFound, the route's
 // refusal of a target that does not exist, read from a request the route takes. It names the fault
 // where hidden is neither, and answers which of the two it was. hidden must be missing in status,
-// body and every header (answerDifferences, asMissing reading missing's targets as hidden's). A
-// path that names the document by its id (byID) holds no residual: its handler reads the hidden
-// document as a missing one, so every refusal it makes before that read is the missing one's too.
-// A path that names it by its issue's or its project's key keeps the existence-only residual, which
-// row security closes: where missing is itself a refusal of the input - its status or its body is
-// not notFound's - the route refuses a missing target for its input before it reads the target and
-// refuses the hidden
-// one for its project. hidden may then carry notFound's status and body (asNotFound reading
-// notFound's targets as hidden's), and must still carry every header missing carries: those
-// headers are the same request's, at the same path, under the same Idempotency-Key once asMissing
-// reads it, so a header a route names before it reads anything - a Vary - is held there too.
-func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asMissing, asNotFound *strings.Replacer, byID bool) (fault string, residual bool) {
+// body and every header (answerDifferences, asMissing reading missing's targets as hidden's).
+// Direct ID reads and keyed issue reads that validate before resolving sight must match
+// exactly. Other older keyed document routes may return their missing-target refusal for
+// invalid input. A header must still match the same request's missing-target response.
+func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asMissing, asNotFound *strings.Replacer, exact bool) (fault string, residual bool) {
 	toMissing := answerDifferences(hidden, missing, asMissing)
 	if len(toMissing) == 0 {
 		return "", false
 	}
-	if byID {
+	if exact {
 		return strings.Join(toMissing, "; "), false
 	}
 	strip := func(answer *httptest.ResponseRecorder) string {
@@ -500,10 +493,10 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 // missing target is read as the private one in them (answerDifferences). Each is read plainly and
 // with a query value the route refuses or ignores (include_deleted=x), and a route that names a
 // version by number with version 0 too. A route whose path names the document by its id answers
-// every input exactly as for a missing id, whatever it refuses before it reads the document; one
-// that names it by its issue's or its project's key may answer an input a missing target is refused
-// for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault),
-// a residual row security closes. A request with no credential is answered for the public
+// every input exactly as for a missing id. The v1 issue artifact list and version also
+// validate input before checking project sight. Other keyed document routes can use the
+// missing-target refusal for invalid input (hiddenAnswerFault). A request with no credential
+// is answered for the public
 // project's document as for a missing one too. A route whose path names the document by its id is
 // read with the id in each of documentIDSpellings, so no spelling tells a private document from a
 // missing one.
@@ -536,7 +529,7 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 					hidden := rig.answer(caller, route.Method, private.path(route.Pattern)+input.query, "", "")
 					answer := rig.answer(caller, route.Method, missing.path(route.Pattern)+input.query, "", "")
 					fault, residual := hiddenAnswerFault(hidden, answer, notFound, missing.as(private, rig.private, ""), missingPlace.as(private, rig.private, ""),
-						targetWildcard(route) == "id")
+						targetWildcard(route) == "id" || validatesIssueArtifactBeforeSight(route))
 					if residual {
 						residuals++
 					}
@@ -590,7 +583,7 @@ var documentIDSpellings = []struct {
 // document by its id answers each body exactly as for a missing id, whatever it refuses before it
 // reads the document; one that names it by its issue's or its project's key may answer a body a
 // missing target is refused for before it is read with that route's refusal of a missing target
-// instead (hiddenAnswerFault), a residual row security closes. A request with no credential is
+// instead (hiddenAnswerFault). A request with no credential is
 // answered for the public project's document as for a missing one too; it is sent with no
 // Idempotency-Key, which the keyed layer would refuse before anything else for want of a caller.
 // Every other write is sent with an

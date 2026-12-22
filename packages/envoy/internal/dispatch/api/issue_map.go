@@ -64,7 +64,8 @@ var issueMapPrioritiesStatement = `
 	` + refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
 	select i.key, i.priority, ` + refs.IssuePriorityColumns + `
 	from subjects s join issues i on i.key = s.key
-	` + refs.IssuePriorityJoinOn("i.key")
+	` + refs.IssuePriorityJoinOn("i.key") + ` and (` + refs.IssuePrioritySource + ` is null or ` +
+	access.IssueProjectClause(refs.IssuePrioritySource, "$2") + `)`
 
 type issueMapTooLarge struct {
 	Code  string `json:"code"`
@@ -157,7 +158,7 @@ func (s *server) readIssueMap(ctx context.Context, key string, viewer model.View
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
-	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
+	second.Queue(issueMapPrioritiesStatement, drawn, visibility).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
 			var priority, resolved *int

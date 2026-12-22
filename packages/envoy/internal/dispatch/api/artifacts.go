@@ -66,10 +66,17 @@ const (
 // (includeDeletedQuery). Its access line names include_deleted=true where the request asks it
 // (readShape).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	includeDeleted, ok := includeDeletedQuery(w, r)
+	if !ok {
+		return
+	}
+	r, ok = s.readsDocumentProjectOf(w, r, s.projectOfIssue, func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, []artifactRead{})
+	})
 	if !ok {
 		return
 	}
@@ -1935,19 +1942,47 @@ func parseVersionNumber(text string) (int, bool) {
 	return number, true
 }
 
-// getArtifactVersion answers one version of an artifact on all four version routes: a document's
-// text as artifactVersionText, or as its Markdown under its file name at the download address,
-// and a file's or an image's bytes (serveFileVersion). It reads the artifact's row alone, and a
-// number that names no version of it answers 404 NOT_FOUND, the row it is not.
+// getArtifactVersion answers the v1 version routes whose sight has already been checked
+// by their route layers.
 func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	if number, ok := artifactVersionInput(w, r); ok {
+		s.readArtifactVersion(w, r, number)
+	}
+}
+
+// getIssueArtifactVersion validates the version before deciding issue sight. An invalid
+// number therefore answers the same for a hidden or missing issue.
+func (s *server) getIssueArtifactVersion(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	number, ok := artifactVersionInput(w, r)
+	if !ok {
+		return
+	}
+	r, ok = s.readsDocumentProjectOf(w, r, s.projectOfIssue, func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		s.writeHandlerError(w, r, documentReferenceError(apiV1, artifactTarget{IssueKey: &key}, r.PathValue("slug"), nil))
+	})
+	if ok {
+		s.readArtifactVersion(w, r, number)
+	}
+}
+
+func artifactVersionInput(w http.ResponseWriter, r *http.Request) (int, bool) {
 	number, valid := parseVersionNumber(r.PathValue("number"))
 	if !valid {
 		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", maxIntegerColumn))
-		return
+		return 0, false
 	}
+	return number, true
+}
+
+func (s *server) readArtifactVersion(w http.ResponseWriter, r *http.Request, number int) {
 	// Exactly `true` asks for the download, as `blocks=true` asks for the blocks of the /text
 	// routes; any other value, `1` included, answers as without the parameter. `blocks` reads the
 	// same way here.

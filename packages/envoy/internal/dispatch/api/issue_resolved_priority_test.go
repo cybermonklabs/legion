@@ -13,10 +13,8 @@
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows, read every committed
 // dispatch-openapi*.json, as INFRA-5637's inventory does (committedOpenAPIDocuments).
 //
-// The plan's decision 20 builds J1's clause that a reader who cannot see the project of the issue
-// a priority comes from gets none, and with it the conditional rows of R2, R4 and R5, only where
-// an issue read calls access.Resolve or access.VisibleProjectsSQL, INFRA-3862's read rule. No issue
-// read calls either, so this file holds none of those rows.
+// The keyed issue read census separately holds issue detail, lists and maps to the sight rule:
+// an inherited priority and its source are both null for a reader who cannot see the source.
 //
 // The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api

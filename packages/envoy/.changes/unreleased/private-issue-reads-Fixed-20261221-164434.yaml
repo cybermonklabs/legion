@@ -1,5 +1,5 @@
 kind: Fixed
-body: Issue reads no longer show private issue content to callers outside the project. A visible related issue can retain a private dependency's key without disclosing its title or other content. New Legion issue subscriptions check current access before sending data, and hidden projects do not expose their waiting ask count.
+body: Issue reads no longer show private issue content to callers outside the project. A visible issue can retain a private dependency's key without disclosing its title, or inherit a priority without disclosing its value or source. New Legion issue subscriptions check current access before sending data, and hidden projects do not expose their waiting ask count.
 time: 2026-12-21T16:44:34Z
 custom:
     Issue: INFRA-7328

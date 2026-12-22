@@ -4,9 +4,11 @@ import (
 	"net/http"
 )
 
+const issueArtifactsV1Path = "/api/v1/issues/{key}/artifacts"
+
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
-	Pattern:     "/api/v1/issues/{key}/artifacts",
+	Pattern:     issueArtifactsV1Path,
 	Auth:        authAny,
 	Description: "List an issue's documents and files. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by, and a value other than true or false is 400 INVALID_QUERY.",
 	Handler:     (*server).listArtifacts,

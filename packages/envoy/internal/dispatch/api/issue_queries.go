@@ -1547,7 +1547,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
+	issues, total, ok := s.readIssueListing(w, r, viewer, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
 	}
@@ -1575,7 +1575,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // answers false. The reason an attachment of mode `none` gives is read by the caller, over the
 // rows it answers (shapeComponentsReasons).
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
+	w http.ResponseWriter, r *http.Request, viewer model.Viewer, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]displaymodel.IssueSummary, int, bool) {
 	var issues []displaymodel.IssueSummary
 	total := 0
@@ -1589,7 +1589,7 @@ func (s *server) readIssueListing(
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
-	issues, ok := s.finishIssueListing(w, r, issues, inSQL, routeStatus, listed)
+	issues, ok := s.finishIssueListing(w, r, viewer, issues, inSQL, routeStatus, listed)
 	return issues, total, ok
 }
 
@@ -1599,7 +1599,7 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
+	w http.ResponseWriter, r *http.Request, viewer model.Viewer, issues []displaymodel.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
 ) ([]displaymodel.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
@@ -1649,7 +1649,48 @@ func (s *server) finishIssueListing(
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
+	if err := s.hideUnseenListingPriorities(r.Context(), viewer, issues); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 	return issues, true
+}
+
+// The listing keeps its stored priority resolution for ordering and paging. Only the
+// response fields are masked. Public-only stores and lists with no inheritance need no lookup.
+func (s *server) hideUnseenListingPriorities(ctx context.Context, viewer model.Viewer, issues []displaymodel.IssueSummary) error {
+	if !needsProjectFilter(viewer) {
+		return nil
+	}
+	var sources []string
+	for _, issue := range issues {
+		if issue.PriorityFrom != nil {
+			sources = append(sources, *issue.PriorityFrom)
+		}
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	slices.Sort(sources)
+	rows, err := s.deps.Store.Pool.Query(ctx, `select key from issues where key = any($1::text[]) and `+
+		access.ProjectClause("project_key", "$2"), slices.Compact(sources), access.VisibilityArgument(viewer))
+	if err != nil {
+		return err
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	slices.Sort(seen)
+	for i := range issues {
+		issue := &issues[i]
+		if issue.PriorityFrom != nil {
+			if _, visible := slices.BinarySearch(seen, *issue.PriorityFrom); !visible {
+				issue.ResolvedPriority, issue.PriorityFrom = nil, nil
+			}
+		}
+	}
+	return nil
 }
 
 // shapeComponentsReasons reads the tree of the reason each row whose components attachment
@@ -2478,8 +2519,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	} else if err := access.QueueResolve(first, who, &viewer); err != nil {
 		return issueRead{}, err
 	}
-	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+	first.Queue(issueDetailRowStatement(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
+		var priorityProject *string
+		issue, progress, err := scanIssueRow(row, &priorityProject)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
@@ -2487,6 +2529,10 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		if err == nil && !viewerReads(viewer, issue.Project) {
 			missing = true
 			return nil
+		}
+		if err == nil && issue.PriorityFrom != nil &&
+			(priorityProject == nil || !viewerReads(viewer, *priorityProject)) {
+			issue.ResolvedPriority, issue.PriorityFrom = nil, nil
 		}
 		read.issue, read.progress = issue, progress
 		return err
@@ -2744,6 +2790,32 @@ func issueRowStatementAt(ctx context.Context, progress bool) string {
 		return issueRowWithProgressStatement
 	}
 	return issueRowStatement
+}
+
+// Read the inherited priority's owning project in the issue's existing row statement.
+// At a cut this looks up the ancestor at that cut; the viewer still represents current access.
+// Internal write readers use the ordinary row statement and keep the whole resolution.
+const issueDetailPriorityProject = `, (select source.project_key from issues source where source.key = ` + refs.IssuePrioritySource + `)`
+
+var (
+	issueDetailRow                  = issueRowSelect(`select $1::text as key`, issueDetailPriorityProject, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
+	issueDetailRowWithProgress      = issueRowSelect(`select $1::text as key`, issueDetailPriorityProject, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+	issueDetailRowAtCut             = issueRowSelect(`select $1::text as key`, issueDetailPriorityProject, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
+	issueDetailRowWithProgressAtCut = issueRowSelect(`select $1::text as key`, issueDetailPriorityProject, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
+)
+
+func issueDetailRowStatement(ctx context.Context, progress bool) string {
+	_, atCut := asof.CutFrom(ctx)
+	switch {
+	case atCut && progress:
+		return issueDetailRowWithProgressAtCut
+	case atCut:
+		return issueDetailRowAtCut
+	case progress:
+		return issueDetailRowWithProgress
+	default:
+		return issueDetailRow
+	}
 }
 
 // issueRowsStatement is issueRowWithProgressStatement's key-array form: every issue of $1, a text
