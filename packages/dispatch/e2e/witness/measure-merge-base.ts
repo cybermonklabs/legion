@@ -20,17 +20,16 @@ import { textBlockOf } from "./judge";
 import {
   type DocumentBlock,
   type ItemShape,
+  LISTS,
   type ListShape,
   type PlacedWord,
   type PlacementExpectation,
   placementOf,
+  ROWS,
   type TableShape,
 } from "./placement";
 import type { WitnessRecord } from "./record";
 import { recordFiles } from "./report";
-
-const LISTS: Readonly<Partial<Record<string, true>>> = { bullet_list: true, ordered_list: true };
-const ROWS: Readonly<Partial<Record<string, true>>> = { table_header_row: true, table_row: true };
 
 /** Marks a placement does not compare (`placement.ts`). */
 const PROVENANCE: Readonly<Partial<Record<string, true>>> = { proofAuthored: true };

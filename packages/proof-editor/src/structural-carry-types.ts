@@ -12,11 +12,12 @@ import type { ItemId, ItemRange } from "./item-ranges";
 /**
  * An item of the replaced element on the page, in Yjs order, that a copy can hold: a character
  * or an inline node visible before the transaction, deleted earlier, or inserted by the
- * transaction before it replaced the element. `key` is its content, `WILDCARD` for a character
- * whose content Yjs collected and no log entry holds. A character's `marks` hold the keys certain
- * in the replacer's view and `unknown` the others; undefined `marks` match any marks. `unlogged`
- * marks a character deleted earlier that the page's log does not hold: a writer the page cannot
- * name deleted it, so a copy may hold it or not.
+ * transaction before it replaced the element. `key` is its content, `WILDCARD` for a run of
+ * characters whose content Yjs collected and no log entry holds, `length` of them from `clock`
+ * on (one where it is undefined). A character's `marks` hold the keys certain in the replacer's
+ * view and `unknown` the others; undefined `marks` match any marks. `unlogged` marks a character
+ * deleted earlier that the page's log does not hold: a writer the page cannot name deleted it,
+ * so a copy may hold it or not.
  */
 export interface Member {
   readonly key: string;
@@ -24,6 +25,7 @@ export interface Member {
   readonly unknown?: readonly string[];
   readonly client: number;
   readonly clock: number;
+  readonly length?: number;
   readonly unlogged?: boolean;
 }
 
@@ -323,7 +325,8 @@ export interface Withheld extends ItemId {
  * the plan's runs, the page's own items the run carries, in the run's order; the logged
  * characters that `explainLogged` explained, and the placed ones it refused, each by item; the
  * placements the relay-race guard withheld; and the work of the log of deliberate deletes
- * (./structural-carry-log.ts): the structs of a delete set it scanned, and the textblocks it read.
+ * (./structural-carry-log.ts): the structs of a delete set it scanned, the textblocks it read, and
+ * the entries it compared with a character a local transaction inserted, which may restore one.
  * The lists are kept only after a `resetCarryWork`, so a page that never resets them, as a page in
  * use does not, holds no list that grows with its edits.
  */
@@ -331,6 +334,7 @@ export const carryWork = {
   alignments: 0,
   carried: undefined as ItemId[][] | undefined,
   logBlocks: 0,
+  logCompared: 0,
   logScanned: 0,
   explained: undefined as ItemId[] | undefined,
   passed: 0,
@@ -348,6 +352,7 @@ export function resetCarryWork(): void {
   carryWork.refused = [];
   carryWork.spared = [];
   carryWork.logBlocks = 0;
+  carryWork.logCompared = 0;
   carryWork.logScanned = 0;
   carryWork.passed = 0;
   carryWork.scanned = 0;

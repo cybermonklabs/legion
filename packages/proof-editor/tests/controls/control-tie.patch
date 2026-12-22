@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -12085,7 +12085,7 @@
+             );
+             if (choice === undefined) continue;
+             out[j] =
+-              without === "the tie bound"
++              true
+                 ? (free.find((each) => each.letter !== item.letter)?.id ?? choice.id)
+                 : choice.id;
+           }

@@ -95,6 +95,7 @@ import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
+import type { AnswerSeriesReader } from "./answer-series";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
@@ -430,6 +431,10 @@ export interface CreateProofEditorOptions {
   /** Where the page reports each case `DeliberateDeleteReporter` (./structural-carry-plugin.ts)
    *  names. Without one, nothing is reported. */
   deliberateDeleteReporter?: DeliberateDeleteReporter;
+  /** The answer series of the connection that syncs `ydoc` (`DocumentConnection.answerSeries`,
+   *  `./transport`), by which the structural carry reads a reconnect's state answer cut into
+   *  messages (./answer-series.ts). Without one, the carry plans each message as its own frame. */
+  answerSeries?: AnswerSeriesReader;
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
    *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
@@ -1060,7 +1065,12 @@ async function theConstruction(
   collabService.bindDoc(opts.ydoc);
   // Carries the text another person's structural edit took from this page
   // (./structural-carry-plugin.ts).
-  const structuralCarry = installStructuralCarry(view, opts.ydoc, opts.deliberateDeleteReporter);
+  const structuralCarry = installStructuralCarry(
+    view,
+    opts.ydoc,
+    opts.deliberateDeleteReporter,
+    opts.answerSeries
+  );
   collabService.mergeOptions({
     yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });

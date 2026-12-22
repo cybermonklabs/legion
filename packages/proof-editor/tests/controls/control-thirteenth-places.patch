@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13981,7 +13981,7 @@
+     // beside a letter an editor rewrite around Bob's break wrote again or his Undo restored.
+     // Each choice of them is a set of the head's tokens to leave out, those main reads tried last.
+     const thirteenthDrops = () => {
+-      if (without === "the thirteenth case's places") return [];
++      return [];
+       const named = keyed(head, read);
+       const atMain = new Set((main.reads.get(surface) ?? []).map(({ id }) => id));
+       const bareCounts = countsOf(

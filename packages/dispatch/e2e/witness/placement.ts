@@ -137,9 +137,18 @@ export interface PlacementFailure {
 }
 
 /** The list types, the row types of a table and its cell types, header ones included. */
-const LISTS: Readonly<Partial<Record<string, true>>> = { bullet_list: true, ordered_list: true };
-const ROWS: Readonly<Partial<Record<string, true>>> = { table_header_row: true, table_row: true };
-const CELLS: Readonly<Partial<Record<string, true>>> = { table_cell: true, table_header: true };
+export const LISTS: Readonly<Partial<Record<string, true>>> = {
+  bullet_list: true,
+  ordered_list: true,
+};
+export const ROWS: Readonly<Partial<Record<string, true>>> = {
+  table_header_row: true,
+  table_row: true,
+};
+export const CELLS: Readonly<Partial<Record<string, true>>> = {
+  table_cell: true,
+  table_header: true,
+};
 /** How a shape's sentence writes the target, whose text and box are judged on their own. */
 const TARGET = "‹target›";
 const EMPTY: TextBlock = { marks: [], text: "" };
@@ -203,8 +212,8 @@ function boxName(checked: boolean | null): string {
   return checked === null ? "a plain item" : checked ? "checked" : "unchecked";
 }
 
-/** The rows of `table`, the first first. */
-function rowsOf(table: DocumentJSON): DocumentJSON[] {
+/** The rows of `table`, the header rows first. */
+export function rowsOf(table: DocumentJSON): DocumentJSON[] {
   return (table.content ?? []).filter((row) => Object.hasOwn(ROWS, row.type));
 }
 

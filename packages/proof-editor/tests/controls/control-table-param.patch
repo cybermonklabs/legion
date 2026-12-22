@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -16064,7 +16064,7 @@
+     const deliveryKey = controls === undefined ? "its own delivery" : JSON.stringify(controls);
+     const entry =
+       without === undefined
+-        ? table.find((each) => each.seed === run && each.delivery === deliveryKey)
++        ? NAMED_FINDINGS.find((each) => each.seed === run && each.delivery === deliveryKey)
+         : undefined;
+     const cls =
+       found.findings.length > 0 ? classOf(run, controls, head, main, found.findings) : "none";

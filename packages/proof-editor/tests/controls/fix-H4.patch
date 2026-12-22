@@ -1,0 +1,19 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13049,7 +13049,7 @@
+       reads(main);
+     return {
+       back,
+-      kinds: back ? kinds.filter((kind) => kind !== "delete" && kind !== "typing") : kinds,
++      kinds: back ? kinds.filter((kind) => kind !== "delete") : kinds,
+     };
+   };
+ 
+@@ -13605,7 +13605,6 @@
+         : !placedNames.has(name) &&
+           !(
+             (writerOf(name) === "Bob" || writerOf(name) === "Carol") &&
+-            head.record.some((entry) => entry.name === name && entry.carried) &&
+             !head.record.some((entry) => entry.name === name && !entry.carried)
+           ));
+     // The items `played` keeps of those `other` keeps too, in `played`'s order, the head's tokens

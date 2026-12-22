@@ -11,7 +11,14 @@
 import * as Y from "yjs";
 import type { AnswerSeriesReader } from "./answer-series";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { forEachStructIn, type ItemId, type ItemRangeSet, itemKey } from "./item-ranges";
+import {
+  forEachStructIn,
+  ItemClocks,
+  type ItemId,
+  type ItemRangeSet,
+  itemIdOf,
+  itemKey,
+} from "./item-ranges";
 import { COLLECTED, type UnitToken, WILDCARD } from "./structural-carry-alignment";
 import {
   type CarriedNode,
@@ -382,6 +389,16 @@ export interface OrderReading {
 type Skip = (client: number, clock: number, length: number, item: Y.Item) => void;
 
 /**
+ * The format items the page removed from a textblock (`DeletionLog.removedFormats`), by item as
+ * `client:clock`, and their clocks, so a run of collected items finds those it held by the
+ * format items' clocks rather than by each of its own.
+ */
+interface RemovedFormats {
+  readonly byItem: ReadonlyMap<string, RemovedFormat>;
+  readonly clocks: ItemClocks;
+}
+
+/**
  * Takes a character of a unit's text, with its id, its marks, the item that holds it, and its
  * look as its writer wrote it (`marks` itself where the page removed no format item before it).
  */
@@ -416,23 +433,18 @@ export function unitTokens(
   const tokens: UnitCharacter[] = [];
   const places = new Map<Y.Item, number>();
   if (order !== undefined) {
-    const items: Y.Item[] = [];
+    const children: Y.Item[] = [];
     for (let child = element._start; child !== null; child = child.right) {
-      places.set(child, items.length);
-      items.push(child);
+      places.set(child, children.length);
+      children.push(child);
     }
-    const placeOf = (id: Y.ID | null) => {
-      if (id === null) return undefined;
-      const place = items.findIndex(
-        ({ id: { client, clock }, length }) =>
-          client === id.client && id.clock >= clock && id.clock < clock + length
-      );
-      return place < 0 ? undefined : place;
-    };
-    for (const item of items) {
+    // An origin names an item of the store, and a child's origins name the element's children.
+    const placeOf = (id: Y.ID | null) =>
+      id === null ? undefined : places.get(Y.getItem(transaction.doc.store, id));
+    for (const child of children) {
       order.children.push({
-        origin: placeOf(item.origin),
-        rightOrigin: placeOf(item.rightOrigin),
+        origin: placeOf(child.origin),
+        rightOrigin: placeOf(child.rightOrigin),
       });
     }
   }
@@ -509,7 +521,7 @@ export function unitTokens(
       return true;
     },
     skip,
-    formats
+    { byItem: formats, clocks: new ItemClocks(Array.from(formats.keys(), itemIdOf)) }
   );
   return read ? tokens : undefined;
 }
@@ -526,7 +538,7 @@ function contentBefore(
   text: TextVisit,
   inline: (type: Y.XmlElement, item: Y.Item) => boolean,
   skip?: Skip,
-  formats?: ReadonlyMap<string, RemovedFormat>
+  formats?: RemovedFormats
 ): boolean {
   for (let child = element._start; child !== null; child = child.right) {
     const type = typeBefore(reading, child);
@@ -557,7 +569,7 @@ function textBefore(
   text: Y.XmlText,
   visit: TextVisit,
   skip?: Skip,
-  formats?: ReadonlyMap<string, RemovedFormat>
+  formats?: RemovedFormats
 ): void {
   const current = new Map<string, unknown>();
   let marks: Marks = {};
@@ -576,11 +588,11 @@ function textBefore(
     const { client, clock } = item.id;
     if (!shownBefore(reading, item)) {
       if (formats !== undefined && content instanceof Y.ContentFormat) {
-        const format = formats.get(itemKey(item.id));
+        const format = formats.byItem.get(itemKey(item.id));
         if (format !== undefined) setWrote(format.key, format.value);
       } else if (formats !== undefined && content instanceof Y.ContentDeleted) {
-        for (let at = clock; at < clock + content.len; at++) {
-          const format = formats.get(itemKey({ client, clock: at }));
+        for (const at of formats.clocks.within(client, clock, content.len)) {
+          const format = formats.byItem.get(itemKey({ client, clock: at }));
           if (format !== undefined) setWrote(format.key, format.value);
         }
       }
@@ -637,7 +649,7 @@ export function elementBefore(
  * format items there, in the direction `step` (-1 for a left origin, 1 for a right one), by its
  * code unit next to them. A character stands after its left origin and before its right one, so
  * after, or before, that item too; a format item is neither a token nor a hidden run, by which
- * `ownGap` reads a place. `id` itself where only format items lie past it.
+ * `ownGaps` reads a place. `id` itself where only format items lie past it.
  */
 function pastFormats(reading: Reading, id: Y.ID | null, step: -1 | 1): ItemId | null {
   if (id === null) return null;
@@ -674,7 +686,9 @@ export function collectedArrived(transaction: Y.Transaction): boolean {
  * hold: those visible before the transaction, those deleted earlier, those the transaction
  * inserted before it replaced `element`, and each child Yjs collected whole, whose content is
  * gone (`COLLECTED`). `logged` holds the page's logged deletes in it, and `formats` the format
- * items the page removed from it. Undefined where one is unreadable: a block, or content neither
+ * items the page removed from it. A run of collected characters the log does not name is one
+ * wildcard member with its length, so the members grow with the element's items, not with every
+ * character its history deleted. Undefined where one is unreadable: a block, or content neither
  * text nor an element.
  */
 export function members(
@@ -685,6 +699,10 @@ export function members(
   replacer: number
 ): Member[] | undefined {
   const entries = new Map(logged.map((entry) => [itemKey(entry.id), entry]));
+  const named = new ItemClocks([
+    ...logged.map(({ id }) => id),
+    ...Array.from(formats.keys(), itemIdOf),
+  ]);
   const found: Member[] = [];
   for (let child = element._start; child !== null; child = child.right) {
     carryWork.walked += 1;
@@ -696,7 +714,7 @@ export function members(
     if (!(child.content instanceof Y.ContentType)) return undefined;
     const type = child.content.type;
     if (type instanceof Y.XmlText) {
-      if (!textMembers(reading, type, entries, formats, replacer, found)) return undefined;
+      if (!textMembers(reading, type, entries, formats, named, replacer, found)) return undefined;
     } else if (
       type instanceof Y.XmlElement &&
       blockIdBefore(reading.transaction, type) === undefined
@@ -728,14 +746,16 @@ export function members(
  * copied, one the transaction deleted, which her own edit before the copy may have removed in
  * the same frame, and one deleted earlier that `formats` does not name leave that key
  * uncertain. A collected item takes its content from the log: a format item from `formats`, a
- * character from its entry; any other is a character wildcard, after which, since it may have
- * been a format item, every key of the text is uncertain. Answers false for other content.
+ * character from its entry, each found by `named`, which holds both by clock; any other is a
+ * character wildcard, after which, since it may have been a format item, every key of the text
+ * is uncertain. Answers false for other content.
  */
 function textMembers(
   reading: Reading,
   text: Y.XmlText,
   entries: ReadonlyMap<string, LoggedCharacter>,
   formats: ReadonlyMap<string, RemovedFormat>,
+  named: ItemClocks,
   replacer: number,
   found: Member[]
 ): boolean {
@@ -784,23 +804,49 @@ function textMembers(
         offset += character.length;
       }
     } else if (content instanceof Y.ContentDeleted) {
-      for (let at = clock; at < clock + content.len; at++) {
+      let from = clock;
+      const wildcards = (to: number) => {
+        if (to === from) return;
+        found.push({ client, clock: from, key: WILDCARD, length: to - from, marks: undefined });
+        open = true;
+      };
+      for (const at of named.within(client, clock, content.len)) {
         const id = itemKey({ client, clock: at });
         const format = formats.get(id);
         const entry = entries.get(id);
+        wildcards(at);
+        from = at + 1;
         if (format !== undefined) {
           const removedNow = Y.isDeleted(transaction.deleteSet, Y.createID(client, at));
           set(format.key, format.value, client === replacer && !removedNow);
         } else if (entry !== undefined) {
           found.push({ client, clock: at, key: entry.content, ...lookHere() });
-        } else {
-          found.push({ client, clock: at, key: WILDCARD, marks: undefined });
-          open = true;
         }
       }
+      wildcards(clock + content.len);
     } else {
       return false;
     }
   }
   return true;
+}
+
+/**
+ * `found` with each wildcard run (`Member.length`) as one wildcard member for each of its
+ * characters, as `absentNodes` reads members.
+ */
+export function expandedMembers(found: readonly Member[]): readonly Member[] {
+  if (found.every(({ length }) => length === undefined || length === 1)) return found;
+  const each: Member[] = [];
+  for (const member of found) {
+    const { client, clock, key, length = 1 } = member;
+    if (length === 1) {
+      each.push(member);
+      continue;
+    }
+    for (let at = 0; at < length; at++) {
+      each.push({ client, clock: clock + at, key, marks: undefined });
+    }
+  }
+  return each;
 }

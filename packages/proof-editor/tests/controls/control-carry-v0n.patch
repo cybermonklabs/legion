@@ -1,0 +1,10 @@
+--- a/packages/proof-editor/src/structural-carry-plugin.ts	2026-12-22 10:55:24.130845697 +0000
++++ b/packages/proof-editor/src/structural-carry-plugin.ts	2026-12-22 10:55:24.138845683 +0000
+@@ -448,7 +448,6 @@
+     const plan = planCarry(read, this.ownClients, this.log, this.pendingMoves, {
+       earlierCopy:
+         earlier.length === 0 ? undefined : (id) => earlier.some(({ copied }) => copied(id)),
+-      frameDeleted: this.series?.frameDeleted(transaction, reading.whole),
+       parksMore: parked === undefined ? undefined : () => parksMore(parked, this.doc),
+       suppressed,
+       unwritten: this.unwrittenDeletes(),

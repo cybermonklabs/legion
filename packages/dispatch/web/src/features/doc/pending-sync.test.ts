@@ -215,6 +215,7 @@ test("an element the editor cannot build survives a read-only session and a late
       access: "read",
       user: { color: "#f59e0b", name: "alice" },
       ydoc: readOnly.connection.doc,
+      answerSeries: readOnly.connection.answerSeries,
     });
     // The pinned y-prosemirror deletes the element from the page's copy of the document.
     expect(topElements(readOnly.connection.doc)).toEqual(["paragraph"]);

@@ -15,6 +15,8 @@
 # it asserts, in this order:
 #
 #   - the merge commit is on the default branch;
+#   - the merge base (--base) is an ancestor of the merge commit, and the merge commit is no
+#     ancestor of it, so the driver's negative control runs the code before the change;
 #   - `git merge-base --is-ancestor <merge> <serving>`: the serving commit is the merge commit or a
 #     later commit that holds it. Where it does not hold it, the check is pending: nothing runs,
 #     production.json says pending, and the script exits 4;
@@ -39,20 +41,22 @@
 #   --health-url <url>   required: production Dispatch's health route,
 #                        http(s)://<host>[/<path>]/healthz, with no user or password in it.
 #   --merge <40 hex>     required: the pull request's merge commit, on the default branch.
+#   --base <40 hex>      required: the pull request's merge base, an ancestor of --merge that does
+#                        not hold it; the driver takes it too. The serving commit is on the default
+#                        branch, so the driver has no merge base of its own to take.
 #   --out <directory>    required: absent or empty, and outside this checkout; production.json
 #                        and install.log go there, and the driver's results under witness/.
 #   every other argument goes to structural-witness-job.sh unchanged, in its order. --commit is this
 #   script's own, the serving commit, and is refused. So are --grep, which narrows the rows, and a
 #   --sides other than head,base, which runs one side alone: neither run is a check run. So are
 #   --cache and --cache-pin: c-production runs once, at the serving commit, so its Jobs fetch every
-#   dependency themselves and read nothing another run wrote. The driver refuses a serving commit
-#   without --base, since that commit is on the default branch: name the merge base of the pull
-#   request. With --dry-run the driver renders and validates its manifests and creates nothing.
+#   dependency themselves and read nothing another run wrote. With --dry-run the driver renders and
+#   validates its manifests and creates nothing.
 #
 # What --out holds once the run ends: production.json, once the health route has been read: the
 # verdict and exit status, why, the health read (its URL, its time, its HTTP status and its body
-# verbatim), the serving commit, the merge commit, the default branch and its commit, each
-# ancestry answer, this script's provenance (the repository, the checkout's origin as
+# verbatim), the serving commit, the merge commit, the merge base, the default branch and its
+# commit, each ancestry answer, this script's provenance (the repository, the checkout's origin as
 # <owner>/<name>; the path; the commit, which is the serving commit once the file's bytes were held
 # to its blob there, and the checkout's HEAD before that; the blob at that commit; the hash of the
 # file that ran; and the checkout's HEAD), the driver's path, blob and command, its exit status,
@@ -60,10 +64,10 @@
 # read), whether it was a dry run, and the start and end times; install.log, the install's output;
 # and witness/, the driver's --out, with its summary.json.
 #
-# Needs: the production health URL (--health-url) and the pull request's merge commit (--merge);
-# curl, jq, git that reaches GitHub, and bun at the serving commit's .bun-version for the
-# checkout's install, which reaches the npm registry; the script run unchanged from a checkout of
-# this repository whose file is the serving commit's; and everything
+# Needs: the production health URL (--health-url), the pull request's merge commit (--merge) and
+# its merge base (--base); curl, jq, git that reaches GitHub, and bun at the serving commit's
+# .bun-version for the checkout's install, which reaches the npm registry; the script run unchanged
+# from a checkout of this repository whose file is the serving commit's; and everything
 # scripts/e2e/structural-witness-job.sh needs, whose inputs it passes through: a kubeconfig whose
 # identity may create, read and delete Jobs in the namespace, kubectl, gcloud with read access to
 # the results bucket, tar, sha256sum, setsid, the image by digest and the deployment's compute
@@ -79,9 +83,10 @@
 #   2  the check could not run: a usage error, --grep, --cache, --cache-pin or a --sides other than
 #      head,base, this file not committed at its checkout's HEAD or changed, a health read that
 #      failed or named no commit, a fetch that failed, a merge commit not on the default branch, a
-#      serving commit not on the default branch, this file not the serving commit's blob, a failed
-#      install, a driver that wrote no summary.json, a summary.json that does not say check_run
-#      true, or the driver's own 2. Nothing is proved either way.
+#      merge base that is not an ancestor of the merge commit or that holds it, a serving commit
+#      not on the default branch, this file not the serving commit's blob, a failed install, a
+#      driver that wrote no summary.json, whatever it exited, a summary.json that does not say
+#      check_run true, or the driver's own 2. Nothing is proved either way.
 #   3  the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its
 #      harness's wait to start ran out.
 #   4  pending: the serving commit does not hold the merge commit, so nothing ran.
@@ -97,6 +102,7 @@ driver_path=scripts/e2e/structural-witness-job.sh
 
 health_url=""
 merge=""
+base=""
 out=""
 passthrough=()
 dry_run=0
@@ -104,22 +110,23 @@ dry_run=0
 structural_production_usage() {
   cat << 'USAGE'
 usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <40 hex>
-         --out <directory> [--dry-run]
+         --base <40 hex> --out <directory> [--dry-run]
          <every other structural-witness-job.sh argument but --commit, --grep, --sides, --cache
           and --cache-pin>
 
   --health-url  production Dispatch's health route, http(s)://<host>[/<path>]/healthz; the one
                 request this script makes to production is a GET of it.
   --merge       the pull request's merge commit, on the default branch.
+  --base        the pull request's merge base: an ancestor of --merge that does not hold it.
   --out         where production.json, install.log and the driver's results (witness/) go: absent
                 or empty, outside this checkout.
   --dry-run     passed to the driver, which renders and validates its manifests and creates nothing.
 
-Every other argument goes to structural-witness-job.sh unchanged; the driver runs with --commit set
-to the serving commit, so --commit is refused here. Name the pull request's merge base with --base.
---grep and a --sides other than head,base are refused: a run of fewer rows or of one side is no
-check run. --cache and --cache-pin are refused: c-production runs once, at the serving commit, and
-its Jobs fetch every dependency themselves.
+Every other argument goes to structural-witness-job.sh unchanged, and --base too; the driver runs
+with --commit set to the serving commit, so --commit is refused here. --grep and a --sides other
+than head,base are refused: a run of fewer rows or of one side is no check run. --cache and
+--cache-pin are refused: c-production runs once, at the serving commit, and its Jobs fetch every
+dependency themselves.
 
 exit statuses: 0 the serving commit holds the merge and the driver passed a check run; 1 the driver
 failed, or its record names another commit; 2 the check could not run and nothing is proved, or the
@@ -147,6 +154,10 @@ while [ $# -gt 0 ]; do
   case "$option" in
     --health-url) health_url=$value ;;
     --merge) merge=$value ;;
+    --base)
+      base=$value
+      passthrough+=("$option" "$value")
+      ;;
     --out) out=$value ;;
     --commit) structural_production_refuse "--commit is this script's own: the driver runs at the commit the health route reports" ;;
     --grep) structural_production_refuse "--grep narrows the rows, and a narrowed run is no check run: c-production runs every row" ;;
@@ -165,6 +176,8 @@ done
   structural_production_refuse "--health-url $health_url is not http(s)://<host>[/<path>]/healthz with no user, query or fragment"
 [ -n "$merge" ] || structural_production_refuse "no --merge: name the pull request's merge commit, as 40 lowercase hex digits"
 [[ $merge =~ $sha_shape ]] || structural_production_refuse "--merge $merge is not 40 lowercase hex digits"
+[ -n "$base" ] || structural_production_refuse "no --base: name the merge base of the pull request, which the serving commit, being on the default branch, cannot give the driver"
+[[ $base =~ $sha_shape ]] || structural_production_refuse "--base $base is not 40 lowercase hex digits"
 [ -n "$out" ] || structural_production_refuse "no --out: name the directory production.json and the driver's results go to"
 for tool in curl git jq bun; do
   command -v "$tool" > /dev/null 2>&1 || structural_production_refuse "no $tool on PATH"
@@ -216,6 +229,8 @@ serving=""
 default_ref=""
 default_commit=""
 merge_on_default=""
+base_before_merge=""
+merge_in_base=""
 serving_holds_merge=""
 serving_on_default=""
 driver_blob=""
@@ -237,8 +252,9 @@ structural_production_write_record() {
     --arg verdict "$verdict" --argjson exit "$1" \
     --arg url "$health_url" --arg read_at "$read_at" --arg http_status "$http_status" \
     --rawfile body <(cat "$health_body" 2> /dev/null || true) \
-    --arg serving "$serving" --arg merge "$merge" --arg default_ref "$default_ref" --arg default_commit "$default_commit" \
+    --arg serving "$serving" --arg merge "$merge" --arg base "$base" --arg default_ref "$default_ref" --arg default_commit "$default_commit" \
     --arg merge_on_default "$merge_on_default" --arg serving_holds_merge "$serving_holds_merge" \
+    --arg base_before_merge "$base_before_merge" --arg merge_in_base "$merge_in_base" \
     --arg serving_on_default "$serving_on_default" \
     --arg repository "$repository" --arg self_path "$self_path" --arg self_commit "$self_commit" \
     --arg self_blob "$self_blob" --arg self_hash "$self_hash" --arg self_head "$self_head" \
@@ -254,9 +270,11 @@ structural_production_write_record() {
       health: {url: $url, read_at: ($read_at | text),
                http_status: (if $http_status == "" or $http_status == "000" then null else ($http_status | tonumber) end),
                body: ($body | text), commit: ($serving | text)},
-      serving_commit: ($serving | text), merge_commit: $merge,
+      serving_commit: ($serving | text), merge_commit: $merge, base_commit: $base,
       default_branch: ($default_ref | text), default_branch_commit: ($default_commit | text),
       ancestry: {merge_on_default_branch: ($merge_on_default | answer),
+                 base_is_ancestor_of_merge: ($base_before_merge | answer),
+                 merge_is_ancestor_of_base: ($merge_in_base | answer),
                  serving_holds_merge: ($serving_holds_merge | answer),
                  serving_on_default_branch: ($serving_on_default | answer)},
       production_script: {repository: $repository, path: $self_path, commit: $self_commit, blob: $self_blob,
@@ -360,6 +378,16 @@ merge_on_default=$(structural_production_ancestry "$merge" refs/remotes/origin/d
   structural_production_cannot "git merge-base --is-ancestor $merge $default_ref could not read the history"
 [ "$merge_on_default" = true ] ||
   structural_production_cannot "--merge $merge is not on $default_ref ($default_commit): name the pull request's merge commit"
+# The driver's negative control runs the commit's harness against the merge base's server, so a
+# base that already holds the merge runs the change against itself and fails the run on no fault.
+base_before_merge=$(structural_production_ancestry "$base" "$merge") ||
+  structural_production_cannot "git merge-base --is-ancestor $base $merge could not read the history: is --base $base a commit of $repository?"
+[ "$base_before_merge" = true ] ||
+  structural_production_cannot "--base $base is not an ancestor of --merge $merge: name the merge base of the pull request"
+merge_in_base=$(structural_production_ancestry "$merge" "$base") ||
+  structural_production_cannot "git merge-base --is-ancestor $merge $base could not read the history"
+[ "$merge_in_base" = false ] ||
+  structural_production_cannot "--base $base holds --merge $merge, so the negative control would run the change against itself: name the merge base of the pull request"
 serving_holds_merge=$(structural_production_ancestry "$merge" "$serving") ||
   structural_production_cannot "git merge-base --is-ancestor $merge $serving could not read the history"
 echo "git merge-base --is-ancestor $merge $serving: $serving_holds_merge"
@@ -410,8 +438,7 @@ summary=$out/witness/summary.json
 if [ ! -f "$summary" ]; then
   reasons+=("the driver exited $driver_exit and wrote no summary.json")
   verdict="could not run"
-  [ "$driver_exit" -ne 0 ] || exit 2
-  exit "$driver_exit"
+  exit 2
 fi
 check_run=$(jq -c '.check_run' "$summary") || {
   check_run=""

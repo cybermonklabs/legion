@@ -242,7 +242,7 @@ func (s *Service) tryCatchUpRoom(ctx context.Context, q store.Queryer, room stri
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	if !instance.catchUp.tryLock() {
+	if !instance.catchUp.TryLock() {
 		return catchUpBusy, nil
 	}
 	defer instance.catchUp.Unlock()

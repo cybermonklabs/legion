@@ -19,6 +19,12 @@ export function itemKey({ client, clock }: ItemId): string {
   return `${client}:${clock}`;
 }
 
+/** The id `key` names, as `itemKey` writes it. */
+export function itemIdOf(key: string): ItemId {
+  const colon = key.indexOf(":");
+  return { client: Number(key.slice(0, colon)), clock: Number(key.slice(colon + 1)) };
+}
+
 /** Hands `visit` each of `structs`, one client's structs, that `ranges`, that client's delete set ranges, name. */
 export function forEachStructIn(
   structs: Array<Y.Item | Y.GC>,
@@ -58,6 +64,47 @@ export class ItemRangeSet {
   /** Whether a range names the code unit of `client` at `clock`. */
   has(client: number, clock: number): boolean {
     return this.clocks.get(client)?.has(clock) === true;
+  }
+}
+
+const NO_CLOCKS: readonly number[] = [];
+
+/**
+ * The clocks some item ids name, by client in ascending order, so a run of items finds those it
+ * holds by the ids rather than by each of its own clocks; built once from the ids.
+ */
+export class ItemClocks {
+  private readonly clocks = new Map<number, number[]>();
+
+  constructor(ids: Iterable<ItemId>) {
+    for (const { client, clock } of ids) {
+      const clocks = this.clocks.get(client);
+      if (clocks === undefined) this.clocks.set(client, [clock]);
+      else clocks.push(clock);
+    }
+    for (const [client, clocks] of this.clocks) {
+      clocks.sort((a, b) => a - b);
+      this.clocks.set(
+        client,
+        clocks.filter((clock, at) => at === 0 || clocks[at - 1] !== clock)
+      );
+    }
+  }
+
+  /** The clocks of `client` it holds from `clock` on and below `clock + length`, in order. */
+  within(client: number, clock: number, length: number): readonly number[] {
+    const clocks = this.clocks.get(client);
+    if (clocks === undefined) return NO_CLOCKS;
+    let low = 0;
+    let high = clocks.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (clocks[middle] < clock) low = middle + 1;
+      else high = middle;
+    }
+    let end = low;
+    while (end < clocks.length && clocks[end] < clock + length) end++;
+    return low === end ? NO_CLOCKS : clocks.slice(low, end);
   }
 }
 

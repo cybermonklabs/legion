@@ -77,7 +77,7 @@ beforeEach(() => {
   );
 });
 
-test("ProofDocument creates the editor on the synced document as the signed-in user", async () => {
+test("ProofDocument creates the editor on the synced document as the signed-in user, with its connection's answer series", async () => {
   const { connections, editors, sync, toolbar, view } = renderProofDocument();
 
   try {
@@ -92,6 +92,7 @@ test("ProofDocument creates the editor on the synced document as the signed-in u
       user: { color: colorForLogin("alice"), name: "alice" },
       ydoc: connections[0]?.doc,
     });
+    expect(editors[0]?.options.answerSeries).toBe(connections[0]?.answerSeries);
     expect(editors[0]?.root.textContent).toContain("The live document");
     expect(editors[0]?.root.getAttribute("aria-label")).toBe("Document editor");
     expect(editors[0]?.root.getAttribute("aria-multiline")).toBe("true");

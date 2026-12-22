@@ -1,0 +1,15 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13292,9 +13292,10 @@
+           // under that stated limit, as at main.
+           if (
+             without !== "the no-marker reading" &&
+-            head.unmarked.has(writerOf(name)) &&
++            head.unmarked.has("Bob") &&
+             mainLoses &&
+-            typed(name)
++            writerOf(name) === "Bob" &&
++            letter.startsWith("<")
+           ) {
+             stated.push("the no-marker reading");
+             continue;

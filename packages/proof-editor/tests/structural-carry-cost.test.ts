@@ -9,9 +9,17 @@
  * the page's deliberate deletes grows only by what a local delete removes. A carry runs one
  * alignment for each replaced element that held the page's own text or a character it
  * deliberately deleted, and none for a transaction that replaces nothing.
+ *
+ * On bare documents, one element costs the planner and the log by what it holds: the order
+ * reading of a paragraph of many hard breaks reads each child's id a bounded number of times, a
+ * history of a million collected letters reads as one member, the log reads a paste over a
+ * paragraph in a bounded CPU time and compares a typed letter only with entries it may restore,
+ * and the plan reads each copy token a bounded number of times where it deletes a run of them. A
+ * run of collected letters gives the same plan read as one member as one member a letter.
  */
 
 import { afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import process from "node:process";
 import { schemaCtx } from "@milkdown/kit/core";
 import { Clock, Container, Ctx } from "@milkdown/kit/ctx";
 import type { Node, Schema } from "@milkdown/kit/prose/model";
@@ -20,15 +28,31 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { liftListItem, sinkListItem } from "@milkdown/prose/schema-list";
 import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
+import { type ItemId, ItemRangeSet } from "../src/item-ranges";
 import { createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless";
 import { endOfTask } from "../src/progressive-build";
 import { promotionYieldWork, resetPromotionYieldWork } from "../src/promotion-yield";
+import { planCarry } from "../src/structural-carry";
+import { WILDCARD } from "../src/structural-carry-alignment";
+import { DeliberateDeleteLog } from "../src/structural-carry-log";
+import { PendingMoveStore } from "../src/structural-carry-pending";
 import { type StructuralCarry, structuralCarryOf } from "../src/structural-carry-plugin";
-import { carryWork, resetCarryWork } from "../src/structural-carry-types";
+import * as carryRead from "../src/structural-carry-read";
+import { members } from "../src/structural-carry-read";
+import * as carryTarget from "../src/structural-carry-target";
+import {
+  type CarryPlan,
+  carryWork,
+  type DeletionLog,
+  type Member,
+  type RemovedFormat,
+  resetCarryWork,
+} from "../src/structural-carry-types";
 import { runTableAction, tableItemTransaction } from "../src/table-commands";
 import {
   type Change,
+  elementById,
   itemOf,
   nodeById,
   positionIn,
@@ -298,6 +322,7 @@ async function typedUpdates(room: Room, edit: number, draws: () => number): Prom
     carried: [],
     explained: [],
     logBlocks: 0,
+    logCompared: 0,
     logScanned: 0,
     passed: 0,
     refused: [],
@@ -465,3 +490,429 @@ describe("the alignment count", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// What one element costs the planner and the log: its children, its history and a paste over it.
+
+/** A hard break, written straight through Yjs with the attributes the binding gives one. */
+function rawBreak(): Y.XmlElement {
+  const hardbreak = new Y.XmlElement("hardbreak");
+  // Yjs types attribute values by the element's type parameter; the binding writes this one.
+  hardbreak.setAttribute("isInline", false as unknown as string);
+  return hardbreak;
+}
+
+/** The first text of the live textblock with `blockId` in `doc`. */
+function firstText(doc: Y.Doc, blockId: string): Y.XmlText {
+  const text = elementById(doc, blockId).get(0);
+  if (!(text instanceof Y.XmlText)) throw new Error(`${blockId} begins with no text`);
+  return text;
+}
+
+/** The id of the character at `offset` of `text`'s content, deleted characters left out. */
+function idAt(text: Y.XmlText, offset: number): ItemId {
+  let left = offset;
+  for (let item = text._start; item !== null; item = item.right) {
+    if (item.deleted || !item.countable) continue;
+    if (left < item.length) return { client: item.id.client, clock: item.id.clock + left };
+    left -= item.length;
+  }
+  throw new Error(`the text holds no character at ${offset}`);
+}
+
+/**
+ * A page's and a peer's bare documents of the list `- A` and `- B`, the second item's paragraph
+ * written as `write` leaves it in the document both are seeded with, and the page's log of
+ * deliberate deletes, which reads each transaction the page applies after `planned`, where one is
+ * set, as the page's carry plans before its log reads. `recordMs` is the CPU time the log's last
+ * read took.
+ */
+function listPair(write: (paragraph: Y.XmlElement) => void) {
+  const parsed = parse("- A\n- B");
+  const blockId = textblockId(parsed, "B");
+  const seeded = new Y.Doc();
+  prosemirrorToYXmlFragment(parsed, seeded.getXmlFragment("prosemirror"));
+  seeded.transact(() => write(elementById(seeded, blockId)));
+  const seed = Y.encodeStateAsUpdate(seeded);
+  seeded.destroy();
+  const page = new Y.Doc();
+  const peer = new Y.Doc();
+  Y.applyUpdate(page, seed, RELAY);
+  Y.applyUpdate(peer, seed, RELAY);
+  const log = new DeliberateDeleteLog(() => 0);
+  const pair = {
+    blockId,
+    log,
+    page,
+    peer,
+    pending: new PendingMoveStore(() => 0),
+    planned: undefined as ((transaction: Y.Transaction) => void) | undefined,
+    recordMs: 0,
+    /** Hands the page what the peer wrote that the page has not seen. */
+    toPage(): void {
+      Y.applyUpdate(page, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(page)), RELAY);
+    },
+  };
+  page.on("afterTransaction", (transaction: Y.Transaction) => {
+    if (!transaction.local) pair.planned?.(transaction);
+    const started = process.cpuUsage();
+    log.record(transaction, [], []);
+    const used = process.cpuUsage(started);
+    pair.recordMs = (used.user + used.system) / 1000;
+  });
+  return pair;
+}
+
+/**
+ * `log` with each map of removed format items it hands out (`removedFormats`) counting every
+ * lookup in it, and the count so far.
+ */
+function countingFormatReads(log: DeliberateDeleteLog): {
+  readonly log: DeletionLog;
+  readonly reads: () => number;
+} {
+  let reads = 0;
+  const counted = (formats: ReadonlyMap<string, RemovedFormat>) => {
+    const copy = new Map(formats);
+    const get = copy.get.bind(copy);
+    const has = copy.has.bind(copy);
+    copy.get = (key) => {
+      reads += 1;
+      return get(key);
+    };
+    copy.has = (key) => {
+      reads += 1;
+      return has(key);
+    };
+    return copy;
+  };
+  return {
+    log: {
+      characters: (blockId) => log.characters(blockId),
+      element: (blockId) => log.element(blockId),
+      hasBlockId: (blockId) => log.hasBlockId(blockId),
+      removedFormats: (blockId) => counted(log.removedFormats(blockId)),
+      restoredLook: (id) => log.restoredLook(id),
+      get size() {
+        return log.size;
+      },
+      units: () => log.units(),
+      writtenLook: (id) => log.writtenLook(id),
+    },
+    reads: () => reads,
+  };
+}
+
+describe("one element's cost to the planner and the log", () => {
+  test("a list item's paragraph of 16,000 hard breaks that holds one logged delete, replaced by another writer's Tab: the planner reads each child's origins by its item, carrying KEPT and deleting the copy of the logged z while it reads each child's id at most 64 times", () => {
+    const breaks = 16_000;
+    const pair = listPair((paragraph) => {
+      (paragraph.get(0) as Y.XmlText).insert(1, "z");
+      paragraph.insert(
+        1,
+        Array.from({ length: breaks }, () => [rawBreak(), new Y.XmlText("b")]).flat()
+      );
+    });
+    const { blockId, log, page, peer } = pair;
+    page.transact(() => firstText(page, blockId).delete(1, 1));
+    const replaced = elementById(page, blockId);
+    const last = replaced.get(replaced.length - 1);
+    if (!(last instanceof Y.XmlText)) throw new Error("the paragraph ends with no text");
+    page.transact(() => last.insert(1, "KEPT"));
+    expect(log.characters(blockId)).toHaveLength(1);
+    writeAsBinding(peer, schema, tab(blockId));
+    // Every read of a child's id while the planner runs, the order reading's lookup of each
+    // child's origins among them included.
+    const children: [Y.Item, Y.ID][] = [];
+    for (let child = replaced._start; child !== null; child = child.right) {
+      children.push([child, child.id]);
+    }
+    expect(children).toHaveLength(2 * breaks + 1);
+    let reads = 0;
+    let plan: CarryPlan | undefined;
+    pair.planned = (transaction) => {
+      for (const [child, id] of children) {
+        Object.defineProperty(child, "id", {
+          configurable: true,
+          get() {
+            reads += 1;
+            return id;
+          },
+        });
+      }
+      try {
+        plan = planCarry(transaction, new Set([page.clientID]), log, pair.pending);
+      } finally {
+        for (const [child, id] of children) {
+          Object.defineProperty(child, "id", {
+            configurable: true,
+            enumerable: true,
+            value: id,
+            writable: true,
+          });
+        }
+      }
+    };
+    pair.toPage();
+    const copy = idAt(firstText(page, blockId), 1);
+    expect(plan).toMatchObject({
+      attributes: [],
+      blocks: [],
+      deletes: [{ id: copy, kind: "fresh-character", length: 1 }],
+      fallbacks: [],
+      pending: [],
+      taken: [],
+      withheld: false,
+    });
+    expect(plan?.moves.map(({ entry, id }) => ({ content: entry.content, id }))).toEqual([
+      { content: "z", id: copy },
+    ]);
+    expect(plan?.units.map(({ runs, targetBlockId }) => ({ runs, targetBlockId }))).toEqual([
+      {
+        runs: [{ content: [{ kind: "text", marks: {}, text: "KEPT" }], offset: 2 * breaks + 2 }],
+        targetBlockId: blockId,
+      },
+    ]);
+    // Read in about 10 times a child; a lookup of each origin by a walk of the children reads each
+    // child's id about once for each child before it, some 16,000 times here.
+    expect(reads).toBeLessThanOrEqual(64 * children.length);
+  });
+
+  test("a paragraph whose history holds 1,000,000 letters another writer wrote and deleted, with one logged delete, replaced by his Tab: the planner reads them as one collected run, carrying KEPT and deleting the copy of the logged z, with one member for the run and at most one lookup of the removed formats for each item of the paragraph", () => {
+    const collected = 1_000_000;
+    const pair = listPair((paragraph) => (paragraph.get(0) as Y.XmlText).insert(1, "z"));
+    const { blockId, log, page, peer } = pair;
+    const peerText = firstText(peer, blockId);
+    peer.transact(() => peerText.insert(2, "x".repeat(collected)));
+    peer.transact(() => peerText.delete(2, collected));
+    pair.toPage();
+    const seeded = idAt(firstText(page, blockId), 0).client;
+    page.transact(() => firstText(page, blockId).delete(1, 1));
+    page.transact(() => firstText(page, blockId).insert(1, "KEPT"));
+    expect(log.characters(blockId)).toHaveLength(1);
+    const replaced = elementById(page, blockId);
+    let items = 0;
+    for (let item = firstText(page, blockId)._start; item !== null; item = item.right) items += 1;
+    writeAsBinding(peer, schema, tab(blockId));
+    const counting = countingFormatReads(log);
+    let plan: CarryPlan | undefined;
+    let found: Member[] | undefined;
+    pair.planned = (transaction) => {
+      plan = planCarry(transaction, new Set([page.clientID]), counting.log, pair.pending);
+      found = members(
+        { transaction, unwritten: new ItemRangeSet([]) },
+        replaced,
+        log.characters(blockId),
+        log.removedFormats(blockId),
+        peer.clientID
+      );
+    };
+    pair.toPage();
+    const copy = idAt(firstText(page, blockId), 1);
+    expect(plan).toMatchObject({
+      deletes: [{ id: copy, kind: "fresh-character", length: 1 }],
+      fallbacks: [],
+      withheld: false,
+    });
+    expect(plan?.moves.map(({ entry, id }) => ({ content: entry.content, id }))).toEqual([
+      { content: "z", id: copy },
+    ]);
+    expect(plan?.units.map(({ runs, targetBlockId }) => ({ runs, targetBlockId }))).toEqual([
+      {
+        runs: [{ content: [{ kind: "text", marks: {}, text: "KEPT" }], offset: 1 }],
+        targetBlockId: blockId,
+      },
+    ]);
+    expect(
+      found?.map(({ client, clock, key, length }) => ({ client, clock, key, length }))
+    ).toEqual([
+      expect.objectContaining({ client: seeded, key: "B" }),
+      expect.objectContaining({ client: seeded, key: "z" }),
+      { client: peer.clientID, clock: 0, key: WILDCARD, length: collected },
+      ...[..."KEPT"].map((key, clock) => ({ client: page.clientID, clock, key })),
+    ]);
+    expect(counting.reads()).toBeLessThanOrEqual(items);
+  });
+
+  test("a local paste over a list item's paragraph of 10,000 letters, none of which it writes again: the log holds each deleted letter between the paragraph's ends, and its read of the transaction takes under 1 s of CPU time", () => {
+    const count = 10_000;
+    const typed = Array.from({ length: count }, letters(7)).join("");
+    const pair = listPair((paragraph) => {
+      const text = paragraph.get(0) as Y.XmlText;
+      text.delete(0, 1);
+      text.insert(0, typed);
+    });
+    const { blockId, log, page } = pair;
+    const text = firstText(page, blockId);
+    const deleted = Array.from({ length: count }, (_, offset) => idAt(text, offset));
+    page.transact(() => {
+      text.delete(0, count);
+      text.insert(0, typed.toUpperCase());
+    });
+    const entries = log.characters(blockId);
+    expect(entries.map(({ content }) => content).join("")).toBe(typed);
+    expect(entries.map(({ id }) => id)).toEqual(deleted);
+    expect(
+      entries.every(
+        ({ after, before, marks }) => after === null && before === null && marks === "{}"
+      )
+    ).toBe(true);
+    // Read in 80 ms of CPU time in a gVisor pod of 2.5 shared CPUs; a read that matches every
+    // deleted letter against every inserted one takes over 12 s there.
+    expect(pair.recordMs).toBeLessThan(1_000);
+  });
+
+  test("a local transaction that types 10,000 letters into a list item's paragraph whose 10,000 letters the page deliberately deleted before, none of them one it puts back: the log keeps every entry and compares each typed letter only with entries of its content and neighbour", () => {
+    const count = 10_000;
+    const typed = Array.from({ length: count }, letters(11)).join("");
+    const pair = listPair((paragraph) => {
+      const text = paragraph.get(0) as Y.XmlText;
+      text.delete(0, 1);
+      text.insert(0, typed);
+    });
+    const { blockId, log, page } = pair;
+    const text = firstText(page, blockId);
+    page.transact(() => text.delete(0, count));
+    expect(log.characters(blockId)).toHaveLength(count);
+    resetCarryWork();
+    page.transact(() => text.insert(0, typed.toUpperCase()));
+    expect(
+      log
+        .characters(blockId)
+        .map(({ content }) => content)
+        .join("")
+    ).toBe(typed);
+    // A read of every entry for each typed letter compares 100,000,000.
+    expect(carryWork.logCompared).toBeLessThanOrEqual(2 * count);
+  });
+
+  test("a list item's paragraph a, 10,000 letters, b, whose 10,000 letters the page deliberately deleted, replaced by another writer's Tab: the plan deletes each copy of them between the copy's a and b, reading each copy token at most 100 times", () => {
+    const count = 10_000;
+    const next = letters(13);
+    // c to z, so neither a nor b is equal to a deleted letter around its place.
+    const middle = Array.from({ length: count }, () =>
+      String.fromCharCode(99 + (next().charCodeAt(0) % 24))
+    ).join("");
+    const pair = listPair((paragraph) => {
+      const text = paragraph.get(0) as Y.XmlText;
+      text.delete(0, 1);
+      text.insert(0, `a${middle}b`);
+    });
+    const { blockId, log, page, peer } = pair;
+    page.transact(() => firstText(page, blockId).delete(1, count));
+    expect(log.characters(blockId)).toHaveLength(count);
+    writeAsBinding(peer, schema, tab(blockId));
+    let reads = 0;
+    let read = 0;
+    const tokens = carryTarget.targetTokens;
+    const counted = spyOn(carryTarget, "targetTokens").mockImplementation((...args) => {
+      const built = tokens(...args);
+      read = built.length;
+      return new Proxy(built, {
+        get(target, property, receiver) {
+          if (typeof property === "string" && /^\d+$/.test(property)) reads += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      });
+    });
+    let plan: CarryPlan | undefined;
+    pair.planned = (transaction) => {
+      plan = planCarry(transaction, new Set([page.clientID]), log, pair.pending);
+    };
+    try {
+      pair.toPage();
+    } finally {
+      counted.mockRestore();
+    }
+    const copy = firstText(page, blockId);
+    const copies = Array.from({ length: count }, (_, offset) => idAt(copy, offset + 1));
+    // The plan deletes them window by window, one content after another.
+    expect([...(plan?.deletes ?? [])].sort((a, b) => a.id.clock - b.id.clock)).toEqual(
+      copies.map((id) => ({ id, kind: "fresh-character", length: 1 }))
+    );
+    expect(
+      new Set(plan?.moves.map(({ after, before }) => JSON.stringify({ after, before })))
+    ).toEqual(new Set([JSON.stringify({ after: idAt(copy, count + 1), before: idAt(copy, 0) })]));
+    expect(read).toBe(count + 2);
+    // A walk from each deleted copy token to its live neighbours reads about 100,000,000.
+    expect(reads).toBeLessThanOrEqual(100 * read);
+  });
+
+  test("over seeded paragraphs whose history holds runs of collected letters that the replacer's copy holds, beside the page's own hard break and its logged delete, the plan reads each run as the letters it stands for: spread into one member a letter, every plan is the same", () => {
+    let compared = 0;
+    for (let seed = 1; seed <= 48; seed += 1) {
+      const draw = draws(seed);
+      const text = Array.from({ length: 10 }, () => "ab"[draw(2)]).join("");
+      const pair = listPair((paragraph) => {
+        const first = paragraph.get(0) as Y.XmlText;
+        first.delete(0, 1);
+        first.insert(0, text);
+        paragraph.insert(1, [rawBreak(), new Y.XmlText("ab")]);
+      });
+      const { blockId, log, page, peer } = pair;
+      // Carol writes runs that the page and the replacer both get, then deletes them, which only
+      // the page gets: the page collects them, and the replacer's copy holds them.
+      const carol = new Y.Doc();
+      Y.applyUpdate(carol, Y.encodeStateAsUpdate(peer), RELAY);
+      const send = (from: Y.Doc, to: Y.Doc) =>
+        Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)), RELAY);
+      for (let run = 0; run < 2; run += 1) {
+        const carolText = firstText(carol, blockId);
+        const at = draw(carolText.length + 1);
+        const length = 2 + draw(3);
+        // Letters no other member holds, so only the run can hold their copies.
+        carol.transact(() =>
+          carolText.insert(at, Array.from({ length }, () => "xy"[draw(2)]).join(""))
+        );
+        send(carol, peer);
+        send(carol, page);
+        carol.transact(() => carolText.delete(at, length));
+        send(carol, page);
+      }
+      carol.destroy();
+      const pageText = firstText(page, blockId);
+      page.transact(() => pageText.delete(draw(pageText.length), 1));
+      const paragraph = elementById(page, blockId);
+      page.transact(() => paragraph.insert(draw(2) === 0 ? 1 : paragraph.length, [rawBreak()]));
+      writeAsBinding(peer, schema, tab(blockId));
+      const read = carryRead.members;
+      let plans: (CarryPlan | undefined)[] = [];
+      pair.planned = (transaction) => {
+        const own = new Set([page.clientID]);
+        const collapsed = planCarry(transaction, own, log, pair.pending);
+        const spread = spyOn(carryRead, "members").mockImplementation((...args) => {
+          const found = read(...args);
+          return found === undefined ? undefined : [...carryRead.expandedMembers(found)];
+        });
+        try {
+          plans = [collapsed, planCarry(transaction, own, log, pair.pending)];
+        } finally {
+          spread.mockRestore();
+        }
+      };
+      pair.toPage();
+      expect(plans).toHaveLength(2);
+      expect(plans[1]).toEqual(plans[0]);
+      if (plans[0] !== undefined) compared += 1;
+    }
+    expect(compared).toBeGreaterThan(0);
+  });
+});
+
+/** Lower-case letters from a linear congruential generator started at `seed`. */
+function letters(seed: number): () => string {
+  let state = seed;
+  return () => {
+    state = (state * 1_103_515_245 + 12_345) & 0x7fffffff;
+    return String.fromCharCode(97 + (state % 26));
+  };
+}
+
+/** Whole numbers below the bound each call names, from a generator started at `seed`. */
+function draws(seed: number): (below: number) => number {
+  let state = seed;
+  return (below) => {
+    state = (state * 1_103_515_245 + 12_345) & 0x7fffffff;
+    return state % below;
+  };
+}

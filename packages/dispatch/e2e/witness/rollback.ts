@@ -8,6 +8,8 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import { DOCUMENT_CLOSE_CODES, type WireClose } from "./doc-wire";
+import { CELLS, ROWS } from "./placement";
+import { textOf } from "./step-edits";
 
 /** b's answer to `GET /api/v1/artifacts/{id}/blocks`: its blocks, or the refusal it answered. */
 export type BlocksRead =
@@ -143,16 +145,6 @@ const TEXT_BLOCKS: Readonly<Partial<Record<string, true>>> = {
   paragraph: true,
 };
 
-/** The rows and cells of a table: b lists each in its table's block (`table`), not on its own. */
-const TABLE_ROWS: Readonly<Partial<Record<string, true>>> = {
-  table_header_row: true,
-  table_row: true,
-};
-const TABLE_CELLS: Readonly<Partial<Record<string, true>>> = {
-  table_cell: true,
-  table_header: true,
-};
-
 function isTextBlock(node: DocumentJSON): boolean {
   return (
     Object.hasOwn(TEXT_BLOCKS, node.type) ||
@@ -163,12 +155,6 @@ function isTextBlock(node: DocumentJSON): boolean {
 function blockIdOf(node: DocumentJSON): string | undefined {
   const id = node.attrs?.blockId;
   return typeof id === "string" && id !== "" ? id : undefined;
-}
-
-/** The text `node` holds, every text block inside it read in turn. */
-function textOf(node: DocumentJSON): string {
-  if (node.type === "text") return node.text ?? "";
-  return (node.content ?? []).map(textOf).join("");
 }
 
 const NAMED_REFERENCES: Readonly<Record<string, string>> = {
@@ -233,10 +219,11 @@ export function blockFindings(
   }
   const findingOf = (node: DocumentJSON, id: string): string | undefined => {
     const name = `${node.type} ${id}`;
-    if (Object.hasOwn(TABLE_ROWS, node.type)) {
+    // b lists a table's rows and cells in its table's block (`table`), not on their own.
+    if (Object.hasOwn(ROWS, node.type)) {
       return rows.has(id) ? undefined : `${name} is in no table of b's blocks`;
     }
-    if (Object.hasOwn(TABLE_CELLS, node.type)) {
+    if (Object.hasOwn(CELLS, node.type)) {
       const opening = cells.get(id);
       if (opening === undefined) return `${name} is in no table of b's blocks`;
       return opensAs(textOf(node), opening) ? undefined : misread(name, opening, textOf(node));
@@ -258,7 +245,7 @@ export function blockFindings(
     const finding = id === undefined ? undefined : findingOf(node, id);
     if (finding !== undefined) findings.push(finding);
     // A cell's paragraph b lists nowhere: the cell's opening words stand for its text.
-    if (Object.hasOwn(TABLE_CELLS, node.type) || isTextBlock(node)) return;
+    if (Object.hasOwn(CELLS, node.type) || isTextBlock(node)) return;
     for (const child of node.content ?? []) visit(child);
   };
   for (const child of tree.content ?? []) visit(child);

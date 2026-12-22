@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13225,7 +13225,7 @@
+     ) => {
+       if (without === "equal letters by item") return false;
+       const run = equalRun(name);
+-      return run.adjacent && holds(run.head, run.bare, run.lost);
++      return holds(run.head, run.bare, run.lost);
+     };
+     // A letter the head lacks under a stated case: one the record lets go.
+     const statedLoss = (name: string) =>

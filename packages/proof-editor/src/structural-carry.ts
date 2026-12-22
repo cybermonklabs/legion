@@ -20,8 +20,9 @@
  * transaction replaced, and the live element that holds each replaced element's block id after
  * it, is read by ./structural-carry-units.ts, through the Yjs reads of
  * ./structural-carry-read.ts and ./structural-carry-target.ts; the token alignment it runs on what
- * it read is ./structural-carry-alignment.ts, and the spare letters of a copy are counted by
- * ./structural-carry-spare.ts. The data these modules share, and the work the tests count, are
+ * it read is ./structural-carry-alignment.ts, the replacer's characters the page's logged deletes
+ * explain are read by ./structural-carry-explain.ts, and the spare letters of a copy are counted
+ * by ./structural-carry-spare.ts. The data these modules share, and the work the tests count, are
  * in ./structural-carry-types.ts.
  */
 
@@ -33,16 +34,19 @@ import {
   ALIGNMENT_BOUND,
   alignTokens,
   alignTokensBanded,
-  explainLogged,
+  copyIndexes,
   inCopy,
+  memberCount,
   type TargetToken,
 } from "./structural-carry-alignment";
+import { explainLogged } from "./structural-carry-explain";
 import {
   appendNode,
   blockIdBefore,
   collectedArrived,
   elementBefore,
   entryBefore,
+  expandedMembers,
   lastValue,
   marksKey,
   members,
@@ -74,6 +78,7 @@ import {
   type AlignedUnit,
   type AlignmentInput,
   type MatchedUnit,
+  type PlannedElement,
   ReplacedUnits,
 } from "./structural-carry-units";
 
@@ -84,46 +89,54 @@ const NOTHING_UNWRITTEN: readonly ItemRange[] = [];
 const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
 
 /**
+ * What `planCarry` reads beside the transaction and the page's books, each where the page has
+ * it. `unwritten` yields the compensating deletes the page planned for earlier transactions and
+ * has not written yet, iterated only past the fast path: the plan reads their items as deleted
+ * before the transaction, as the page will leave them, so a second replacement that arrives
+ * before they are written finds the copy without them. `parksMore` is the relay-race guard: it
+ * answers whether the page's Yjs store parks a struct or a delete it did not park before the
+ * transaction, which a frame built on an update the page has not received leaves it; where it
+ * does, the plan places no logged character and reads no inline node absent from a copy, carries
+ * the rest, and says so (`CarryPlan.withheld`). A cut of a move in two transactions keeps the
+ * reading in its pending record, since its paste's frame parks nothing more, and the paste
+ * withholds the same placements. It is asked only where the plan would make such a placement, or
+ * keeps a record whose paste may. `earlierCopy` answers whether an earlier message of an answer
+ * the page cannot read in one frame added an item: the plan carries nothing for an element whose
+ * copy one did and the transaction, which may be a view of a reconnect's answer so far, did not
+ * (`ReplacedUnits.replaced`). Where `suppressed`, the transaction applies a frame that a join
+ * window with no marker held, the SyncStep2 that ended it, or a frame its socket brought after
+ * the bound until its marker or SyncStep2, read alone where the page may lack what that frame was
+ * built on (`AnswerSeriesReader.suppresses`): the plan carries nothing for an element it deletes.
+ * `frameDeleted` answers whether the delete set of the frame the transaction applies, as the
+ * connection read it from the frame, names an item (`AnswerSeriesReader.frameDeleted`): a token
+ * of the copy that came in collected stands only for a page token it names (`alignTokens`). The
+ * transaction's delete set cannot tell that: Yjs adds to it every child of an element the
+ * transaction deletes, so it names a letter the replacer never had as it names one she deleted
+ * with her element.
+ */
+export interface PlanCarryOptions {
+  readonly unwritten?: Iterable<ItemRange>;
+  readonly parksMore?: () => boolean;
+  readonly earlierCopy?: (id: ItemId) => boolean;
+  readonly suppressed?: boolean;
+  readonly frameDeleted?: (id: ItemId) => boolean;
+}
+
+/**
  * Plans the carry of `transaction`, a remote transaction, read inside `afterTransaction` before
  * Yjs collects what it deleted. `ownClients` holds every client id the page's document has had,
- * since Yjs gives a document a new one while it stays open. `unwritten` yields the compensating
- * deletes the page planned for earlier transactions and has not written yet, iterated only past
- * the fast path: the plan reads their items as deleted before `transaction`, as the page will
- * leave them, so a second replacement that arrives before they are written finds the copy
- * without them. Answers undefined when the transaction took nothing from the page, touched none
- * of its books, sent no element to the fallback above the alignment's size bound and had no
- * placement withheld by the relay-race guard; a plan whose `pending` or `taken` is not empty
- * changes the pending records (`PendingMoveStore.settle`) even when it carries nothing. `parksMore`
- * is the relay-race guard: it answers whether the page's Yjs store parks a struct or a delete it
- * did not park before `transaction`, which a frame built on an update the page has not received
- * leaves it; where it does, the plan places no logged character and reads no inline node absent
- * from a copy, as at `main`, carries the rest, and says so (`CarryPlan.withheld`). A cut of a move
- * in two transactions keeps the reading in its pending record, since its paste's frame parks
- * nothing more, and the paste withholds the same placements. It is asked only where the plan
- * would make such a placement, or keeps a record whose paste may. `earlierCopy` answers,
- * where given, whether an earlier message of an answer the page cannot read in one frame added an
- * item: the plan carries nothing for an element whose copy one did and `transaction`, which may be
- * a view of a reconnect's answer so far, did not (`ReplacedUnits.replaced`). Where `suppressed`,
- * `transaction` applies a frame that a join window with no marker held, the SyncStep2 that ended
- * it, or a frame its socket brought after the bound until its marker or SyncStep2, read alone
- * where the page may lack what that frame was built on (`AnswerSeriesReader.suppresses`): the
- * plan carries nothing for an element it deletes. `frameDeleted` answers, where given, whether
- * the delete set of the frame `transaction` applies, as the connection read it from the frame,
- * names an item (`AnswerSeriesReader.frameDeleted`): a token of the copy that came in collected
- * stands only for a page token it names (`alignTokens`). `transaction.deleteSet` cannot tell
- * that: Yjs adds to it every child of an element the transaction deletes, so it names a letter
- * the replacer never had as it names one she deleted with her element.
+ * since Yjs gives a document a new one while it stays open. Answers undefined when the
+ * transaction took nothing from the page, touched none of its books, sent no element to the
+ * fallback above the alignment's size bound and had no placement withheld by the relay-race
+ * guard (`PlanCarryOptions.parksMore`); a plan whose `pending` or `taken` is not empty changes
+ * the pending records (`PendingMoveStore.settle`) even when it carries nothing.
  */
 export function planCarry(
   transaction: Y.Transaction,
   ownClients: ReadonlySet<number>,
   deletionLog: DeletionLog,
   pendingMoves: PendingMoves,
-  unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
-  parksMore?: () => boolean,
-  earlierCopy?: (id: ItemId) => boolean,
-  suppressed = false,
-  frameDeleted?: (id: ItemId) => boolean
+  options: PlanCarryOptions = {}
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -135,13 +148,14 @@ export function planCarry(
   }
   if (!deletesOwn && !touchesTheRecords(transaction, deletionLog, pendingMoves)) return undefined;
   carryWork.passed += 1;
-  const unwrittenItems = new ItemRangeSet(unwritten);
+  const { earlierCopy, frameDeleted, parksMore, suppressed = false } = options;
+  const unwritten = new ItemRangeSet(options.unwritten ?? NOTHING_UNWRITTEN);
   return new Carry(
     transaction,
     ownClients,
     deletionLog,
     pendingMoves,
-    unwrittenItems,
+    unwritten,
     parksMore,
     earlierCopy,
     suppressed,
@@ -191,6 +205,9 @@ interface Paste extends AlignedUnit {
   readonly record: PendingMoveRecord;
 }
 
+/** A replaced element the plan takes attributes or added blocks from, with its live twin. */
+type Twinned = Extract<PlannedElement, { kind: "holder" | "parent" }>;
+
 /** An item of a client `client` at `clock` that the replacer held from `replacerClock` on. */
 interface Evidence {
   readonly replacerClock: number;
@@ -231,22 +248,32 @@ class Carry {
   }
 
   plan(): CarryPlan | undefined {
-    const { units, holders, blocks } = this.units.ownDeletions();
-    for (const unit of this.units.loggedUnits()) units.add(unit);
+    const deletions = this.units.ownDeletions();
     const inputs: AlignmentInput[] = [];
     const pending: PendingMoveRecord[] = [];
-    for (const element of units) {
-      const input = this.units.unitInput(element);
-      const record =
-        input === undefined
-          ? this.units.pendingRecord(
-              element,
+    const holders: Twinned[] = [];
+    const parents: Twinned[] = [];
+    for (const planned of this.units.planned(deletions)) {
+      switch (planned.kind) {
+        case "aligned":
+          inputs.push(this.units.unitInput(planned));
+          break;
+        case "cut":
+          pending.push(
+            this.units.pendingRecord(
+              planned,
               () => this.collectedArrived(),
               () => this.parkedMore()
             )
-          : undefined;
-      if (input !== undefined) inputs.push(input);
-      if (record !== undefined) pending.push(record);
+          );
+          break;
+        case "holder":
+          holders.push(planned);
+          break;
+        case "parent":
+          parents.push(planned);
+          break;
+      }
     }
     const pasted = this.units.pasteInputs(
       new Set(inputs.map(({ targetBlockId }) => targetBlockId))
@@ -256,12 +283,12 @@ class Carry {
     // transaction align as ever, and every unit's matches count as evidence, which the
     // explanation of each unit's logged deletes then reads.
     const matched = inputs.map((input) => this.align(input));
-    this.gatherEvidence(matched, holders, blocks);
+    this.gatherEvidence(matched, deletions.holders, deletions.blocks);
     const aligned = matched.map((unit) => this.explain(unit));
     const pastes = aligned.filter((unit): unit is Paste => unit.record !== undefined);
     const plan: CarryPlan = {
       attributes: [...this.attributes(holders, aligned), ...this.pastedAttributes(pastes)],
-      blocks: this.blocks(blocks, aligned),
+      blocks: this.blocks(parents, deletions.blocks, aligned),
       deletes: [...aligned.flatMap(({ deletes }) => deletes), ...this.pasteDeletes()],
       fallbacks: aligned.flatMap(({ fallback }) => (fallback === undefined ? [] : [fallback])),
       moves: aligned.flatMap(({ moves }) => moves),
@@ -357,14 +384,16 @@ class Carry {
    * The page's own inline nodes of `input` its copy cannot hold, by unit index, each with the one
    * place the copy's ways leave it (`absentNodes`): of those the alignment could pair, one equal to
    * a node of the copy. One the ways leave more than one place, as where the page typed several
-   * breaks side by side and the copy's break may stand for any of them, stays in the alignment, as
-   * it always did: carried at its anchor where nothing pairs with it. The members are read only
-   * where the transaction that brought the copy, and for a paste the cut's too, brought no struct
-   * its sender had collected: one may hold what the copy holds, anywhere, so where one arrived no
-   * node is shown absent, the copy's equal node pairs with the page's as it always did, and the
-   * page's node is lost, as at `main`. None is shown absent either where the relay-race guard
-   * reads that the transaction left the page parking what it did not park before: the copy may
-   * then hold an item of an update the page lacks, which no member stands for.
+   * breaks side by side and the copy's break may stand for any of them, stays in the alignment:
+   * carried at its anchor where nothing pairs with it. The members are read only where the
+   * transaction that brought the copy, and for a paste the cut's too, brought no struct its sender
+   * had collected: one may hold what the copy holds, anywhere, so where one arrived no node is
+   * shown absent, the copy's equal node pairs with the page's, and the page's node is lost. None
+   * is shown absent either where the relay-race guard reads that the transaction left the page
+   * parking what it did not park before: the copy may then hold an item of an update the page
+   * lacks, which no member stands for. `absentNodes` reads a member for each collected character,
+   * so a wildcard run is spread into its characters only where its table is within the bound
+   * (`copyIndexes`); past it, it shows none absent.
    */
   private absentNodes(input: AlignmentInput): ReadonlyMap<number, number> {
     const { replacer, targetTokens, tokens } = input;
@@ -389,7 +418,9 @@ class Carry {
             ? undefined
             : input.record.members;
     if (found === undefined) return NONE_ABSENT;
-    const memberAt = new Map(found.map((member, at): [string, number] => [itemKey(member), at]));
+    if (copyIndexes(targetTokens, replacer, memberCount(found)) === undefined) return NONE_ABSENT;
+    const each = expandedMembers(found);
+    const memberAt = new Map(each.map((member, at): [string, number] => [itemKey(member), at]));
     const pairs = asked.flatMap((at): [number, number][] => {
       const member = memberAt.get(itemKey(tokens[at]));
       return member === undefined ? [] : [[at, member]];
@@ -397,7 +428,7 @@ class Carry {
     const places = absentNodes(
       targetTokens,
       replacer,
-      found,
+      each,
       pairs.map(([, member]) => member)
     );
     const absent = new Map<number, number>();
@@ -471,15 +502,18 @@ class Carry {
     const deletes = explained.map(
       ({ range: { id, length } }): CarryDelete => ({ id, kind: "fresh-character", length })
     );
-    const deleted = new Set(explained.map(({ at }) => at));
     const targetItem = target._item?.id;
+    const sides =
+      targetItem === undefined || explained.length === 0
+        ? undefined
+        : visibleNeighbours(targetTokens, new Set(explained.map(({ at }) => at)));
     const moves =
-      targetItem === undefined
+      targetItem === undefined || sides === undefined
         ? []
         : explained.map(
             ({ at, logged: entry, range }): CharacterMove => ({
-              after: visibleNeighbour(targetTokens, at + 1, 1, deleted),
-              before: visibleNeighbour(targetTokens, at - 1, -1, deleted),
+              after: sides.after[at],
+              before: sides.before[at],
               entry,
               id: range.id,
               unit: { client: targetItem.client, clock: targetItem.clock },
@@ -802,17 +836,14 @@ class Carry {
 
   /**
    * The page's own attribute entries on the replaced elements that were visible before the
-   * transaction, above the boundary, whose value the element's twin does not hold.
+   * transaction (`holders`), above the boundary, whose value the element's twin does not hold.
    */
   private attributes(
-    holders: ReadonlySet<Y.XmlElement>,
+    holders: readonly Twinned[],
     aligned: readonly AlignedUnit[]
   ): AttributeCarry[] {
     const attributes: AttributeCarry[] = [];
-    for (const holder of holders) {
-      const twin = this.units.alignedTwin(holder);
-      const blockId = blockIdBefore(this.transaction, holder);
-      if (twin === undefined || blockId === undefined) continue;
+    for (const { blockId, element: holder, twin } of holders) {
       const replacer = this.units.replacer(twin);
       const copyClock = this.holderClock(holder, twin, replacer, aligned);
       for (const key of holder._map.keys()) {
@@ -828,23 +859,20 @@ class Carry {
   }
 
   /**
-   * The blocks the page added under a replaced element: a block whose block id no live element
-   * holds, and none of whose elements holds a live block id. A block that does hold one is the
-   * page's copy of content that lives on, as its own Tab or Shift-Tab writes it: the content goes
-   * where its own twin is, and carrying the copy would repeat it. Each is placed after the twin
-   * of the nearest sibling to its left that has one in the element's twin, or first.
+   * The blocks the page added under a replaced element of `parents`, of those it added, `added`:
+   * a block whose block id no live element holds, and none of whose elements holds a live block
+   * id. A block that does hold one is the page's copy of content that lives on, as its own Tab or
+   * Shift-Tab writes it: the content goes where its own twin is, and carrying the copy would
+   * repeat it. Each is placed after the twin of the nearest sibling to its left that has one in
+   * the element's twin, or first.
    */
-  private blocks(added: ReadonlySet<Y.XmlElement>, aligned: readonly AlignedUnit[]): BlockCarry[] {
-    const parents = new Set<Y.XmlElement>();
-    for (const block of added) {
-      const parent = block._item?.parent;
-      if (parent instanceof Y.XmlElement) parents.add(parent);
-    }
+  private blocks(
+    parents: readonly Twinned[],
+    added: ReadonlySet<Y.XmlElement>,
+    aligned: readonly AlignedUnit[]
+  ): BlockCarry[] {
     const carries: BlockCarry[] = [];
-    for (const parent of parents) {
-      const twin = this.units.alignedTwin(parent);
-      const parentBlockId = blockIdBefore(this.transaction, parent);
-      if (twin === undefined || parentBlockId === undefined) continue;
+    for (const { blockId: parentBlockId, element: parent, twin } of parents) {
       const replacer = this.units.replacer(twin);
       const copyClock = this.holderClock(parent, twin, replacer, aligned);
       const places = liveChildIndexes(twin);
@@ -915,21 +943,30 @@ function absentOffset(
 }
 
 /**
- * The nearest live token of `target` from `from` on in `step`'s direction that `deleted` does not
- * hold, as the item a logged character stands beside once the carry deleted those, or `null` at
- * the target's start or end.
+ * For each token of `target`, the nearest live token before it and after it that `deleted` does
+ * not hold, as the item a logged character stands beside once the carry deleted those, or `null`
+ * at the target's start or end: read in one walk each way, so a run of deleted tokens is walked
+ * once, not once for each of them.
  */
-function visibleNeighbour(
+function visibleNeighbours(
   target: readonly TargetToken[],
-  from: number,
-  step: 1 | -1,
   deleted: ReadonlySet<number>
-): ItemId | null {
-  for (let at = from; at >= 0 && at < target.length; at += step) {
+): { readonly before: readonly (ItemId | null)[]; readonly after: readonly (ItemId | null)[] } {
+  const before = new Array<ItemId | null>(target.length);
+  const after = new Array<ItemId | null>(target.length);
+  let last: ItemId | null = null;
+  for (let at = 0; at < target.length; at++) {
+    before[at] = last;
     const token = target[at];
-    if (token.live && !deleted.has(at)) return { client: token.client, clock: token.clock };
+    if (token.live && !deleted.has(at)) last = { client: token.client, clock: token.clock };
   }
-  return null;
+  last = null;
+  for (let at = target.length - 1; at >= 0; at--) {
+    after[at] = last;
+    const token = target[at];
+    if (token.live && !deleted.has(at)) last = { client: token.client, clock: token.clock };
+  }
+  return { after, before };
 }
 
 /** The index of each live child element of `element` that holds a block id, by that id. */

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14026,7 +14026,7 @@
+     for (const kept of passes) {
+       const plain = placesOf(kept);
+       const { base, judgedAtMain, ours, placedAmongCopy, same } = plain;
+-      if (same(base)) {
++      if (true) {
+         const back = (name: string) => copy(name) && guard(name).back;
+         if (
+           ours.some(({ name }) => back(name)) &&

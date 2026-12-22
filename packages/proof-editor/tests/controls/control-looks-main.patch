@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14179,7 +14179,7 @@
+       inEqualStretch(tokens, k, 1, without === "stretch runs" ? 1 : tokens.length);
+     const named = keyed(head, read);
+     const inMain = (k: number, key: string) => {
+-      if (without === "looks in main") return false;
++      return false;
+       const at = mainAt.get(key);
+       if (at !== undefined) return inRun(base, at);
+       const next = named.find((each) => each.at === k + 1 && mainAt.has(each.key));

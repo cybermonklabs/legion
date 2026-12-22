@@ -5,10 +5,16 @@
  * what each carries as ProseMirror nodes there, so content the schema refuses fails that
  * transaction's reading alone. Write their carry in one microtask after cleanup: compensating
  * deletes by item id without history, then runs, attributes and blocks through `view.dispatch`,
- * with history, one dispatch per part and all of them one Undo step. The progressive writer
- * handles those dispatches until the binding adopts; direct Yjs deletes wait for adoption because
- * the progressive writer skips ySyncPluginKey's origin. The row hold allows the dispatches'
- * STRUCTURAL_CARRY_TR_META because the carried text was the person's own.
+ * with history, one dispatch per part and all of them one Undo step. Each plan's parts are first
+ * tried alone on the editor's state: a plan the editor refuses, where what it writes into is gone
+ * or a host's filter refuses a part, is dropped alone, and the others go in as that one step. A
+ * block the view shows otherwise than the binding maps the element holding its block id takes no
+ * write: y-prosemirror rewrites its mapping before it redraws a remote change, so such a block is
+ * a view whose redraw threw, as where the selection it restores cannot be made, and y-prosemirror
+ * would write that stale document back over the change with the carry's write. The progressive
+ * writer handles those dispatches until the binding adopts; direct Yjs deletes wait for adoption
+ * because the progressive writer skips ySyncPluginKey's origin. The row hold allows the
+ * dispatches' STRUCTURAL_CARRY_TR_META because the carried text was the person's own.
  *
  * Neither editor writer copies arbitrary ProseMirror meta to Yjs. WriteMarker bridges the
  * synchronous dispatch, as its comment says. A carry marker names only its deleted item ids; a
@@ -21,21 +27,28 @@
  * An error in the reading of a transaction never reaches the Yjs apply that runs the listener:
  * the page carries nothing for that transaction and says so in one `console.warn` line. An error
  * in a write never reaches the build's adoption or the microtask, nor stops the writes after it:
- * that write is dropped with one `console.warn` line. An error in the host's reporter drops only
- * what it would have reported, with one `console.warn` line.
+ * that write is dropped with one `console.warn` line, as is a plan the editor refuses and what
+ * would go into the blocks of a stale view. An error in the host's reporter drops only what it
+ * would have reported, with one `console.warn` line.
  */
 
 import type { Attrs, Mark, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { type EditorState, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { ySyncPluginKey } from "y-prosemirror";
+import { type ProsemirrorBinding, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
-import { type AnswerFallback, type AnswerSeriesReader, answerSeriesOf } from "./answer-series";
+import { earlierCopiesFallbacks, readAloneFallback } from "./answer-fallback-reports";
+import type { AnswerFallback, AnswerSeriesReader, EarlierCopies } from "./answer-series";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { cleanFormatsAround, deleteItemRanges, type ItemId, type ItemRange } from "./item-ranges";
 import { type Parked, parkedOf, parksMore } from "./parked-updates";
 import { addPromotionRange, PROMOTION_YIELD_META, PromotionYield } from "./promotion-yield";
-import { dispatchPartsAsOwnUndoStep, type EditPart, PartTargetGone } from "./shared-undo";
+import {
+  dispatchPartsAsOwnUndoStep,
+  type EditPart,
+  PartTargetGone,
+  partsRefusal,
+} from "./shared-undo";
 import { planCarry } from "./structural-carry";
 import { ALIGNMENT_BOUND } from "./structural-carry-alignment";
 import { DeliberateDeleteLog } from "./structural-carry-log";
@@ -70,9 +83,8 @@ export const PROMOTION_TR_META = "proof-editor:promotion";
  * The case a report names: a fresh character of another writer or a paste that the page's log of
  * deliberate deletes deleted; a replaced element that took the fallback: no band within the
  * alignment's size bound aligned it, or the page could not allocate its table; or a reading with
- * no carry for what a frame deletes, as at `main`: a join window that reads frames so
- * (`AnswerFallback`), or a transaction whose placements the relay-race guard withheld
- * (`CarryPlan.withheld`).
+ * no carry for what a frame deletes: a join window that reads frames so (`AnswerFallback`), or a
+ * transaction whose placements the relay-race guard withheld (`CarryPlan.withheld`).
  */
 export type DeliberateDeleteCase =
   | CarryDeleteKind
@@ -103,15 +115,18 @@ const carries = new WeakMap<EditorView, StructuralCarry>();
 const markers = new WeakMap<Y.Doc, { marker: WriteMarker; owners: number }>();
 
 /**
- * Installs the structural carry on `ydoc`, the document `view` binds. The editor calls `adopted`
- * once the binding has adopted the progressive build's document, and `destroy` as it is torn down.
+ * Installs the structural carry on `ydoc`, the document `view` binds, which reads a reconnect's
+ * state answer through `series`, the answer series of the connection that syncs `ydoc`, where
+ * given. The editor calls `adopted` once the binding has adopted the progressive build's
+ * document, and `destroy` as it is torn down.
  */
 export function installStructuralCarry(
   view: EditorView,
   ydoc: Y.Doc,
-  reporter?: DeliberateDeleteReporter
+  reporter?: DeliberateDeleteReporter,
+  series?: AnswerSeriesReader
 ): StructuralCarry {
-  const carry = new StructuralCarry(view, ydoc, reporter);
+  const carry = new StructuralCarry(view, ydoc, reporter, series);
   carries.set(view, carry);
   return carry;
 }
@@ -201,9 +216,9 @@ export class StructuralCarry {
   /** What the store parked as each remote transaction began, for the relay-race guard. */
   private readonly parked = new WeakMap<Y.Transaction, Parked>();
   /**
-   * The connection's answer series, read once: the connection makes it before the editor. Then
-   * the messages of it whose record the log holds back, as the series so far in one frame, and
-   * whether the log has recorded the running series once already.
+   * The answer series of the connection that syncs the document, where the editor was given one.
+   * Then the messages of it whose record the log holds back, as the series so far in one frame,
+   * and whether the log has recorded the running series once already.
    */
   private readonly series: AnswerSeriesReader | undefined;
   private held: Y.Transaction | undefined;
@@ -213,7 +228,8 @@ export class StructuralCarry {
   constructor(
     readonly view: EditorView,
     readonly doc: Y.Doc,
-    private readonly reporter?: DeliberateDeleteReporter
+    private readonly reporter?: DeliberateDeleteReporter,
+    series?: AnswerSeriesReader
   ) {
     const now = () => Date.now();
     this.log = new DeliberateDeleteLog(now);
@@ -231,7 +247,7 @@ export class StructuralCarry {
     this.marker = shared.marker;
     doc.on("beforeTransaction", this.beforeTransaction);
     doc.on("afterTransaction", this.afterTransaction);
-    this.series = answerSeriesOf(doc);
+    this.series = series;
     this.endsListening = this.series?.onEnd(this.seriesEnded);
   }
 
@@ -254,30 +270,21 @@ export class StructuralCarry {
 
   /**
    * Writes the queued plans now. The microtask the listener queues calls it; a test calls it
-   * inside a Yjs transaction of its own.
+   * inside a Yjs transaction of its own. Each plan's work is tried alone first, so a plan the
+   * editor refuses drops alone; the rest are written together, one Undo step.
    */
   flush(): void {
     const queue = this.queue;
     this.queue = [];
     if (this.destroyed || this.view.isDestroyed || !this.view.editable || queue.length === 0)
       return;
-    const units: AnchoredUnit[] = [];
-    const attributes: AttributeCarry[] = [];
-    const blocks: PlacedBlocks[] = [];
-    const deletes: CarryDelete[] = [];
-    let caret: Caret | undefined;
-    for (const each of queue) {
-      units.push(...each.work.units);
-      attributes.push(...each.work.attributes);
-      blocks.push(...each.work.blocks);
-      deletes.push(...each.deletes);
-      caret = each.work.caret ?? caret;
-    }
+    const deletes = queue.flatMap((each) => each.deletes);
     // An open transaction has not redrawn the view yet: a diff of that stale document would
     // reinsert compensating deletes. In that case only, write the inserts before the deletes.
     const open = this.doc._transaction !== null;
     if (!open) dropOnFailure("compensating deletes", () => this.delete(deletes));
-    dropOnFailure("carried content", () => this.write({ attributes, blocks, caret, units }));
+    const taken = queue.filter(({ work }) => this.takes(work)).map(({ work }) => work);
+    if (taken.length > 0) dropOnFailure("carried content", () => this.write(joined(taken)));
     if (open) dropOnFailure("compensating deletes", () => this.delete(deletes));
   }
 
@@ -427,8 +434,8 @@ export class StructuralCarry {
    * (`AnswerSeriesReader.suppresses`). Once the plan's work is queued, it reports the window's
    * fallback where such a frame deletes an element the plan would have read (`reportReadAlone`),
    * and, for any other transaction, the case of each record of earlier copies from which the
-   * first rule left such an element as at `main` (`reportEarlierCopies`). An error in a report drops
-   * that report alone.
+   * first rule left such an element with no carry (`reportEarlierCopies`). An error in a report
+   * drops that report alone.
    */
   private carry(transaction: Y.Transaction, reading: AnswerReading): void {
     const caret = this.carets.get(transaction);
@@ -436,41 +443,40 @@ export class StructuralCarry {
     const parked = this.parked.get(transaction);
     this.parked.delete(transaction);
     const read = reading.whole ? reading.view : transaction;
-    const earlierCopy = this.series?.earlierCopies(transaction);
+    const earlier = this.series?.earlierCopies(transaction) ?? [];
     const suppressed = this.series?.suppresses(transaction) === true;
-    const plan = planCarry(
-      read,
-      this.ownClients,
-      this.log,
-      this.pendingMoves,
-      this.unwrittenDeletes(),
-      parked === undefined ? undefined : () => parksMore(parked, this.doc),
-      earlierCopy,
+    const plan = planCarry(read, this.ownClients, this.log, this.pendingMoves, {
+      earlierCopy:
+        earlier.length === 0 ? undefined : (id) => earlier.some(({ copied }) => copied(id)),
+      frameDeleted: this.series?.frameDeleted(transaction, reading.whole),
+      parksMore: parked === undefined ? undefined : () => parksMore(parked, this.doc),
       suppressed,
-      this.series?.frameDeleted(transaction, reading.whole)
-    );
+      unwritten: this.unwrittenDeletes(),
+    });
     if (plan !== undefined) this.queuePlan(plan, caret);
     if (suppressed) {
       const what = "the report of a join window's reading";
       dropOnFailure(what, () => this.reportReadAlone(what, transaction, read));
-    } else if (earlierCopy !== undefined) {
+    } else if (earlier.length > 0) {
       const what = "the report of a reading the earlier-copy rule left";
-      dropOnFailure(what, () => this.reportEarlierCopies(what, transaction, read));
+      dropOnFailure(what, () => this.reportEarlierCopies(what, earlier, read));
     }
   }
 
   /**
-   * Reports the fallback of the join window whose frame `transaction` applies read alone, as
-   * `read`, where the host's monitoring is on and the frame deleted an element the carry would
-   * have planned for had it read the frame unsuppressed (`AnswerSeriesReader.readAlone`). It reads
-   * the frame with no earlier copies: the frame gives `main`'s result for such an element even
-   * where an earlier message of its answer, or a series a dropped socket kept, brought its copy.
-   * It asks `enabled` before it reads the frame, so with the monitoring off it reads nothing.
+   * Reports the case of the join window whose frame `transaction` applies read alone, as `read`,
+   * where the host's monitoring is on and the frame deleted an element the carry would have
+   * planned for had it read the frame unsuppressed, once for each window
+   * (`readAloneFallback`). It reads the frame with no earlier copies: the frame gives the result
+   * with no carry for such an element even where an earlier message of its answer, or a series a
+   * dropped socket kept, brought its copy. It asks `enabled` before it reads the frame, so with
+   * the monitoring off it reads nothing.
    */
   private reportReadAlone(what: string, transaction: Y.Transaction, read: Y.Transaction): void {
     const reporter = this.enabledReporter(what);
-    if (reporter === undefined) return;
-    const fallback = this.series?.readAlone(transaction, () =>
+    const alone = this.series?.readAloneCopies(transaction);
+    if (reporter === undefined || alone === undefined) return;
+    const fallback = readAloneFallback(alone, () =>
       deletesAPlannedElement(
         read,
         this.ownClients,
@@ -483,25 +489,28 @@ export class StructuralCarry {
   }
 
   /**
-   * Reports the case of each record of earlier copies from which the earlier-copy rule left, in
-   * `transaction` read as `read`, an element the carry would have planned for as at `main`
-   * (`AnswerSeriesReader.leftByEarlierCopies`), where the host's monitoring is on. It asks
-   * `enabled` before it reads the transaction, so with the monitoring off it reads nothing.
+   * Reports the case of each record of `earlier` from which the earlier-copy rule left, in the
+   * transaction read as `read`, an element the carry would have planned for, once for each record
+   * (`earlierCopiesFallbacks`), where the host's monitoring is on. It asks `enabled` before it
+   * reads the transaction, so with the monitoring off it reads nothing.
    */
-  private reportEarlierCopies(what: string, transaction: Y.Transaction, read: Y.Transaction): void {
+  private reportEarlierCopies(
+    what: string,
+    earlier: readonly EarlierCopies[],
+    read: Y.Transaction
+  ): void {
     const reporter = this.enabledReporter(what);
     if (reporter === undefined) return;
-    const fallbacks =
-      this.series?.leftByEarlierCopies(transaction, (copied) =>
-        leavesACopiedElement(
-          read,
-          this.ownClients,
-          this.log,
-          this.pendingMoves,
-          this.unwrittenDeletes(),
-          copied
-        )
-      ) ?? [];
+    const fallbacks = earlierCopiesFallbacks(earlier, (copied) =>
+      leavesACopiedElement(
+        read,
+        this.ownClients,
+        this.log,
+        this.pendingMoves,
+        this.unwrittenDeletes(),
+        copied
+      )
+    );
     for (const fallback of fallbacks) reporter.report(fallback);
   }
 
@@ -582,25 +591,89 @@ export class StructuralCarry {
   }
 
   /**
-   * Writes `work` in parts dispatched one at a time, all one Undo step: each run at its anchor in
-   * the textblock with its target's block id, each attribute value, and each block at its index
-   * in its parent; with the caret after a run it stood in. Work whose target the editor does not
-   * hold waits while the progressive build draws the document, and is dropped once the binding
-   * has it all.
+   * Whether the editor takes `work`'s parts alone, tried on its state. Where it does not, as where
+   * what a part writes into is gone or a host's filter refuses a part, the work is dropped with
+   * one `console.warn` line naming why.
+   */
+  private takes(work: CarryWork): boolean {
+    const taken = dropOnFailure("carried content", () => {
+      const refusal = partsRefusal(this.view.state, this.partsOf(work).parts);
+      if (refusal === undefined) return true;
+      const why = refusal === "target gone" ? "what it writes into is gone" : "a filter refused it";
+      console.warn(
+        `structural carry: dropped the carried content of one transaction, which the editor refused: ${why}`
+      );
+      return false;
+    });
+    return taken === true;
+  }
+
+  /**
+   * Writes `work` in parts dispatched one at a time, all one Undo step (`partsOf`). Work whose
+   * target the editor does not hold waits while the progressive build draws the document, and is
+   * dropped once the binding has it all. What would go into a block of a stale view is dropped,
+   * and so is the whole write where the editor refuses it, each with one `console.warn` line.
    */
   private write(work: CarryWork): void {
+    const { missing, parts, stale } = this.partsOf(work);
+    if (stale > 0) {
+      console.warn(
+        `structural carry: dropped what it carries into ${stale} block${stale === 1 ? "" : "s"} that the editor's view shows otherwise than its binding holds, as a redraw of a remote change that threw leaves it`
+      );
+    }
+    if (!this.isAdopted) {
+      const { attributes, blocks, units } = missing;
+      if (units.length + attributes.length + blocks.length > 0) this.waitingWork.push(missing);
+    }
+    if (parts.length === 0) return;
+    // Each run alone: given inserts at two places of one text in one dispatch, y-prosemirror can
+    // delete that Yjs text and write a new one, losing what another page wrote into it meanwhile.
+    this.marker.mark("carry", () => {
+      if (dispatchPartsAsOwnUndoStep(this.view, parts)) return;
+      console.warn(
+        "structural carry: dropped carried content the editor refused: what it writes into is gone, or a filter refused it"
+      );
+    });
+  }
+
+  /**
+   * The parts that write `work` on the editor's state: each run at its anchor in the textblock with
+   * its target's block id, each attribute value, and each block at its index in its parent; with
+   * the caret after a run it stood in. Also the work whose target the editor does not hold, and
+   * how many blocks the view shows otherwise than the binding maps the element holding their
+   * block id, which take no part.
+   */
+  private partsOf(work: CarryWork): { parts: EditPart[]; missing: CarryWork; stale: number } {
     const { view } = this;
+    const missing: {
+      units: AnchoredUnit[];
+      attributes: AttributeCarry[];
+      blocks: PlacedBlocks[];
+      caret: undefined;
+    } = { attributes: [], blocks: [], caret: undefined, units: [] };
+    const parts: EditPart[] = [];
     const wanted = new Set<string>();
     for (const { targetBlockId } of work.units) wanted.add(targetBlockId);
     for (const { blockId } of work.attributes) wanted.add(blockId);
     for (const { parentBlockId } of work.blocks) wanted.add(parentBlockId);
-    if (wanted.size === 0) return;
+    if (wanted.size === 0) return { missing, parts, stale: 0 };
     const found = blocksById(view.state.doc, wanted);
-    const missing: { units: AnchoredUnit[]; attributes: AttributeCarry[]; blocks: PlacedBlocks[] } =
-      { attributes: [], blocks: [], units: [] };
+    // The progressive writer draws the view until the binding adopts it, so only then does the
+    // binding's mapping say what the view shows.
+    const binding: ProsemirrorBinding | undefined = this.isAdopted
+      ? (ySyncPluginKey.getState(view.state)?.binding ?? undefined)
+      : undefined;
+    const elements = binding === undefined ? undefined : elementsById(binding.type, wanted);
+    const stale = new Set<string>();
+    const shown = (blockId: string, node: ProseMirrorNode): boolean => {
+      if (binding === undefined || elements === undefined) return true;
+      const element = elements.get(blockId);
+      if (element !== undefined && binding.mapping.get(element) === node) return true;
+      stale.add(blockId);
+      return false;
+    };
     // Each part finds its block again by id on the state the parts before it left, since a part's
     // appended transaction, such as a table repair, can move what follows.
-    const parts: EditPart[] = [];
     const blockIn = (state: EditorState, blockId: string) => {
       const block = blocksById(state.doc, new Set([blockId])).get(blockId);
       if (block === undefined) throw new PartTargetGone(`the carry's block ${blockId} is gone`);
@@ -618,6 +691,7 @@ export class StructuralCarry {
         missing.units.push(unit);
         continue;
       }
+      if (!shown(unit.targetBlockId, at.node)) continue;
       const size = at.node.content.size;
       const target = targets.get(unit.targetBlockId) ?? { placed: [], size };
       for (const run of unit.runs) {
@@ -657,7 +731,7 @@ export class StructuralCarry {
         continue;
       }
       const { blockId, key, value } = attribute;
-      if (!(key in at.node.attrs)) continue;
+      if (!(key in at.node.attrs) || !shown(blockId, at.node)) continue;
       parts.push((state) =>
         carry(state.tr.setNodeAttribute(blockIn(state, blockId).pos, key, value))
       );
@@ -671,7 +745,7 @@ export class StructuralCarry {
         continue;
       }
       const { nodes, parentBlockId } = block;
-      if (nodes.length === 0) continue;
+      if (nodes.length === 0 || !shown(parentBlockId, at.node)) continue;
       const before = gained.get(parentBlockId) ?? [];
       const index =
         Math.min(block.index, at.node.childCount) +
@@ -687,13 +761,6 @@ export class StructuralCarry {
         return carry(state.tr.insert(pos, nodes));
       });
     }
-    if (!this.isAdopted) {
-      const { attributes, blocks, units } = missing;
-      if (units.length + attributes.length + blocks.length > 0) {
-        this.waitingWork.push({ attributes, blocks, caret: undefined, units });
-      }
-    }
-    if (parts.length === 0) return;
     const at = caret;
     if (at !== undefined) {
       parts.push((state) => {
@@ -701,9 +768,7 @@ export class StructuralCarry {
         return carry(state.tr.setSelection(TextSelection.create(state.doc, pos)));
       });
     }
-    // Each run alone: given inserts at two places of one text in one dispatch, y-prosemirror can
-    // delete that Yjs text and write a new one, losing what another page wrote into it meanwhile.
-    this.marker.mark("carry", () => dispatchPartsAsOwnUndoStep(view, parts));
+    return { missing, parts, stale: stale.size };
   }
 
   /** Where `run` goes in the live textblock holding `blockId`, read from Yjs by its anchor. */
@@ -875,6 +940,21 @@ function workOf(plan: CarryPlan, caret: Caret | undefined, schema: Schema): Carr
   };
 }
 
+/** `works` written as one, in their order, with the caret of the last that holds one. */
+function joined(works: readonly CarryWork[]): CarryWork {
+  const units: AnchoredUnit[] = [];
+  const attributes: AttributeCarry[] = [];
+  const blocks: PlacedBlocks[] = [];
+  let caret: Caret | undefined;
+  for (const work of works) {
+    units.push(...work.units);
+    attributes.push(...work.attributes);
+    blocks.push(...work.blocks);
+    caret = work.caret ?? caret;
+  }
+  return { attributes, blocks, caret, units };
+}
+
 /**
  * The anchor of content offset `offset` in `target`: the character or inline node right before
  * it, null at the start, and undefined where the target holds less content than that.
@@ -964,6 +1044,29 @@ function blocksById(doc: ProseMirrorNode, wanted: ReadonlySet<string>) {
     }
     return !node.isTextblock;
   });
+  return found;
+}
+
+/** The first element under `fragment` holding each block id of `wanted`, in document order. */
+function elementsById(
+  fragment: Y.XmlFragment,
+  wanted: ReadonlySet<string>
+): Map<string, Y.XmlElement> {
+  const found = new Map<string, Y.XmlElement>();
+  const visit = (parent: Y.XmlFragment | Y.XmlElement): void => {
+    for (let child = parent._start; child !== null; child = child.right) {
+      if (found.size === wanted.size) return;
+      if (child.deleted || !(child.content instanceof Y.ContentType)) continue;
+      const type = child.content.type;
+      if (!(type instanceof Y.XmlElement)) continue;
+      const blockId = type.getAttribute(BLOCK_ID_ATTR);
+      if (typeof blockId === "string" && wanted.has(blockId) && !found.has(blockId)) {
+        found.set(blockId, type);
+      }
+      visit(type);
+    }
+  };
+  visit(fragment);
   return found;
 }
 

@@ -72,3 +72,45 @@ func TestLockContextTakesAFreeLockAndWaitsForAHeldOneOnlyWhileItsContextLives(t 
 		})
 	}
 }
+
+// TestTryLockTakesAFreeLockAndRefusesAHeldOneAtOnce: TryLock takes a free lock and answers true;
+// on a lock another holder holds, by Lock or by TryLock, it answers false and takes nothing; and
+// either way m stays locked until its one holder unlocks it, which frees it. Each case runs in a
+// synctest bubble, so a TryLock that waited for a held lock would fail the case as a deadlock
+// rather than hang it.
+func TestTryLockTakesAFreeLockAndRefusesAHeldOneAtOnce(t *testing.T) {
+	cases := []struct {
+		name string
+		hold func(*testing.T, *ctxlock.Mutex) // locks m for another holder before TryLock is called; nil leaves m free
+		want bool
+	}{
+		{name: "a free lock is taken", want: true},
+		{name: "a lock Lock holds is refused", hold: func(_ *testing.T, m *ctxlock.Mutex) { m.Lock() }},
+		{name: "a lock TryLock holds is refused", hold: func(t *testing.T, m *ctxlock.Mutex) {
+			if !m.TryLock() {
+				t.Fatal("TryLock refused a free mutex")
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var m ctxlock.Mutex
+				if c.hold != nil {
+					c.hold(t, &m)
+				}
+				if got := m.TryLock(); got != c.want {
+					t.Fatalf("TryLock = %v; want %v", got, c.want)
+				}
+				if m.TryLock() {
+					t.Fatal("a second TryLock took m while it was held")
+				}
+				m.Unlock()
+				if !m.TryLock() {
+					t.Fatal("TryLock refused m after its holder unlocked it")
+				}
+				m.Unlock()
+			})
+		})
+	}
+}

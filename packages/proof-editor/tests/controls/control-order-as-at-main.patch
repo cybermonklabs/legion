@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15907,7 +15907,7 @@
+       return 6;
+     }
+     if (kinds === "order") {
+-      return findings.every((each) => !each.atMain) ? 5 : "an order finding as at main";
++      return 5;
+     }
+     return "order and lost findings together";
+   };

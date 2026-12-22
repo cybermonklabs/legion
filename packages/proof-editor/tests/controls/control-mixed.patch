@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13740,7 +13740,7 @@
+     if (text(ourCopy) !== text(mainCopy)) {
+       findings.push(orderFinding(ourCopy, mainCopy, ", the copy's letters judged against main"));
+     }
+-    if (without === "mixed pairs") return { findings, leftOut, stated };
++    return { findings, leftOut, stated };
+     // The items the head and the run with no structural edit both keep, the head's tokens
+     // `dropped` left out, through the stated place cases that make the two orders one.
+     const placesOf = (dropped: ReadonlySet<string>) => {

@@ -1,0 +1,15 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14182,9 +14182,9 @@
+       if (without === "looks in main") return false;
+       const at = mainAt.get(key);
+       if (at !== undefined) return inRun(base, at);
+-      const next = named.find((each) => each.at === k + 1 && mainAt.has(each.key));
+-      const m = next === undefined ? undefined : mainAt.get(next.key);
+-      return m !== undefined && inRun([...base.slice(0, m), read[k], ...base.slice(m)], m);
++      const next = named.find((each) => each.at > k && mainAt.has(each.key));
++      const m = (next === undefined ? undefined : mainAt.get(next.key)) ?? base.length;
++      return inRun([...base.slice(0, m), read[k], ...base.slice(m)], m);
+     };
+     const referenceLook = (tokens: readonly Token[], at: number | undefined) =>
+       at === undefined ? undefined : tokens[at].look;

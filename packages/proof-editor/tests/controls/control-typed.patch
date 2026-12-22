@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13018,7 +13018,7 @@
+    */
+   const editsOf = (head: Played, name: string, without?: Without) => {
+     const kinds = [
+-      ...(without !== "typed copy items" && (writerOf(name) === "Bob" || writerOf(name) === "Carol")
++      ...(false && (writerOf(name) === "Bob" || writerOf(name) === "Carol")
+         ? ["typing"]
+         : []),
+       ...(without === "edited copy items" ? [] : (head.edited.get(name) ?? [])),

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13752,7 +13752,7 @@
+         ours.filter(({ token }) => !placedItem(token)).map(({ key }) => key)
+       );
+       const placedAmongCopy = (isCopy: (name: string) => boolean) => {
+-        const judged = ({ key, name }: Shared[number]) => isCopy(name) && unplaced.has(key);
++        const judged = ({ name }: Shared[number]) => isCopy(name);
+         const out: Shared = [];
+         for (let k = 0; k < slots.length; ) {
+           let end = k;

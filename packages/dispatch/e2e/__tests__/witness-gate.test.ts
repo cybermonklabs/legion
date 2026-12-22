@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DOCUMENT_ANSWER_START_MESSAGE } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
   createEncoder,
@@ -378,11 +379,11 @@ test("a link kept off the server that closes, or that the harness severs, is nev
 });
 
 test("a Stateless message decodes with the text it carries, strictly", () => {
-  const start = frame(5, (encoder) => writeVarString(encoder, "dispatch.answer_start"));
+  const start = frame(5, (encoder) => writeVarString(encoder, DOCUMENT_ANSWER_START_MESSAGE));
   expect(decodeFrame(start)).toEqual({
     document: DOCUMENT,
     kind: "stateless",
-    text: "dispatch.answer_start",
+    text: DOCUMENT_ANSWER_START_MESSAGE,
   });
   expect(decodeFrame(Buffer.concat([start, Buffer.from([0])]))).toMatchObject({
     kind: "malformed",

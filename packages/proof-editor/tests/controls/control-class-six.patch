@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15904,7 +15904,7 @@
+       ) {
+         return "a third writer's letter the head reads fewer times than main";
+       }
+-      return 6;
++      return "no class 6";
+     }
+     if (kinds === "order") {
+       return findings.every((each) => !each.atMain) ? 5 : "an order finding as at main";

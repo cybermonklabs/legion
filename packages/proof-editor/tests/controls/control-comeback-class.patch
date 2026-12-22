@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15929,7 +15929,7 @@
+     { bare, head, main }: Pick<Judging, "bare" | "head" | "main">,
+     findings: readonly Finding[]
+   ) => {
+-    if (cls !== "an extra letter") return `its label names no line of class ${cls}`;
++    if (false) return `its label names no line of class ${cls}`;
+     const unnamed = findings.find(
+       ({ kind, reads }) =>
+         kind === "extra" &&

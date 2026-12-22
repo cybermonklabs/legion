@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14080,7 +14080,7 @@
+       const vouches = (token: Token | undefined, item: string, other?: string) => {
+         if (token === undefined || carried.has(token.id)) return false;
+         const name = head.nameOf(token.id);
+-        return name !== undefined && name !== other && touchVouches(head, name, item);
++        return name !== undefined && touchVouches(head, name, item);
+       };
+       // Whether the third writer's or the Undo's recorded edits touched the item `name`, or a
+       // neighbour of it in the head's read other than `other`; the third writer's typing counts

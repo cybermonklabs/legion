@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -12193,7 +12193,7 @@
+           const placedRun = (now: readonly TextLetter[], p: number) =>
+             found === undefined
+               ? []
+-              : labelled(found.run, (j) => !added.some((each) => each.id === now[p + j]?.id));
++              : labelled(found.run);
+           if (found !== undefined && found.at === undefined) {
+             const p = without === "the diff's new items by place" ? undefined : lookPlace(run);
+             const shifted = p === undefined ? [] : shiftedOf(before, after, p, run.length);

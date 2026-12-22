@@ -1,12 +1,12 @@
 import { describe, expect, jest, spyOn, test } from "bun:test";
 import * as Y from "yjs";
+import { earlierCopiesFallbacks, readAloneFallback } from "../src/answer-fallback-reports";
 import {
   ANSWER_BOUND_MS,
   type AnswerFallback,
   AnswerSeries,
-  answerSeriesOf,
+  type EarlierCopies,
 } from "../src/answer-series";
-import type { ItemId } from "../src/item-ranges";
 import { applyYield } from "../src/promotion-yield";
 
 const PROVIDER = { name: "the provider" };
@@ -66,16 +66,17 @@ function connection(keptBySync?: (transaction: Y.Transaction) => boolean) {
     return item instanceof Y.Item && item.deleted && !(item.content instanceof Y.ContentDeleted);
   };
   /**
-   * Whether `copies`, asked where a transaction comes now, answers that an earlier message added
-   * the writer's item at `at`.
+   * Whether `copies`, asked where a transaction comes now, answers a record of an earlier
+   * message that added the writer's item at `at`.
    */
   const copied = (
-    copies: (transaction: Y.Transaction) => ((id: ItemId) => boolean) | undefined,
+    copies: (transaction: Y.Transaction) => readonly EarlierCopies[] | undefined,
     at: number
   ): boolean => {
     let answer = false;
     page.once("afterTransaction", (transaction: Y.Transaction) => {
-      answer = copies(transaction)?.({ client: WRITER, clock: at }) === true;
+      answer =
+        copies(transaction)?.some(({ copied }) => copied({ client: WRITER, clock: at })) === true;
     });
     page.transact(() => {});
     return answer;
@@ -142,7 +143,6 @@ describe("a reconnect's answer series", () => {
 
   test("records what each of its messages added, and nothing of the page's own transactions or of one no message brings", () => {
     const { clock, message, page, series, typed } = connection();
-    expect(answerSeriesOf(page)).toBe(series);
     series.opened(SOCKET);
     message(typed("ab"));
     expect(series.addedFrom(WRITER, clock())).toBe(0);
@@ -197,7 +197,7 @@ describe("a reconnect's answer series", () => {
   });
 
   test("ends with its socket, and records nothing while none runs", () => {
-    const { clock, live, message, page, series, typed } = connection();
+    const { clock, live, message, series, typed } = connection();
     live(typed("ab"));
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
     series.opened(SOCKET);
@@ -205,7 +205,6 @@ describe("a reconnect's answer series", () => {
     series.closed();
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
     series.destroy();
-    expect(answerSeriesOf(page)).toBeUndefined();
   });
 
   test("ends at no socket's close but its own: an older socket that closes late, after the next one wrote its SyncStep1, leaves the next one's series running", () => {
@@ -316,9 +315,8 @@ describe("a reconnect's answer series", () => {
   });
 
   test("drops what it kept when the page closes, which destroys its connection: a series opened after begins with nothing", () => {
-    const { clock, page, series } = dropped();
+    const { clock, series } = dropped();
     series.destroy();
-    expect(answerSeriesOf(page)).toBeUndefined();
     series.opened(NEXT_SOCKET);
     expect(series.addedFrom(WRITER, clock())).toBe(clock());
   });
@@ -944,8 +942,9 @@ describe("a socket's join window", () => {
    * Plays `steps` after the socket's open and the page's SyncStep1 on a page that holds the
    * writer's abc: frames that type or delete, the bound, the marker, the SyncStep2, alone or as a
    * frame that types or deletes, and the socket's close. It watches the page as the carry does: for
-   * each frame, it asks the series for its window's fallback, with whether the frame gave `main`'s
-   * result, here whether it deleted anything (`readAlone`), and counts how often the series asked.
+   * each frame the series reads alone, it asks for the case of its window's record, with whether
+   * the frame left an element with no carry, here whether it deleted anything
+   * (`readAloneFallback`), and counts how often that was asked.
    */
   const reportsOf = (steps: string): Reports =>
     onFakeTimers(() => {
@@ -954,10 +953,13 @@ describe("a socket's join window", () => {
       const reports: [AnswerFallback, string][] = [];
       let tested = 0;
       page.on("afterTransaction", (transaction: Y.Transaction) => {
-        const fallback = series.readAlone(transaction, () => {
-          tested += 1;
-          return transaction.deleteSet.clients.size > 0;
-        });
+        const alone = series.readAloneCopies(transaction);
+        const fallback =
+          alone &&
+          readAloneFallback(alone, () => {
+            tested += 1;
+            return transaction.deleteSet.clients.size > 0;
+          });
         if (fallback !== undefined) reports.push([fallback, page.getText("t").toString()]);
       });
       series.socketOpened(SOCKET);
@@ -1063,22 +1065,24 @@ describe("the records of earlier copies", () => {
 
   /**
    * Plays `steps` on a fresh connection on fake timers, watching each frame read alone as the carry
-   * does, whether it deleted anything (`readAlone`); then asks the series twice, from a transaction
-   * of the page's own, for the case of each record that left as at `main` an element whose copy
-   * the writer's a is (`leftByEarlierCopies`). Answers both answers.
+   * does, whether it deleted anything (`readAloneFallback`); then asks twice, from a transaction of
+   * the page's own, for the case of each record the series answers that left with no carry an
+   * element whose copy the writer's a is (`earlierCopiesFallbacks`). Answers both answers.
    */
   const leftAfter = (steps: (parts: RecordSteps) => void) =>
     onFakeTimers(() => {
       const parts = connection();
       const { page, series } = parts;
       page.on("afterTransaction", (transaction: Y.Transaction) => {
-        series.readAlone(transaction, () => transaction.deleteSet.clients.size > 0);
+        const alone = series.readAloneCopies(transaction);
+        if (alone === undefined) return;
+        readAloneFallback(alone, () => transaction.deleteSet.clients.size > 0);
       });
       steps(parts);
       const ask = () => {
         let answer: readonly AnswerFallback[] = [];
         page.once("afterTransaction", (transaction: Y.Transaction) => {
-          answer = series.leftByEarlierCopies(transaction, (copied) =>
+          answer = earlierCopiesFallbacks(series.earlierCopies(transaction), (copied) =>
             copied({ client: WRITER, clock: 0 })
           );
         });
@@ -1158,19 +1162,23 @@ describe("the records of earlier copies", () => {
     ]);
   });
 
-  test("hands no record to a frame the series reads alone, which reports for its own window: a frame applied after the bound brings a copy, and the next one asks", () => {
+  test("hands a frame the series reads alone its window's record, the very record of the copy an earlier frame of that window brought, so the window reports once: a frame applied after the bound brings a copy, and the next one asks", () => {
     const read = onFakeTimers(() => {
       const parts = connection();
       const { arrive, page, series, typed } = parts;
-      const asked: (readonly AnswerFallback[])[] = [];
+      const asked: boolean[] = [];
       aAfterTheBound(parts);
       page.once("afterTransaction", (transaction: Y.Transaction) => {
-        asked.push(series.leftByEarlierCopies(transaction, () => true));
+        const [earlier] = series.earlierCopies(transaction);
+        asked.push(
+          earlier.copied({ client: WRITER, clock: 0 }),
+          series.readAloneCopies(transaction) === earlier.record
+        );
       });
       arrive(SOCKET, typed("b"));
       series.destroy();
       return asked;
     });
-    expect(read).toEqual([[]]);
+    expect(read).toEqual([true, true]);
   });
 });

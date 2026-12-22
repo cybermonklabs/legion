@@ -33,11 +33,13 @@ It then asserts, in this order:
 
 1. the merge commit is on the default branch;
 
-2. `git merge-base --is-ancestor <merge> <serving>`: the serving commit is the merge commit or a later commit that holds it;
+2. `git merge-base --is-ancestor <base> <merge>` holds and `git merge-base --is-ancestor <merge> <base>` does not: the merge base is an ancestor of the merge commit that does not hold it, so the driver's negative control runs the code before the change and not the change itself;
 
-3. the serving commit is on the default branch, so the code that runs is reviewed merged code;
+3. `git merge-base --is-ancestor <merge> <serving>`: the serving commit is the merge commit or a later commit that holds it;
 
-4. the file that runs hashes, with `git hash-object`, to its blob at the serving commit (`git rev-parse <serving>:scripts/e2e/structural-witness-production.sh`), so the bytes that read production and judge the ancestry are the serving commit's.
+4. the serving commit is on the default branch, so the code that runs is reviewed merged code;
+
+5. the file that runs hashes, with `git hash-object`, to its blob at the serving commit (`git rev-parse <serving>:scripts/e2e/structural-witness-production.sh`), so the bytes that read production and judge the ancestry are the serving commit's.
 
 Where the serving commit does not hold the merge commit, the check is pending: nothing runs, `production.json` says `pending`, and the script exits 4.
 Any other failed assertion is a run that could not start, exit 2.
@@ -50,6 +52,7 @@ The driver refuses to run unless its checkout's HEAD is `--commit`, so it runs t
 Once the driver ends, the script holds that `summary.json` to the serving commit: a record whose `commit` or driver commit is not the serving commit, or whose driver blob or hash is not the serving commit's blob of the driver, fails the run.
 It then requires the record to say that the run was a check run (`check_run` true): every row on both sides, the commit and its merge base.
 A record that does not say so proves nothing, whatever the driver exited: the check could not run, exit 2.
+A driver that wrote no `summary.json` proves nothing either, whatever it exited, so that too is exit 2.
 
 ## Inputs
 
@@ -58,13 +61,15 @@ A record that does not say so proves nothing, whatever the driver exited: the ch
 
 - `--merge <40 hex>`: the pull request's merge commit, on the default branch.
 
+- `--base <40 hex>`: the pull request's merge base, an ancestor of `--merge` that does not hold it, which the script passes to the driver too.
+  The serving commit is on the default branch, so the driver has no merge base of its own to take.
+
 - `--out <directory>`: absent or empty, and outside the script's checkout.
 
 - Every other argument goes to the driver, which names what each needs.
   `--commit` is the script's own, the serving commit, and is refused.
   So are `--grep`, which narrows the rows, and a `--sides` other than `head,base`, which runs one side alone: neither run is a check run.
   So are `--cache` and `--cache-pin`: `c-production` runs once, at the serving commit, so its Jobs fetch every dependency themselves and read nothing another run wrote.
-  The driver refuses a serving commit without `--base`, since that commit is on the default branch: name the merge base of the pull request.
   With `--dry-run` the driver renders and validates its manifests and creates nothing.
 
 It needs `curl`, `jq`, `git` that reaches GitHub, and `bun` at the serving commit's `.bun-version`, which reaches the npm registry for the install.
@@ -80,9 +85,9 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
   - `health`: the URL, the time of the read (`read_at`), the HTTP status, the body verbatim and the commit it reports;
 
-  - `serving_commit`, `merge_commit`, `default_branch` and `default_branch_commit`;
+  - `serving_commit`, `merge_commit`, `base_commit`, `default_branch` and `default_branch_commit`;
 
-  - `ancestry`: `merge_on_default_branch`, `serving_holds_merge` and `serving_on_default_branch`, each `null` where the run stopped before asking;
+  - `ancestry`: `merge_on_default_branch`, `base_is_ancestor_of_merge`, `merge_is_ancestor_of_base`, `serving_holds_merge` and `serving_on_default_branch`, each `null` where the run stopped before asking;
 
   - `production_script`: the repository (the checkout's origin, as `<owner>/<name>`), the path, the commit and its blob, the hash of the file that ran, and the checkout's HEAD.
     The commit is the serving commit once the file's bytes were held to its blob there, and the checkout's HEAD before that;
@@ -101,7 +106,7 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
 - 1: the driver exited 1 in a check run, or its `summary.json` names another commit or other driver bytes.
 
-- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, a `summary.json` that does not say `check_run` true, or the driver's own 2.
+- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, a merge base that is not an ancestor of the merge commit or that holds it, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, whatever it exited, a `summary.json` that does not say `check_run` true, or the driver's own 2.
 
 - 3: the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its harness's wait to start ran out.
 

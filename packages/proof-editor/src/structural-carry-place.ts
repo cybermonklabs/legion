@@ -1,7 +1,7 @@
 /**
  * Where a character the page deliberately deleted stands among a replaced unit's tokens, for the
- * explanation of the page's logged deletes (./structural-carry-alignment.ts, `explainLogged`): at
- * the gap its own item gives it (`ownGap`), or between its two neighbours (`unmatchedSpan`), read
+ * explanation of the page's logged deletes (./structural-carry-explain.ts, `explainLogged`): at
+ * the gap its own item gives it (`ownGaps`), or between its two neighbours (`unmatchedSpan`), read
  * from what orders the items that were not visible (`UnitOrder`); the log reads which neighbour
  * places an entry (`placingNeighbour`).
  */
@@ -82,46 +82,73 @@ interface UnitPlace {
  * side where its child's right origin, or left origin, names the child that holds the item or one
  * on that side of it. Text written at the same place by a writer that did not have the item is
  * ordered by client id, which says nothing of the character's place, so such a token leaves the
- * place uncertain.
+ * place uncertain. The hidden runs are read by client and clock once, for every character of the
+ * unit.
  */
-export function ownGap(
-  character: LoggedPlace,
+export function ownGaps(
   index: ReadonlyMap<string, number>,
   count: number,
   { children, hidden, origins }: UnitOrder
-): number | undefined {
-  if (hidden.length === 0) return undefined;
+): (character: LoggedPlace) => number | undefined {
+  if (hidden.length === 0) return () => undefined;
+  // Each client's runs by clock; no two runs hold one item, as each is a stretch of one item.
+  const runs = new Map<number, number[]>();
+  for (const [run, { client }] of hidden.entries()) {
+    const known = runs.get(client);
+    if (known === undefined) runs.set(client, [run]);
+    else known.push(run);
+  }
+  for (const known of runs.values()) known.sort((a, b) => hidden[a].clock - hidden[b].clock);
+  const runOf = ({ client, clock }: ItemId): number | undefined => {
+    const known = runs.get(client);
+    if (known === undefined) return undefined;
+    let low = 0;
+    let high = known.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (hidden[known[middle]].clock <= clock) low = middle + 1;
+      else high = middle;
+    }
+    const run = low === 0 ? undefined : known[low - 1];
+    return run !== undefined && clock < hidden[run].clock + hidden[run].length ? run : undefined;
+  };
   const placeOf = (id: ItemId | null): UnitPlace | undefined => {
     if (id === null) return undefined;
     const token = index.get(itemKey(id));
     if (token !== undefined) return { at: token, offset: 0, run: hidden.length };
-    const run = hidden.findIndex(
-      ({ client, clock, length }) =>
-        client === id.client && id.clock >= clock && id.clock < clock + length
-    );
-    return run < 0 ? undefined : { at: hidden[run].at, offset: id.clock - hidden[run].clock, run };
+    const run = runOf(id);
+    return run === undefined
+      ? undefined
+      : { at: hidden[run].at, offset: id.clock - hidden[run].clock, run };
   };
   const compare = (a: UnitPlace, b: UnitPlace) =>
     a.at - b.at || a.run - b.run || a.offset - b.offset;
-  const own = placeOf(character.id);
-  const left = indexOf(index, character.before, -1);
-  const right = indexOf(index, character.after, count);
-  if (own === undefined || own.run === hidden.length || left === undefined || right === undefined) {
-    return undefined;
-  }
-  if (own.at <= left || own.at > right) return undefined;
-  const ownChild = hidden[own.run].child;
-  for (let token = left + 1; token < right; token++) {
-    const { child, origin, rightOrigin } = origins[token];
-    if (child !== ownChild) {
-      const named = token < own.at ? children[child]?.rightOrigin : children[child]?.origin;
-      if (named === undefined) return undefined;
-      if (token < own.at ? named > ownChild : named < ownChild) return undefined;
-      continue;
+  return (character) => {
+    const own = placeOf(character.id);
+    const left = indexOf(index, character.before, -1);
+    const right = indexOf(index, character.after, count);
+    if (
+      own === undefined ||
+      own.run === hidden.length ||
+      left === undefined ||
+      right === undefined
+    ) {
+      return undefined;
     }
-    const named = placeOf(token < own.at ? rightOrigin : origin);
-    if (named === undefined) return undefined;
-    if (token < own.at ? compare(named, own) > 0 : compare(named, own) < 0) return undefined;
-  }
-  return own.at;
+    if (own.at <= left || own.at > right) return undefined;
+    const ownChild = hidden[own.run].child;
+    for (let token = left + 1; token < right; token++) {
+      const { child, origin, rightOrigin } = origins[token];
+      if (child !== ownChild) {
+        const named = token < own.at ? children[child]?.rightOrigin : children[child]?.origin;
+        if (named === undefined) return undefined;
+        if (token < own.at ? named > ownChild : named < ownChild) return undefined;
+        continue;
+      }
+      const named = placeOf(token < own.at ? rightOrigin : origin);
+      if (named === undefined) return undefined;
+      if (token < own.at ? compare(named, own) > 0 : compare(named, own) < 0) return undefined;
+    }
+    return own.at;
+  };
 }

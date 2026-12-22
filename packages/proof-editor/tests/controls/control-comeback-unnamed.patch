@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15935,7 +15935,7 @@
+         kind === "extra" &&
+         !comesBack.some(({ item, letter }) => reads.startsWith(`${writerOf(item)}'s ${letter} `))
+     );
+-    if (unnamed !== undefined) return `it names no letter of the extra ${unnamed.reads}`;
++    if (false) return `it names no letter of the extra ${unnamed.reads}`;
+     const orders = findings.filter(({ kind }) => kind === "order");
+     if (findings.some(({ kind }) => kind !== "extra" && !(atEnd && kind === "order"))) {
+       return "its line holds a finding other than its extra letters and their order";

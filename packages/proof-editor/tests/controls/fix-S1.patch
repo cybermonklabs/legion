@@ -1,0 +1,40 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13301,9 +13301,7 @@
+           }
+           if (inEqualRun(name, (inHead, inBare, lost) => inHead >= inBare - lost)) {
+             stated.push(
+-              mainLoses
+-                ? "the equal letters' family"
+-                : "the equal letters' family (worse than main)"
++              "the equal letters' family"
+             );
+             continue;
+           }
+@@ -13377,9 +13375,7 @@
+           inEqualRun(name, (inHead, inBare) => inHead <= inBare)
+         ) {
+           const label =
+-            mainHas(name) >= has(name)
+-              ? "the equal letters' family"
+-              : "the equal letters' family (worse than main)";
++            "the equal letters' family";
+           for (; extra > 0; extra--) stated.push(label);
+         }
+         over += extra;
+@@ -13685,14 +13681,7 @@
+         ([one, other]) => !(judgedAtMain(one) && judgedAtMain(other))
+       );
+       return {
+-        atMain:
+-          against === "" &&
+-          pairs.length > 0 &&
+-          pairs.every(
+-            ([one, other]) =>
+-              (mainPlace.get(one.key) ?? Number.POSITIVE_INFINITY) <
+-              (mainPlace.get(other.key) ?? Number.NEGATIVE_INFINITY)
+-          ),
++        atMain: against === "" && text(shared(main, bare)) !== text(shared(bare, main)),
+         items: moved(ours, theirs),
+         kind: "order",
+         pairs: pairs.map(([one, other]) => [itemOf(one.name), itemOf(other.name)] as const),

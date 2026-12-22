@@ -1,0 +1,12 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14086,8 +14086,7 @@
+       // neighbour of it in the head's read other than `other`; the third writer's typing counts
+       // for a neighbour.
+       const touched = (name: string, other?: string) =>
+-        without === "the third-writer bound" ||
+-        head.thirdEdited.has(name) ||
++        true ||
+         named.some(
+           ({ at, name: each }) =>
+             each === name &&

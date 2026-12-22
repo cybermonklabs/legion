@@ -1,0 +1,12 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13431,8 +13431,7 @@
+       if (
+         (rewrite.look === ""
+           ? token.letter === undefined
+-          : bareLook(rewrite.look) === letter &&
+-            authorshipOf(rewrite.look) === authorshipOf(token.look)) &&
++          : bareLook(rewrite.look) === letter) &&
+         name !== undefined &&
+         letterOf.get(name) === letter
+       )

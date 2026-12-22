@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13362,7 +13362,7 @@
+         }
+         if (
+           extra > 0 &&
+-          without !== "the late delete" &&
++          false &&
+           writerOf(name) === "Bob" &&
+           head.lateDeleted.has(name) &&
+           mainHas(name) === 0 &&

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13598,7 +13598,7 @@
+             .map(({ token }) => token.id)
+     );
+     const copy = (name: string) =>
+-      without !== "copy items against main" &&
++      false &&
+       mainNames.has(name) &&
+       (without === "unplaced items against main"
+         ? !head.later.has(name) && guard(name).kinds.length === 0

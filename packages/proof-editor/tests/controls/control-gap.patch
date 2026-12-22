@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13811,7 +13811,7 @@
+             return (jL === undefined || at > jL) && (jR === undefined || at < jR);
+           });
+           for (const [label, off, beside, back] of [
+-            ["a run at a gap's start", "a run at a gap's start", gap, false],
++            ["a run at a gap's start", "a run at a gap's start", () => false, false],
+             ["either order", "either order", either, false],
+             ["either order", "either order", either, true],
+           ] as const) {

@@ -531,17 +531,9 @@ function answerPlan(handed: (answer: Uint8Array) => Uint8Array): {
   page.on("afterTransaction", (transaction: Y.Transaction) => {
     if (transaction.origin !== origin) return;
     try {
-      const plan = planCarry(
-        transaction,
-        new Set([page.clientID]),
-        log,
-        pending,
-        [],
-        undefined,
-        undefined,
-        false,
-        series.frameDeleted(transaction, false)
-      );
+      const plan = planCarry(transaction, new Set([page.clientID]), log, pending, {
+        frameDeleted: series.frameDeleted(transaction, false),
+      });
       outcome = { carried: carriedBy(plan) };
     } catch (error) {
       outcome = { error };

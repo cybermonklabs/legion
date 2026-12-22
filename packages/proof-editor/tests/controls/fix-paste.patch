@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -10891,7 +10891,7 @@
+           if (kept !== undefined && herLooks.has(kept.look)) {
+             const name = nameOf.get(id) ?? id;
+             carolReused.add(name);
+-            touchedBy(name, edit);
++            touchedBy(name, new Set());
+           }
+         }
+         if (kind === "retypes") carolRetyped = [removed[0], typedSources[0]];

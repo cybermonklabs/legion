@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14245,7 +14245,7 @@
+         wrong(token, write, name);
+       if (without !== "looks by the record" && !restyled && recordLooks.get(name)?.has(token.look))
+         continue;
+-      if (j === undefined) continue;
++      continue;
+       const i = bareAt.get(key);
+       if (token.look === referenceLook(against, j)) {
+         if (copy && guard.back && i !== undefined && bareRead[i].look !== token.look)

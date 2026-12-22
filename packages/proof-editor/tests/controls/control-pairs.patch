@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14278,7 +14278,7 @@
+     const findings: Finding[] = [];
+     const pairs = new Map<number, { names: string[]; atLeastOne: boolean }>();
+     for (const { name, pair } of head.record) {
+-      if (pair === undefined) continue;
++      continue;
+       const known = pairs.get(pair.index) ?? { atLeastOne: pair.atLeastOne, names: [] };
+       known.names.push(name);
+       pairs.set(pair.index, known);

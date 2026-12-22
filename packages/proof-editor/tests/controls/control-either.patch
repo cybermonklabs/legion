@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13797,7 +13797,7 @@
+           // writers' texts typed at one place, where neither saw the other's.
+           const writer = writerOf(ours[q].name);
+           const either = (name: string) =>
+-            head.later.has(name) ||
++            false ||
+             (without !== "either order by the record" &&
+               head.unseenBy.get(writer)?.has(name) === true);
+           // The run's nearest names on each side in its writer's view that the copy holds: the

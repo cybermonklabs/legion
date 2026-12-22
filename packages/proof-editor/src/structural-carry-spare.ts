@@ -8,7 +8,7 @@
  */
 
 import * as Y from "yjs";
-import { itemKey } from "./item-ranges";
+import { ItemClocks, itemIdOf, itemKey } from "./item-ranges";
 import { inCopy } from "./structural-carry-alignment";
 import {
   addedBy,
@@ -19,7 +19,7 @@ import {
   shownBefore,
 } from "./structural-carry-read";
 import { forEachCopyToken } from "./structural-carry-target";
-import { carryWork, type DeletionLog, type RemovedFormat } from "./structural-carry-types";
+import { carryWork, type DeletionLog } from "./structural-carry-types";
 import type { AlignedUnit } from "./structural-carry-units";
 
 /**
@@ -330,12 +330,15 @@ function keepSurplus(
   for (const { content, marks } of unit.logged) spare.takeInLookOrAny(content, marks);
   if (unit.element === undefined) return;
   const logged = new Set(unit.logged.map(({ id }) => itemKey(id)));
-  const formats = log.removedFormats(unit.targetBlockId);
+  const named = new ItemClocks([
+    ...unit.logged.map(({ id }) => id),
+    ...Array.from(log.removedFormats(unit.targetBlockId).keys(), itemIdOf),
+  ]);
   for (let child = unit.element._start; child !== null; child = child.right) {
     carryWork.walked += 1;
     const { content } = child;
     if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) {
-      takeDeleted(reading, content.type, logged, formats, spare);
+      takeDeleted(reading, content.type, logged, named, spare);
     } else if (content instanceof Y.ContentDeleted && !addedBy(reading.transaction, child)) {
       spare.takeFromEvery(Number.POSITIVE_INFINITY);
       return;
@@ -347,14 +350,14 @@ function keepSurplus(
  * Takes out of `spare` one letter for each of `text`'s letters deleted before the transaction,
  * or by a compensating delete the page has not written yet, whose item `logged` does not name:
  * where Yjs kept its content, in the look the format items Yjs kept before it give it, or of its
- * content in any look; and where Yjs collected it, one of every look, but for a format item the
- * page removed (`formats`).
+ * content in any look; and where Yjs collected it, one of every look, but for a logged letter or
+ * a format item the page removed, which `named` holds by clock.
  */
 function takeDeleted(
   reading: Reading,
   text: Y.XmlText,
   logged: ReadonlySet<string>,
-  formats: ReadonlyMap<string, RemovedFormat>,
+  named: ItemClocks,
   spare: LookCounts
 ): void {
   const current = new Map<string, unknown>();
@@ -378,14 +381,7 @@ function takeDeleted(
         spare.takeInLookOrAny(character, marks);
       }
     } else if (content instanceof Y.ContentDeleted) {
-      if (logged.size === 0 && formats.size === 0) {
-        spare.takeFromEvery(content.len);
-        continue;
-      }
-      for (let at = clock; at < clock + content.len; at++) {
-        const id = itemKey({ client, clock: at });
-        if (!logged.has(id) && !formats.has(id)) spare.takeFromEvery(1);
-      }
+      spare.takeFromEvery(content.len - named.within(client, clock, content.len).length);
     }
   }
 }

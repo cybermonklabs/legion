@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -12118,7 +12118,7 @@
+           // Each new item the write added off the run's place stands for the item it displaced,
+           // where the write moved no item it did not add.
+           const byPlace = (shifted: ReturnType<typeof shiftedOf>) =>
+-            without !== "the diff's new items by place" &&
++            false &&
+             shifted.every(({ id }) => added.some((each) => each.id === id));
+           const placeRun = (
+             run: readonly string[],

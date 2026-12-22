@@ -123,6 +123,43 @@ interface Cut {
   readonly holders: readonly Y.XmlElement[];
 }
 
+/** The page's own items a transaction deleted, by what they belong to (`ownDeletions`). */
+export interface OwnDeletions {
+  /** The textblocks that held its characters, inline nodes and texts. */
+  readonly units: ReadonlySet<Y.XmlElement>;
+  /** The elements that held its attribute entries. */
+  readonly holders: ReadonlySet<Y.XmlElement>;
+  /** The blocks it added. */
+  readonly blocks: ReadonlySet<Y.XmlElement>;
+}
+
+/**
+ * A replaced element the plan plans for (`ReplacedUnits.planned`): a textblock aligned with its
+ * live twin, or the unit of a cut, with what the plan reads of it; or, aligned with its live twin,
+ * an element that held the page's attribute entries (`holder`) or the parent of a block the page
+ * added (`parent`).
+ */
+export type PlannedElement =
+  | {
+      readonly kind: "aligned";
+      readonly element: Y.XmlElement;
+      readonly blockId: string;
+      readonly twin: Y.XmlElement;
+      readonly planned: PlannedTokens;
+    }
+  | {
+      readonly kind: "cut";
+      readonly element: Y.XmlElement;
+      readonly cut: Cut;
+      readonly planned: PlannedTokens;
+    }
+  | {
+      readonly kind: "holder" | "parent";
+      readonly element: Y.XmlElement;
+      readonly blockId: string;
+      readonly twin: Y.XmlElement;
+    };
+
 /** The replaced elements of one transaction, and the live elements their block ids resolve to. */
 export class ReplacedUnits {
   private writeList: Write[] | undefined;
@@ -161,7 +198,7 @@ export class ReplacedUnits {
    * Whether this transaction deleted `type`, which was visible before it, and no earlier message
    * of an answer the page cannot read in one frame brought its copy outside this reading
    * (`copiedEarlier`). None is, where the transaction is `suppressed`: it names no replacer the
-   * page can read, so the plan carries nothing for the elements it deletes, as at `main`.
+   * page can read, so the plan carries nothing for the elements it deletes.
    */
   private replaced(type: Y.XmlElement): boolean {
     if (this.suppressed) return false;
@@ -174,8 +211,8 @@ export class ReplacedUnits {
    * Whether `type`, or an element this transaction deleted that holds it, has a live twin whose
    * element or `blockId` entry an earlier message of an answer the page cannot read in one frame
    * added, and this reading did not: it names no replacer of that element, so the plan carries
-   * nothing for it, as at `main`, rather than read every character of the page's as one the copy's
-   * writer never had. A twin whose block id this reading wrote anew, over another it held before,
+   * nothing for it rather than read every character of the page's as one the copy's writer never
+   * had. A twin whose block id this reading wrote anew, over another it held before,
    * is no earlier copy: a header-row promotion gives the block id to an element that stood before.
    */
   private copiedEarlier(type: Y.XmlElement): boolean {
@@ -219,7 +256,7 @@ export class ReplacedUnits {
    * they belong to: the textblocks that held its characters, inline nodes and texts; the
    * elements that held its attribute entries; and the blocks it added.
    */
-  ownDeletions() {
+  ownDeletions(): OwnDeletions {
     const units = new Set<Y.XmlElement>();
     const holders = new Set<Y.XmlElement>();
     const blocks = new Set<Y.XmlElement>();
@@ -251,7 +288,7 @@ export class ReplacedUnits {
    * The textblocks this transaction deleted that hold characters the page deliberately deleted,
    * found by looking each logged unit's item up in the delete set, walking no item.
    */
-  loggedUnits(): Y.XmlElement[] {
+  private loggedUnits(): Y.XmlElement[] {
     const units: Y.XmlElement[] = [];
     if (this.log.size === 0) return units;
     const { deleteSet, doc } = this.reading.transaction;
@@ -265,6 +302,54 @@ export class ReplacedUnits {
       }
     }
     return units;
+  }
+
+  /**
+   * The elements this transaction replaced that the plan plans for, by its conditions, in the
+   * order it reads them: each textblock of `deletions`, or one holding a character the page
+   * deliberately deleted (`loggedUnits`), that the plan reads tokens of (`plannedTokens`) and
+   * that is aligned with its live twin (`alignedTwin`) or is the unit of a cut (`cut`); then each
+   * element of `deletions` that held the page's attribute entries, and each parent of a block it
+   * added, aligned with its live twin. The plan and the report of a transaction read alone
+   * (`deletesAPlannedElement`) both take their elements from here. `takes` decides on each element
+   * before anything else of it is read, and the elements are read one at a time, so a caller that
+   * stops at the first reads no more.
+   */
+  *planned(
+    deletions: OwnDeletions,
+    takes: (element: Y.XmlElement) => boolean = () => true
+  ): Generator<PlannedElement> {
+    const units = new Set(deletions.units);
+    for (const unit of this.loggedUnits()) units.add(unit);
+    for (const element of units) {
+      const blockId = this.blockIdBefore(element);
+      if (blockId === undefined || !takes(element)) continue;
+      const twin = this.alignedTwin(element);
+      const cut = twin === undefined ? this.cut(element) : undefined;
+      if (twin === undefined && cut === undefined) continue;
+      const planned = this.plannedTokens(element, blockId);
+      if (planned === undefined) continue;
+      if (twin !== undefined) yield { blockId, element, kind: "aligned", planned, twin };
+      else if (cut !== undefined) yield { cut, element, kind: "cut", planned };
+    }
+    for (const holder of deletions.holders) {
+      const twin = takes(holder) ? this.alignedTwin(holder) : undefined;
+      const blockId = this.blockIdBefore(holder);
+      if (twin !== undefined && blockId !== undefined) {
+        yield { blockId, element: holder, kind: "holder", twin };
+      }
+    }
+    const parents = new Set<Y.XmlElement>();
+    for (const block of deletions.blocks) {
+      const parent = block._item?.parent;
+      if (!(parent instanceof Y.XmlElement) || parents.has(parent)) continue;
+      parents.add(parent);
+      const twin = takes(parent) ? this.alignedTwin(parent) : undefined;
+      const blockId = this.blockIdBefore(parent);
+      if (twin !== undefined && blockId !== undefined) {
+        yield { blockId, element: parent, kind: "parent", twin };
+      }
+    }
   }
 
   /** The `blockId` entries this transaction wrote on live elements, in the order of their ids. */
@@ -408,27 +493,25 @@ export class ReplacedUnits {
   }
 
   /**
-   * What the alignment of `element`, a textblock this transaction deleted, with its live twin
-   * reads, where a list item, a table row or a header row this transaction replaced held it and
-   * the plan plans for it (`plannedTokens`).
+   * What the alignment of `unit`, a textblock this transaction deleted, with its live twin reads,
+   * where a list item, a table row or a header row this transaction replaced held it and the plan
+   * plans for it (`planned`).
    */
-  unitInput(element: Y.XmlElement): AlignmentInput | undefined {
-    const target = this.alignedTwin(element);
-    const targetBlockId = this.blockIdBefore(element);
-    if (target === undefined || targetBlockId === undefined) return undefined;
-    const planned = this.plannedTokens(element, targetBlockId);
-    if (planned === undefined) return undefined;
-    const { logged, order, tokens } = planned;
-    return this.input(element, undefined, targetBlockId, tokens, target, logged, order);
+  unitInput({
+    blockId,
+    element,
+    planned: { logged, order, tokens },
+    twin,
+  }: Extract<PlannedElement, { kind: "aligned" }>): AlignmentInput {
+    return this.input(element, undefined, blockId, tokens, twin, logged, order);
   }
 
   /**
    * What the plan reads of `element`, a replaced textblock with `blockId`, where it plans for it:
    * where it held a character or inline node of the page's own, or a character the page
-   * deliberately deleted. The one condition on the page's items of a unit's alignment
-   * (`unitInput`), of a cut's pending record (`pendingRecord`) and of the report of a transaction
-   * read alone (`deletesAPlannedElement`), so a textblock where the page holds only format items
-   * is planned for by none of them.
+   * deliberately deleted. The one condition on the page's items of the textblocks the plan plans
+   * for (`planned`), so a textblock where the page holds only format items is planned for by none
+   * of them.
    */
   plannedTokens(element: Y.XmlElement, blockId: string): PlannedTokens | undefined {
     const logged = this.log.characters(blockId);
@@ -478,23 +561,20 @@ export class ReplacedUnits {
   }
 
   /**
-   * The pending record of `element`, the unit of a cut (`cut`) the plan plans for
-   * (`plannedTokens`): the cut of a move in two transactions, which its paste takes, or a
-   * deliberate delete, which no paste takes. Where `collected` answers true, the transaction
-   * brought a struct its sender had collected, and the record keeps no members. `parked` is the
-   * relay-race guard's reading of the transaction, asked only where the unit held a logged
-   * character or an inline node of the page's own, whose placements its paste may make.
+   * The pending record of `unit`, the unit of a cut the plan plans for (`planned`): the cut of a
+   * move in two transactions, which its paste takes, or a deliberate delete, which no paste takes.
+   * Where `collected` answers true, the transaction brought a struct its sender had collected,
+   * and the record keeps no members. `parked` is the relay-race guard's reading of the
+   * transaction, asked only where the unit held a logged character or an inline node of the
+   * page's own, whose placements its paste may make.
    */
   pendingRecord(
-    element: Y.XmlElement,
+    unit: Extract<PlannedElement, { kind: "cut" }>,
     collected: () => boolean,
     parked: () => boolean
-  ): PendingMoveRecord | undefined {
-    const cut = this.cut(element);
-    const planned = cut === undefined ? undefined : this.plannedTokens(element, cut.unitBlockId);
-    if (cut === undefined || planned === undefined) return undefined;
-    const { containerBlockId, holders, unitBlockId } = cut;
-    const { logged, order, tokens } = planned;
+  ): PendingMoveRecord {
+    const { containerBlockId, holders, unitBlockId } = unit.cut;
+    const { logged, order, tokens } = unit.planned;
     const nodes = tokens.some(absentCandidate);
     const attributes: RecordedAttribute[] = [];
     for (const holder of holders) {
@@ -521,7 +601,7 @@ export class ReplacedUnits {
       // none. `absentNodes` reads content alone.
       members:
         nodes && !collected()
-          ? members(this.reading, element, logged, this.log.removedFormats(unitBlockId), -1)
+          ? members(this.reading, unit.element, logged, this.log.removedFormats(unitBlockId), -1)
           : undefined,
       order,
       parked: (logged.length > 0 || nodes) && parked(),
@@ -550,11 +630,6 @@ export class ReplacedUnits {
       current = current._item?.parent;
     }
     return undefined;
-  }
-
-  /** Whether `element` is the unit of a cut (`cut`), as `pendingRecord` reads one. */
-  isCut(element: Y.XmlElement): boolean {
-    return this.cut(element) !== undefined;
   }
 
   /**
@@ -620,7 +695,7 @@ export class ReplacedUnits {
    * existing element given the id, as a promotion gives a body row's to the header row. A delete
    * takes everything inside the element, so none of an element that holds a list item or row
    * whose block id the log does not hold, which the page never deleted (an item it lifted out of
-   * the deleted one first): that copy is left as `main` leaves it, and a copy inside it that holds
+   * the deleted one first): that copy is left standing, and a copy inside it that holds
    * no such item is deleted alone. An element inside another one deleted here goes with it.
    */
   deletedPastes(): ReadonlySet<Y.XmlElement> {
@@ -688,13 +763,11 @@ export class ReplacedUnits {
 
 /**
  * Whether `transaction` deletes an element the carry would have planned for had it read the
- * transaction unsuppressed, by the plan's own conditions: a textblock the plan plans for
- * (`plannedTokens`), aligned with its twin (`alignedTwin`) or the unit of a cut (`isCut`); or an
- * element that held the page's attribute entries, or one it added a block under, aligned with its
- * twin. It reads every twin as one the transaction could have brought, as the plan reads them
- * with no earlier message's copies (`ReplacedUnits.replaced`). It walks only the page's own items
- * the transaction deleted, looks each logged unit up and reads the tokens of each such textblock,
- * as the plan does, and aligns and carries nothing.
+ * transaction unsuppressed, by the plan's own selection (`ReplacedUnits.planned`). It reads every
+ * twin as one the transaction could have brought, as the plan reads them with no earlier
+ * message's copies (`ReplacedUnits.replaced`). It walks only the page's own items the transaction
+ * deleted, looks each logged unit up and reads the tokens of each such textblock, as the plan
+ * does, and aligns and carries nothing.
  */
 export function deletesAPlannedElement(
   transaction: Y.Transaction,
@@ -704,15 +777,15 @@ export function deletesAPlannedElement(
   unwritten: Iterable<ItemRange>
 ): boolean {
   const reading = { transaction, unwritten: new ItemRangeSet(unwritten) };
-  return deletesPlanned(new ReplacedUnits(reading, own, log, pending), transaction, () => true);
+  return deletesPlanned(new ReplacedUnits(reading, own, log, pending), () => true);
 }
 
 /**
  * Whether `transaction` deletes an element the carry would have planned for had it read every
  * twin as one the transaction could have brought (`deletesAPlannedElement`), whose copy an earlier
  * message that `copied` answers for brought (`ReplacedUnits.copiedBy`): one the earlier-copy rule
- * leaves as at `main` where the plan reads those copies as earlier. It reads one element at a
- * time, so a transaction that also deletes an element the plan carries answers for the one left.
+ * leaves uncarried where the plan reads those copies as earlier. It reads one element at a time,
+ * so a transaction that also deletes an element the plan carries answers for the one left.
  */
 export function leavesACopiedElement(
   transaction: Y.Transaction,
@@ -724,37 +797,12 @@ export function leavesACopiedElement(
 ): boolean {
   const reading = { transaction, unwritten: new ItemRangeSet(unwritten) };
   const units = new ReplacedUnits(reading, own, log, pending);
-  return deletesPlanned(units, transaction, (element) => units.copiedBy(element, copied));
+  return deletesPlanned(units, (element) => units.copiedBy(element, copied));
 }
 
-/**
- * Whether `transaction`, which `units` reads, deletes an element `counts` takes that the plan
- * plans for, by its own conditions (`deletesAPlannedElement`).
- */
-function deletesPlanned(
-  units: ReplacedUnits,
-  transaction: Y.Transaction,
-  counts: (element: Y.XmlElement) => boolean
-): boolean {
-  const planned = (unit: Y.XmlElement) => {
-    const blockId = blockIdBefore(transaction, unit);
-    return (
-      blockId !== undefined &&
-      counts(unit) &&
-      (units.alignedTwin(unit) !== undefined || units.isCut(unit)) &&
-      units.plannedTokens(unit, blockId) !== undefined
-    );
-  };
-  const aligned = (element: Y.XmlElement) =>
-    counts(element) && units.alignedTwin(element) !== undefined;
-  const { blocks, holders, units: owned } = units.ownDeletions();
-  for (const unit of owned) if (planned(unit)) return true;
-  for (const holder of holders) if (aligned(holder)) return true;
-  for (const block of blocks) {
-    const parent = block._item?.parent;
-    if (parent instanceof Y.XmlElement && aligned(parent)) return true;
-  }
-  return units.loggedUnits().some(planned);
+/** Whether the plan `units` reads plans for an element `counts` takes (`ReplacedUnits.planned`). */
+function deletesPlanned(units: ReplacedUnits, counts: (element: Y.XmlElement) => boolean): boolean {
+  return units.planned(units.ownDeletions(), counts).next().done !== true;
 }
 
 /** Whether `element` lies inside `container`. */

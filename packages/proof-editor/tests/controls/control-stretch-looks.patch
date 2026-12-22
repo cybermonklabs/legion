@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14176,7 +14176,7 @@
+       recordLooks.set(name, new Set(recordLooks.get(name)).add(look));
+     }
+     const inRun = (tokens: readonly Token[], k: number) =>
+-      inEqualStretch(tokens, k, 1, without === "stretch runs" ? 1 : tokens.length);
++      inEqualStretch(tokens, k, 1, 1);
+     const named = keyed(head, read);
+     const inMain = (k: number, key: string) => {
+       if (without === "looks in main") return false;

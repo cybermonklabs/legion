@@ -270,6 +270,7 @@ export async function withRoom(
         const root = window.document.body.appendChild(window.document.createElement("div"));
         const construction = await constructProofEditor(root as unknown as HTMLElement, {
           access: "edit",
+          answerSeries: series,
           betweenBatches: own.betweenBatches,
           deliberateDeleteReporter: own.reporter ?? options.reporters?.[name as keyof Reporters],
           heatMapMode: "hidden",

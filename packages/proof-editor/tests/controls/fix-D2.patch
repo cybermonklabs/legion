@@ -1,0 +1,24 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14120,16 +14120,11 @@
+         return true;
+       };
+       const nameOfItem = (item: string) => item.slice(0, item.lastIndexOf(":"));
+-      const covered = ({ pairs }: Finding) =>
+-        pairs !== undefined &&
+-        pairs.length > 0 &&
+-        pairs.every(
+-          ([one, other]) =>
+-            holds(one) &&
+-            holds(other) &&
+-            (touched(nameOfItem(one), nameOfItem(other)) ||
+-              touched(nameOfItem(other), nameOfItem(one)))
+-        );
++      const covered = ({ items }: Finding) =>
++        items !== undefined &&
++        items.length > 0 &&
++        items.every(holds) &&
++        items.some((item) => touched(nameOfItem(item)));
+       const left = findings.filter((each) => !covered(each));
+       if (left.length < findings.length) {
+         stated.push("a third writer or the Undo");

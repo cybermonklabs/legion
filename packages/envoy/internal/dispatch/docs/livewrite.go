@@ -1069,9 +1069,11 @@ var errCatchUpRoomReplaced = errors.New("the room's instance the catch-up was fo
 // versionFence holds a committed live write's versions back from every catch-up until the write's
 // publish ends: a room instance's cursor (roomCursor.fence), or the record of a load, which hands
 // them to the instance it leaves (roomLoad.take). unfence reports whether a catch-up left a row
-// the fence held back.
+// the fence held back, and guards whether the fence holds the versions back from instance's
+// catch-ups: it is instance's cursor, or the record of the load that left instance.
 type versionFence interface {
 	unfence(versions []persistence.Version) bool
+	guards(instance *roomInstance) bool
 }
 
 // addFence lists fence as one write's versions are held back on, once.
@@ -1088,19 +1090,7 @@ func (write *liveWrite) addFence(fence versionFence) {
 // other began its load after the commit and reads the write from the store.
 func (s *Service) loadedSince(write *liveWrite) bool {
 	if instance := s.instanceOf(s.srv.GetDoc(write.artifactID)); instance != nil {
-		for _, fence := range write.fences {
-			switch fence := fence.(type) {
-			case *roomCursor:
-				if fence == &instance.cursor {
-					return false
-				}
-			case *roomLoad:
-				if fence.leftBehind() == instance {
-					return false
-				}
-			}
-		}
-		return true
+		return !slices.ContainsFunc(write.fences, func(fence versionFence) bool { return fence.guards(instance) })
 	}
 	if loading, ok := s.roomLoads.Load(write.artifactID); ok {
 		return !slices.Contains(write.fences, versionFence(loading.(*roomLoad)))
@@ -1297,7 +1287,7 @@ func (s *Service) catchUpToBase(ctx context.Context, rooms store.Queryer, room s
 	if instance.cursor.heldThrough() >= base {
 		return catchUpCurrent, nil
 	}
-	if err := instance.catchUp.lockBefore(ctx); err != nil {
+	if err := instance.catchUp.LockContext(ctx); err != nil {
 		return 0, fmt.Errorf("wait for the room's catch-up in flight before the write: %w", err)
 	}
 	defer instance.catchUp.Unlock()

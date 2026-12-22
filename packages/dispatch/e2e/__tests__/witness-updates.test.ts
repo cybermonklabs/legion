@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { DOCUMENT_ANSWER_START_MESSAGE } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
   createEncoder,
@@ -370,7 +371,7 @@ test("a reconnect's answer as ygo cuts it brings A's copy in an Update and the d
     const frames = [
       syncToB(copy, 2, "B#1"),
       syncToB(Y.encodeStateVector(a), 0),
-      toB("B#2", 5, (encoder) => writeVarString(encoder, "dispatch.answer_start")),
+      toB("B#2", 5, (encoder) => writeVarString(encoder, DOCUMENT_ANSWER_START_MESSAGE)),
       syncToB(copy, 2),
       syncToB(removal, 1),
       syncToB(removal, 2),
@@ -384,7 +385,7 @@ test("a reconnect's answer as ygo cuts it brings A's copy in an Update and the d
     }).toEqual({
       copyAt: 0,
       deleteAt: 1,
-      stateless: ["dispatch.answer_start"],
+      stateless: [DOCUMENT_ANSWER_START_MESSAGE],
       steps: ["update", "step2"],
     });
     expect(cut.messages[0]?.deletes).toEqual([]);

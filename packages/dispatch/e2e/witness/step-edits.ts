@@ -19,14 +19,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import type { StepEdit, WitnessStep } from "./cases";
 import { expectationOf, holdsWord } from "./judge";
-import type { ListType } from "./placement";
-
-/** The cell types of a table, header cells included. */
-const CELLS: Readonly<Partial<Record<string, true>>> = { table_cell: true, table_header: true };
-/** The row types of a table, the header row included. */
-const ROWS: Readonly<Partial<Record<string, true>>> = { table_header_row: true, table_row: true };
-/** The list types. */
-const LISTS: Readonly<Partial<Record<string, true>>> = { bullet_list: true, ordered_list: true };
+import { CELLS, LISTS, type ListType, ROWS, rowsOf } from "./placement";
 
 /** The text of `node`: its text nodes' text, joined, as ProseMirror's `textContent` reads it. */
 export function textOf(node: DocumentJSON | undefined): string {
@@ -162,11 +155,6 @@ function tablesOf(tree: DocumentJSON): DocumentJSON[] {
   return placedNodes(tree)
     .filter(({ node }) => node.type === "table")
     .map(({ node }) => node);
-}
-
-/** The rows of `table`, the header row first. */
-function rowsOf(table: DocumentJSON): DocumentJSON[] {
-  return (table.content ?? []).filter((row) => Object.hasOwn(ROWS, row.type));
 }
 
 /** The table of `tree` that holds a cell reading `text`, its place among the tree's tables, and

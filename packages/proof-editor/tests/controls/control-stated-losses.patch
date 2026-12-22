@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13229,7 +13229,7 @@
+     };
+     // A letter the head lacks under a stated case: one the record lets go.
+     const statedLoss = (name: string) =>
+-      without !== "stated losses in a run" &&
++      false &&
+       (entries.get(name) ?? []).length > 0 &&
+       (entries.get(name) ?? []).every(({ needed }) => !needed);
+     const entries = new Map<string, Played["record"][number][]>();

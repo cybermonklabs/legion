@@ -27,7 +27,7 @@ import {
 } from "lib0/encoding";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
-import { AnswerSeries, answerSeriesOf } from "../src/answer-series";
+import { AnswerSeries } from "../src/answer-series";
 import { syncMessageOf } from "../src/sync-wire";
 import {
   createDocumentConnection,
@@ -232,7 +232,7 @@ describe("the page's connection", () => {
       const opened = told.filter(([name]) => name === "socketOpened");
       expect(opened).toHaveLength(1);
       const [[, series, socket]] = opened;
-      expect(series).toBe(answerSeriesOf(served.connection.doc));
+      expect(series).toBe(served.connection.answerSeries);
       expect(socket).toBeInstanceOf(WebSocket);
       expect((socket as WebSocket).readyState).toBe(WebSocket.OPEN);
       await until("the page's SyncStep1", () => told.some(([name]) => name === "syncStep1Written"));
@@ -282,11 +282,10 @@ describe("the page's connection", () => {
           socket.send(answer);
         },
       });
-      const { doc } = served.connection;
-      const series = answerSeriesOf(doc);
+      const { answerSeries, doc } = served.connection;
       doc.on("afterTransaction", (transaction: Y.Transaction) => {
         if (transaction.local) return;
-        const read = series?.suppresses(transaction) === true;
+        const read = answerSeries.suppresses(transaction);
         seen.push([doc.getText("t").toString(), doc.getText("u").toString(), read]);
       });
       await until("both texts", () => seen.length === 2);
@@ -344,11 +343,10 @@ describe("the page's connection", () => {
           socket.send(cut);
         },
       });
-      const { doc } = served.connection;
-      const series = answerSeriesOf(doc);
+      const { answerSeries, doc } = served.connection;
       doc.on("afterTransaction", (transaction: Y.Transaction) => {
         if (transaction.local) return;
-        seen.push([doc.getText("u").toString(), series?.suppresses(transaction) === true]);
+        seen.push([doc.getText("u").toString(), answerSeries.suppresses(transaction)]);
       });
       await until("the held Update", () => seen.length > 0 && refused.length > 0);
       expect(seen).toEqual([["a", true]]);
@@ -357,6 +355,73 @@ describe("the page's connection", () => {
       await served?.close();
       logged.mockRestore();
       bound.mockRestore();
+    }
+  });
+
+  test("a marked answer whose SyncStep2 does not read ends at that SyncStep2, though Yjs runs no transaction for it: the Update the window held from the socket's open applies after it, and each live Update after it reads as no message of an answer, so the page reads every letter the writer typed", async () => {
+    const writer = new Y.Doc();
+    writer.clientID = WRITER;
+    const updates: Uint8Array[] = [];
+    writer.on("update", (update: Uint8Array) => {
+      updates.push(
+        frameOf(MessageType.Sync, (encoder) => {
+          writeVarUint(encoder, messageYjsUpdate);
+          writeVarUint8Array(encoder, update);
+        })
+      );
+    });
+    for (const letter of "abcd") writer.getText("u").insert(writer.getText("u").length, letter);
+    const [held, ...later] = updates;
+    // The field's length claims 64 bytes, and the frame holds one.
+    const cut = frameOf(MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, messageYjsSyncStep2);
+      writeVarUint(encoder, 64);
+      writeVarUint(encoder, 0);
+    });
+    // A last Update of another writer, which builds on nothing the page lacks, so it integrates
+    // whatever came before it: once it reads, the page has handled every frame before it.
+    const other = new Y.Doc();
+    other.clientID = WRITER + 1;
+    other.getText("v").insert(0, "e");
+    const last = frameOf(MessageType.Sync, (encoder) => {
+      writeVarUint(encoder, messageYjsUpdate);
+      writeVarUint8Array(encoder, Y.encodeStateAsUpdate(other));
+    });
+    // y-protocols catches the error of an update it cannot read and logs it.
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const seen: [string, boolean][] = [];
+    let served: Served | undefined;
+    try {
+      served = connectTo(NAME, {
+        open: (socket) => {
+          socket.send(held);
+        },
+        message: (socket, data) => {
+          if (typeof data === "string" || syncMessageOf(data) !== messageYjsSyncStep1) return;
+          socket.send(marker());
+          socket.send(cut);
+          for (const update of [...later, last]) socket.send(update);
+        },
+      });
+      const { answerSeries, doc } = served.connection;
+      doc.on("afterTransaction", (transaction: Y.Transaction) => {
+        if (transaction.local) return;
+        seen.push([doc.getText("u").toString(), answerSeries.carries(transaction)]);
+      });
+      await until("the other writer's Update", () => doc.getText("v").toString() === "e");
+      expect(seen).toEqual([
+        ["a", false],
+        ["ab", false],
+        ["abc", false],
+        ["abcd", false],
+        ["abcd", false],
+      ]);
+      expect(logged.mock.calls.map(([line]) => line)).toEqual([
+        "Caught error while handling a Yjs update",
+      ]);
+    } finally {
+      await served?.close();
+      logged.mockRestore();
     }
   });
 });

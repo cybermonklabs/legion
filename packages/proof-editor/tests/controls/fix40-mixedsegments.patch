@@ -1,0 +1,26 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13753,20 +13753,9 @@
+       );
+       const placedAmongCopy = (isCopy: (name: string) => boolean) => {
+         const judged = ({ key, name }: Shared[number]) => isCopy(name) && unplaced.has(key);
+-        const out: Shared = [];
+-        for (let k = 0; k < slots.length; ) {
+-          let end = k;
+-          while (end < slots.length && judged(slots[end])) end++;
+-          if (end === k) {
+-            out.push(slots[k]);
+-            k++;
+-            continue;
+-          }
+-          const keys = new Set(slots.slice(k, end).map(({ key }) => key));
+-          out.push(...ours.filter(({ key }) => keys.has(key)));
+-          k = end;
+-        }
+-        return out;
++        const inHeadOrder = ours.filter(judged);
++        let next = 0;
++        return slots.map((each) => (judged(each) ? inHeadOrder[next++] : each));
+       };
+       const base = placedAmongCopy(copy);
+       const same = (list: Shared) => text(ours) === text(list);

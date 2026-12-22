@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14047,7 +14047,7 @@
+         stated.push(...used);
+         continue;
+       }
+-      findings.push(orderFinding(ours, base, "", judgedAtMain));
++      findings.push(orderFinding(ours, base, ""));
+       break;
+     }
+     if (places === undefined && findings.length > 0 && candidates.size > 0) {

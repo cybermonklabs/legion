@@ -1,0 +1,21 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13912,8 +13912,7 @@
+           );
+           const rest = (name: string) =>
+             writerOf(name) === writer &&
+-            !mainNames.has(name) &&
+-            order.indexOf(name) > order.indexOf(last.name);
++            !mainNames.has(name);
+           let after = order.indexOf(last.name) + 1;
+           while (after < order.length && writerOf(order[after]) === writer) after++;
+           while (after < order.length && !mainNames.has(order[after])) after++;
+@@ -13933,7 +13932,7 @@
+           if (
+             copiedName === undefined ||
+             !mainNames.has(copiedName) ||
+-            !anchors.has(copiedName) ||
++
+             bareLook(copied.look) !== last.letter ||
+             ourList.slice(q, q + r).some(({ token }, k) => read[first + k]?.id !== token.id) ||
+             ourList.slice(q + r).some(({ name }) => rest(name)) ||

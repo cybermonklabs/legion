@@ -1446,6 +1446,7 @@ export function ProofDocument({
                 },
                 undo,
                 ydoc: connection.doc,
+                answerSeries: connection.answerSeries,
               })
                 .then((handle) => {
                   // An editor created for a connection a refusal has since torn down, or for an

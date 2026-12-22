@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14105,7 +14105,7 @@
+           own.length > 0 &&
+           own.every(
+             ({ at }) =>
+-              without === "carried places beside any letter" ||
++              true ||
+               vouches(read[at - 1], name) ||
+               vouches(read[at + 1], name)
+           )

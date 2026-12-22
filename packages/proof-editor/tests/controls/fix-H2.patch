@@ -1,0 +1,28 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13499,6 +13499,16 @@
+         while (letters[hi + 1] === letters[at]) hi++;
+         if (hi > lo) found.push([lo, hi]);
+       }
++      for (let length = 2; length * 2 <= letters.length; length++) {
++        for (let start = Math.max(0, p - 2 * length); start <= p; start++) {
++          const doubled = Array.from({ length }, (_, i) => letters[start + i]).every(
++            (letter, i) => letter !== undefined && letter === letters[start + length + i]
++          );
++          if (doubled && start + 2 * length <= letters.length) {
++            found.push([start, start + 2 * length - 1]);
++          }
++        }
++      }
+       return found;
+     };
+     let breaks = head.record.filter(
+@@ -13554,7 +13564,7 @@
+           ? "a carried hard break after Alice's earlier letter"
+           : Math.abs(inHead - inBare) <= 1
+             ? "a carried hard break one letter off its place"
+-            : inRun && head.twoWriters
++            : inRun
+               ? "a carried hard break inside a run of equal letters"
+               : undefined;
+       if (where === undefined) continue;

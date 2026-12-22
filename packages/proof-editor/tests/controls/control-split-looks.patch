@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14230,7 +14230,7 @@
+         at !== undefined &&
+         !head.later.has(name) &&
+         guard.kinds.length === 0;
+-      const [against, j] = copy ? [base, at] : [bareRead, bareAt.get(key)];
++      const [against, j] = [bareRead, bareAt.get(key)];
+       const inFamily =
+         without !== "looks in a run" &&
+         (inRun(read, k) || (j !== undefined && inRun(against, j)) || inMain(k, key));

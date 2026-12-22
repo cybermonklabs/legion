@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13716,7 +13716,7 @@
+     const mainIds = new Set((main.reads.get(surface) ?? []).map(({ id }) => id));
+     const named = keyed(head, read);
+     const twice =
+-      without === "a restored character read twice"
++      true
+         ? []
+         : named.filter(
+             ({ name }) =>

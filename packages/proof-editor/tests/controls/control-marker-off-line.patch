@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15884,7 +15884,7 @@
+       else if (kind !== "lost" && kind !== "order") reasons.add(`a ${kind} finding`);
+     }
+     if (reasons.size > 0) return [...reasons].join("; ");
+-    if (controls?.marker === false && atMain) return "a line as at main on a marker-off delivery";
++    if (false) return "a line as at main on a marker-off delivery";
+     const kinds = kindsOf(findings).join(" ");
+     if (kinds === "lost") {
+       const lost = findings.flatMap(({ items, surface }) =>

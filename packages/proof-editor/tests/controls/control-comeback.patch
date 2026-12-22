@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13352,7 +13352,7 @@
+         if (extra === 0) continue;
+         const more = extra;
+         if (
+-          without !== "the second case's comeback" &&
++          false &&
+           head.deletedNames.has(name) &&
+           !entries.has(name) &&
+           mainHas(name) > 0

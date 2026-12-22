@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -16055,7 +16055,7 @@
+     controls?: Controls,
+     table: readonly NamedFinding[] = NAMED_FINDINGS
+   ) {
+-    const carryOff = without === "the carry";
++    const carryOff = false;
+     const head = await play(run, carryOff ? "main" : "the carry", without, controls);
+     const bare = await play(run, "no structural edit", without, controls);
+     const main = carryOff ? head : await play(run, "main", without, controls);

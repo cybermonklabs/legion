@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14196,7 +14196,7 @@
+       write: NonNullable<ReturnType<Played["writtenFor"]>>,
+       name: string | undefined
+     ) =>
+-      findings.push({
++      [].push({
+         atMain: false,
+         kind: "write",
+         reads: `${token.id}, which ${write.page}'s page wrote as ${write.look === undefined ? (write.letter ?? "a break") : describeLook(write.look)}, which the carry's write record names ${name ?? "nothing"}`,

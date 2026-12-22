@@ -1,0 +1,10 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14238,7 +14238,6 @@
+       if (
+         write !== undefined &&
+         writers.length > 0 &&
+-        !inFamily &&
+         write.look !== referenceLook(against, j) &&
+         !writers.some((writer) => writer.mark === mark)
+       )

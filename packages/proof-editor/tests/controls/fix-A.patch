@@ -1,0 +1,33 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13257,7 +13257,9 @@
+     const unnamed = read.filter(({ id }) => head.nameOf(id) === undefined);
+     const standIn = (name: string, why: string) => {
+       const looks = looksOf(name);
+-      const token = unnamed.find(({ id, look }) => !standIns.has(id) && looks.has(look));
++      const token = unnamed.find(
++        ({ id, look }) => !standIns.has(id) && (looks.size < 0 || bareLook(look) === letterOf.get(name))
++      );
+       if (token === undefined) return false;
+       standIns.set(token.id, name);
+       byContent.push(`${token.id} stands in for ${name}, ${why}`);
+@@ -13402,7 +13404,9 @@
+     const left = new Map<string, number>();
+     for (const token of unnamed) {
+       if (standIns.has(token.id)) continue;
+-      const room = [...unread].find(([name, count]) => count > 0 && looksOf(name).has(token.look));
++      const room = [...unread].find(
++        ([name, count]) => count > 0 && letterOf.get(name) === bareLook(token.look)
++      );
+       if (room !== undefined) {
+         unread.set(room[0], room[1] - 1);
+         standIns.set(token.id, room[0]);
+@@ -14332,7 +14336,7 @@
+       const { head } = judging;
+       const named = {
+         ...judging,
+-        head: { ...head, nameOf: (id: string) => letters.standIns.get(id) ?? head.nameOf(id) },
++        head,
+       };
+       const order = orderOn(named, surface);
+       const looks = looksOn(named, surface);

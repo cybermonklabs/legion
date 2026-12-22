@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13291,7 +13291,7 @@
+           // each message of the answer alone, with no carry: an item that typist typed is lost
+           // under that stated limit, as at main.
+           if (
+-            without !== "the no-marker reading" &&
++            false &&
+             head.unmarked.has(writerOf(name)) &&
+             mainLoses &&
+             typed(name)

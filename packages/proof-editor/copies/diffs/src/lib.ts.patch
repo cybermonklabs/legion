@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,217 @@
+@@ -21,83 +21,218 @@
   * any app-shell singleton.
   */
  
@@ -129,6 +129,7 @@
 +import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 +import type { Awareness } from "y-protocols/awareness";
 +import type * as Y from "yjs";
++import type { AnswerSeriesReader } from "./answer-series";
 +import { relaxAskContentCheck } from "./ask-content";
 +import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 +import { authoredTrackerPlugin } from "./authored-tracker";
@@ -280,7 +281,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +239,87 @@ export type {
+@@ -105,22 +240,87 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -372,7 +373,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +336,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +337,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -403,7 +404,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +368,109 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +369,113 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -469,6 +470,10 @@
 +  /** Where the page reports each case `DeliberateDeleteReporter` (./structural-carry-plugin.ts)
 +   *  names. Without one, nothing is reported. */
 +  deliberateDeleteReporter?: DeliberateDeleteReporter;
++  /** The answer series of the connection that syncs `ydoc` (`DocumentConnection.answerSeries`,
++   *  `./transport`), by which the structural carry reads a reconnect's state answer cut into
++   *  messages (./answer-series.ts). Without one, the carry plans each message as its own frame. */
++  answerSeries?: AnswerSeriesReader;
 +  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
 +   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
 +  scrollerLabels?: ScrollerLabels;
@@ -517,7 +522,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +479,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +484,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -629,7 +634,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +590,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +595,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -643,7 +648,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +621,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +626,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -660,7 +665,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +635,285 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +640,285 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -965,7 +970,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +923,128 @@ export async function createProofEditor(
+@@ -304,49 +928,128 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1105,7 +1110,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1052,211 @@ export async function createProofEditor(
+@@ -354,91 +1057,216 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1131,7 +1136,12 @@
 +  collabService.bindDoc(opts.ydoc);
 +  // Carries the text another person's structural edit took from this page
 +  // (./structural-carry-plugin.ts).
-+  const structuralCarry = installStructuralCarry(view, opts.ydoc, opts.deliberateDeleteReporter);
++  const structuralCarry = installStructuralCarry(
++    view,
++    opts.ydoc,
++    opts.deliberateDeleteReporter,
++    opts.answerSeries
++  );
 +  collabService.mergeOptions({
 +    yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
    });
@@ -1362,7 +1372,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1266,149 @@ export async function createProofEditor(
+@@ -448,16 +1276,149 @@ export async function createProofEditor(
        }
        return null;
      },

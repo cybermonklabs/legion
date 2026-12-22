@@ -1,0 +1,20 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13586,7 +13586,7 @@
+         .map(({ name }) => name)
+     );
+     const placedTwins = new Set(
+-      without === "unplaced items against main"
++      true
+         ? []
+         : headKeyed
+             .filter(
+@@ -13600,7 +13600,7 @@
+     const copy = (name: string) =>
+       without !== "copy items against main" &&
+       mainNames.has(name) &&
+-      (without === "unplaced items against main"
++      (true
+         ? !head.later.has(name) && guard(name).kinds.length === 0
+         : !placedNames.has(name) &&
+           !(

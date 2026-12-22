@@ -69,21 +69,42 @@
 # summary.json records the repository (the checkout's origin, as <owner>/<name>), the path, the
 # commit, the blob and the hash of the file that ran. It refuses compare-controls.ts, which it runs
 # from the same checkout, on the same terms, and scripts/e2e/lib/host-tools.sh,
-# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh too. A Job
-# holds no checkout of this file: the script each Job runs is the text of those three libraries
-# followed by the heredoc IN_JOB_SCRIPT below. The second's dispatch_driver_isolate_work puts every
-# home, cache and temporary file of the Job on its own volume before its first step, and links the
-# image's bun, bunx and python3 with the first's host_tools; the third holds the cache's functions.
-# This driver writes them all into the Job's command, and the Job clones the commit from that same
-# repository on GitHub. The driver records the sha256 of the text it wrote, each Job records the
-# sha256 of the text it ran and the commits it cloned and built, and a Job whose record differs
-# fails the run. After its builds and before its first `playwright test`, each Job also records the
-# `git hash-object` of each file of its checkout that it runs, a step of its own in its statuses
-# (script-hashes): the Playwright config, e2e/run-server.sh, which starts each Dispatch process, its
-# witness file and, on the base side, build-dispatch-build.sh. A Job whose hash of one of them
-# differs from that file's blob at --commit fails the run. summary.json lists, under scripts, each
-# of these files with its repository, path, commit, blob and the hash of the file that ran: this
-# driver's for compare-controls.ts and the libraries, and each Job's for the files it ran.
+# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh too. It also
+# refuses a checkout where `git status --porcelain --untracked-files=all` lists a file, tracked or
+# not, under packages/dispatch, packages/contracts, packages/proof-editor or scripts/e2e: the
+# modules compare-controls.ts imports run from there, and in a jj workspace git's HEAD is the
+# working copy's parent while the working copy can hold edits. summary.json records that proof
+# under checkout. A Job holds no checkout of this file: the script each Job runs is the text of
+# those three libraries followed by the heredoc IN_JOB_SCRIPT below. The second's
+# dispatch_driver_isolate_work puts every home, cache and temporary file of the Job on its own
+# volume before its first step, and links the image's bun, bunx and python3 with the first's
+# host_tools; the third holds the cache's functions. This driver writes them all into the Job's
+# command, and the Job clones the commit from that same repository on GitHub. The driver records
+# the sha256 of the text it wrote, each Job records the sha256 of the text it ran and the commits
+# it cloned and built, and a Job whose record differs fails the run. After its builds and before
+# its first `playwright test`, each Job proves that no tracked file of packages/dispatch,
+# packages/proof-editor or scripts/e2e in its checkout differs from the commit's (`git update-index
+# -q --really-refresh`, then `git diff-index --quiet HEAD`), a step of its own in its statuses
+# (checkout-unchanged) that ends the Job, as could not run, where one does: the harness, the
+# spec's modules and the scripts they start come from there, and the Job's installs and builds
+# run code that could write them. It then records the `git hash-object` of the files of its
+# checkout it names (script-hashes): the Playwright config, e2e/run-server.sh, which starts each
+# Dispatch process, its witness file and, on the base side, build-dispatch-build.sh. A Job whose
+# hash of one of them differs from that file's blob at --commit fails the run. summary.json lists,
+# under scripts, each of these files with its repository, path, commit, blob and the hash of the
+# file that ran: this driver's for compare-controls.ts and the libraries, and each Job's for the
+# files it names.
+#
+# Each Job's last act seals its results: beside the results object it uploads results.sig, the
+# generation of its final upload, that upload's sha256 and an HMAC-SHA256 of its part, that
+# generation and that sha256 under a key this driver drew for that Job alone and gave it in its
+# environment, and it logs that generation. Every Job may write every results object, so the
+# driver reads only the generation a seal names that verifies under the part's own key, checks
+# its sha256, and unpacks it only where every member is a file or a directory; a part whose seal
+# is missing or does not verify, or whose object fails a check, could not run. So no Job can pass
+# off its own or made-up results as another Job's. A seal proves nothing about the code that ran
+# in the Job itself: that code, its install scripts and the code under test among it, can read
+# the Job's own key.
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, bucket, kubeconfig, compute class, labels,
@@ -159,16 +180,16 @@
 # script, whose last checkpoint uploads that step's log. A pod stopped at the Job's deadline takes
 # the TERM within a second while a step runs, or else once the checkpoint in progress ends, whose
 # token request and upload have 5 and 20 seconds at most; the TERM trap then stops the step and
-# uploads its results the same way. Where a stalled upload spent 20 of the pod's 30 seconds of
-# grace, the stop's 5 seconds and an ordinary upload still fit in them. The two builds that
-# download Go modules, head-build and base-build, first fetch the modules they compile, in up to
-# three attempts of 120 seconds each, since go build retries no stalled module fetch: where none
-# ends, the build does not run and its step records 124, or 137 where the last attempt was killed.
-# Each also ends after 900 seconds of its own, and records 124 there; either way the Job ends at
-# once and could not run. Each build's log stamps every line of its output with the time of day, go
-# naming each package it compiles (GOFLAGS -v), and says how long the build ran, or had run when the
-# bound stopped it. The install runs a second time where the first failed after a native module's
-# prebuilt download timed out.
+# uploads its results and their seal the same way. Where a stalled upload spent 20 of the pod's 30
+# seconds of grace, the stop's 5 seconds and an ordinary upload of each still fit in them. The two
+# builds that download Go modules, head-build and base-build, first fetch the modules they compile,
+# in up to three attempts of 120 seconds each, since go build retries no stalled module fetch: where
+# none ends, the build does not run and its step records 124, or 137 where the last attempt was
+# killed. Each also ends after 900 seconds of its own, and records 124 there; either way the Job
+# ends at once and could not run. Each build's log stamps every line of its output with the time of
+# day, go naming each package it compiles (GOFLAGS -v), and says how long the build ran, or had run
+# when the bound stopped it. The install runs a second time where the first failed after a native
+# module's prebuilt download timed out.
 #
 # The cache: with --cache, each Job reads and writes three kinds of object under its prefix, each
 # named by what fixes its contents, in a layout other tools of these checks share:
@@ -204,17 +225,18 @@
 # content-checked, unpinned, written or rejected.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
-# jobs/<part>/, its results.tgz and what it holds (statuses, the log of each step, rows.json and
-# shard-rows.json from `--list`, controls-report.json and collect-report.json from Playwright's JSON
-# reporter, the witness records under results/, the script it ran, the commits it cloned,
-# script-hashes, postgres-preload and, with --cache, cache-objects) beside verdict.json, this
-# driver's reading of them; compare/<processes>.txt, compare-controls.ts's output; and
-# summary.json: the commit, the base, this driver's and the in-Job script's provenance, each file's
-# provenance under scripts, the image and its postgres step, every Job's name and results object,
-# each shard's counts and failing and skipped titles and the skips it may not make, the controls'
-# verdicts, the rows of each side and process count, each comparison's output and exit status, why
-# a row count or a comparison falls short or a comparison did not run, the grep, the cache, and the
-# start and end times.
+# jobs/<part>/, its results.sig and the generation of its results.tgz that the seal names, and
+# what that holds (statuses, the log of each step, rows.json and shard-rows.json from `--list`,
+# controls-report.json and collect-report.json from Playwright's JSON reporter, the witness records
+# under results/, the script it ran, the commits it cloned, script-hashes, postgres-preload and,
+# with --cache, cache-objects) beside verdict.json, this driver's reading of them;
+# compare/<processes>.txt, compare-controls.ts's output; and summary.json: the commit, the base,
+# this driver's and the in-Job script's provenance, each file's provenance under scripts, the proof
+# of each checkout under checkout, the image and its postgres step, every Job's name, results
+# object and its sealed generation, each shard's counts and failing and skipped titles and the
+# skips it may not make, the controls' verdicts, the rows of each side and process count, each
+# comparison's output and exit status, why a row count or a comparison falls short or a comparison
+# did not run, the grep, the cache, and the start and end times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -247,18 +269,22 @@
 #      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
 #      --commit, this file, compare-controls.ts or one of the libraries each Job's script begins
-#      with (job_libraries below) not committed there or changed, a manifest the namespace
-#      refused, a Job that started no pod, a Job that stopped before its controls or its
+#      with (job_libraries below) not committed there or changed, a checkout whose git status lists
+#      a file under the paths compare-controls.ts and the harness come from, a manifest the
+#      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
 #      rows other than at its deadline or its time budget (a build that did not end within its own
-#      bound, or whose module fetch ran out of every attempt, among them), a Job whose controls or
-#      rows wrote no report, or a report that ran no test and holds an error other than a wait that
-#      ran out, a Job whose listing of its rows or of its shard failed, a Job that could not keep its
-#      witness records, a base-side Job that listed no rows, a shard whose rows finished other than
-#      the rows Playwright's listing of its shard gives it, shards whose listings of their shards do
-#      not hold the file's rows, a check run's Job whose record names a cache object it used neither
-#      content-checked nor at its pin, missing results, or shards that together did not run every
-#      row or a comparison without every shard's records, for a cause other than a Job that reached
-#      no verdict. Nothing is proved either way.
+#      bound, or whose module fetch ran out of every attempt, or whose installs or builds changed a
+#      tracked file of its checkout, among them), a Job whose controls or rows wrote no report, or a
+#      report that ran no test and holds an error other than a wait that ran out, a Job whose
+#      listing of its rows or of its shard failed, a Job that could not keep its witness records, a
+#      base-side Job that listed no rows, a shard whose rows finished other than the rows
+#      Playwright's listing of its shard gives it, shards whose listings of their shards do not hold
+#      the file's rows, a check run's Job whose record names a cache object it used neither
+#      content-checked nor at its pin, missing results, results whose seal is missing or does not
+#      verify under the Job's key, or whose sealed generation could not be read, differs from the
+#      sha256 its seal names or holds a member that is neither a file nor a directory, or shards
+#      that together did not run every row or a comparison without every shard's records, for a
+#      cause other than a Job that reached no verdict. Nothing is proved either way.
 #   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
 #      its steps reached its time budget, or the harness of its controls or rows did not start
 #      within its own wait, so their report ran no test and holds no other error. The rows such
@@ -682,6 +708,16 @@ structural_witness_files_of() {
   [ "$1" != base ] || printf '%s\n' "$job_builder"
 }
 
+# compare-controls.ts runs from this checkout with every module it imports, and in a jj workspace
+# git's HEAD is the working copy's parent while the working copy can hold edits, so no file of the
+# paths the comparison and the harness come from, tracked or not, may differ from HEAD's.
+checkout_paths=(packages/dispatch packages/contracts packages/proof-editor scripts/e2e)
+checkout_status=$(git -C "$repo_root" status --porcelain --untracked-files=all -- "${checkout_paths[@]}") ||
+  structural_witness_refuse "git status failed in $repo_root, so whether its files are $commit's is unknown"
+[ -z "$checkout_status" ] ||
+  structural_witness_refuse "git status lists files under ${checkout_paths[*]} in $repo_root that are not $commit's:"$'\n'"$(head -n 20 <<< "$checkout_status")"$'\n'"compare-controls.ts and the modules it imports run from this checkout: run the driver from one with none"
+checkout_paths_json=$(printf '%s\n' "${checkout_paths[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/structural-witness-job.XXXXXX")
 # Outside the checkout on purpose, as --out is.
 run_id=""
@@ -737,10 +773,15 @@ IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # side, the merge base's server and dashboard, lists the rows of its witness file and of its shard,
 # records the hash of each file of its checkout that it runs, runs the observer and store-gate
 # controls, then its shard of the rows, and uploads its statuses, logs, Playwright reports and
-# witness records to the results object the driver names, after every step.
+# witness records to the results object the driver names, after every step; it seals the last of
+# those uploads with results.sig.
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
+# The key of this Job's seal, out of the environment its steps inherit, so that no step's log or
+# report can carry it into the results, which every other Job may read.
+SEAL_KEY=${SWJ_SEAL_KEY:?}
+unset SWJ_SEAL_KEY
 SWJ_CACHE_BUCKET=${SWJ_CACHE_BUCKET:-}
 SWJ_CACHE_PREFIX=${SWJ_CACHE_PREFIX:-}
 SWJ_CACHE_PINS=${SWJ_CACHE_PINS:-}
@@ -764,8 +805,9 @@ unset CI
 # Both requests have a time limit, so a stalled one ends and the TERM trap runs after it. The
 # largest results object of a full run was 2.9 MB (run 20261218T123513Z-e7f25a2a), which 20
 # seconds carries at 146 kB/s; the token comes from the node's metadata server in milliseconds.
-# With them, a TERM that meets a stalled upload still leaves the trap's stop and final checkpoint
-# inside the pod's 30 seconds of grace: 20 s, then at most 5 s of stop, then one ordinary upload.
+# With them, a TERM that meets a stalled upload still leaves the trap's stop, final checkpoint and
+# seal inside the pod's 30 seconds of grace: 20 s, then at most 5 s of stop, then one ordinary
+# upload of the results and one of their seal.
 structural_witness_token() {
   curl -fsS --max-time 5 -H 'Metadata-Flavor: Google' \
     http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
@@ -781,16 +823,35 @@ structural_witness_storage_curl() {
 structural_witness_storage_name() { # structural_witness_storage_name <object>: its name as a URL component
   printf '%s' "$1" | jq -sRr @uri
 }
-structural_witness_upload() { # structural_witness_upload <file>: the file as the results object, with the pod's own Google identity
+# structural_witness_upload <file> <object>: the file as the object, with the pod's own Google
+# identity, and the storage's answer, which names the generation it wrote, in $W/upload-answer.
+structural_witness_upload() {
   structural_witness_storage_curl -fsS --max-time 20 -X POST -H 'Content-Type: application/octet-stream' --data-binary @"$1" \
-    "https://storage.googleapis.com/upload/storage/v1/b/$SWJ_BUCKET/o?uploadType=media&name=$(structural_witness_storage_name "$SWJ_OBJECT")" > /dev/null
+    "https://storage.googleapis.com/upload/storage/v1/b/$SWJ_BUCKET/o?uploadType=media&name=$(structural_witness_storage_name "$2")" > "$W/upload-answer"
 }
 # tar exits 1 when a file grew while it read it, as a running step's log does; the archive is
 # still whole, and that log is taken whole by a later checkpoint.
 structural_witness_checkpoint() {
   local rc=0
   tar -C "$OUT" --warning=no-file-changed -czf "$W/results.tgz" . || rc=$?
-  [ "$rc" -le 1 ] && structural_witness_upload "$W/results.tgz"
+  [ "$rc" -le 1 ] && structural_witness_upload "$W/results.tgz" "$SWJ_OBJECT"
+}
+# Every Job may write every results object, so the driver reads only the generation that this
+# Job's seal names: <generation> <sha256> <HMAC-SHA256 of "<part> <generation> <sha256>" under
+# SEAL_KEY>, which only this Job and the driver hold.
+SEAL_OBJECT=${SWJ_OBJECT%/*}/results.sig
+# structural_witness_seal: results.sig for the checkpoint that just uploaded, beside the results,
+# and its generation in the log.
+structural_witness_seal() {
+  local generation sha mac
+  generation=$(jq -er '.generation | select(type == "string" and test("^[1-9][0-9]*$"))' "$W/upload-answer") || return 1
+  sha=$(sha256sum "$W/results.tgz" | cut -d ' ' -f 1) || return 1
+  mac=$(SEAL_KEY=$SEAL_KEY SEAL_MESSAGE="$SWJ_SIDE-$SWJ_PROCESSES-$SWJ_SHARD $generation $sha" python3 -c \
+    'import hashlib, hmac, os; print(hmac.new(os.environ["SEAL_KEY"].encode(), os.environ["SEAL_MESSAGE"].encode(), hashlib.sha256).hexdigest())') ||
+    return 1
+  printf '%s %s %s\n' "$generation" "$sha" "$mac" > "$W/results.sig" &&
+    structural_witness_upload "$W/results.sig" "$SEAL_OBJECT" &&
+    echo "the results' final upload is generation $generation of gs://$SWJ_BUCKET/$SWJ_OBJECT, sealed in gs://$SWJ_BUCKET/$SEAL_OBJECT"
 }
 # Each step runs in the background, in a process group of its own, so that the time budget below
 # and the pod's own stop end it with everything it started, and so that the TERM trap runs within
@@ -826,7 +887,7 @@ structural_witness_finish() {
   structural_witness_stop
   printf '%s\n' "$rc" > "$OUT/exit-status"
   date -u +%FT%TZ > "$OUT/ended-at"
-  structural_witness_checkpoint || { echo 'the results upload failed' >&2; rc=97; }
+  { structural_witness_checkpoint && structural_witness_seal; } || { echo 'the results upload or its seal failed' >&2; rc=97; }
   echo "JOB-END rc=$rc"
   exit "$rc"
 }
@@ -1038,6 +1099,14 @@ structural_witness_hash_files() {
     printf '%s %s %s\n' "$path" "$blob" "$hash" >> "$OUT/script-hashes" || return 1
   done
 }
+# structural_witness_checkout_unchanged <path>...: whether every tracked file of the checkout under
+# the paths is HEAD's; where one is not, the log names each.
+structural_witness_checkout_unchanged() {
+  git -C "$SRC" update-index -q --really-refresh && git -C "$SRC" diff-index --quiet HEAD -- "$@" && return 0
+  echo "tracked files under $* that are not HEAD's ($(git -C "$SRC" rev-parse HEAD)):" >&2
+  git -C "$SRC" diff-index --name-status HEAD -- "$@" >&2
+  return 1
+}
 # structural_witness_keep_results <label> <output directory, from packages/dispatch>: copies the
 # witness records the directory holds to results/<label>, and returns nonzero when the copy failed,
 # so a caller never reads a partial set as the whole one. A directory that does not exist holds no
@@ -1209,7 +1278,10 @@ grep_args=()
 rows_selection=(--config e2e/playwright.config.ts --project=chromium "$spec" "${grep_args[@]}")
 shard_selection=("${rows_selection[@]}" --fully-parallel --shard "$SWJ_SHARD/$SWJ_SHARDS")
 
-# After every build and before the first `playwright test`, so each hash is of the bytes that run.
+# After every build and before the first `playwright test`, so each check is of the bytes that run:
+# the harness, the spec's modules and the scripts they start come from these paths, and the
+# installs and builds ran code that could write them.
+structural_witness_step checkout-unchanged structural_witness_checkout_unchanged packages/dispatch scripts/e2e packages/proof-editor || exit 2
 job_files=(packages/dispatch/e2e/playwright.config.ts packages/dispatch/e2e/run-server.sh "packages/dispatch/$spec")
 [ "$SWJ_SIDE" != base ] || job_files+=("$BUILDER")
 structural_witness_step script-hashes structural_witness_hash_files "${job_files[@]}" || exit 2
@@ -1305,7 +1377,8 @@ fi
 run_id=$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 run_selector="structural-witness-run=$run_id"
 parts=()
-declare -A part_shards=()
+# Each Job's key for its seal, which this driver gives that Job alone.
+declare -A part_shards=() seal_key=()
 for side in head base; do
   if [ "$side" = head ] && [ "$run_head" -eq 0 ]; then continue; fi
   if [ "$side" = base ] && [ "$run_base" -eq 0 ]; then continue; fi
@@ -1315,6 +1388,7 @@ for side in head base; do
     for ((shard = 1; shard <= shards; shard++)); do
       parts+=("$side-$processes-$shard")
       part_shards["$side-$processes-$shard"]=$shards
+      seal_key["$side-$processes-$shard"]=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     done
   done
 done
@@ -1323,11 +1397,12 @@ done
 # one of the rules of docs/kubernetes.md, "Running a workload in the cluster from a role", or one
 # the namespace's admission requires. jq reads the in-Job script from the file it was written to,
 # not from an argument, so that the settings scan of scripts/e2e/lib/start-settings.test.ts can
-# read every argument of this jq.
+# read every argument of this jq, and the Job's seal key from its environment, so that no argument
+# holds it.
 structural_witness_render_manifest() {
   local part=$1 side processes shard
   IFS=- read -r side processes shard <<< "$part"
-  jq -n \
+  SWJ_SEAL_KEY=${seal_key[$part]} jq -n \
     --arg generate_name "$prefix$part-" --arg namespace "$namespace" \
     --argjson labels "$labels_json" --argjson annotations "$annotations_json" \
     --arg run_key "$run_label_key" --arg run "$run_id" --arg part_key "$part_label_key" --arg part "$part" \
@@ -1385,7 +1460,8 @@ structural_witness_render_manifest() {
                   {name: "SWJ_GREP", value: $grep},
                   {name: "SWJ_BUCKET", value: $bucket},
                   {name: "SWJ_OBJECT", value: $object},
-                  {name: "SWJ_DEADLINE", value: ($deadline | tostring)}
+                  {name: "SWJ_DEADLINE", value: ($deadline | tostring)},
+                  {name: "SWJ_SEAL_KEY", value: $ENV.SWJ_SEAL_KEY}
                 ] + (if $cache_bucket == "" then [] else [
                   {name: "SWJ_CACHE_BUCKET", value: $cache_bucket},
                   {name: "SWJ_CACHE_PREFIX", value: $cache_prefix},
@@ -1459,7 +1535,7 @@ done
 
 if [ "$dry_run" -eq 1 ]; then
   echo
-  echo "== the manifest of ${parts[0]}, rendered and not created; the others differ in SWJ_SIDE, SWJ_PROCESSES, SWJ_SHARD, SWJ_SHARDS, SWJ_OBJECT and the part label"
+  echo "== the manifest of ${parts[0]}, rendered and not created; the others differ in SWJ_SIDE, SWJ_PROCESSES, SWJ_SHARD, SWJ_SHARDS, SWJ_OBJECT, SWJ_SEAL_KEY and the part label"
   cat "$manifests/${parts[0]}.json"
   echo
   # A server dry run runs the namespace's own admission and creates nothing.
@@ -1495,8 +1571,9 @@ for part in "${parts[@]}"; do
   echo "  $part: $name"
 done
 
-# Each Job's conditions as the API server behind --kubeconfig reports them. A Job queued by Kueue
-# has not started; one that has started gets its deadline, from its start, plus the margin.
+# Each Job's conditions as the API server behind --kubeconfig reports them, each read bounded so a
+# stalled one is a failed read and the next poll reads again. A Job queued by Kueue has not
+# started; one that has started gets its deadline, from its start, plus the margin.
 echo
 echo "== waiting for every Job to end (each starts within $queue_wait s and ends within $deadline s and $margin s more)"
 pending=${#parts[@]}
@@ -1504,7 +1581,7 @@ noted=$(date +%s)
 while [ "$pending" -gt 0 ]; do
   declare -A job_rows=()
   listing_read=0
-  if listing=$(structural_witness_kc get jobs -l "$run_selector" -o json 2> "$work/get.err" |
+  if listing=$(structural_witness_kc get jobs -l "$run_selector" -o json --request-timeout=60s 2> "$work/get.err" |
     jq -r '.items[] | [.metadata.name, (.status.startTime // ""),
       ((.status.active // 0) + (.status.succeeded // 0) + (.status.failed // 0) | tostring),
       ([.status.conditions[]? | select(.status == "True") | "\(.type):\(.reason // "")"] | join(" "))] | join("|")'); then
@@ -1563,20 +1640,79 @@ while [ "$pending" -gt 0 ]; do
 done
 
 # ---------------------------------------------------------------------------------------------
-# The results, each Job's own upload.
+# The results, each Job's own sealed upload.
 # ---------------------------------------------------------------------------------------------
+# Each read of a results object or its seal ends after this many seconds, so a stalled one is a
+# part that could not run and not a driver that waits for ever; the largest results object of a
+# full run was 2.9 MB.
+transfer_seconds=300
+# structural_witness_hmac <key> <message>: the HMAC-SHA256 of the message under the key, in hex, as
+# each Job's structural_witness_seal computes it.
+structural_witness_hmac() {
+  SEAL_KEY=$1 SEAL_MESSAGE=$2 bun -e \
+    'process.stdout.write(require("node:crypto").createHmac("sha256", process.env.SEAL_KEY).update(process.env.SEAL_MESSAGE).digest("hex"))'
+}
+# structural_witness_members_fault <tgz>: why the archive holds a member that is neither a file
+# nor a directory, such as a link the reading of the results below would follow out of the Job's
+# directory, or nothing.
+structural_witness_members_fault() {
+  local types
+  types=$(tar -tvzf "$1" | cut -c 1 | LC_ALL=C sort -u | tr -d '\n') || {
+    echo "its members could not be listed"
+    return 0
+  }
+  [[ $types =~ ^[-d]*$ ]] || echo "it holds a member that is neither a file nor a directory (member types $types)"
+}
+# structural_witness_fetch <part>: the generation of the Job's results that its seal names,
+# unpacked in <out>/jobs/<part>; or nothing unpacked and why, where the seal is missing or does not
+# verify under the key this driver gave that Job, or that generation could not be read, has
+# another sha256 than its seal names or holds a member other than a file or a directory.
+structural_witness_fetch() {
+  local part=$1 dir=$out/jobs/$1 at=gs://$bucket/$results_prefix/$run_id/$1 generation="" sha="" mac="" fault
+  mkdir -p "$dir" || {
+    echo "$dir could not be made"
+    return 0
+  }
+  if ! timeout -k 10 "$transfer_seconds" gcloud storage cp "$at/results.sig" "$dir/results.sig" > "$dir/download.log" 2>&1; then
+    echo "no seal could be read at $at/results.sig, so no results of the Job's own"
+    return 0
+  fi
+  read -r generation sha mac < "$dir/results.sig" || true
+  if ! [[ $generation =~ ^[1-9][0-9]*$ && $sha =~ ^[0-9a-f]{64}$ && $mac =~ ^[0-9a-f]{64}$ ]]; then
+    echo "the seal at $at/results.sig is no <generation> <sha256> <HMAC> line"
+    return 0
+  fi
+  if [ "$(structural_witness_hmac "${seal_key[$part]}" "$part $generation $sha")" != "$mac" ]; then
+    echo "the seal at $at/results.sig does not verify under the key this driver gave the Job"
+    return 0
+  fi
+  if ! timeout -k 10 "$transfer_seconds" gcloud storage cp "$at/results.tgz#$generation" "$dir/results.tgz" >> "$dir/download.log" 2>&1; then
+    echo "generation $generation of $at/results.tgz, which the seal names, could not be read"
+    return 0
+  fi
+  if [ "$(sha256sum "$dir/results.tgz" | cut -d ' ' -f 1)" != "$sha" ]; then
+    echo "generation $generation of $at/results.tgz has another sha256 than the $sha its seal names"
+    return 0
+  fi
+  fault=$(structural_witness_members_fault "$dir/results.tgz")
+  if [ -n "$fault" ]; then
+    echo "generation $generation of $at/results.tgz is not unpacked: $fault"
+    return 0
+  fi
+  tar -xzf "$dir/results.tgz" -C "$dir" || echo "generation $generation of $at/results.tgz could not be unpacked"
+}
 echo
-echo "== downloading the results to $out/jobs"
+echo "== downloading the sealed results to $out/jobs"
+declare -A fetch_fault=() results_generation=()
 for part in "${parts[@]}"; do
-  dir=$out/jobs/$part
-  mkdir -p "$dir"
-  object="gs://$bucket/$results_prefix/$run_id/$part/results.tgz"
-  if gcloud storage cp "$object" "$dir/results.tgz" > "$dir/download.log" 2>&1; then
-    tar -xzf "$dir/results.tgz" -C "$dir" || echo "  $part: the results could not be unpacked"
-    echo "  $part: $object"
+  fetch_fault[$part]=$(structural_witness_fetch "$part")
+  if [ -n "${fetch_fault[$part]}" ]; then
+    echo "  $part: ${fetch_fault[$part]}"
   else
-    rm -f -- "$dir/results.tgz"
-    echo "  $part: no results at $object"
+    generation=""
+    read -r generation _ < "$out/jobs/$part/results.sig" || true
+    results_generation[$part]=$generation
+    echo "  $part: gs://$bucket/$results_prefix/$run_id/$part/results.tgz#$generation"
   fi
 done
 
@@ -1722,13 +1858,18 @@ structural_witness_judge_part() {
   local part=$1 dir=$out/jobs/$1 side processes shard state late=0 cannot=0 fail=0 reasons=()
   local cloned base_cloned base_built ran_sha postgres_preload controls controls_records collect collect_records
   local controls_report collect_report rows shard_rows ran verdict path hashed ran_hash scripts='[]' skip_faults='[]' listing
-  local budget_step budget_reason listed_status listing_step off_share unstarted controls_verdict=""
+  local budget_step budget_reason listed_status listing_step off_share unstarted controls_verdict="" checkout_unchanged
   IFS=- read -r side processes shard <<< "$part"
   state=${part_outcome[$part]}
   case "$state" in
     no-start) cannot=1; reasons+=("the Job did not start inside --queue-wait ($queue_wait s)") ;;
     gone) cannot=1; reasons+=("the Job was gone from the namespace before it ended") ;;
   esac
+  if [ -n "${fetch_fault[$part]}" ]; then
+    cannot=1
+    reasons+=("${fetch_fault[$part]}")
+  fi
+  checkout_unchanged=$(structural_witness_status_of "$dir" checkout-unchanged)
   controls_report=$(structural_witness_report_of "$dir/controls-report.json")
   collect_report=$(structural_witness_report_of "$dir/collect-report.json")
   rows=$(structural_witness_rows_of "$dir/rows.json")
@@ -1920,6 +2061,7 @@ structural_witness_judge_part() {
     --arg part "$part" --arg side "$side" --argjson processes "$processes" --argjson shard "$shard" \
     --argjson shards "${part_shards[$part]}" --arg job "${job_name[$part]}" \
     --arg results "gs://$bucket/$results_prefix/$run_id/$part/results.tgz" --arg state "$state" \
+    --arg results_generation "${results_generation[$part]:-}" --arg checkout_unchanged "$checkout_unchanged" \
     --arg cloned "$cloned" --arg base_cloned "$base_cloned" --arg base_built "$base_built" \
     --arg postgres_preload "$postgres_preload" \
     --arg ran_sha "$ran_sha" --arg expected_sha "$job_script_sha256" --argjson scripts "$scripts" \
@@ -1928,7 +2070,9 @@ structural_witness_judge_part() {
     --argjson rows "$rows" --argjson controls "$controls_report" --argjson collect "$collect_report" \
     --argjson skip_faults "$skip_faults" --arg verdict "$verdict" --argjson cache "$cache_objects" --args \
     '{part: $part, side: $side, processes: $processes, shard: $shard, shards: $shards, job: $job,
-      results: $results, job_ended: $state,
+      results: $results, results_generation: (if $results_generation == "" then null else $results_generation end),
+      job_ended: $state,
+      checkout_unchanged: (if $checkout_unchanged == "" then null else $checkout_unchanged == "0" end),
       cloned_commit: (if $cloned == "" then null else $cloned end),
       base_cloned_commit: (if $base_cloned == "" then null else $base_cloned end),
       base_build_commit: (if $base_built == "" then null else $base_built end),
@@ -2104,7 +2248,7 @@ jq -n \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
   --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
   --argjson job_libraries "$job_libraries_json" \
-  --argjson job_files "$job_files_json" \
+  --argjson job_files "$job_files_json" --argjson checkout_paths "$checkout_paths_json" \
   --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
   --arg postgres "each Job's postgres step copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and /usr/share/postgresql/18) to /work/pg, appends shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's lacked it, and runs the harness's Postgres from the copy's bin; each Job's postgres_preload in its verdict says appended or present, or is null where the step wrote neither" \
   --arg run "$run_id" --arg results "gs://$bucket/$results_prefix/$run_id" --arg sides "$sides" \
@@ -2133,6 +2277,12 @@ jq -n \
                   ran_in: "the checkout of each Job that runs it",
                   hash_of_the_file_that_ran: ([$jobs[] | .part as $part | (.scripts // [])[] | select(.path == $file.path)
                     | {($part): .hash_of_the_file_that_ran}] | add // {})}]),
+    checkout: {commit: $commit,
+               driver: {paths: $checkout_paths,
+                        proof: "git status --porcelain --untracked-files=all printed nothing for these paths in the checkout this driver and compare-controls.ts ran from"},
+               jobs: {step: "checkout-unchanged",
+                      proof: "after its builds and before its first playwright test, git diff-index --quiet HEAD found no tracked file of packages/dispatch, scripts/e2e or packages/proof-editor in the checkout of the Job that differs from the commit; null where the Job recorded no such step",
+                      unchanged: [$jobs[] | {part, unchanged: .checkout_unchanged}]}},
     image: $image, run: $run, results: $results, sides: ($sides | split(",")),
     postgres: {step: "postgres", description: $postgres, copy: "/work/pg"},
     shards: {one_process: $shards_one, two_processes: $shards_two},

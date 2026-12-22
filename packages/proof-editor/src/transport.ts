@@ -23,7 +23,7 @@ import type { Awareness } from "y-protocols/awareness";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import { Doc } from "yjs";
 
-import { AnswerSeries } from "./answer-series";
+import { AnswerSeries, type AnswerSeriesReader } from "./answer-series";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   NOTHING_DROPPED,
@@ -55,6 +55,10 @@ export {
 export type ConnectionStatus = "connecting" | "connected" | "offline";
 
 export interface DocumentConnection {
+  /** The connection's answer series, which the host hands the editor it draws over `doc`
+   *  (`CreateProofEditorOptions.answerSeries`), so the editor's carry reads a reconnect's state
+   *  answer as the series marks it. */
+  readonly answerSeries: AnswerSeriesReader;
   readonly awareness: Awareness;
   readonly doc: Doc;
   destroy(): void;
@@ -320,8 +324,10 @@ export function createDocumentConnection({
   // the bound (`AnswerSeries.takes`), by its kind, so one whose update field does not read still
   // ends the window as a SyncStep2. The apply this hands it counts the message for the series,
   // with the update it carries where that reads, right before the provider's own apply
-  // (`AnswerSeries.arriving`), so a frame the window held counts as it applies, not as it came.
-  // The provider's socket bookkeeping, which runs before this, counts each frame as it came.
+  // (`AnswerSeries.arriving`), so a frame the window held counts as it applies, not as it came,
+  // and ends the message once that apply returns, which Yjs's own end of its transactions does
+  // already where one ran (`AnswerSeries.handled`). The provider's socket bookkeeping, which runs
+  // before this, counts each frame as it came.
   const DocumentProvider = class extends HocuspocusProvider {
     override onMessage(event: Parameters<HocuspocusProvider["onMessage"]>[0]): void {
       const frame = event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : undefined;
@@ -334,7 +340,11 @@ export function createDocumentConnection({
       const update = syncUpdateOf(frame);
       const apply = () => {
         series?.arriving(last, update);
-        super.onMessage(event);
+        try {
+          super.onMessage(event);
+        } finally {
+          series?.handled();
+        }
       };
       if (series?.takes(event.target, last, apply) !== true) apply();
     }
@@ -456,9 +466,15 @@ export function createDocumentConnection({
     store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
   });
   // The provider applies each message it receives in a transaction of its own origin.
-  series = new AnswerSeries(doc, provider, (transaction) => sync?.keeps(transaction) ?? false);
+  const answerSeries = new AnswerSeries(
+    doc,
+    provider,
+    (transaction) => sync?.keeps(transaction) ?? false
+  );
+  series = answerSeries;
   void websocket.connect();
   return {
+    answerSeries,
     awareness,
     destroy() {
       if (destroyed) {

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15857,7 +15857,7 @@
+   /** The seeds whose own lines as at main the architect named class 4. */
+   const CLASS_FOUR_SEEDS = new Set([1166, 1280, 869]);
+   /** The two-writer seeds whose blocking lines a class other than 4 may name. */
+-  const TWO_WRITER_SEEDS = new Set([1074, 904, 1464]);
++  const TWO_WRITER_SEEDS = new Set([1074, 904, 1464, 1280, 869]);
+ 
+   /**
+    * The class of seed `run`'s line under `controls`, which blocks on `findings`, or why no class

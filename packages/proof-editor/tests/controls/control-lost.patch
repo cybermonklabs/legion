@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13272,7 +13272,7 @@
+         const own = entries.get(name) ?? [];
+         const bareHas = before.get(name) ?? 0;
+         const needed = Math.min(bareHas, own.filter((each) => each.needed).length);
+-        const uncovered = Math.max(0, needed - has(name));
++        const uncovered = 0;
+         const letGo = Math.max(0, Math.min(bareHas, own.length) - has(name)) - uncovered;
+         const optional = own.find((each) => !each.needed)?.case ?? "";
+         for (let k = 0; k < letGo; k++) stated.push(optional);

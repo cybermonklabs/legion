@@ -318,21 +318,21 @@ test("U22: an edit's parts make one shared Undo step however far apart they run"
   );
 });
 
-test("U23: an edit with a part that cannot be built writes none of its parts", async () => {
+test("U23: an edit with a part that cannot be built writes none of its parts, and answers that it wrote none", async () => {
   await withTwoEditors(
     DOCUMENT,
     (room) => {
       const { alice, sync } = room;
       const texts = () => alice.state.doc.content.content.map((node) => node.textContent);
       const before = texts();
-      dispatchPartsAsOwnUndoStep(alice, [
+      const written = dispatchPartsAsOwnUndoStep(alice, [
         (state) => state.tr.insertText("X", endOfParagraph(state.doc, 0)),
         () => {
           throw new PartTargetGone("its block is gone");
         },
       ]);
       sync();
-      expect(texts()).toEqual(before);
+      expect({ texts: texts(), written }).toEqual({ texts: before, written: false });
     },
     SHARED_UNDO
   );

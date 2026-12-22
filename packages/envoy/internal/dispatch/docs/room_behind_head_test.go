@@ -1703,7 +1703,7 @@ func TestARowStoredAfterAWriteReachesTheRoomsBrowserAfterTheWrite(t *testing.T) 
 // that could not read, ended by a panic, or refused for a catch-up in flight it gave up waiting
 // for - and the room's catch-ups then reach the row another process stored after the write: a fence
 // left on the room's cursor would stop them below the write for good. The wait for a catch-up in
-// flight gives up at the publish's bound (catchUpLock.lockBefore): the follower's read has no
+// flight gives up at the publish's bound (ctxlock.Mutex.LockContext): the follower's read has no
 // deadline of its own, so an unbounded wait would hold the API request for as long as that read.
 func TestAPublishLiftsItsFenceHoweverItEnds(t *testing.T) {
 	t.Parallel()
@@ -1992,7 +1992,7 @@ func commitThenHangUp(t *testing.T, service *Service, artifactID string, ops ...
 // the room stands at the head, behind it or is still loading: the publish takes no request
 // context (Ledger.publish), so nothing of it ends with the client's, and no room is failed for
 // the hang-up. Writes at the head are made eight times over: a catch-up mutex free for the taking
-// must be taken whatever a context says (catchUpLock.lockBefore).
+// must be taken whatever a context says (ctxlock.Mutex.LockContext).
 func TestAClientThatHangsUpAfterItsWriteCommitsLeavesThePublishWhole(t *testing.T) {
 	t.Parallel()
 	settled := func(t *testing.T, service *Service, artifactID string, refused *atomic.Int64, want ...string) {
@@ -2135,12 +2135,12 @@ func TestAPublishThatGivesUpOnAReplacedRoomLeavesTheReplacementAlone(t *testing.
 }
 
 // waitsForTheCatchUpMutex reports whether the goroutine publisher is parked in the wait for a room
-// instance's catch-up mutex (catchUpLock.lockBefore), which neither the service nor a hook of its
-// reports, so its trace is read (goroutinetest).
+// instance's catch-up mutex (ctxlock.Mutex.LockContext), which neither the service nor a hook of
+// its reports, so its trace is read (goroutinetest).
 func waitsForTheCatchUpMutex(publisher uint64) bool {
 	trace, _ := goroutinetest.Trace(publisher)
 	header, _, _ := strings.Cut(trace, "\n")
-	return strings.Contains(header, "[select") && strings.Contains(trace, ".(*catchUpLock).lockBefore(")
+	return strings.Contains(header, "[select") && strings.Contains(trace, "/ctxlock.(*Mutex).LockContext(")
 }
 
 // holdNextLoad holds service's next load of artifactID's room in OnLoadDocument until release.

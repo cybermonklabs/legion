@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14412,7 +14412,7 @@
+    * The named findings. A line with an entry passes only where its findings are exactly the
+    * entry's items, and blocks where they differ; a line with no entry blocks on any finding.
+    */
+-  const NAMED_FINDINGS: readonly NamedFinding[] = [
++  const NAMED_FINDINGS: readonly NamedFinding[] = [] ?? [
+     {
+       seed: 54,
+       delivery: "its own delivery",

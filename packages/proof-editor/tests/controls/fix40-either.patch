@@ -1,0 +1,20 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13798,7 +13798,7 @@
+           const writer = writerOf(ours[q].name);
+           const either = (name: string) =>
+             head.later.has(name) ||
+-            (without !== "either order by the record" &&
++            (false &&
+               head.unseenBy.get(writer)?.has(name) === true);
+           // The run's nearest names on each side in its writer's view that the copy holds: the
+           // head reads it strictly between them.
+@@ -13815,7 +13815,7 @@
+             ["either order", "either order", either, false],
+             ["either order", "either order", either, true],
+           ] as const) {
+-            if (!whole || without === off || (label === "either order" && !between)) continue;
++            if (!whole || without === off) continue;
+             // The block is every letter beside the run on that side in that run's read; the head
+             // holds exactly that block, in its order, on the other side of the run.
+             const near = (k: number) => (back ? out[p + r + k] : out[p - 1 - k]);

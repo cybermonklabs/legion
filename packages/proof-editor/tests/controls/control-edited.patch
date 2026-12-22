@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13021,7 +13021,7 @@
+       ...(without !== "typed copy items" && (writerOf(name) === "Bob" || writerOf(name) === "Carol")
+         ? ["typing"]
+         : []),
+-      ...(without === "edited copy items" ? [] : (head.edited.get(name) ?? [])),
++      ...[],
+     ];
+     if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;
+     return kinds.filter(

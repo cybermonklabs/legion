@@ -11,6 +11,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/ctxlock"
 )
 
 // roomInstance is what one resident room instance records about the durable history behind its
@@ -26,10 +28,10 @@ import (
 // would apply one row twice. A committed live write's publish whose room stands short of the
 // write's base holds it for the catch-up it runs first (catchUpBeforePublish), so a catch-up still
 // broadcasting finishes before the write is broadcast; the publish waits for it no longer than its
-// own bound (catchUpLock.lockBefore). The follower, which runs every room's catch-ups on one lane,
-// waits for it not at all and tries a busy room again shortly (tryCatchUpRoom). Lock order: the
-// document's advisory lock (only a caller that already holds it, a settlement), then catchUp, then
-// the room's state.mu; the catch-up itself never takes the advisory lock.
+// own bound (ctxlock.Mutex.LockContext). The follower, which runs every room's catch-ups on one
+// lane, waits for it not at all and tries a busy room again shortly (tryCatchUpRoom). Lock order:
+// the document's advisory lock (only a caller that already holds it, a settlement), then catchUp,
+// then the room's state.mu; the catch-up itself never takes the advisory lock.
 //
 // unstored is every update made in this instance that only the room holds - a browser's, or a
 // service repair the room's persistence stores - from the moment the room's update observer
@@ -39,7 +41,7 @@ import (
 type roomInstance struct {
 	hold    roomHold
 	cursor  roomCursor
-	catchUp catchUpLock
+	catchUp ctxlock.Mutex
 	// resident is the token of the load this instance stands for, which the bytes of every update
 	// the instance commits count against (classifyDrained, queueUpdateClass), so the unload that
 	// ends the token takes them back (residentLoad). Set once, where the instance is kept
@@ -85,54 +87,6 @@ type roomInstance struct {
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
-}
-
-// catchUpLock is roomInstance.catchUp: a mutex whose holder a caller can wait for under a deadline
-// (lockBefore), which sync.Mutex has no way to do. Its zero value is unlocked.
-type catchUpLock struct {
-	once sync.Once
-	held chan struct{}
-}
-
-func (l *catchUpLock) slot() chan struct{} {
-	l.once.Do(func() { l.held = make(chan struct{}, 1) })
-	return l.held
-}
-
-func (l *catchUpLock) Lock() { l.slot() <- struct{}{} }
-
-// Unlock lets the lock go. Unlocking a lock nobody holds is a bug in the caller, as it is for
-// sync.Mutex, and panics rather than block for good.
-func (l *catchUpLock) Unlock() {
-	select {
-	case <-l.slot():
-	default:
-		panic("docs: unlock of an unlocked catch-up lock")
-	}
-}
-
-// tryLock takes the lock if it is free, and reports whether it did.
-func (l *catchUpLock) tryLock() bool {
-	select {
-	case l.slot() <- struct{}{}:
-		return true
-	default:
-		return false
-	}
-}
-
-// lockBefore takes the lock, or gives up with ctx's error once ctx is done. A free lock is taken
-// whatever ctx says: with both ready, a select picks either at random.
-func (l *catchUpLock) lockBefore(ctx context.Context) error {
-	if l.tryLock() {
-		return nil
-	}
-	select {
-	case l.slot() <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // roomLoad is one room load's record of the durable history behind the room it loads, kept from
@@ -288,11 +242,12 @@ func (load *roomLoad) unfence(versions []persistence.Version) bool {
 	return false
 }
 
-// leftBehind is the instance this load left, or nil before it starts one.
-func (load *roomLoad) leftBehind() *roomInstance {
+// guards reports whether instance is the one this load left, whose cursor took the versions
+// fenced on the load (start).
+func (load *roomLoad) guards(instance *roomInstance) bool {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	return load.instance
+	return load.instance == instance
 }
 
 // tookResidentVersions records write's versions, which this process has just made durable for its
@@ -596,6 +551,9 @@ func (cursor *roomCursor) fence(versions []persistence.Version) {
 	defer cursor.mu.Unlock()
 	cursor.unpublished = withVersions(cursor.unpublished, versions)
 }
+
+// guards reports whether cursor is instance's own.
+func (cursor *roomCursor) guards(instance *roomInstance) bool { return cursor == &instance.cursor }
 
 // unfence takes versions out of the unpublished ones, and reports whether a catch-up left a row
 // above them that no fence now holds back: the caller asks for the catch-up that takes it in.

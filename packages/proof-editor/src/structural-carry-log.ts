@@ -9,14 +9,14 @@
  * the neighbours of the entries in the textblocks it changes visible (`record`). It settles each
  * plan `planCarry` returns into the log, whose entries follow the plan's `moves` into the copies
  * the carry deletes their characters in. The log reads the time from the `now` it is given and
- * holds its entries for 60 s: a copy of what the page deleted that arrives later is left alone,
- * as at `main`. It holds at most 10,000 entries in all; what it drops at that bound goes with a
+ * holds its entries for 60 s: a copy of what the page deleted that arrives later is left alone.
+ * It holds at most 10,000 entries in all; what it drops at that bound goes with a
  * `console.warn` line, while an entry that ages out is the window working and ends without one.
  */
 
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
+import { forEachStructIn, type ItemId, type ItemRange, ItemRangeSet, itemKey } from "./item-ranges";
 import { placingNeighbour } from "./structural-carry-place";
 import {
   addedBy,
@@ -241,7 +241,7 @@ export class DeliberateDeleteLog implements DeletionLog {
    * marks, in the same transaction is no delete (`pairRewrites`). Where equal characters leave
    * open which deleted one the transaction wrote again, a deleted character it may have written
    * again is not logged, and an entry the possible pairings place otherwise retires (`handOver`),
-   * so each comes back, as at `main`. Past 10,000 entries it drops the oldest, with one
+   * so each comes back. Past 10,000 entries it drops the oldest, with one
    * `console.warn` line that says how many.
    *
    * Of every transaction, the page's or another writer's, it reads each textblock it kept whose
@@ -289,26 +289,22 @@ export class DeliberateDeleteLog implements DeletionLog {
       const first = pairRewrites(reading, false);
       const last = pairRewrites(reading, true);
       const pairings = sameRewrites(first.rewrites, last.rewrites)
-        ? [first.rewrites]
-        : [first.rewrites, last.rewrites];
+        ? [new Rewrites(reading, first.rewrites)]
+        : [new Rewrites(reading, first.rewrites), new Rewrites(reading, last.rewrites)];
       if (local) {
-        for (const character of restored) {
-          if (first.unpaired.has(character) || last.unpaired.has(character)) {
-            this.retireCharacter(blockId, character);
-          }
-        }
+        this.retireCharacters(
+          blockId,
+          restored.filter((each) => first.unpaired.has(each) || last.unpaired.has(each))
+        );
       }
       this.handOver(reading, pairings);
       if (!local) continue;
+      const windows = windowsByLook(restored);
       for (const character of deleted) {
-        if (restored.some((each) => writesAgain(each, character))) continue;
+        if (mayWriteAgain(windows, character)) continue;
         const { at: place, content, id, marks } = character;
-        const [before, ...otherBefores] = pairings.map((rewrites) =>
-          rewrittenNeighbour(reading, rewrites, place, -1)
-        );
-        const [after, ...otherAfters] = pairings.map((rewrites) =>
-          rewrittenNeighbour(reading, rewrites, place, 1)
-        );
+        const [before, ...otherBefores] = pairings.map((each) => each.neighbour(place, -1));
+        const [after, ...otherAfters] = pairings.map((each) => each.neighbour(place, 1));
         if (otherBefores.some((each) => !sameId(each, before))) continue;
         if (otherAfters.some((each) => !sameId(each, after))) continue;
         this.add({
@@ -355,16 +351,16 @@ export class DeliberateDeleteLog implements DeletionLog {
    * one in its place, under the same number and time, so the entry keeps its place among the
    * entries and its 60 s. A neighbour the transaction wrote again (its pairing's `rewrites`) hands
    * over its new id; any other hands over the nearest token past it that the transaction kept or
-   * wrote again, the latter as its new id (`rewrittenNeighbour`), as a character deleted beside it
+   * wrote again, the latter as its new id (`Rewrites.neighbour`), as a character deleted beside it
    * would take: a delete of a hard break with the neighbour writes the text past it again.
    * New content the transaction inserted at the deleted neighbour's place hands over nothing: Yjs
    * places it after the whole deleted run, the entry's own item included, so it stands between the
    * entry's neighbours, and the planner places the entry beside it only where Yjs origins make
-   * that certain. The entry retires, and its character comes back as at `main`, where two of the
-   * `pairings` hand it over to different neighbours, and where in each of them the neighbour
+   * that certain. The entry retires, and its character comes back, where two of the `pairings`
+   * hand it over to different neighbours, and where in each of them the neighbour
    * `placingNeighbour` names hands over a character the transaction wrote again.
    */
-  private handOver(reading: UnitReading, pairings: readonly ReadonlyMap<string, ItemId>[]): void {
+  private handOver(reading: UnitReading, pairings: readonly Rewrites[]): void {
     const characters = this.characterEntries.get(reading.blockId);
     if (characters === undefined) return;
     const { tokens, previous, next } = reading;
@@ -381,12 +377,12 @@ export class DeliberateDeleteLog implements DeletionLog {
       // For each token, how many tokens before it the transaction deleted and wrote again.
       const rewritten = new Int32Array(tokens.length + 1);
       for (const [at, token] of tokens.entries()) {
-        const again = token.kind === "deleted" && rewrites.has(itemKey(token.id));
+        const again = token.kind === "deleted" && rewrites.items.has(itemKey(token.id));
         rewritten[at + 1] = rewritten[at] + (again ? 1 : 0);
       }
       const rewroteBetween = (from: number, to: number) => rewritten[to] - rewritten[from + 1] > 0;
       const rewriteOf = (id: ItemId | null) =>
-        id === null ? undefined : rewrites.get(itemKey(id));
+        id === null ? undefined : rewrites.items.get(itemKey(id));
       return (
         entry: LoggedCharacter,
         beforeAt: number | undefined,
@@ -399,13 +395,9 @@ export class DeliberateDeleteLog implements DeletionLog {
         const beforeNew = rewriteOf(entry.before);
         const afterNew = rewriteOf(entry.after);
         const before =
-          beforeAt === undefined
-            ? entry.before
-            : (beforeNew ?? rewrittenNeighbour(reading, rewrites, beforeAt, -1));
+          beforeAt === undefined ? entry.before : (beforeNew ?? rewrites.neighbour(beforeAt, -1));
         const after =
-          afterAt === undefined
-            ? entry.after
-            : (afterNew ?? rewrittenNeighbour(reading, rewrites, afterAt, 1));
+          afterAt === undefined ? entry.after : (afterNew ?? rewrites.neighbour(afterAt, 1));
         const unsure =
           placingNeighbour({ after, before }) === "before"
             ? beforeAt !== undefined &&
@@ -501,56 +493,133 @@ export class DeliberateDeleteLog implements DeletionLog {
   }
 
   /**
-   * Retires the oldest entry of `unitBlockId` that `character` restores: the lowest number, since
-   * an entry that followed a copy is filed after the entries it was logged before. Every other
-   * entry that stands between the same two visible tokens as the restored character retires with
-   * it: Yjs places the restore after the deleted run there, so its place beside each of those
-   * entries says nothing of where the replacer's copy holds them. The restore is noted with the
-   * look of the one it puts back (`restoredLook`), since the replacer's copy can hold that one
-   * elsewhere, in that look.
+   * Retires, for each of `characters` in turn, the oldest entry of `unitBlockId` it restores: the
+   * lowest number, since an entry that followed a copy is filed after the entries it was logged
+   * before. Every other entry that stands between the same two visible tokens as the restored
+   * character retires with it: Yjs places the restore after the deleted run there, so its place
+   * beside each of those entries says nothing of where the replacer's copy holds them. The restore
+   * is noted with the look of the one it puts back (`restoredLook`), since the replacer's copy can
+   * hold that one elsewhere, in that look. The textblock's entries are filed once by content and
+   * neighbour, so each character compares only those whose content and neighbour before it may
+   * restore.
    */
-  private retireCharacter(unitBlockId: string, character: Restored): void {
+  private retireCharacters(unitBlockId: string, characters: readonly Restored[]): void {
     const entries = this.characterEntries.get(unitBlockId);
-    let oldest: number | undefined;
-    let marks = "";
-    for (const [number, logged] of entries ?? []) {
-      if (restores(character, logged) && (oldest === undefined || number < oldest)) {
-        oldest = number;
-        marks = logged.marks;
+    if (entries === undefined || characters.length === 0) return;
+    const byPlace = new Map<string, Set<number>>();
+    const byBefore = new Map<string, Set<number>>();
+    const byAfter = new Map<string, Set<number>>();
+    const keysOf = ({ after, before, content }: LoggedCharacter) => {
+      const beforeKey = windowKey(before, START);
+      return { after: windowKey(after, END), before: beforeKey, place: `${content}\n${beforeKey}` };
+    };
+    for (const [number, logged] of entries) {
+      const keys = keysOf(logged);
+      for (const [files, key] of [
+        [byPlace, keys.place],
+        [byBefore, keys.before],
+        [byAfter, keys.after],
+      ] as const) {
+        const known = files.get(key);
+        if (known === undefined) files.set(key, new Set([number]));
+        else known.add(number);
       }
     }
-    if (oldest === undefined) return;
-    this.remove(oldest);
-    this.restoredItems.delete(itemKey(character.id));
-    this.restoredItems.set(itemKey(character.id), { at: this.now(), marks });
-    for (const [key] of this.restoredItems) {
-      if (this.restoredItems.size <= DELETION_LOG_BOUND) break;
-      this.restoredItems.delete(key);
-    }
-    for (const [number, logged] of [...(entries ?? [])]) {
-      if (sameId(logged.before, character.before) || sameId(logged.after, character.after)) {
-        this.remove(number);
+    const retire = (number: number) => {
+      const logged = entries.get(number);
+      if (logged === undefined) return;
+      const keys = keysOf(logged);
+      byPlace.get(keys.place)?.delete(number);
+      byBefore.get(keys.before)?.delete(number);
+      byAfter.get(keys.after)?.delete(number);
+      this.remove(number);
+    };
+    for (const character of characters) {
+      let oldest: number | undefined;
+      let marks = "";
+      for (const before of character.window) {
+        for (const number of byPlace.get(`${character.content}\n${before}`) ?? []) {
+          const logged = entries.get(number);
+          if (logged === undefined || !restores(character, logged)) continue;
+          if (oldest === undefined || number < oldest) {
+            oldest = number;
+            marks = logged.marks;
+          }
+        }
+      }
+      if (oldest === undefined) continue;
+      retire(oldest);
+      this.restoredItems.delete(itemKey(character.id));
+      this.restoredItems.set(itemKey(character.id), { at: this.now(), marks });
+      for (const [key] of this.restoredItems) {
+        if (this.restoredItems.size <= DELETION_LOG_BOUND) break;
+        this.restoredItems.delete(key);
+      }
+      for (const number of [
+        ...(byBefore.get(windowKey(character.before, START)) ?? []),
+        ...(byAfter.get(windowKey(character.after, END)) ?? []),
+      ]) {
+        retire(number);
       }
     }
   }
 }
 
-/** Whether `character` puts back `deleted`: the same content, between the same neighbours. */
+/** `id` as a key of a restore's window (`Restored.window`), `edge` for `null`. */
+function windowKey(id: ItemId | null, edge: string): string {
+  return id === null ? edge : itemKey(id);
+}
+
+/**
+ * Whether `character` puts back `deleted`: the same content, between the same neighbours. Each
+ * call counts as one logged entry compared (`carryWork.logCompared`).
+ */
 function restores(character: Restored, deleted: Omit<Deleted, "id">): boolean {
-  const { before, after } = deleted;
+  carryWork.logCompared += 1;
   return (
     character.content === deleted.content &&
-    character.window.has(before === null ? START : itemKey(before)) &&
-    character.window.has(after === null ? END : itemKey(after))
+    character.window.has(windowKey(deleted.before, START)) &&
+    character.window.has(windowKey(deleted.after, END))
   );
 }
 
 /**
- * Whether the transaction may have written `deleted` again as `character`, which it inserted: it
- * puts it back (`restores`) in the same marks.
+ * A character's content and marks as one key: a character is one code point and its marks are
+ * JSON, which holds no raw line feed, so the two read apart.
  */
-function writesAgain(character: Restored, deleted: Deleted): boolean {
-  return character.marks === deleted.marks && restores(character, deleted);
+function lookOf({ content, marks }: { readonly content: string; readonly marks: string }): string {
+  return `${content}\n${marks}`;
+}
+
+/**
+ * The windows of the runs of `restored`, by the look of the characters each run holds: the
+ * transaction may have written a deleted character again as one of them (`mayWriteAgain`).
+ */
+function windowsByLook(restored: readonly Restored[]): Map<string, Set<ReadonlySet<string>>> {
+  const windows = new Map<string, Set<ReadonlySet<string>>>();
+  for (const character of restored) {
+    const look = lookOf(character);
+    const known = windows.get(look);
+    if (known === undefined) windows.set(look, new Set([character.window]));
+    else known.add(character.window);
+  }
+  return windows;
+}
+
+/**
+ * Whether the transaction may have written `deleted` again as a character it inserted: one of the
+ * same content and marks whose window (`windowsByLook`) holds both its neighbours (`restores`).
+ */
+function mayWriteAgain(
+  windows: ReadonlyMap<string, ReadonlySet<ReadonlySet<string>>>,
+  deleted: Deleted
+): boolean {
+  const before = windowKey(deleted.before, START);
+  const after = windowKey(deleted.after, END);
+  for (const window of windows.get(lookOf(deleted)) ?? []) {
+    if (window.has(before) && window.has(after)) return true;
+  }
+  return false;
 }
 
 /**
@@ -564,33 +633,127 @@ interface Pairing {
 }
 
 /**
+ * Deleted characters of one look between the same two neighbours, in their order: an inserted
+ * character may write all of them again or none, so a pairing takes them from one end. `indexes`
+ * holds each one's place among the textblock's deleted characters, and those from `start` up to
+ * `end` are left.
+ */
+interface PlaceGroup {
+  readonly before: string;
+  readonly after: string;
+  readonly characters: Deleted[];
+  readonly indexes: number[];
+  start: number;
+  end: number;
+}
+
+/**
+ * The deleted characters `deleted` a pairing has left, by look and then by neighbours, so an
+ * inserted character reads only the groups of its own look rather than every deleted character.
+ */
+function groupsByLook(deleted: readonly Deleted[]): Map<string, PlaceGroup[]> {
+  const looks = new Map<string, PlaceGroup[]>();
+  const places = new Map<string, PlaceGroup>();
+  for (const [index, character] of deleted.entries()) {
+    const look = lookOf(character);
+    const before = windowKey(character.before, START);
+    const after = windowKey(character.after, END);
+    const place = `${look}\n${before} ${after}`;
+    let group = places.get(place);
+    if (group === undefined) {
+      group = { after, before, characters: [], end: 0, indexes: [], start: 0 };
+      places.set(place, group);
+      const known = looks.get(look);
+      if (known === undefined) looks.set(look, [group]);
+      else known.push(group);
+    }
+    group.characters.push(character);
+    group.indexes.push(index);
+    group.end += 1;
+  }
+  return looks;
+}
+
+/**
  * Pairs each character `reading`'s transaction inserted with the first deleted one left that it
- * may have written again (`writesAgain`), from the first inserted on, or, `fromEnd`, with the last
- * one left, from the last inserted on; and the inline nodes it wrote again (`pairInlineNodes`).
- * Equal characters can pair more than one way, and these two pairings are the two extremes.
+ * may have written again (`restores`, in the same marks), from the first inserted on, or,
+ * `fromEnd`, with the last one left, from the last inserted on; and the inline nodes it wrote
+ * again (`pairInlineNodes`). Equal characters can pair more than one way, and these two pairings
+ * are the two extremes.
  */
 function pairRewrites(reading: UnitReading, fromEnd: boolean): Pairing {
   const { deleted, restored } = reading;
-  const left = [...deleted];
+  const left = groupsByLook(deleted);
   const rewrites = new Map<string, ItemId>();
   const unpaired = new Set<Restored>();
   for (let k = 0; k < restored.length; k++) {
     const character = restored[fromEnd ? restored.length - 1 - k : k];
-    let same = -1;
-    for (let at = 0; at < left.length; at++) {
-      if (!writesAgain(character, left[at])) continue;
-      same = at;
-      if (!fromEnd) break;
+    let same: PlaceGroup | undefined;
+    let sameIndex = 0;
+    for (const group of left.get(lookOf(character)) ?? []) {
+      if (group.start === group.end) continue;
+      if (!character.window.has(group.before) || !character.window.has(group.after)) continue;
+      const index = group.indexes[fromEnd ? group.end - 1 : group.start];
+      if (same === undefined || (fromEnd ? index > sameIndex : index < sameIndex)) {
+        same = group;
+        sameIndex = index;
+      }
     }
-    if (same < 0) {
+    if (same === undefined) {
       unpaired.add(character);
       continue;
     }
-    rewrites.set(itemKey(left[same].id), character.id);
-    left.splice(same, 1);
+    const taken = same.characters[fromEnd ? --same.end : same.start++];
+    rewrites.set(itemKey(taken.id), character.id);
   }
   pairInlineNodes(reading, rewrites);
   return { rewrites, unpaired };
+}
+
+/**
+ * The characters and inline nodes a pairing wrote again (`items`, by the deleted one's id), and
+ * the neighbour of each token of `reading` on either side: the nearest visible token, or a token
+ * the transaction deleted and wrote again, as the item it wrote, or `null` at the textblock's
+ * start or end. A transaction that deletes a hard break merges two texts and writes the tail of
+ * one again, so a character it deletes beside that tail keeps the tail's new item as its
+ * neighbour. The neighbours are read for every token at once, the first time one is asked.
+ */
+class Rewrites {
+  private sides:
+    | { readonly before: readonly (ItemId | null)[]; readonly after: readonly (ItemId | null)[] }
+    | undefined;
+
+  constructor(
+    private readonly reading: UnitReading,
+    readonly items: ReadonlyMap<string, ItemId>
+  ) {}
+
+  /** The neighbour of the token at `at` in the direction `step`. */
+  neighbour(at: number, step: -1 | 1): ItemId | null {
+    this.sides ??= this.read();
+    return (step < 0 ? this.sides.before : this.sides.after)[at];
+  }
+
+  private read() {
+    const { tokens } = this.reading;
+    const standing = (token: Token): ItemId | undefined => {
+      if (token.kind === "visible") return token.id;
+      return token.kind === "deleted" ? this.items.get(itemKey(token.id)) : undefined;
+    };
+    const before = new Array<ItemId | null>(tokens.length);
+    const after = new Array<ItemId | null>(tokens.length);
+    let last: ItemId | null = null;
+    for (let at = 0; at < tokens.length; at++) {
+      before[at] = last;
+      last = standing(tokens[at]) ?? last;
+    }
+    last = null;
+    for (let at = tokens.length - 1; at >= 0; at--) {
+      after[at] = last;
+      last = standing(tokens[at]) ?? last;
+    }
+    return { after, before };
+  }
 }
 
 /** Whether two pairings write the same deleted characters again as the same ones. */
@@ -657,53 +820,46 @@ function readTransaction(
   for (const [client, ranges] of deleteSet.clients) {
     const structs = doc.store.clients.get(client);
     if (structs === undefined) continue;
-    for (const { clock: rangeStart, len } of ranges) {
-      for (let index = Y.findIndexSS(structs, rangeStart); index < structs.length; index++) {
-        const struct = structs[index];
-        if (struct.id.clock >= rangeStart + len) break;
-        carryWork.logScanned += 1;
-        if (!(struct instanceof Y.Item) || addedBy(transaction, struct)) continue;
-        const { content } = struct;
-        // ProseMirror fills a list it empties with a new item, which y-prosemirror writes into
-        // the deleted item's element: the element stays, and only its block id goes. A promotion
-        // keeps an element too, but hands it the block id of the row it deletes (`handed`).
-        if (struct.parentSub === BLOCK_ID_ATTR) {
-          const owner = struct.parent;
-          const [before] = content.getContent();
-          if (owner instanceof Y.XmlElement && typeof before === "string") {
-            const kept = owner._item;
-            if (
-              kept !== null &&
-              !kept.deleted &&
-              isCarryContainer(owner) &&
-              !addedBy(transaction, kept) &&
-              !excluded.has(kept.id.client, kept.id.clock)
-            ) {
-              relabeled.push({ blockId: before, owner });
-            }
+    forEachStructIn(structs, ranges, (struct) => {
+      carryWork.logScanned += 1;
+      if (!(struct instanceof Y.Item) || addedBy(transaction, struct)) return;
+      const { content } = struct;
+      // ProseMirror fills a list it empties with a new item, which y-prosemirror writes into
+      // the deleted item's element: the element stays, and only its block id goes. A promotion
+      // keeps an element too, but hands it the block id of the row it deletes (`handed`).
+      if (struct.parentSub === BLOCK_ID_ATTR) {
+        const owner = struct.parent;
+        const [before] = content.getContent();
+        if (owner instanceof Y.XmlElement && typeof before === "string") {
+          const kept = owner._item;
+          if (
+            kept !== null &&
+            !kept.deleted &&
+            isCarryContainer(owner) &&
+            !addedBy(transaction, kept) &&
+            !excluded.has(kept.id.client, kept.id.clock)
+          ) {
+            relabeled.push({ blockId: before, owner });
           }
-          continue;
         }
-        if (content instanceof Y.ContentString) {
-          keptTextblock(textOwner(struct.parent), true);
-          continue;
-        }
-        if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlElement))
-          continue;
-        // Every block holds a block id, so an element without one is an inline node.
-        const blockId = blockIdBefore(transaction, content.type);
-        if (blockId === undefined) {
-          keptTextblock(struct.parent, false);
-          continue;
-        }
-        const { client: itemClient, clock: itemClock } = struct.id;
-        if (!isCarryContainer(content.type) || excluded.has(itemClient, itemClock)) {
-          continue;
-        }
-        handed.add(blockId);
-        if (!written.has(blockId)) elements.push(blockId);
+        return;
       }
-    }
+      if (content instanceof Y.ContentString) {
+        keptTextblock(textOwner(struct.parent), true);
+        return;
+      }
+      if (!(content instanceof Y.ContentType) || !(content.type instanceof Y.XmlElement)) return;
+      // Every block holds a block id, so an element without one is an inline node.
+      const blockId = blockIdBefore(transaction, content.type);
+      if (blockId === undefined) {
+        keptTextblock(struct.parent, false);
+        return;
+      }
+      const { client: itemClient, clock: itemClock } = struct.id;
+      if (!isCarryContainer(content.type) || excluded.has(itemClient, itemClock)) return;
+      handed.add(blockId);
+      if (!written.has(blockId)) elements.push(blockId);
+    });
   }
   const units = [...textblocks].flatMap(([textblock, { blockId, deleted, unit }]) =>
     (local && deleted) || holdsCharacters(blockId)
@@ -873,30 +1029,6 @@ function readTextblock(
     at = last;
   }
   return { blockId, deleted, formats, next, previous, restored, tokens, unit };
-}
-
-/**
- * The neighbour of the token at `at` of `reading` in the direction `step`: the nearest visible
- * token, or a token the transaction deleted and wrote again, as the item it wrote (`rewrites`), or
- * `null` at the textblock's start or end. A transaction that deletes a hard break merges two texts
- * and writes the tail of one again, so a character it deletes beside that tail keeps the tail's
- * new item as its neighbour.
- */
-function rewrittenNeighbour(
-  reading: UnitReading,
-  rewrites: ReadonlyMap<string, ItemId>,
-  at: number,
-  step: -1 | 1
-): ItemId | null {
-  const { tokens } = reading;
-  for (let k = at + step; k >= 0 && k < tokens.length; k += step) {
-    const token = tokens[k];
-    if (token.kind === "visible") return token.id;
-    if (token.kind !== "deleted") continue;
-    const id = rewrites.get(itemKey(token.id));
-    if (id !== undefined) return id;
-  }
-  return null;
 }
 
 /**

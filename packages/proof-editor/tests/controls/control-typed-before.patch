@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13314,7 +13314,7 @@
+           // letter's look, and the page deletes the copy in that look; main and the run with no
+           // structural edit keep it, and that run keeps the deleted letter too.
+           if (
+-            without !== "the typed letter before a deleted one" &&
++            false &&
+             head.collectedArrived &&
+             writerOf(name) === "Alice" &&
+             mainHas(name) > 0

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13041,7 +13041,7 @@
+     const reads = (played: Played) =>
+       (played.reads.get(surface) ?? []).some(({ id }) => played.nameOf(id) === name);
+     const back =
+-      without !== "the comeback's order and look" &&
++      false &&
+       kinds.includes("delete") &&
+       head.deletedNames.has(name) &&
+       !head.record.some((entry) => entry.name === name) &&

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13798,7 +13798,7 @@
+           const writer = writerOf(ours[q].name);
+           const either = (name: string) =>
+             head.later.has(name) ||
+-            (without !== "either order by the record" &&
++            (false &&
+               head.unseenBy.get(writer)?.has(name) === true);
+           // The run's nearest names on each side in its writer's view that the copy holds: the
+           // head reads it strictly between them.

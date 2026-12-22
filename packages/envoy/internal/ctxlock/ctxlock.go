@@ -32,22 +32,29 @@ func (m *Mutex) Lock() { m.ready() <- struct{}{} }
 // Otherwise it waits for m's holder to unlock it, unless ctx ends first: then it answers
 // ctx.Err(), holding nothing.
 func (m *Mutex) LockContext(ctx context.Context) error {
-	slot := m.ready()
-	select {
-	case slot <- struct{}{}:
+	if m.TryLock() {
 		return nil
-	default:
 	}
 	select {
-	case slot <- struct{}{}:
+	case m.ready() <- struct{}{}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-// Unlock unlocks m, which Lock or LockContext locked. Unlocking a mutex that is not locked
-// panics, where sync.Mutex ends the program.
+// TryLock locks m if it is free and reports whether it did. It never waits.
+func (m *Mutex) TryLock() bool {
+	select {
+	case m.ready() <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// Unlock unlocks m, which Lock, LockContext or TryLock locked. Unlocking a mutex that is not
+// locked panics, where sync.Mutex ends the program.
 func (m *Mutex) Unlock() {
 	select {
 	case <-m.ready():

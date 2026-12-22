@@ -52,6 +52,7 @@ import {
 import * as carryPlanner from "../src/structural-carry";
 import * as absentReading from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
+import * as explanation from "../src/structural-carry-explain";
 import { DeliberateDeleteLog } from "../src/structural-carry-log";
 import {
   STRUCTURAL_CARRY_META,
@@ -3581,19 +3582,16 @@ describe("a reconnect's state answer, which ygo cuts into messages, brings Alice
       const onlyWhereNotWhole = async <T>(run: () => Promise<T>): Promise<T> => {
         const plan = carryPlanner.planCarry;
         const gated = spyOn(carryPlanner, "planCarry").mockImplementation(
-          (transaction, own, log, pending, unwritten, parks, earlierCopy, suppressed) =>
-            plan(
-              transaction,
-              own,
-              log,
-              pending,
-              unwritten,
-              parks,
-              Object.getPrototypeOf(transaction) === Y.Transaction.prototype
-                ? earlierCopy
-                : undefined,
-              suppressed
-            )
+          (transaction, own, log, pending, options) =>
+            plan(transaction, own, log, pending, {
+              unwritten: options?.unwritten,
+              parksMore: options?.parksMore,
+              earlierCopy:
+                Object.getPrototypeOf(transaction) === Y.Transaction.prototype
+                  ? options?.earlierCopy
+                  : undefined,
+              suppressed: options?.suppressed,
+            })
         );
         try {
           return await run();
@@ -9465,7 +9463,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /**
    * Seeds :bun_test runs past its count (`seedRuns`), with no case of their own: each holds its
    * letters as the trace gives only where the carry deletes by item and reads looks as each writer
-   * wrote them, 254 the looks Bob's page wrote its own letters with before its format cleanup,
+   * wrote them, 254 its letters, which read under the fourth case and the second case's comeback,
    * 1014 and 1431 the letter Bob typed again, which her copy's equal letter elsewhere (her paste of
    * his earlier one, or that earlier one) does not stand for, and 174 Alice's own letter, which her
    * move reaches Bob with in a reconnect: the answer in one frame needs the eighth case there, and
@@ -17333,6 +17331,28 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     }
   });
 
+  test("seed 631's break 2, which Bob's page carries, reads at the end of the text after o5, which Carol's edit touched, away from the place the run with no structural edit gives it before o3 and o4: at the third-writer family's carried place, worse than main, and nothing blocks; without that carried place (a control), its order blocks worse than main on every surface, naming o3 and o4", async () => {
+    const judged = await judgeSeed(631);
+    expect(judged.verdict.slice(0, 3)).toBe("(f)");
+    expect(judged.stated).toContain(
+      "a carried character among the third writer's or the Undo's edits (worse than main)"
+    );
+    expect(judged.head.thirdEdited.has("o5")).toBe(true);
+    for (const read of judged.head.reads.values()) {
+      const [before, last] = read.slice(-2);
+      expect([judged.head.nameOf(before.id), judged.head.nameOf(last.id)]).toEqual([
+        "o5",
+        "break 2",
+      ]);
+      expect(judged.head.carries(read).has(last.id)).toBe(true);
+    }
+    const control = await judgeSeed(631, "the third writer's carried place");
+    expect(control.verdict.slice(0, 3)).toBe("(b)");
+    expect(
+      control.findings.map(({ items, kind, surface }) => `${kind} ${items?.join(" ")} ${surface}`)
+    ).toEqual([...control.head.reads.keys()].map((surface) => `order o3:kept o4:kept ${surface}`));
+  });
+
   test("seed 373 reads the seed's d o0 in Alice's look, as main does, where the run with no structural edit reads it in Carol's, beside a run of equal letters in main's read, so its look passes in the looks' family; without main's runs (a control), its look blocks as at main on every surface", async () => {
     const judged = await judgeSeed(373);
     expect(judged.worse).toEqual([]);
@@ -17400,15 +17420,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict.slice(0, 3)).toBe("(c)");
   });
 
-  test("seed 235 reads Carol's carried a away from the place the run with no structural edit gives it, beside a letter her own edit deleted, which vouches for none of that edit's letters, so its order, worse than main on every surface, is a named finding of class 5; without the third writer's carried place (a control), it blocks", async () => {
+  test("seed 235 reads Carol's carried a away from the place the run with no structural edit gives it, beside a letter her own edit deleted, which vouches for none of that edit's letters, so its order, worse than main on every surface, is a named finding of class 5", async () => {
     const judged = await judgeSeed(235);
     expect(judged.worse).toEqual([]);
     expect(judged.stated).toContain("a named finding of class 5");
     expect(judged.named.map(({ items, kind, surface }) => `${kind} ${items} ${surface}`)).toEqual(
       [...judged.head.reads.keys()].map((surface) => `order c2:lacked ${surface}`)
     );
-    const unplaced = await judgeSeed(235, "the third writer's carried place");
-    expect(surfacesOf(unplaced, "order")).not.toEqual([]);
   });
 
   /** The controls a named finding's delivery names. */
@@ -17494,8 +17512,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     });
   }
 
-  const firstOfEachClass = [...new Map(NAMED_FINDINGS.map((each) => [each.class, each])).values()];
-  for (const entry of firstOfEachClass) {
+  const lastOfEachClass = [...new Map(NAMED_FINDINGS.map((each) => [each.class, each])).values()];
+  for (const entry of lastOfEachClass) {
     test(`seed ${entry.seed}, ${entry.delivery}: its entry relabelled to another class or label, or to none (a control each), is refused, and the line blocks`, async () => {
       const classes = Object.keys(NAMED_CLASSES).map(Number) as (keyof typeof NAMED_CLASSES)[];
       const labels: NamedFinding["class"][] = [COMES_BACK, COMES_BACK_AT_END];
@@ -17724,7 +17742,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(entryRefusal(relabelled, plainCls, plain, plain.named)).toBeDefined();
   });
 
-  test("class 5 names an order worse than main on a two-writer seed only for seeds 1074, 904 and 1464: seed 904's order is class 5, and the same line on 1280 or 869, two-writer seeds whose own lines are class 4 (a control each), takes no class, so a class-5 entry is refused", async () => {
+  test("class 5 names an order worse than main on a two-writer seed only for seeds 1074, 904 and 1464: seed 904's order is class 5, and the same two-writer line under the number of seed 1280 or 869, which are outside that list and have a third writer (a control each), takes no class, so a class-5 entry is refused", async () => {
     const line = await judgeSeed(904);
     expect(line.head.twoWriters).toBe(true);
     const entry = ownEntry(904);
@@ -17733,6 +17751,31 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     for (const run of [1280, 869]) {
       const cls = classOf(run, undefined, line.head, line.main, line.named);
       expect(cls).not.toBe(5);
+      expect(entryRefusal(entry, cls, line, line.named)).toBeDefined();
+    }
+  });
+
+  test("class 3 names a third writer's letters lost as at main only through the room relay, in one merged frame, with Carol live: seed 1341's line is class 3 and its entry holds; the same line read with the sender relay (seed 17's trace), with separate frames, or with Carol offline (seed 53's trace), each one part changed, is class 6, so its class-3 entry is refused", async () => {
+    const partsOf = (run: number) => {
+      const { carolSees, relay, via } = drawTrace(run);
+      return { live: carolSees !== undefined && carolSees !== "neither", relay, via };
+    };
+    expect(partsOf(1341)).toEqual({ live: true, relay: "room", via: "one merged frame" });
+    expect(partsOf(17)).toEqual({ live: true, relay: "sender", via: "one merged frame" });
+    expect(partsOf(53)).toEqual({ live: false, relay: "room", via: "one merged frame" });
+    const line = await judgeSeed(1341);
+    const entry = ownEntry(1341);
+    expect(entry.class).toBe(3);
+    expect(classOf(1341, undefined, line.head, line.main, line.named)).toBe(3);
+    expect(entryRefusal(entry, 3, line, line.named)).toBeUndefined();
+    const changed: readonly [number, Controls | undefined][] = [
+      [17, undefined],
+      [1341, { via: "separate frames" }],
+      [53, undefined],
+    ];
+    for (const [run, controls] of changed) {
+      const cls = classOf(run, controls, line.head, line.main, line.named);
+      expect(cls).toBe(6);
       expect(entryRefusal(entry, cls, line, line.named)).toBeDefined();
     }
   });
@@ -18108,7 +18151,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const judged = await judgeSeed(1240);
     expect(judged.findings).toEqual([]);
     expect(judged.stated).toContain("the second case's comeback");
-    const windowRead = spyOn(alignment, "uncertainBound").mockImplementation(() => false);
+    const windowRead = spyOn(explanation, "uncertainBound").mockImplementation(() => false);
     try {
       const control = await judgeSeed(1240);
       expect(surfacesOf(control, "lost")).not.toEqual([]);
@@ -18164,14 +18207,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(restored.verdict.slice(0, 3)).toBe("(c)");
     expect(lostBySurface(restored)).toEqual(
       [...restored.head.reads.keys()].map((surface) => [surface, ["c0:lacked", "c1:lacked"]])
-    );
-  });
-
-  test("seed 756, judged with no carry: Carol's paste reused o0's item, and every surface loses exactly her pasted c2 and break 0, as at main", async () => {
-    const control = await judgeSeed(756, "the carry");
-    expect(control.verdict.slice(0, 3)).toBe("(c)");
-    expect(lostBySurface(control)).toEqual(
-      [...control.head.reads.keys()].map((surface) => [surface, ["break 0:lacked", "c2:lacked"]])
     );
   });
 
@@ -18377,9 +18412,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect([unbound.findings, unbound.stated]).toEqual([[], ["a third writer or the Undo"]]);
   });
 
-  test("an item Carol's edit reused vouches for none of that edit's letters: seed 756's paste reused o0's item and typed c0, c1 and c2, so where o0 is the only neighbour of an order pair that holds her c2, which the record holds only as carried, read before o1 as main reads it where the run with no structural edit reads it after o1, o0 vouches for nothing and the pair c2 o1 blocks; with o0's touch recorded as by no edit (a control), o0 vouches for c2, and the pair passes under the third-writer family", async () => {
+  test("an item Carol's edit reused vouches for none of that edit's letters: seed 756's paste reused o0's item and typed c0, c1 and c2, and with no carry loses exactly her pasted c2 and break 0 on every surface, as at main; where o0 is the only neighbour of an order pair that holds her c2, which the record holds only as carried, read before o1 as main reads it where the run with no structural edit reads it after o1, o0 vouches for nothing and the pair c2 o1 blocks; with o0's touch recorded as by no edit (a control), o0 vouches for c2, and the pair passes under the third-writer family", async () => {
     const { head: pasted } = await judgeSeed(756);
     expect(pasted.thirdEdited.get("o0")).toEqual([new Set(["c0", "c1", "c2"])]);
+    const uncarried = await judgeSeed(756, "the carry");
+    expect(uncarried.verdict.slice(0, 3)).toBe("(c)");
+    expect(lostBySurface(uncarried)).toEqual(
+      [...uncarried.head.reads.keys()].map((surface) => [surface, ["break 0:lacked", "c2:lacked"]])
+    );
     const record = [{ carried: true, letter: "x", look: "x[]", name: "c2", needed: true }];
     const order = (thirdEdited: Played["thirdEdited"]) => {
       const head = writtenRun("o0=a c2=x o1=b", { record, thirdEdited });
@@ -21243,7 +21283,7 @@ describe("a letter Bob kept is paired with Alice's copy by the look its writer w
         },
       ];
       const refused: Refusal[] = [];
-      const explained = alignment.explainLogged(
+      const explained = explanation.explainLogged(
         unit,
         target,
         matches,

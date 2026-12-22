@@ -16,10 +16,10 @@ import {
   ALIGNMENT_BOUND,
   alignTokens,
   alignTokensBanded,
-  explainLogged,
   type TargetToken,
   type UnitToken,
 } from "../src/structural-carry-alignment";
+import { explainLogged } from "../src/structural-carry-explain";
 import { DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PendingMoveStore } from "../src/structural-carry-pending";
 import type { LoggedPlace } from "../src/structural-carry-place";
@@ -491,9 +491,11 @@ function collectedRun(base: AnswerBase, typed: string, perToken: boolean): Colle
     const frameDeleted = perToken
       ? (id: ItemId) => Y.isDeleted(Y.mergeDeleteSets([updateDeletes(answer)]), id)
       : fromSeries;
-    plan = planCarry(transaction, own, log, pending, [], undefined, undefined, false, (id) => {
-      asks += 1;
-      return frameDeleted(id);
+    plan = planCarry(transaction, own, log, pending, {
+      frameDeleted: (id) => {
+        asks += 1;
+        return frameDeleted(id);
+      },
     });
     elapsed = performance.now() - start;
   };

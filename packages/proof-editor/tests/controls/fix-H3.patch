@@ -1,0 +1,12 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14021,8 +14021,7 @@
+     // head reads, and, where the carry placed a twin of a copy letter, again with those twins left
+     // out, as main's comparison leaves them, since a twin read first takes its name's key and
+     // would hide the copy letter's pairs.
+-    const passes =
+-      placedTwins.size === 0 ? [copyTwice] : [copyTwice, new Set([...copyTwice, ...placedTwins])];
++    const passes = [copyTwice];
+     for (const kept of passes) {
+       const plain = placesOf(kept);
+       const { base, judgedAtMain, ours, placedAmongCopy, same } = plain;

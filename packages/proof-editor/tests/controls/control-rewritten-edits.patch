@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13023,7 +13023,7 @@
+         : []),
+       ...(without === "edited copy items" ? [] : (head.edited.get(name) ?? [])),
+     ];
+-    if (without === "rewritten letters as edits" || !writtenAgain(head, name)) return kinds;
++    return kinds;
+     return kinds.filter(
+       (kind) => kind !== "move by a break" && kind !== "undone delete" && kind !== "delete"
+     );

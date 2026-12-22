@@ -1,0 +1,12 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -12909,8 +12909,7 @@
+           // The pages whose own edit wrote `name` again, by the record's edits: Bob's Undo or
+           // break edit, and Carol's edit; each in the mark of its own item of that name.
+           const again = [
+-            ...(bobRestored.has(name) || bobs.breakWritten.has(name) ? ["Bob"] : []),
+-            ...([...carolRewriteIds.values()].includes(name) ? ["Carol"] : []),
++
+           ];
+           return [
+             ...typed,

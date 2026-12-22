@@ -1,0 +1,33 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13237,7 +13237,7 @@
+       entries.set(entry.name, [...(entries.get(entry.name) ?? []), entry]);
+     }
+     const letterOf = new Map(head.record.map(({ letter, name }) => [name, letter]));
+-    for (const played of [head, bare]) {
++    for (const played of [head, bare, main]) {
+       for (const { id, look } of played.reads.get(surface) ?? []) {
+         const name = played.nameOf(id);
+         if (name !== undefined && !letterOf.has(name)) letterOf.set(name, bareLook(look));
+@@ -13347,16 +13347,18 @@
+       // of equal letters no longer than that run is in the run with no structural edit.
+       let over = 0;
+       let excused = 0;
++      let comebacks = names.filter(
++        (each) => head.deletedNames.has(each) && !entries.has(each)
++      ).length;
+       for (const name of names) {
+         let extra = Math.max(0, has(name) - (entries.get(name)?.length ?? 0));
+         if (extra === 0) continue;
+         const more = extra;
+         if (
+           without !== "the second case's comeback" &&
+-          head.deletedNames.has(name) &&
+-          !entries.has(name) &&
+-          mainHas(name) > 0
++          comebacks > 0
+         ) {
++          comebacks--;
+           extra--;
+           stated.push("the second case's comeback");
+         }

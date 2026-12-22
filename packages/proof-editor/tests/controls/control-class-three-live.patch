@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -15895,7 +15895,7 @@
+       }
+       const { carolSees, relay, via } = drawTrace(run);
+       const live = carolSees !== undefined && carolSees !== "neither";
+-      if (relay === "room" && (controls?.via ?? via) === "one merged frame" && live) return 3;
++      if (relay === "room" && (controls?.via ?? via) === "one merged frame") return 3;
+       if (carolSees === undefined) return "a third writer's letter on a seed with no third writer";
+       const count = (played: Played, name: string, surface: string) =>
+         (played.reads.get(surface) ?? []).filter(({ id }) => played.nameOf(id) === name).length;

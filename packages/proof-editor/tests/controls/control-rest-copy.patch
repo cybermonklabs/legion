@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13895,7 +13895,7 @@
+       // fourth case matched a collected item, the item main holds right after the writer's run
+       // in the run with no structural edit.
+       const restAfterCopy = (ourList: Shared, theirList: Shared) => {
+-        if (without === "the fourth case's rest after its copy") return undefined;
++        return undefined;
+         const order = keyed(bare, bare.reads.get(surface) ?? []).map(({ name }) => name);
+         const held = new Set(named.map(({ name }) => name));
+         for (const writer of ["Bob", "Carol"] as const) {

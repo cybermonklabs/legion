@@ -145,6 +145,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       doc.getXmlFragment("prosemirror").insert(0, [paragraph]);
     }
     const connection: FakeConnection = {
+      // The fake editor reads no series: the page hands this one on, and a row checks it does.
+      answerSeries: {} as DocumentConnection["answerSeries"],
       awareness: new Awareness(doc),
       destroyed: false,
       destroy() {

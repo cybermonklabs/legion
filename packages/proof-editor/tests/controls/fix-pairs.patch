@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13134,7 +13134,7 @@
+    */
+   const touchVouches = (head: Played, name: string, letter: string) =>
+     (writerOf(name) === "Carol" && head.sameEdit.get(name)?.has(letter) !== true) ||
+-    (head.thirdEdited.get(name) ?? []).some((edit) => !edit.has(letter));
++    (head.thirdEdited.get(name) ?? []).length > 0;
+ 
+   /**
+    * The letters and breaks `head` reads on `surface` against the record and the run with no

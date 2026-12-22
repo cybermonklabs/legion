@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -14099,7 +14099,7 @@
+       // main. It stands only where such a recorded edit touches a neighbour of it in the head
+       // that the page does not carry itself.
+       const carriedPlace = (name: string) => {
+-        if (without === "the third writer's carried place") return false;
++        return false;
+         const own = named.filter((each) => each.name === name && carried.has(each.token.id));
+         return (
+           own.length > 0 &&

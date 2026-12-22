@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13223,7 +13223,7 @@
+       name: string,
+       holds: (head: number, bare: number, lost: number) => boolean
+     ) => {
+-      if (without === "equal letters by item") return false;
++      return false;
+       const run = equalRun(name);
+       return run.adjacent && holds(run.head, run.bare, run.lost);
+     };

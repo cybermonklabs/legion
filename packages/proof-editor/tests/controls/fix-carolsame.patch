@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13133,7 +13133,7 @@
+    * type `letter`.
+    */
+   const touchVouches = (head: Played, name: string, letter: string) =>
+-    (writerOf(name) === "Carol" && head.sameEdit.get(name)?.has(letter) !== true) ||
++    writerOf(name) === "Carol" ||
+     (head.thirdEdited.get(name) ?? []).some((edit) => !edit.has(letter));
+ 
+   /**

@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -10587,7 +10587,7 @@
+           const named = bobView.slice(edit.at, edit.at + edit.length);
+           const byItem = (bobs.nodesTook.get(index) ?? []).map((id) => nodeNames.get(id));
+           const nodes =
+-            without === "nodes by place" || byItem.some((name) => name === undefined)
++            true || byItem.some((name) => name === undefined)
+               ? named.filter((source) => !letters.has(source))
+               : byItem.flatMap((name) => (name === undefined ? [] : [name]));
+           const gone = new Set([...(bobs.took.get(index) ?? []), ...nodes]);

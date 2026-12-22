@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13525,7 +13525,7 @@
+         !carried.has(token.id) ||
+         !bareKeys.has(key) ||
+         !offPlace(key) ||
+-        without === "stated break places" ||
++        true ||
+         writerOf(name) !== "Bob" ||
+         breaks === 0
+       )

@@ -1,0 +1,20 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13844,7 +13844,7 @@
+       const besideRewritten = (ourList: Shared, theirList: Shared) => {
+         if (without === "rewritten stretches") return undefined;
+         const again = (name: string) => writtenAgain(head, name);
+-        const lacked = (name: string) => !mainNames.has(name) && carriedNames.has(name);
++        const lacked = (name: string) => !mainNames.has(name);
+         const leave = new Set<string>();
+         for (let k = 0; k < slots.length; ) {
+           if (!again(slots[k].name)) {
+@@ -13878,7 +13878,7 @@
+           const heldBeside = beside.filter((key) => at(key) >= 0);
+           if (
+             beside.every((key) => at(key) >= lo && at(key) <= hi) &&
+-            heldBeside.every((key, i) => i === 0 || at(heldBeside[i - 1]) < at(key))
++            heldBeside.length >= 0
+           ) {
+             for (const key of beside) leave.add(key);
+           }

@@ -41,8 +41,10 @@ import { type Parked, parkedOf, parksMore } from "../src/parked-updates";
 import { planCarry } from "../src/structural-carry";
 import * as absent from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
+import * as explanation from "../src/structural-carry-explain";
 import { DELETION_LOG_BOUND, DeliberateDeleteLog } from "../src/structural-carry-log";
 import { PENDING_MOVE_BOUND, PendingMoveStore } from "../src/structural-carry-pending";
+import { expandedMembers, marksKey } from "../src/structural-carry-read";
 import { LookCounts, sparePool, UnlikePool } from "../src/structural-carry-spare";
 import * as carryTarget from "../src/structural-carry-target";
 import {
@@ -50,8 +52,10 @@ import {
   type CarryPlan,
   carryWork,
   type DeletionLog,
+  type Member,
   type PendingMoveRecord,
   type PendingMoves,
+  type Refusal,
   resetCarryWork,
 } from "../src/structural-carry-types";
 import type { AlignedUnit } from "../src/structural-carry-units";
@@ -152,14 +156,9 @@ function watchCarry(doc: Y.Doc, books?: Books): Watch {
     const state = Y.encodeStateAsUpdate(doc);
     const log = books?.log ?? NO_LOG;
     const before = parked.get(transaction);
-    const plan = planCarry(
-      transaction,
-      watch.own,
-      log,
-      books?.pending ?? NO_PENDING,
-      [],
-      before === undefined ? undefined : () => parksMore(before, doc)
-    );
+    const plan = planCarry(transaction, watch.own, log, books?.pending ?? NO_PENDING, {
+      parksMore: before === undefined ? undefined : () => parksMore(before, doc),
+    });
     if (!Buffer.from(state).equals(Buffer.from(Y.encodeStateAsUpdate(doc)))) watch.mutated = true;
     if (plan === undefined) return;
     watch.fallbacks.push(...plan.fallbacks);
@@ -1950,6 +1949,7 @@ describe("no work for an ordinary transaction", () => {
       carried: [],
       explained: [],
       logBlocks: 0,
+      logCompared: 0,
       logScanned: 0,
       passed: 0,
       refused: [],
@@ -3456,7 +3456,7 @@ describe("a window bounded by a kept letter that may pair with a deleted letter'
     expect(plans).toEqual([]);
     expect(reads).toEqual(copy);
     expect(live).toContainEqual(alicesC);
-    const windowRead = spyOn(alignment, "uncertainBound").mockImplementation(() => false);
+    const windowRead = spyOn(explanation, "uncertainBound").mockImplementation(() => false);
     try {
       const control = keptLetterPairsWithADeletedCopy();
       expect(control.plans).toHaveLength(1);
@@ -4542,13 +4542,13 @@ function targetTokensReading(
  * reads as no token of the page's. Answers whether a unit was read so.
  */
 function boundaryFirst(run: () => void): boolean {
-  const explain = alignment.explainLogged;
+  const explain = explanation.explainLogged;
   let reached = false;
   // The seam leans on how the planner calls `explainLogged`, which no type pins: `explain` hands
   // it the unit's own tokens array, which `lostRuns` reads next, and `held`, the boundary that
   // `lostRuns` reads for the same replacer and copy clock; and it calls it only for a unit with
   // logged deletes, so a unit that logs none never reaches the seam, which `reached` reports.
-  const spy = spyOn(alignment, "explainLogged").mockImplementation(
+  const spy = spyOn(explanation, "explainLogged").mockImplementation(
     (unit, target, matches, replacer, logged, order, members, held, refused) => {
       const explained = explain(
         unit,
@@ -5444,5 +5444,157 @@ describe("the formats around a compensating delete", () => {
     } finally {
       skip.mockRestore();
     }
+  });
+});
+
+describe("a run of collected letters among a replaced element's members", () => {
+  /** Whole numbers below the bound each call names, from a generator started at `seed`. */
+  function draws(seed: number): (below: number) => number {
+    let state = seed;
+    return (below) => {
+      state = (state * 1_103_515_245 + 12_345) & 0x7fffffff;
+      return state % below;
+    };
+  }
+
+  interface Explanation {
+    readonly unit: alignment.UnitToken[];
+    readonly target: alignment.TargetToken[];
+    readonly members: Member[];
+    readonly logged: {
+      readonly content: string;
+      readonly marks: string;
+      readonly id: ItemId;
+      readonly before: ItemId | null;
+      readonly after: ItemId | null;
+    }[];
+  }
+
+  const PAGE = 1;
+  const COPIER = 2;
+  const CAROL = 3;
+  const plain = marksKey({});
+  const bold = marksKey({ strong: true });
+
+  /**
+   * A replaced element of `seed`'s: letters of the page and of another writer, some the page
+   * deliberately deleted, with runs of 2 to 5 collected letters among them, and a copy of its
+   * letters, deleted ones included, with some left out, some added, and looks drawn for each.
+   */
+  function seeded(seed: number): Explanation {
+    const draw = draws(seed);
+    const members: Member[] = [];
+    const unit: alignment.UnitToken[] = [];
+    const logged: {
+      content: string;
+      marks: string;
+      id: ItemId;
+      before: ItemId | null;
+      after: ItemId | null;
+    }[] = [];
+    const target: alignment.TargetToken[] = [];
+    let collected = 0;
+    const letters = 4 + draw(10);
+    for (let clock = 0; clock < letters; clock += 1) {
+      if (draw(4) === 0) {
+        const length = 2 + draw(4);
+        members.push({ client: CAROL, clock: collected, key: "", length, marks: undefined });
+        collected += length;
+      }
+      const key = "ab"[draw(2)];
+      const marks = draw(3) === 0 ? bold : plain;
+      members.push({ client: PAGE, clock, key, marks });
+      const id = { client: PAGE, clock };
+      if (draw(4) === 0) {
+        const kept = unit.at(-1);
+        const before = kept === undefined ? null : { client: kept.client, clock: kept.clock };
+        logged.push({ after: null, before, content: key, id, marks });
+      } else {
+        unit.push({ client: PAGE, clock, key, length: 1, marks, own: draw(3) === 0 });
+        for (const each of logged) each.after ??= id;
+      }
+      if (draw(5) !== 0) target.push(copyToken(target.length, key, draw(3) === 0 ? bold : plain));
+      if (draw(6) === 0) target.push(copyToken(target.length, "ab"[draw(2)], plain));
+    }
+    return { logged, members, target, unit };
+  }
+
+  function copyToken(clock: number, key: string, marks: string): alignment.TargetToken {
+    return {
+      client: COPIER,
+      clock,
+      copyMarks: marks,
+      fresh: true,
+      key,
+      later: false,
+      length: 1,
+      live: true,
+      marks,
+      offset: clock,
+    };
+  }
+
+  /**
+   * Another writer's a and b around the z the page deleted, a copy a z b in another look than
+   * the page's members, and a run of `collected` letters after them: no copy letter pairs with a
+   * member, so where the embedding's table is within the bound its one way pairs nothing and
+   * places the z there, and past it the count rule decides.
+   */
+  function nearBound(collected: number): Explanation {
+    return {
+      logged: [
+        {
+          after: { client: PAGE, clock: 2 },
+          before: { client: PAGE, clock: 0 },
+          content: "z",
+          id: { client: PAGE, clock: 1 },
+          marks: plain,
+        },
+      ],
+      members: [
+        ...[..."azb"].map((key, clock) => ({ client: PAGE, clock, key, marks: bold })),
+        { client: CAROL, clock: 0, key: "", length: collected, marks: undefined },
+      ],
+      target: [..."azb"].map((key, clock) => copyToken(clock, key, plain)),
+      unit: [
+        { client: PAGE, clock: 0, key: "a", length: 1, marks: plain, own: false },
+        { client: PAGE, clock: 2, key: "b", length: 1, marks: plain, own: false },
+      ],
+    };
+  }
+
+  /** What `explainLogged` explains and refuses of `input`, with its members as given. */
+  function explained({ logged, target, unit }: Explanation, members: readonly Member[]) {
+    const refused: Refusal[] = [];
+    const answer = explanation.explainLogged(
+      unit,
+      target,
+      alignment.alignTokens(unit, target, COPIER),
+      COPIER,
+      logged,
+      { children: [], hidden: [], origins: [] },
+      members,
+      () => -1,
+      refused
+    );
+    return { explained: answer.map(({ at, logged: { id } }) => ({ at, id })), refused };
+  }
+
+  test("explainLogged explains and refuses the same with each run as one member with its length as with one member a letter, on seeded elements and on one whose letters put the embedding's table past the bound", () => {
+    const inputs = [
+      ...Array.from({ length: 200 }, (_, seed) => seeded(seed + 1)),
+      nearBound(3),
+      // Four copy places by 250,001 member places is past the bound; by 5 it is within it.
+      nearBound(249_997),
+    ];
+    expect(
+      inputs.filter(({ members }) => members.some(({ length }) => length !== undefined)).length
+    ).toBeGreaterThan(100);
+    const answers = inputs.map((input) => explained(input, input.members));
+    for (const [index, input] of inputs.entries()) {
+      expect(explained(input, expandedMembers(input.members))).toEqual(answers[index]);
+    }
+    expect(answers.filter(({ explained }) => explained.length > 0).length).toBeGreaterThan(0);
+    expect(answers.at(-1)?.explained).toEqual([{ at: 1, id: { client: PAGE, clock: 1 } }]);
   });
 });

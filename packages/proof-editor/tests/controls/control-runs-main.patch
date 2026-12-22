@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13180,7 +13180,7 @@
+     // run that holds `name` is joined across the reads where an item stands in two of them, and
+     // counted in the head's and that run's; the letters of that run's read that the head lacks
+     // under a stated case are taken out of its count.
+-    const namedReads = [head, bare, ...(without === "runs in main" ? [] : [main])].map((played) =>
++    const namedReads = [head, bare].map((played) =>
+       (played.reads.get(surface) ?? []).map(({ id, letter }) => ({
+         letter,
+         name: played.nameOf(id),

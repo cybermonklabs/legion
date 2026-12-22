@@ -17,10 +17,10 @@
  * nothing (`marked`); one that lands before that answer's SyncStep2, which only a client that
  * sends it on purpose makes, begins a series that reads the socket's later live Updates and the
  * answer's later parts as parts of one answer, so a character the replacing writer saw and
- * deleted can come back, or one can read twice, worse than `main`. The series ends at the first
- * of: the SyncStep2, once applied; the page's next SyncStep1; that socket's close, or the open of
- * the page's next socket where it comes first, as where the provider replaces a socket it found
- * silent before that socket's close event. A server that writes no marker starts no series.
+ * deleted can come back, or one can read twice, worse than with no carry. The series ends at the
+ * first of: the SyncStep2, once applied; the page's next SyncStep1; that socket's close, or the
+ * open of the page's next socket where it comes first, as where the provider replaces a socket it
+ * found silent before that socket's close event. A server that writes no marker starts no series.
  *
  * ygo joins the page's socket to the room's broadcasts as it opens, so another writer's live
  * Update can reach the page before the answer that brings what it was built on. From the socket's
@@ -35,11 +35,12 @@
  * the answer, as a live frame would. At an unmarked SyncStep2 the series applies them, an unmarked
  * answer's own parts among them, and then that SyncStep2, each read alone where it may lack what
  * it was built on, so the carry plans nothing for an element one of them deletes (`suppresses`),
- * which then reads as at `main`. At `ANSWER_BOUND_MS` after the page's SyncStep1 where neither a
- * marker nor a SyncStep2 came (`overdue`), it releases the held frames the same way, then applies
- * each later Update of that socket as it comes, still read alone, until its marker or SyncStep2.
+ * which then reads as with no carry. At `ANSWER_BOUND_MS` after the page's SyncStep1 where
+ * neither a marker nor a SyncStep2 came (`overdue`), it releases the held frames the same way,
+ * then applies each later Update of that socket as it comes, still read alone, until its marker
+ * or SyncStep2.
  * A marked answer that comes after the bound reads as its series: only the frames applied between
- * the bound and that marker read as at `main`, and the series answers for a copy one of them
+ * the bound and that marker read with no carry, and the series answers for a copy one of them
  * brought (`addedBeforeTheMarker`). Every other end drops the held frames and ends that reading:
  * the socket's close, the next open, the series' other ends and the page's close. The page never
  * applied a dropped frame, so the answer to its next SyncStep1 brings each, after what it was
@@ -48,9 +49,9 @@
  * From the page's SyncStep1 until a marker, the page records what each message of the connection
  * added up to the answer's SyncStep2, or, where the socket closes first, up to the SyncStep2 of
  * the next connection's answer (`unmarkedCopies`): the carry plans no carry for an element whose
- * copy one of them brought, where its reading does not hold that copy, as at `main`, since such a
- * reading names no replacer and reads every letter of the page's as one the copy's writer never
- * had. A copy that a live message brings after the SyncStep2 reads as ever. The record ends at the
+ * copy one of them brought, where its reading does not hold that copy, since such a reading names
+ * no replacer and reads every letter of the page's as one the copy's writer never had. A copy
+ * that a live message brings after the SyncStep2 reads as ever. The record ends at the
  * next marker or at the next SyncStep1 of the page after that SyncStep2. One whose socket closed
  * before its SyncStep2 goes on into the next connection's record, apart from what that socket's
  * messages add, and a marker that then comes ends the record: the dropped record answers through
@@ -112,17 +113,28 @@ interface Recorded {
 }
 
 /**
- * What frames applied under one cause added, as copies a later reading finds earlier
- * (`earlierCopies`): the case the page reports where the earlier-copy rule leaves an element the
- * carry would have planned for as at `main` (`leftByEarlierCopies`), the one in force as the frames
- * applied, and none for a marked series' own messages; and whether the page reported it, which it
- * does once. The frames a join window applies read alone share its record, so the window reports
- * once, whether for a frame read alone (`readAlone`) or for a reading the rule leaves.
+ * A record of what frames applied under one cause added, as the carry's reports read it: the case
+ * the page reports where the record leaves an element the carry would have planned for with no
+ * carry, the one in force as its frames applied, and none for a marked series' own messages. The
+ * page reports each record once (`./answer-fallback-reports.ts`); the frames a join window applies
+ * read alone share its record, so the window reports once, whether for a frame read alone
+ * (`AnswerSeriesReader.readAloneCopies`) or for a later reading that the earlier-copy rule leaves
+ * (`AnswerSeriesReader.earlierCopies`).
  */
-interface Copies {
-  readonly added: Added;
+export interface CopiesRecord {
   readonly fallback: AnswerFallback | undefined;
-  reported: boolean;
+}
+
+/** What frames applied under one cause added, by client, as copies a later reading finds earlier. */
+interface Copies extends CopiesRecord {
+  readonly added: Added;
+}
+
+/** A record of copies as a reading of a later transaction finds it (`earlierCopies`). */
+export interface EarlierCopies {
+  readonly record: CopiesRecord;
+  /** Whether an item that came before that transaction is one the record's frames added. */
+  readonly copied: (id: ItemId) => boolean;
 }
 
 /**
@@ -187,7 +199,7 @@ interface JoinWindow {
  * one in force as its first frame applied, which no later frame of the window changes.
  */
 function windowCopies(window: JoinWindow, fallback: AnswerFallback): Copies {
-  window.copies ??= { added: new Map(), fallback, reported: false };
+  window.copies ??= { added: new Map(), fallback };
   return window.copies;
 }
 
@@ -210,34 +222,34 @@ function recordAdded(added: Added, transaction: Y.Transaction): void {
 }
 
 /**
- * Whether an item that came before `transaction` is one of those `records` added; undefined where
- * they hold nothing.
+ * Each of `records` that holds an item, as a reading of `transaction` finds it; undefined where
+ * none holds one.
  */
-function addedIn(
+function earlierIn(
   transaction: Y.Transaction,
   records: readonly Copies[]
-): ((id: ItemId) => boolean) | undefined {
+): EarlierCopies[] | undefined {
   const held = records.filter(({ added }) => added.size > 0);
   if (held.length === 0) return undefined;
-  return ({ client, clock }) =>
-    clock < (transaction.beforeState.get(client) ?? 0) &&
-    held.some(({ added }) =>
-      (added.get(client) ?? []).some(({ from, to }) => clock >= from && clock < to)
-    );
+  return held.map((record) => ({
+    copied: ({ client, clock }: ItemId) =>
+      clock < (transaction.beforeState.get(client) ?? 0) &&
+      (record.added.get(client) ?? []).some(({ from, to }) => clock >= from && clock < to),
+    record,
+  }));
 }
 
 /**
- * A join window whose frames the page read with no carry gave `main`'s result where one of them,
- * read alone, deleted an element the carry would have planned for (`readAlone`), or where a later
- * reading's earlier-copy rule left such an element as at `main` because a frame of the window
- * brought its copy (`leftByEarlierCopies`). Where its host's monitoring is on, the page reports it
- * once for each window, by the case in force as its frames applied: `answer-bound` where the bound
- * ended the window's hold (`overdue`), and `no-marker-reconnect` where the SyncStep2 of an answer
- * that came with no marker ended it first (`takes`). The messages of an answer with no marker that
- * no window held apply before the bound, and report `no-marker-reconnect` once for that answer. A
- * window none of whose frames gave `main`'s result reports nothing. A host builds the editor once
- * its connection's first answer has applied, so the editor's carry hears only a reconnect's
- * windows.
+ * A join window whose frames the page read alone, with no carry, where one of them deleted an
+ * element the carry would have planned for, or where a later reading's earlier-copy rule left such
+ * an element with no carry because a frame of the window brought its copy. Where its host's
+ * monitoring is on, the page reports it once for each window, by the case in force as its frames
+ * applied: `answer-bound` where the bound ended the window's hold (`overdue`), and
+ * `no-marker-reconnect` where the SyncStep2 of an answer that came with no marker ended it first
+ * (`takes`). The messages of an answer with no marker that no window held apply before the bound,
+ * and report `no-marker-reconnect` once for that answer. A window none of whose frames left such
+ * an element reports nothing. A host builds the editor once its connection's first answer has
+ * applied, so the editor's carry hears only a reconnect's windows.
  */
 export type AnswerFallback = "answer-bound" | "no-marker-reconnect";
 
@@ -280,13 +292,13 @@ export interface AnswerSeriesReader {
    */
   frameDeleted(transaction: Y.Transaction, whole: boolean): ((id: ItemId) => boolean) | undefined;
   /**
-   * Where `transaction` comes, whether an earlier message added an item as part of an answer the
-   * page reads in parts it cannot join: one that came with no marker (`unmarkedCopies`), or one
-   * whose socket closed before its last part, and the series that goes on from its kept set, or a
-   * frame applied after the bound before the marker of the series that runs (`droppedCopies`).
-   * Undefined where no such message is recorded.
+   * Where `transaction` comes, each record of what earlier messages added as part of an answer
+   * the page reads in parts it cannot join, that holds an item: of one that came with no marker
+   * (`unmarkedCopies`), then of one whose socket closed before its last part, and the series that
+   * goes on from its kept set, or a frame applied after the bound before the marker of the series
+   * that runs (`droppedCopies`). Empty where no such message is recorded.
    */
-  earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined;
+  earlierCopies(transaction: Y.Transaction): readonly EarlierCopies[];
   /**
    * Whether `transaction` applies a frame that a join window with no marker held, the SyncStep2
    * that ended it, or a frame its socket brought after the bound until its marker or SyncStep2:
@@ -294,34 +306,15 @@ export interface AnswerSeriesReader {
    */
   suppresses(transaction: Y.Transaction): boolean;
   /**
+   * The record of the frames the series reads alone (`suppresses`), with the case in force as they
+   * apply, where `transaction` applies one of them; undefined otherwise.
+   */
+  readAloneCopies(transaction: Y.Transaction): CopiesRecord | undefined;
+  /**
    * Calls `listener` each time a series ends, with whether the next series begins with what it
    * recorded. Answers what removes it.
    */
   onEnd(listener: (kept: boolean) => void): () => void;
-  /**
-   * Where `transaction` applies a frame the series reads alone (`suppresses`) and its join window
-   * has answered no fallback, asks `gaveMainsResult` whether the frame deleted an element the
-   * carry would have planned for, and where it did, answers the window's fallback in force
-   * (`AnswerFallback`) for the carry to report: once for each window. Answers undefined otherwise.
-   */
-  readAlone(transaction: Y.Transaction, gaveMainsResult: () => boolean): AnswerFallback | undefined;
-  /**
-   * Where `transaction` applies no frame the series reads alone, hands `leftAsMain` the copies of
-   * each record of `earlierCopies` that has a case and has reported none, and answers the case of
-   * each for which `leftAsMain` answers that the earlier-copy rule left an element the carry would
-   * have planned for as at `main`, for the carry to report: once for each record.
-   */
-  leftByEarlierCopies(
-    transaction: Y.Transaction,
-    leftAsMain: (copied: (id: ItemId) => boolean) => boolean
-  ): readonly AnswerFallback[];
-}
-
-const seriesOfDoc = new WeakMap<Y.Doc, AnswerSeries>();
-
-/** The answer series of the connection that syncs `doc`, where one does, as the carry reads it. */
-export function answerSeriesOf(doc: Y.Doc): AnswerSeriesReader | undefined {
-  return seriesOfDoc.get(doc);
 }
 
 /** What a series that began with nothing begins with. */
@@ -338,15 +331,15 @@ function nothing(): Recorded {
  * documents up to the 1 MiB cap, from empty and stale state vectors, each got the marker at most
  * 26.2 ms after the page's SyncStep1, and the answer's SyncStep2 at most 2.47 s after it. That
  * 2.47 s was one answer of 1,200 large empty-state answers over eight such runs, and no other
- * passed 221 ms; 1,200 measured the same way at `main` reached at most 415.3 ms. 10 s is over 380
- * times the first and over four times the second, and a third of the 30 s after which the
- * provider closes a silent socket (Hocuspocus's `messageReconnectTimeout`). On a real link an
- * unmarked answer's whole transfer counts toward the bound too, so a large answer on a slow link
- * can pass it; a marked answer stops it at its marker, which comes first. Past the bound each
- * frame the page applies, until the marker or the SyncStep2, reads with no carry for an element it
- * deletes, as at `main`, never worse, apart from a copy of a peer's marker that a server of the
- * release before relays while the page's SyncStep1 is unanswered (`marked`). The bound covers
- * every replaced element, header rows and retyped lists included.
+ * passed 221 ms. 10 s is over 380 times the first and over four times the second, and a third of
+ * the 30 s after which the provider closes a silent socket (Hocuspocus's
+ * `messageReconnectTimeout`). On a real link an unmarked answer's whole transfer counts toward the
+ * bound too, so a large answer on a slow link can pass it; a marked answer stops it at its marker,
+ * which comes first. Past the bound each frame the page applies, until the marker or the
+ * SyncStep2, reads with no carry for an element it deletes, never worse than with no carry, apart
+ * from a copy of a peer's marker that a server of the release before relays while the page's
+ * SyncStep1 is unanswered (`marked`). The bound covers every replaced element, header rows and
+ * retyped lists included.
  */
 export const ANSWER_BOUND_MS = 10_000;
 
@@ -392,7 +385,6 @@ export class AnswerSeries implements AnswerSeriesReader {
     private readonly origin: unknown,
     private readonly keptBySync: (transaction: Y.Transaction) => boolean = () => false
   ) {
-    seriesOfDoc.set(doc, this);
     doc.on("beforeTransaction", this.began);
     doc.on("afterTransaction", this.record);
     doc.on("afterTransactionCleanup", this.cleaned);
@@ -505,7 +497,7 @@ export class AnswerSeries implements AnswerSeriesReader {
       earlier: last?.dropped === true ? [...last.earlier, ...recordsOf(last)] : [],
       ended: false,
       socket,
-      unheld: { added: new Map(), fallback: "no-marker-reconnect", reported: false },
+      unheld: { added: new Map(), fallback: "no-marker-reconnect" },
       windows: [],
     };
     const window = this.window;
@@ -551,6 +543,18 @@ export class AnswerSeries implements AnswerSeriesReader {
   }
 
   /**
+   * The provider's apply of the message `arriving` announced returned. Where Yjs ran no
+   * transaction for it, as where its update did not read, the message ends here as the end of its
+   * transactions ends it (`applied`): it counts for the series, its last part ends the series, and
+   * a SyncStep2 with no series running ends the answer that came with no marker. Where a
+   * transaction applied it, that end came already and this changes nothing; where an outer
+   * transaction is still open, its end ends the message.
+   */
+  handled(): void {
+    if (this.doc._transaction === null) this.applied();
+  }
+
+  /**
    * The series ended otherwise than by its socket's close: none runs, and nothing is kept. The
    * frames its marker's join window held are dropped: the page never applied them, so the answer
    * to its next SyncStep1 brings them.
@@ -582,7 +586,7 @@ export class AnswerSeries implements AnswerSeriesReader {
       const answered =
         kept === undefined || dropped.some(({ added }) => added === kept.added)
           ? dropped
-          : [...dropped, { added: kept.added, fallback: undefined, reported: false }];
+          : [...dropped, { added: kept.added, fallback: undefined }];
       if (answered.length > 0) this.kept = { dropped: answered, recorded: kept };
       this.end(recorded, kept !== undefined);
     }
@@ -611,7 +615,6 @@ export class AnswerSeries implements AnswerSeriesReader {
     this.doc.off("afterTransaction", this.record);
     this.doc.off("afterTransactionCleanup", this.cleaned);
     this.doc.off("afterAllTransactions", this.applied);
-    if (seriesOfDoc.get(this.doc) === this) seriesOfDoc.delete(this.doc);
   }
 
   /**
@@ -681,71 +684,42 @@ export class AnswerSeries implements AnswerSeriesReader {
     };
   }
 
-  earlierCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
-    const unmarked = this.unmarkedCopies(transaction);
-    const dropped = this.droppedCopies(transaction);
-    if (unmarked === undefined || dropped === undefined) return unmarked ?? dropped;
-    return (id) => unmarked(id) || dropped(id);
+  earlierCopies(transaction: Y.Transaction): readonly EarlierCopies[] {
+    return [
+      ...(this.unmarkedCopies(transaction) ?? []),
+      ...(this.droppedCopies(transaction) ?? []),
+    ];
   }
 
   /**
-   * Where `transaction` comes while no marker came since the page's SyncStep1: whether an item
-   * was added by an earlier message of that unmarked answer, up to its SyncStep2, or of one it goes
-   * on from (`Unmarked`); undefined where no such answer's messages are recorded.
+   * Where `transaction` comes while no marker came since the page's SyncStep1, each record of an
+   * earlier message of that unmarked answer, up to its SyncStep2, or of one it goes on from
+   * (`Unmarked`), that holds an item; undefined where none does.
    */
-  unmarkedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
+  unmarkedCopies(transaction: Y.Transaction): readonly EarlierCopies[] | undefined {
     const unmarked = this.unmarked;
     return unmarked === undefined
       ? undefined
-      : addedIn(transaction, [...unmarked.earlier, ...recordsOf(unmarked)]);
+      : earlierIn(transaction, [...unmarked.earlier, ...recordsOf(unmarked)]);
   }
 
   /**
-   * Where `transaction` comes, whether an item was added by an earlier message of an answer whose
-   * socket closed before its last part, while what that close kept waits and through the series
-   * that begins with it: of the kept set, whose series' own messages count with it, of an answer
-   * with no marker, and of a frame applied after the bound before that series' marker. Undefined
-   * where none is recorded.
+   * Where `transaction` comes, each record of an earlier message of an answer whose socket closed
+   * before its last part, while what that close kept waits and through the series that begins
+   * with it, that holds an item: of the kept set, whose series' own messages count with it, of an
+   * answer with no marker, and of a frame applied after the bound before that series' marker.
+   * Undefined where none does.
    */
-  droppedCopies(transaction: Y.Transaction): ((id: ItemId) => boolean) | undefined {
-    return addedIn(transaction, this.droppedRecords());
+  droppedCopies(transaction: Y.Transaction): readonly EarlierCopies[] | undefined {
+    return earlierIn(transaction, this.droppedRecords());
   }
 
   suppresses(transaction: Y.Transaction): boolean {
-    return this.alone !== undefined && transaction.origin === this.origin;
+    return this.readAloneCopies(transaction) !== undefined;
   }
 
-  readAlone(
-    transaction: Y.Transaction,
-    gaveMainsResult: () => boolean
-  ): AnswerFallback | undefined {
-    const alone = this.alone;
-    if (alone === undefined || transaction.origin !== this.origin || alone.reported) return;
-    if (!gaveMainsResult()) return;
-    alone.reported = true;
-    return alone.fallback;
-  }
-
-  leftByEarlierCopies(
-    transaction: Y.Transaction,
-    leftAsMain: (copied: (id: ItemId) => boolean) => boolean
-  ): readonly AnswerFallback[] {
-    if (this.suppresses(transaction)) return [];
-    const unmarked = this.unmarked;
-    const records = new Set([
-      ...(unmarked === undefined ? [] : [...unmarked.earlier, ...recordsOf(unmarked)]),
-      ...this.droppedRecords(),
-    ]);
-    const fallbacks: AnswerFallback[] = [];
-    for (const copies of records) {
-      const { fallback } = copies;
-      if (fallback === undefined || copies.reported) continue;
-      const copied = addedIn(transaction, [copies]);
-      if (copied === undefined || !leftAsMain(copied)) continue;
-      copies.reported = true;
-      fallbacks.push(fallback);
-    }
-    return fallbacks;
+  readAloneCopies(transaction: Y.Transaction): CopiesRecord | undefined {
+    return transaction.origin === this.origin ? this.alone : undefined;
   }
 
   /** Takes the last transaction to begin while a message's format cleanup may begin (`cleanup`). */

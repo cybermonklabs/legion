@@ -100,10 +100,17 @@ function buildPart(
   return tr;
 }
 
-/** Whether every one of `parts` finds what it writes into, and a host's filter, such as the issue
- * page's row hold, lets it through, each built and applied on a probe state after the ones
- * before it. Any error but `PartTargetGone` that a part throws reaches the caller. */
-function partsApply(state: EditorState, parts: readonly EditPart[]): boolean {
+/** Why an edit's parts do not apply: what a part writes into is gone (`PartTargetGone`), or a
+ * host's filter, such as the issue page's row hold, refused a part. */
+export type PartsRefusal = "target gone" | "filtered";
+
+/** Why one of `parts` does not apply, each built and applied on a probe state after the ones
+ * before it; undefined where every one applies. Any error but `PartTargetGone` that a part throws
+ * reaches the caller. */
+export function partsRefusal(
+  state: EditorState,
+  parts: readonly EditPart[]
+): PartsRefusal | undefined {
   let probe = state;
   let first: Transaction | undefined;
   for (const part of parts) {
@@ -111,15 +118,15 @@ function partsApply(state: EditorState, parts: readonly EditPart[]): boolean {
     try {
       tr = buildPart(probe, part, first);
     } catch (error) {
-      if (error instanceof PartTargetGone) return false;
+      if (error instanceof PartTargetGone) return "target gone";
       throw error;
     }
     const applied = probe.applyTransaction(tr);
-    if (applied.transactions.length === 0) return false;
+    if (applied.transactions.length === 0) return "filtered";
     probe = applied.state;
     first ??= tr;
   }
-  return true;
+  return undefined;
 }
 
 /** Close the shared typing group, then dispatch each of `parts`, built on the editor's own state:
@@ -162,7 +169,7 @@ function dispatchMove(
   localHistory: boolean
 ): MoveBack[] | undefined {
   const parts = moveParts(tr, localHistory);
-  if (!partsApply(view.state, parts)) return undefined;
+  if (partsRefusal(view.state, parts) !== undefined) return undefined;
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
   const folds = captureFolds(view.state);
@@ -637,10 +644,12 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
 
 /** `dispatchAsOwnUndoStep` for an edit whose parts must reach Yjs one at a time: each of `parts`
  * a transaction of its own, and all of them one step of both histories, the shared one however long
- * they run. Where what a part writes into is gone (`PartTargetGone`) or a host's filter refuses a
- * part, nothing is dispatched. */
-export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly EditPart[]): void {
-  if (view.isDestroyed || !view.editable || !partsApply(view.state, parts)) return;
+ * they run. Answers whether it dispatched them: where the view takes no edit, or where what a part
+ * writes into is gone (`PartTargetGone`) or a host's filter refuses a part, it dispatches none. */
+export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly EditPart[]): boolean {
+  if (view.isDestroyed || !view.editable || partsRefusal(view.state, parts) !== undefined) {
+    return false;
+  }
   const manager = sharedManagerOf(view);
   const timeout = manager?.captureTimeout;
   if (manager !== undefined) manager.captureTimeout = Number.POSITIVE_INFINITY;
@@ -650,6 +659,7 @@ export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly Edi
     if (manager !== undefined && timeout !== undefined) manager.captureTimeout = timeout;
     separateUndoStep(view);
   }
+  return true;
 }
 
 /**

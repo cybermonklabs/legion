@@ -1,0 +1,11 @@
+--- a/packages/proof-editor/tests/structural-carry-collab.test.ts
++++ b/packages/proof-editor/tests/structural-carry-collab.test.ts
+@@ -13842,7 +13842,7 @@
+       // them there, right beside the stretch in its whole read, with nothing else between, they
+       // leave both orders.
+       const besideRewritten = (ourList: Shared, theirList: Shared) => {
+-        if (without === "rewritten stretches") return undefined;
++        return undefined;
+         const again = (name: string) => writtenAgain(head, name);
+         const lacked = (name: string) => !mainNames.has(name) && carriedNames.has(name);
+         const leave = new Set<string>();
