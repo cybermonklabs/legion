@@ -31,8 +31,8 @@ func TestVerifierCarriesHeld(t *testing.T) {
 			t.Fatalf("Verify %d of a token the broker answers held = %+v, %v; want a caller for %s with Held set", request, decided, err, held.Person)
 		}
 	}
-	if live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); err != nil || !live.Held {
-		t.Fatalf("Live of a token the broker answers held = %+v, %v; want Held set", live, err)
+	if live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); err != nil || !live.Held {
+		t.Fatalf("LiveUntil of a token the broker answers held = %+v, %v; want Held set", live, err)
 	}
 	if rig.broker.Count() != 1 {
 		t.Fatalf("two requests and a heartbeat cost %d introspections, want 1: the held answer is kept as any live one", rig.broker.Count())
@@ -90,8 +90,8 @@ func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 		t.Fatalf("Verify a millisecond before the answer's deadline = %+v, %v after %d introspections; want the kept answer and 1 introspection",
 			decided, err, rig.broker.Count())
 	}
-	if live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); err != nil || !live.NotHeldUntil.Equal(deadline) || rig.broker.Count() != 1 {
-		t.Fatalf("Live a millisecond before the answer's deadline = %+v, %v after %d introspections; want the kept answer and 1 introspection", live, err, rig.broker.Count())
+	if live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); err != nil || !live.NotHeldUntil.Equal(deadline) || rig.broker.Count() != 1 {
+		t.Fatalf("LiveUntil a millisecond before the answer's deadline = %+v, %v after %d introspections; want the kept answer and 1 introspection", live, err, rig.broker.Count())
 	}
 	lapsed := served
 	lapsed.NotHeldUntil, lapsed.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
@@ -102,8 +102,8 @@ func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 		t.Fatalf("Verify at the answer's deadline = %+v, %v after %d introspections; want the broker asked again and its lapsed answer ErrStandingLapsed, unavailable and no refusal",
 			decided, err, rig.broker.Count())
 	}
-	if _, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrStandingLapsed) || rig.broker.Count() != 3 {
-		t.Fatalf("Live of the lapsed answer = %v after %d introspections; want ErrStandingLapsed from an introspection of its own: a lapsed answer is never remembered", err, rig.broker.Count())
+	if _, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token)); !errors.Is(err, ciphertoken.ErrStandingLapsed) || rig.broker.Count() != 3 {
+		t.Fatalf("LiveUntil of the lapsed answer = %v after %d introspections; want ErrStandingLapsed from an introspection of its own: a lapsed answer is never remembered", err, rig.broker.Count())
 	}
 
 	const heldToken = "a-held-token-carrying-a-deadline"
