@@ -275,14 +275,15 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows"}, timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews,
-	prerequisiteEdgesObjects, dispatchReadViews)
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths"}, timelineViews, versionsBlockersViews, acceptanceEdgesViews,
+	projectDeploysViews, prerequisiteEdgesObjects, dispatchReadViews)
 
-// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, and the
-// visit versions of 20261222063453_stage_visit_versions; each has a public view, <name>_public,
-// that legion_reader reads.
+// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
+// tree migration, 20261222030200_tree_facts, and the visit versions of
+// 20261222063453_stage_visit_versions; each has a public view, <name>_public, that legion_reader
+// reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
-	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries",
+	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries", "issue_roots", "first_starts",
 	"stage_visit_versions"}
 
 // versionsBlockersViews are the views of the versions, prompts and blockers migration,
@@ -351,13 +352,14 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // migrations, a parameterized view with a sample value for each parameter (sampleArguments);
 // legion_reader reads each but readerWithheld, the views among them, and is refused each of
 // readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's answer to
-// the same query. The migrations load no row of the repository list. A view with a parameter no
-// sample stands for fails the test, so no view goes unread: the control is a view of the test's own with such a parameter. legion_dispatch_reader
-// reads under Dispatch's read limits, which a query can lower, cannot raise, and cannot take away
-// by setting one to 0, which ClickHouse reads as no limit; a read past a limit fails, and no query
-// of it runs on more than 2 threads. Each limit's control is the same query as legion_reader, which
-// runs under no such limit and answers it. Both roles carry the join setting
-// (query_plan_join_swap_table = 0) with no setting on the query; its control is the admin login.
+// the same query. A view with a parameter no sample stands for fails the test, so no view goes
+// unread: the control is a view of the test's own with such a parameter. The migrations load no
+// row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
+// query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
+// as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
+// limit's control is the same query as legion_reader, which runs under no such limit and answers
+// it. Both roles carry the join setting (query_plan_join_swap_table = 0) with no setting on the
+// query; its control is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
