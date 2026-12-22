@@ -331,6 +331,28 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 	}
 }
 
+// TestRegisterRefusesAWaitOutOfRange: a register's wait_seconds takes 0 to 9223368436, the
+// longest span that with an hour to spare for the client's and the helper's own allowances is
+// still a time.Duration. One outside it is answered BAD_REQUEST naming wait_seconds and the
+// range, and registers nothing: 2^62 s wraps to a span of exactly 0, which an unchecked helper
+// takes as no wait, registering the caller.
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	t.Parallel()
+	r := startRig(t, "")
+	child := sleeper(t)
+	r.callerPID.Store(int64(child.Process.Pid))
+	for _, wait := range []int{1 << 62, 9223368437, -1} {
+		resp := r.call(t, Request{Op: "register", WaitSeconds: wait})
+		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, "0 to 9223368436") {
+			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range 0 to 9223368436", wait, resp)
+		}
+	}
+	r.callerPID.Store(0)
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 0 {
+		t.Fatalf("a register with its wait out of range registered a session: %+v", s.Sessions)
+	}
+}
+
 // TestADrainNoRestartFollowsEndsAtItsBound: a drain no restart follows — the install that sent it
 // died, or its restart reached another process — ends by itself once its bound passes, and the
 // helper logs that it did and takes registrations again. No clock decides the row. First,

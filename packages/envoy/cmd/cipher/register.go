@@ -62,6 +62,10 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return exitUsage(err)
 	}
+	if *wait < 0 || int64(*wait) > helper.MaxWaitSeconds {
+		fmt.Fprintf(stderr, "agent-secrets register: --wait %d is out of range: it takes 0 to %d seconds\n", *wait, helper.MaxWaitSeconds)
+		return exitUsageError
+	}
 	projects, err := sessionProjectsFlag(*projectsFlag, flags)
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets register: %v\n", err)

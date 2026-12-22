@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"net"
 	"path/filepath"
@@ -73,5 +74,35 @@ func TestRegisterStopsRetryingDrainingAtItsWait(t *testing.T) {
 	err := endsByItsDeadline(t, meter, "register against a helper that stays draining", start, time.Second, done)
 	if elapsed := time.Since(start); err == nil || !strings.Contains(err.Error(), helper.CodeDraining) || elapsed < time.Second {
 		t.Fatalf("register against a helper that stays draining = %v after %s; want DRAINING once its 1 s wait passed", err, elapsed)
+	}
+}
+
+// TestRegisterRefusesAWaitOutOfRange: --wait takes 0 to 9223368436 seconds, the longest span that
+// with an hour to spare for the client's and the helper's own allowances is still a
+// time.Duration. A wait outside it is a usage error, one line naming --wait, the value and the
+// range, and no request reaches the helper: 2^62 s wraps to a 10 s call timeout, 9223372027 s to
+// a negative one, and -11 s gives a call timeout below zero. The longest wait in range does reach
+// the helper, the control that shows the refusals are the range's doing.
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
+	sock, calls := drainingHelper(t, 0)
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	for _, wait := range []string{"4611686018427387904", "9223372027", "9223368437", "-1", "-11"} {
+		before := calls.Load()
+		var stdout, stderr bytes.Buffer
+		code := cmdRegister([]string{"--wait", wait}, &stdout, &stderr)
+		line := stderr.String()
+		if code != exitUsageError || strings.Count(line, "\n") != 1 || !strings.Contains(line, "--wait "+wait) || !strings.Contains(line, "0 to 9223368436") {
+			t.Errorf("register --wait %s: exit %d, stderr %q; want %d and one line naming --wait %s and the range 0 to 9223368436", wait, code, line, exitUsageError, wait)
+		}
+		if sent := calls.Load() - before; sent != 0 {
+			t.Errorf("register --wait %s sent the helper %d requests; want none", wait, sent)
+		}
+	}
+	before := calls.Load()
+	var stdout, stderr bytes.Buffer
+	cmdRegister([]string{"--wait", "9223368436"}, &stdout, &stderr)
+	if sent := calls.Load() - before; sent != 1 {
+		t.Fatalf("register --wait 9223368436 sent the helper %d requests, stderr %q; want 1", sent, stderr.String())
 	}
 }

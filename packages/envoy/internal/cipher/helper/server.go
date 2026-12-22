@@ -228,6 +228,11 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	switch req.Op {
 	case "register":
 		// A new session keeps its pidfd; every other path closes it before returning.
+		if req.WaitSeconds < 0 || int64(req.WaitSeconds) > MaxWaitSeconds {
+			peer.Close()
+			resp = Response{Code: CodeBadRequest, Error: fmt.Sprintf("wait_seconds %d is out of range: a register waits 0 to %d seconds", req.WaitSeconds, MaxWaitSeconds)}
+			break
+		}
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
 			deadline.set(wait + s.exchangeBound())
