@@ -55,8 +55,12 @@
 # names each tool), as
 #   LEGION_OMP_PATH=/opt/omp/bin/omp \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/stale-plugin-background-controls.sh
-# It fetches HEAD and main with no blobs, then uses the main script's shared baseline selector.
+#     bash scripts/e2e/stale-plugin-background-controls.sh [--old-commit <rev>]
+# It fetches HEAD and main with no blobs, then uses the main script's shared baseline selector, or,
+# with --old-commit <rev>, exactly that old side, refused as the main script's --old-commit is. A
+# head built on a merge train's base names that base: main takes the train's groups as squash
+# commits, so such a head's merge base with main predates them, and an old daemon built there
+# cannot boot on the store HEAD's migrations write.
 # Before the first arm it takes the selected pre-repair tree into this run's own directory once
 # and builds the driver once, with HEAD's stamp,
 # and hands both to every arm's run: `--old-commit <baseline> --old-tree <dir>` and
@@ -77,10 +81,23 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -eq 0 ] || {
-  echo "FAIL setup: this script takes no argument; the arms are its own" >&2
-  exit 2
-}
+old_commit=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --old-commit)
+      [ $# -ge 2 ] && [ -n "$2" ] || {
+        echo "FAIL setup: --old-commit takes a value" >&2
+        exit 2
+      }
+      old_commit=$2
+      shift 2
+      ;;
+    *)
+      echo "FAIL setup: unknown argument '$1': this script takes --old-commit alone; the arms are its own" >&2
+      exit 2
+      ;;
+  esac
+done
 
 # The arms, in the order they run, each `<arm>:<the check its run must fail at>`.
 arms=(
@@ -168,7 +185,11 @@ pass
 begin history
 # Selection and both stamps precede every build, using the same rule as the main script.
 fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; baseline selection and stamps read both"
-stale_plugin_baseline "$root" || refuse "no suitable default old side or contract stamps; see the baseline diagnostic above"
+if [ -n "$old_commit" ]; then
+  stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side or its contract stamps could not be read; see the baseline diagnostic above"
+else
+  stale_plugin_baseline "$root" || refuse "no suitable default old side or contract stamps; see the baseline diagnostic above"
+fi
 base_sha=$old_sha
 note "old side $base_sha; HEAD $head_sha; old stamp $old_stamp; HEAD stamp $stamp"
 # Read Git's status here, not in a process substitution whose failure the loop would miss.

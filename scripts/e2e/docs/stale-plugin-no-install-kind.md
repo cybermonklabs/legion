@@ -7,6 +7,7 @@
 
 ```sh
 bash scripts/e2e/stale-plugin-no-install-kind.sh     # → "stale plugin no-install kind e2e: PASS in <n>s", exit 0
+bash scripts/e2e/stale-plugin-no-install-kind.sh --old-commit <rev>     # exactly this older commit, whose image the registry must hold
 gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-no-install-kind     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
@@ -26,9 +27,13 @@ The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest t
 The older one is the newest first-parent ancestor of the head's merge base with `origin/main` whose `sha-<12 hex>` tag the registry holds, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
 The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 200 commits, the merge base first.
 A merge-queue group lands each of its pull requests as one first-parent commit and publishes an image only for the last of them, because its newer pushes cancel the release runs of the older ones, so the newest older image can be a whole group back.
+With `--old-commit <rev>` the older one is exactly that commit instead, a commit of the head's or main's history, and the step fails where the registry holds no `sha-<12 hex>` image of it; an empty value or any other argument is refused with exit 2 before anything runs.
+`e2e.yaml` passes no argument, so a run with `--old-commit` is a run by hand.
+A head built on a merge train's base names the train's base, or a commit of main that holds the train's groups and has an image: `main` takes the groups as squash commits, so such a head's merge base with `main` predates them, and an older daemon built there cannot boot on the store that `HEAD`'s migrations write.
+A branch's head gets an image from a dispatch of `worker-image.yaml` on that branch.
 Each side's contract is what `scripts/daemon-contract.sh <commit>` prints for its commit, the number a build of that tree speaks.
 The step fails where the two contracts are one, since the worker would then be no stale claim, and the driver fails where the head's contract is not the one it speaks itself.
-`images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract and its image by digest.
+`images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract, its image by digest and whether `--old-commit` gave it.
 The script reads the older commit's contract-order stamp with HEAD's `scripts/daemon-contract-order.sh --stamp`.
 It archives that commit's whole tree for the daemon module's `../envoy` replacement, the partial clone fetching the blobs it lacks from origin, and builds its `legion` with Go alone and that stamp.
 The build fails early unless the binary's `legion version --contracts` reports the same older contract.

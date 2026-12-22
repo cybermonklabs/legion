@@ -12,7 +12,11 @@
 # unchanged; no ready is synthesized. The older image is the newest first-parent
 # ancestor of the head's merge base with origin/main whose
 # ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> the registry holds (main's commits do not all
-# publish one), read with an anonymous pull token. Each side's contract is what
+# publish one), read with an anonymous pull token, or, with --old-commit <rev>, exactly that
+# commit's image, which the registry must hold. A head built on a merge train's base names the
+# train's base, or a commit of main that holds the train's groups and has an image: main takes the
+# groups as squash commits, so such a head's merge base with main predates them, and an older
+# daemon built there cannot boot on the store HEAD's migrations write. Each side's contract is what
 # scripts/daemon-contract.sh prints for its commit, the number a build of that tree speaks. The
 # preflight fails where the two are one, and the driver fails where the head's is not
 # the contract it speaks itself. The chosen commit, its image by digest, the head's and both
@@ -40,7 +44,7 @@
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host whose HEAD is pushed to
 # cybermonklabs/legion, as
-#   bash scripts/e2e/stale-plugin-no-install-kind.sh
+#   bash scripts/e2e/stale-plugin-no-install-kind.sh [--old-commit <rev>]
 # with docker, go, git, bun, openssl, kubectl, curl, jq, zstd and a tar that supports --zstd. It
 # installs kind v0.33.0 by sha256 and makes the cluster on that release's node image
 # (lib/kind-sandbox.sh's kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary.
@@ -61,6 +65,23 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+old_commit=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --old-commit)
+      [ $# -ge 2 ] && [ -n "$2" ] || {
+        echo "FAIL setup: --old-commit takes a value" >&2
+        exit 2
+      }
+      old_commit=$2
+      shift 2
+      ;;
+    *)
+      echo "FAIL setup: unknown argument '$1': this script takes --old-commit alone" >&2
+      exit 2
+      ;;
+  esac
+done
 evidence=${STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR:-$(mktemp -d /tmp/legion-e2e-stale-plugin-no-install-evidence.XXXXXXXX)}
 mkdir -p "$evidence"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
@@ -164,20 +185,28 @@ head_contract=$(bash "$root/scripts/daemon-contract.sh" "$head") || fail "script
   echo "head $head contract $head_contract image $image"
   echo "base $base (merge base of HEAD and origin/main)"
 } >"$evidence/images.txt"
-old='' old_image=''
-for commit in $(git -C "$root" rev-list --first-parent --max-count="$candidates" "$base"); do
-  if old_image=$(kind_sandbox_worker_image "$commit"); then
-    old=$commit
-    break
-  fi
-  echo "candidate $commit: ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}" >>"$evidence/images.txt"
-  note "ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}"
-done
-[ -n "$old" ] || fail "none of the $candidates first-parent ancestors of $base, the merge base of HEAD and origin/main, has a published worker image (images.txt names each)"
+old='' old_image='' old_source="the newest first-parent ancestor of $base with an image"
+if [ -n "$old_commit" ]; then
+  old=$(git -C "$root" rev-parse --verify --end-of-options "$old_commit^{commit}" 2>/dev/null) ||
+    fail "--old-commit '$old_commit' names no commit of HEAD's or main's history"
+  old_image=$(kind_sandbox_worker_image "$old") ||
+    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${old:0:12} for --old-commit $old; run worker-image.yaml on a branch at it, or name a commit that has one"
+  old_source="given by --old-commit"
+else
+  for commit in $(git -C "$root" rev-list --first-parent --max-count="$candidates" "$base"); do
+    if old_image=$(kind_sandbox_worker_image "$commit"); then
+      old=$commit
+      break
+    fi
+    echo "candidate $commit: ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}" >>"$evidence/images.txt"
+    note "ghcr.io/cybermonklabs/legion-worker has no sha-${commit:0:12}"
+  done
+  [ -n "$old" ] || fail "none of the $candidates first-parent ancestors of $base, the merge base of HEAD and origin/main, has a published worker image (images.txt names each)"
+fi
 old_contract=$(bash "$root/scripts/daemon-contract.sh" "$old") || fail "scripts/daemon-contract.sh $old names no contract for the older image's tree"
-echo "older $old contract $old_contract image $old_image" >>"$evidence/images.txt"
+echo "older $old contract $old_contract image $old_image ($old_source)" >>"$evidence/images.txt"
 note "head $head speaks contract $head_contract and runs $image"
-note "base $base; the newest first-parent ancestor with an image, $old, speaks contract $old_contract and runs $old_image"
+note "base $base; the older commit $old, $old_source, speaks contract $old_contract and runs $old_image"
 [ "$old_contract" != "$head_contract" ] ||
   fail "the older image's contract $old_contract is the head's own, so its claim would be no stale one"
 pass
