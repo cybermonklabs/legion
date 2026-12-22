@@ -1145,7 +1145,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 		a.recordIssue(record.Issue{Key: mergedMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: mergedMember,
 			Parent: record.ParentOf(parked), Phase: phase.Merging, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B4", LastDispatchSeq: 1})
 		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: mergedMember, Repo: "acme/widgets",
+			return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, MergedAsOwn: true, Issue: mergedMember, Repo: "acme/widgets",
 				Number: 77, Branch: claim.IssueBranch(mergedMember), HeadSHA: strings.Repeat("7", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1})
 		}); err != nil {
 			t.Fatalf("merge the pull request of %s: %v", mergedMember, err)

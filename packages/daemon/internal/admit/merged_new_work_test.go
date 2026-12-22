@@ -936,13 +936,35 @@ func mnwClosedChild(t *testing.T, pool *pgxpool.Pool, partial bool) {
 	putIssue(t, pool, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1))
 	mnwGate(t, pool, mnwChild)
 	if partial {
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
-				Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}); err != nil {
-				t.Fatalf("record the closed pull request of %s: %v", mnwChild, err)
-			}
-		})
+		mnwRetainedClosedPullRequest(t, pool)
 	}
+}
+
+func mnwRetainedClosedPullRequest(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	seedDefaultPlan(t, pool, mnwChild, 1)
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		pr := record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
+			Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}
+		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+			t.Fatal(err)
+		}
+		id := storedTaskID(t, tx, records, mnwChild, 1, "default")
+		at := fixedNow.Add(-time.Minute)
+		run, err := records.StartRun(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
+			Claim: "legion-LEGION-701-implementer", StartedAt: at, PullRequestRead: true, PullRequest: &pr,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(mnwChild, 1, ref.Place(), ref.Starts()),
+					Task: "default", Step: 2, Kind: record.PlaceStep, Generation: 1, StartedAt: &at}
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil || !ended {
+			t.Fatalf("end the run that names #%d: ended=%t, error=%v", pr.Number, ended, err)
+		}
+	})
 }
 
 // mnwClass is key's merge history class as the record derives it.
@@ -1266,31 +1288,7 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 		{name: "a repository other than Dispatch resolves it to", recorded: "acme/tools", resolved: "acme/widgets", class: record.MergeHistoryNone},
 		{name: "matching names with no rename configured", recorded: "acme/widgets", resolved: "acme/widgets", class: record.MergeHistoryNone},
 		{name: "a retained pull request that never merged", recorded: "acme/widgets", resolved: "acme/widgets", class: record.MergeHistoryPartial,
-			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				seedDefaultPlan(t, pool, mnwChild, 1)
-				inTx(t, pool, func(tx pgx.Tx) {
-					ctx, records := t.Context(), record.NewStore()
-					pr := record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
-						Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}
-					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
-						t.Fatal(err)
-					}
-					id := storedTaskID(t, tx, records, mnwChild, 1, "default")
-					at := fixedNow.Add(-time.Minute)
-					run, err := records.StartRun(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.RunStart{
-						Claim: "legion-LEGION-701-implementer", StartedAt: at, PullRequestRead: true, PullRequest: &pr,
-						Record: func(ref record.StepRef) record.StepRecord {
-							return record.StepRecord{ID: workflow.StepID(mnwChild, 1, ref.Place(), ref.Starts()),
-								Task: "default", Step: 2, Kind: record.PlaceStep, Generation: 1, StartedAt: &at}
-						}})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil || !ended {
-						t.Fatalf("end the run that names #%d: ended=%t, error=%v", pr.Number, ended, err)
-					}
-				})
-			}},
+			seed: mnwRetainedClosedPullRequest},
 		{name: "a cleared clock a rename gave to another issue", recorded: "acme/widgets", resolved: "acme/widgets", class: record.MergeHistoryNone,
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				if _, err := pool.Exec(context.Background(), `insert into cleared_pull_requests (repo, number, issue, head_updated_at, cleared_at)
