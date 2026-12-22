@@ -340,21 +340,30 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
-// rootRun answers supervise's Deps.RootRun from the issue record: the run the root's architect of
-// c's tree runs on, the tree's run (record.Issue.ArchitectGeneration), which is the run a root
-// architect's task is stamped with (the workflow's start of it, record.Issue.GenerationOf), and
-// which such a task held by a launch that waited across the tree's close and reopen must be of to
-// launch the claim. A root's next change raises the root's own generation and leaves this run. A
-// tree no issue backs stands in no run, and answers 0.
-func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
-	root, err := w.recordedIssue(ctx, c.Tree)
-	if err != nil {
-		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+// rootRunHears answers supervise's Deps.RootRunHears from one read of the root issue's record, in
+// a read-only transaction of its own: whether d, a root architect's task held by a launch that
+// waited across its tree's close and reopen, is of the run the root's architect of c's tree runs
+// on, the tree's run (record.Issue.ArchitectGeneration), which is the run such a task is stamped
+// with (the workflow's start of it, record.Issue.GenerationOf) and which a root's next change
+// leaves, and whether that root has an architect to hear it (workflow.ArchitectHears, as
+// rootHears reads it). The run and the answer come from the same read: a re-admission that commits
+// between two reads raises the tree's run and can give the root its slot, so a run read before it
+// and an answer read after it would launch an earlier run's task. A tree no issue backs stands in
+// no run, and answers false.
+func (w *workflowRuntime) rootRunHears(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	var holds bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		holds = false
+		root, err := w.records.Issue(ctx, tx, c.Tree)
+		if err != nil || root == nil || root.ArchitectGeneration() != d.Generation {
+			return err
+		}
+		holds, err = workflow.ArchitectHears(ctx, tx, w.records, *root, w.gatedSteps)
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the root of %s stands in run %d and has an architect to hear its task: %w", c.Tree, d.Generation, err)
 	}
-	if root == nil {
-		return 0, nil
-	}
-	return root.ArchitectGeneration(), nil
+	return holds, nil
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
