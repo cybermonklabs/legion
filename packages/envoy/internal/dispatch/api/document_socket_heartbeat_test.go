@@ -69,7 +69,7 @@ type documentSocketTokenRig struct {
 	// verifierClock is the verifier's clock (Options.Now) on a rig made with a fake: the server's
 	// fake, read through a stand-in that counts the reads and can hold them (verifierClock).
 	verifierClock *verifierClock
-	// served is the server register mounted, whose brokerTokenHeartbeat a row replaces before the
+	// served is the server register mounted, whose brokerTokenCheck a row replaces before the
 	// server takes a socket, and documents its document service.
 	served    *server
 	documents *docs.Service
@@ -111,19 +111,20 @@ func verifyingServiceAccounts(config *documentSocketRigConfig) { config.serviceA
 func withBrokerTokenServer(config *documentSocketRigConfig) { config.brokerTokenServer = true }
 
 // newDocumentSocketTokenRig signs documentSocketPerson in with a session cookie on a server whose
-// sockets resolve their caller every heartbeat. The verifier is built as newBrokerTokenRig builds
-// its own (stubBrokerTokens), so it is the one every broker-token test drives: a stub broker, the
-// replay table on this rig's database, and the switches cmd/dispatch sets on it, with the
-// brokerTokenOptions of options applied after the rig's own. The rig builds that one server only,
-// where newBrokerTokenRig would build a second that no row sends a request, unless options hold
-// withBrokerTokenServer. The server's heartbeats (Deps.Clock) and the verifier's remembered
-// answers (Options.Now, through verifierClock) both run on fake, which a row moves a heartbeat at
-// a time (driveHeartbeats), and on the real clock where fake is nil. A live socket's pings
+// sockets resolve their caller every check (Deps.CredentialCheck). The verifier is built as
+// newBrokerTokenRig builds its own (stubBrokerTokens), so it is the one every broker-token test
+// drives: a stub broker, the replay table on this rig's database, and the switches cmd/dispatch
+// sets on it, with the brokerTokenOptions of options applied after the rig's own. The rig builds
+// that one server only, where newBrokerTokenRig would build a second that no row sends a request,
+// unless options hold withBrokerTokenServer. The server's checks (Deps.Clock) and the verifier's
+// remembered answers (Options.Now, through verifierClock) both run on fake, which a row moves a
+// check at a time (driveHeartbeats), and on the real clock where fake is nil. The cookie identity
+// keeps no identity cache, so each check reads the session. A live socket's pings
 // (Deps.LiveSocketPingClock) and read deadline (Deps.LiveSocketClock) run on fakes no one moves,
-// so no ping goes out and no pong the runner holds back ends one: the heartbeats the rows move
-// through are the server's clock's alone. The server is register's own, as
-// newRegisteredTestServer's is, so a row can replace a check of it (served).
-func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *clocktest.Fake, options ...func(*documentSocketRigConfig)) *documentSocketTokenRig {
+// so no ping goes out and no pong the runner holds back ends one: the checks the rows move through
+// are the server's clock's alone. The server is register's own, as newRegisteredTestServer's is,
+// so a row can replace a check of it (served).
+func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktest.Fake, options ...func(*documentSocketRigConfig)) *documentSocketTokenRig {
 	t.Helper()
 	ctx := context.Background()
 	var config documentSocketRigConfig
@@ -162,7 +163,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps, err := NewDeps(DepsInput{
 		Store: rig.database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
-		BrokerTokens: rig.verifier, StreamHeartbeat: heartbeat, Clock: beats,
+		BrokerTokens: rig.verifier, CredentialCheck: check, Clock: beats,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -226,10 +227,10 @@ func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
 // that start once the test has said the caller ended (end). On the rigs that take it it is the
 // API's Identity, whose callers once the setup's requests have answered are the sockets: the
 // document socket's credential rule at the upgrade of a socket a cookie opens
-// (refuseDocumentSocketCredential), that socket's heartbeat (documentSocketStillResolves,
-// signInStillReadsRoom), and the live socket's callerStillResolves for a caller with no bearer. A
-// lookup counts as after the end when it starts after end, so one already under way when the
-// caller ended, which may find them either way, is not counted.
+// (refuseDocumentSocketCredential), that socket's checks and project reads
+// (documentSocketStillResolves, signInStillReadsRoom), and the live socket's callerStillResolves
+// for a caller with no bearer. A lookup counts as after the end when it starts after end, so one
+// already under way when the caller ended, which may find them either way, is not counted.
 type countedLogins struct {
 	identity.Identity
 	looked, resolved, refused atomic.Int64
@@ -316,13 +317,12 @@ func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, l
 	}
 }
 
-// verifierClock is the broker-token verifier's clock (Options.Now) on a documentSocketTokenRig
-// made with a fake: the rig's fake, the server's clock, read through a stand-in that counts the
-// reads. Every Verify and LiveUntil call reads it first (Verifier.known), so a socket's heartbeat
-// that asks after a broker token reads it at least once, and a remembered answer costs that one
-// read alone. hold makes the reads made once the fake has reached a moment wait until the test
-// lets them go, so a row reads the server between a heartbeat's start and that heartbeat's check
-// of the token.
+// verifierClock is a stand-in clock wrapping a test's fake (the broker-token verifier's
+// Options.Now on a documentSocketTokenRig made with a fake, and the identity cache's clock in
+// credential_check_test.go) that counts reads of Now and can hold them from a given moment on.
+// Every Verify, LiveUntil and LiveKeptUntil call reads it first (Verifier.known), as does every
+// cache lookup that finds an entry, so a row can observe the server between a check's start and
+// its answer.
 type verifierClock struct {
 	fake  *clocktest.Fake
 	reads atomic.Int64
@@ -430,15 +430,18 @@ func presentedHeaders(presented *http.Request) http.Header {
 	return headers
 }
 
-// driveHeartbeats moves fake through n of the server's heartbeats from first, each one heartbeat
-// after the one before, waiting before each move for every one of the sockets open to have armed
-// it there, and answers the heartbeat after them once every one of the sockets has armed that one
-// too. The server arms a socket's next heartbeat only once its check of the one before has found
-// the caller still resolving (whileCallerResolves), so when it returns each socket's check of every
-// heartbeat it moved through has answered and found the caller: none is under way to meet what the
-// row changes next, and a check that refused would have closed its socket, which arms no more.
-// sockets counts the sockets open through every heartbeat it moves through, so a row whose socket
-// closes at a heartbeat waits for that heartbeat's arms itself.
+// driveHeartbeats moves fake through n of the server's credential checks from first, each one
+// check after the one before, waiting before each move for every one of the sockets open to have
+// armed it there, and answers the check after them once every one of the sockets has armed that one
+// too. The server arms a socket's next check only once its check before has found the caller still
+// resolving (whileCallerResolves), so when it returns each socket's check at every moment it moved
+// through has answered and found the caller: none is under way to meet what the row changes next,
+// and a check that refused would have closed its socket, which arms no more. That holds only where
+// no check it moves through arms a timer of its own at the next check's instant, as a
+// broker-issued token's check at its kept answer's end does with its deadline
+// (brokerTokenStillLive): a row whose checks cross that end waits for them to return
+// (checkedThrough). sockets counts the sockets open through every check it moves through, so a
+// row whose socket closes at a check waits for that check's arms itself.
 func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first
@@ -451,8 +454,35 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	return at
 }
 
-// A document socket the sign-in cookie admitted re-checks that cookie on each heartbeat, and
-// nothing the request carries beside it (documentSocketStillResolves, signInStillReadsRoom). A
+// checkedThrough moves fake through n checks of the sockets open from first, every apart, one at a
+// time as driveHeartbeats moves them, and answers the check after them. After each move it waits
+// until every one of those sockets' checks there has returned, by the server's count of finished
+// checks (server.heartbeatChecks), and every project read a check started has answered
+// (server.roomReadsAnswered against server.roomReadsStarted). driveHeartbeats returns once the
+// check after is armed at its instant, but a broker-issued token's check at its kept answer's end
+// arms its deadline at that same instant (brokerTokenStillLive), so the check may still be waiting
+// on the broker; a project read runs beside the checks and answers later still
+// (whileCallerResolves). A row that moves on before they return has that check's deadline fire
+// and close the sound socket for a reopen, or has the next check due a project read skip it, since
+// one read runs at a time, or has the read meet the row's next change. The counts are read before
+// each move, so the row calls it with no check running.
+func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
+	t.Helper()
+	at := first
+	for range n {
+		checked := served.heartbeatChecks.Load()
+		moved := at
+		at = driveHeartbeats(t, fake, at, 1, every, sockets)
+		waitUntil(t, fmt.Sprintf("the %d sockets' checks at %s, and the project reads they started, to return", sockets, moved.Format(time.RFC3339Nano)), func() bool {
+			answered := served.roomReadsAnswered.Load()
+			return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
+		})
+	}
+	return at
+}
+
+// A document socket the sign-in cookie admitted re-checks that cookie at each check, and nothing
+// the request carries beside it (documentSocketStillResolves, signInStillReadsRoom). A
 // bearer sent beside the cookie admitted nothing, and must not keep the socket open once the
 // cookie's session has ended: not the shared bearer, and not a personal token that writes, each of
 // which the API on the same server still resolves after the close. The socket stays open while the
@@ -518,7 +548,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 			// Five heartbeats ran, the four the row moved through and the one after the sign-out,
 			// and each looks the cookie up.
 			if lookups := rig.logins.looked.Load() - looked; lookups < 5 {
-				t.Fatalf("the socket's heartbeat looked the cookie up %d times over five heartbeats, want once each: it asks less often than StreamHeartbeat", lookups)
+				t.Fatalf("the socket's checks looked the cookie up %d times over five checks, want once each: it asks less often than CredentialCheck", lookups)
 			}
 			// The heartbeat cancels the connection's context with no close code, so ygo drops
 			// the socket without a close frame. The peer can read that drop as the end of the
@@ -536,7 +566,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 			// The close is the cookie's: the broker was never asked, and the bearer beside the
 			// cookie still resolves on the API of the same server.
 			if asked := rig.broker.Count(); asked != 0 {
-				t.Fatalf("the document socket's heartbeat asked the broker %d times, want 0", asked)
+				t.Fatalf("the document socket's checks asked the broker %d times, want 0", asked)
 			}
 			if whoami := rig.serve(brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, authorization, "")); whoami.Code != http.StatusOK {
 				t.Fatalf("the bearer beside the cookie no longer resolves on the API (status=%d body=%s), so the close says nothing of the cookie",
@@ -575,7 +605,7 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 			driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 1)
 			peer.barrier(t)
 			if asked := rig.broker.Count(); asked != 0 {
-				t.Fatalf("the document socket's heartbeat asked the broker %d times, want 0", asked)
+				t.Fatalf("the document socket's checks asked the broker %d times, want 0", asked)
 			}
 		})
 	}
@@ -591,7 +621,7 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 // the remembered answer. The heartbeats and the remembered answer's life run on one fake the row
 // moves a heartbeat at a time (newDocumentSocketTokenRig), and the order is read off it.
 //
-// Each heartbeat resolves the token: the verifier reads its clock first on every LiveUntil call
+// Each check resolves the token: the verifier reads its clock first on every LiveKeptUntil call
 // (Verifier.known), and after each move the row waits for that heartbeat's read (verifierClock)
 // before it moves on, so a heartbeat that skips a beat or keeps an answer of its own past one
 // never makes the read the row waits for, and one that ticks on a clock of its own never arms the
@@ -643,7 +673,12 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	// next is the first heartbeat at or past that end. Its check waits at its first read of the
 	// verifier's clock until the row lets it go (holdCheckAt).
 	release := rig.holdCheckAt(t, fake, "the live socket", opened, next, func() (bool, string) {
-		return client.open(), fmt.Sprint(client.err)
+		// The socket's reader writes err before it closes ended, so err is read only once the
+		// socket has ended.
+		if client.open() {
+			return true, ""
+		}
+		return false, fmt.Sprint(client.err)
 	})
 	release()
 	if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
@@ -664,16 +699,16 @@ func (rig *documentSocketTokenRig) openLiveSocket(t *testing.T, caller *brokerCa
 }
 
 // A document socket a broker-issued token opened is kept by the broker's answer alone
-// (brokerTokenHeartbeat), never by its upgrade's proof, which the upgrade spent: a heartbeat that
+// (brokerTokenCheck), never by its upgrade's proof, which the upgrade spent: a check that
 // presented that proof again would be refused as the replay it is, and close a sound socket at its
-// first heartbeat. Opened with the token alone and no cookie, the socket outlives four heartbeats,
-// each of which asks the verifier (verifierClock counts each read of its clock, which every
-// LiveUntil call makes first), and still answers its editor. The heartbeats are on the server's
-// clock, a fake the row moves: the heartbeat armed after the fourth proves that all four checks
-// found the token still live (driveHeartbeats).
+// first check. Opened with the token alone and no cookie, the socket outlives four checks, each of
+// which asks the verifier (verifierClock counts each read of its clock, which every LiveKeptUntil
+// call makes first), and still answers its editor. The checks are on the server's clock, a fake the
+// row moves: the check armed after the fourth proves that all four found the token still live
+// (driveHeartbeats).
 //
-// Control: the heartbeat resolving the request's proof again (Verifier.Verify in place of
-// LiveUntil in brokerTokenStillLive) closes the socket at its first heartbeat, which then arms no
+// Control: the check resolving the request's proof again (Verifier.Verify in place of
+// LiveKeptUntil in brokerTokenStillLive) closes the socket at its first check, which then arms no
 // other, and the row fails at its wait for the second.
 func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 	t.Parallel()
@@ -695,22 +730,22 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 	}
 }
 
-// A token the broker revokes closes the document socket it opened at the first heartbeat at or
-// past the end of the answer the verifier remembered from the upgrade's introspection
-// (ciphertoken.AffirmativeCacheTTL), within a heartbeat of that end, as the live socket's
-// revocation row reads it (TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat):
-// the heartbeats before that end are answered from the remembered answer, and the one at it asks
-// the broker and hears the token is no longer live. The socket closes with no close frame, as a
-// socket whose caller is refused does. The heartbeats and the remembered answer's life run on one
-// fake the row moves a heartbeat at a time, and the order is read off it: after each move the row
-// waits for that heartbeat's read of the verifier's clock (verifierClock), and it holds the reads
-// of the heartbeat at the remembered answer's end (verifierClock.hold) until it has seen that
-// heartbeat's check make its first read, which the server makes only once it has taken that
-// heartbeat, and it takes that heartbeat only once the check one heartbeat short has found the
-// token live; the socket is open then, and closes once the reads are let go with the fake standing
-// at that heartbeat. The broker is asked once after the upgrade, by that heartbeat.
+// A token the broker revokes closes the document socket it opened at the first check at or past the
+// end of the answer the verifier remembered from the upgrade's introspection
+// (ciphertoken.AffirmativeCacheTTL), within a check of that end, as the live socket's revocation
+// row reads it (TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat): the checks
+// before that end are answered from the remembered answer, and the one at it asks the broker and
+// hears the token is no longer live. The socket closes with no close frame, as a socket whose
+// caller is refused does. The checks and the remembered answer's life run on one fake the row moves
+// a check at a time, and the order is read off it: after each move the row waits for that check's
+// read of the verifier's clock (verifierClock), and it holds the reads of the check at the
+// remembered answer's end (verifierClock.hold) until it has seen that check make its first read,
+// which the server makes only once it has taken that check, and it takes that check only once the
+// check before has found the token live; the socket is open then, and closes once the reads are let
+// go with the fake standing at that check. The broker is asked once after the upgrade, by that
+// check.
 //
-// Control: the heartbeat ignoring the broker's answer for a token keeps the socket open past the
+// Control: the check ignoring the broker's answer for a token keeps the socket open past the
 // remembered answer's end, and the row fails at its wait for the close.
 func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	t.Parallel()
@@ -761,21 +796,21 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	}
 }
 
-// Both sockets ask one check of a broker-issued token on their heartbeats
-// (server.brokerTokenHeartbeat), so a check a later change adds to it holds on the document socket
-// as it does on GET /ws/live. The row stands that one check in, on the server register mounted,
+// Both sockets ask one check of a broker-issued token at each of their checks
+// (server.brokerTokenCheck), so a check a later change adds to it holds on the document socket as
+// it does on GET /ws/live. The row stands that one check in, on the server register mounted,
 // before the server takes a socket: the stand-in counts the requests of each socket it is asked
 // about and answers what the real check answers (brokerTokenStillLive), until the row has it
 // refuse. A live socket and a document socket, each opened with one token alone and no cookie,
-// both ask the stand-in on their first heartbeat and outlive it; once it refuses, both close: the
+// both ask the stand-in at their first check and outlive it; once it refuses, both close: the
 // live socket with 1008, as a socket whose caller is refused does, and the document socket with no
-// close frame. The heartbeats are on the server's clock, a fake the row moves once both sockets
-// have armed each one: both arming the third proves both sockets' first two checks found the token
-// live (driveHeartbeats).
+// close frame. The checks are on the server's clock, a fake the row moves once both sockets have
+// armed each one: both arming the third proves both sockets' first two checks found the token live
+// (driveHeartbeats).
 //
-// Control: the document socket's heartbeat calling a copy of the check (brokerTokenStillLive)
-// rather than the one the live socket calls asks the stand-in nothing, and the row fails once
-// both first checks have returned.
+// Control: the document socket's check calling a copy of the check (brokerTokenStillLive) rather
+// than the one the live socket calls asks the stand-in nothing, and the row fails once both first
+// checks have returned.
 func TestBothSocketsAskOneBrokerTokenHeartbeatCheck(t *testing.T) {
 	t.Parallel()
 	const heartbeat = time.Second
@@ -785,7 +820,7 @@ func TestBothSocketsAskOneBrokerTokenHeartbeatCheck(t *testing.T) {
 	rig.createSpec(t)
 	var refusing atomic.Bool
 	var liveAsked, documentAsked atomic.Int64
-	rig.served.brokerTokenHeartbeat = func(r *http.Request) error {
+	rig.served.brokerTokenCheck = func(r *http.Request) error {
 		switch {
 		case r.URL.Path == liveSocketPattern:
 			liveAsked.Add(1)
@@ -826,7 +861,7 @@ func TestBothSocketsAskOneBrokerTokenHeartbeatCheck(t *testing.T) {
 }
 
 // An emptied address bucket closes no token socket: the heartbeat asks the broker without spending
-// the source address's introspection bucket (ciphertoken.Verifier.LiveUntil), so a stranger who
+// the source address's introspection bucket (ciphertoken.Verifier.LiveKeptUntil), so a stranger who
 // empties the bucket of an address every client behind one load balancer shares closes no socket
 // opened from it. The verifier's bucket holds one introspection, refilled one an hour of its
 // clock. That clock counts the heartbeats of the server's clock, a fake the row moves: every read

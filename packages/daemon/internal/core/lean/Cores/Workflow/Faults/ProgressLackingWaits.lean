@@ -17,8 +17,8 @@ standing and no read of `head-c`, so its read is due (M4, `before_read`); `c`'s 
 since passed again and is done at `head-a2`. The fact's one act is the engine's write of that read's answer (main's rule
 E1, `EngineWrite.readAnswer`, `Fact.lean:262-264`): `head-c` holds its own head and not `a` at `head-a2`, an answer the
 engine's guard takes (`ReadAnswerOK`), written in place of `c`'s joined inputs with the digest of the inputs the read
-compared (`answeredTask`, `Fact.lean:213-215`), so the read stands (`readStands`, `Attest.lean:781-782`) and lacks `a`
-at `head-a2` (`readLacksInput`, `Attest.lean:802-804`); then its close (`Settle`, `AgentAvailable`).
+compared (`answeredTask`, `Fact.lean:213-215`), so the read stands (`readStands`, `Attest.lean:797-798`) and lacks `a`
+at `head-a2` (`readLacksInput`, `Attest.lean:818-820`); then its close (`Settle`, `AgentAvailable`).
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact meets `FactActs` and leaves `c` open with no next move (`stuck`): passed, its head's read standing, nothing

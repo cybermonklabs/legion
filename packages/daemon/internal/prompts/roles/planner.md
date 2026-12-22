@@ -39,10 +39,10 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
 ## Working with Legion
 
 - **Your blocks in `plan.md`.** Write each task as a `plan_task` block under your task's block, with `dispatch doc-edit`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
-  - Its `parent` is `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
-  - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
+  - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write a top-level `plan_task` block with id `default`, no `parent` and no `steps`. Give it the start task's text.
+  - For each block you write under that task, set `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
-  - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
+  - Give each `plan_task` block you write a `size` for its expected working time, including the `default` block if you create it. Write a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`.
 - **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
 
 | Skill | Use it when | Where Legion differs |

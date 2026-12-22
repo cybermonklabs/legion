@@ -100,6 +100,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/units16cases",
+		reason: "The UTF-16 table's row schema, decoder and fuzz seeds that the tests of text and of every UTF-16 counter share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -220,12 +225,6 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNoProgramYet,
-		entry:  "internal/dispatch/mergebot/runner",
-		until:  "cybermonklabs/legion#11063 (cmd/merge-bot-runner) links it",
-		reason: "The merge bot runner's check inventory and its comparison of a group run with ci-ok, whose program comes in its own change.",
-	},
-	{
-		kind:   entryNoProgramYet,
 		entry:  "internal/dispatch/rerank",
 		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
 		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
@@ -254,6 +253,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/text/units16cases",
 	"internal/dispatch/model/answercases",
 }
 

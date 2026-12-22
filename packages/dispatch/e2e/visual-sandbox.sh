@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Run from the Dispatch package. Bazel supplies PostgreSQL and keeps the comparison's outputs.
+set -euo pipefail
+
+: "${DISPATCH_E2E_PG_CONNECTIONS:?dispatch-browser-built-inputs.sh must set the connection limit}"
+: "${PGBIN:?Bazel's postgresql_server tool must provide PGBIN}"
+: "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide a test outputs directory}"
+export DISPATCH_E2E_PG_BIN=$PGBIN
+
+# PostgreSQL's Unix socket path cannot be longer than 107 bytes. The Bazel scratch path can
+# exceed that by itself, so keep the stack under a short directory inside the sandbox's /tmp.
+work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
+export TMPDIR="$work"
+trap 'rm -rf -- "$work"' EXIT
+
+results=e2e/test-results/e2e_visual
+started="$work/started"
+touch "$started"
+status=0
+e2e/visual-run.sh --output "$results" || status=$?
+if [ -d "$results" ]; then
+  mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
+  cp -R "$results/." "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/"
+fi
+if [ -d e2e/__screenshots__ ]; then
+  (cd e2e/__screenshots__ && find . -type f -newer "$started" -print0) | while IFS= read -r -d '' shot; do
+    mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/__screenshots__/$(dirname "$shot")"
+    cp "e2e/__screenshots__/$shot" "$TEST_UNDECLARED_OUTPUTS_DIR/__screenshots__/$shot"
+  done
+fi
+for log in "$work"/dispatch-e2e-run-*/worker-*/log/*.log; do
+  [ -f "$log" ] || continue
+  worker=$(basename "$(dirname "$(dirname "$log")")")
+  mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker"
+  cp "$log" "$TEST_UNDECLARED_OUTPUTS_DIR/logs/$worker/"
+done
+exit "$status"

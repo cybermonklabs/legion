@@ -38,10 +38,10 @@ func TestAStoredWriteOnAReplacedConnectionsContextIsMadeOnTheReplacement(t *test
 			return StoredAck{Sequence: sequence}, err
 		}},
 		{"a raw write with no message id", SessionResumeSubject("ses_stale_handle_no_id"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			return c.publishStoredRaw(ctx, subject, []byte(`{"floor":1}`), "", nil)
+			return c.publishStoredRaw(ctx, subject, []byte(`{"floor":1}`), nil)
 		}},
 		{"a raw write under a message id, made under a held lock", SessionResumeSubject("ses_stale_handle_held"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			return c.publishStoredRaw(WithLockHeld(ctx), subject, []byte(`{"floor":1}`), "stale-handle-held", nil)
+			return c.publishStoredRaw(WithLockHeld(ctx), subject, []byte(`{"floor":1}`), msgIDHeader("stale-handle-held"))
 		}},
 		{"a publish under a message id whose caller reads the verdict", contracts.AgentSubject(contracts.NoProject, "ses_stale_handle_ack"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
 			return c.PublishStoredAck(ctx, subject, contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "stale-handle-ack"}, "stale-handle-ack")

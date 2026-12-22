@@ -93,7 +93,7 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	header.Set("X-RateLimit-Used", "25")
 	header.Set("X-RateLimit-Remaining", "75")
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
-	transport := counter.CountingTransport(nativeTransport(func(*http.Request) (*http.Response, error) {
+	transport := counter.CountingTransport("", nativeTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 
