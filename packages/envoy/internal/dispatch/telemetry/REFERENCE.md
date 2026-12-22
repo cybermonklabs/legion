@@ -1642,7 +1642,7 @@ GitHub's review deliveries of each pull request, filled by `events.pull_request_
 | `action` | `LowCardinality(String)` | `submitted` or `dismissed`. |
 | `fact_key` | `String` | As `events.github_deliveries`. |
 | `received_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`: when the listener received it. |
-| `version` | `UInt64` | The bitwise complement of `received_at`'s milliseconds, so a merge, which keeps the row of the greatest version, keeps the earliest delivery. |
+| `version` | `UInt64` | Falls as `received_at` rises, before 1970 too: the complement of `received_at`'s milliseconds (a signed count) with the sign bit flipped. A merge, which keeps the row of the greatest version, keeps the earliest delivery. |
 | `payload` | `String` | `EPHEMERAL`: the delivery's payload as an insert gives it. |
 | `reviewer` | `String` | The login of the review's author. |
 | `state` | `LowCardinality(String)` | The review's state, in lower case: `approved`, `changes_requested` or `commented` on a submission, `dismissed` on a dismissal. |

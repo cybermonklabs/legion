@@ -237,17 +237,32 @@ const reviewDeliveriesFill = "INSERT INTO events.pull_request_reviews (repositor
 	"FROM events.github_deliveries WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 AND review_id != 0"
 
 // A merge keeps each review's earliest delivery, whichever was inserted last. Review 602's dismissal
-// is delivered at 13:00 and again at 14:00 (another delivery id, a later insert), and review 600's
-// submission at 13:30 and again at 13:31. Before the merge the table holds two rows of each; after
-// OPTIMIZE ... FINAL it holds one, the earliest (13:00, 13:30), and events.review_rounds still gives
-// 602's dismissal at 13:00. The control is the table made again without its version and filled by
-// the agent's statement, the 13:00 dismissal in one insert and the 14:00 one in a later insert: its
-// merge keeps the last inserted row, and the view then gives 14:00.
+// is delivered at 13:00 and again at 14:00 (another delivery id, a later insert), review 600's
+// submission at 13:30 and again at 13:31, and review 607's submission (on #9) at 1970-01-01
+// 00:00:00.001 and then, in a later insert, at 1969-12-31 23:59:59.999, a time before the epoch,
+// whose milliseconds are negative. Before the merge the table holds two rows of each; after
+// OPTIMIZE ... FINAL it holds one, the earliest (13:00, 13:30, 1969-12-31 23:59:59.999), and
+// events.review_rounds still gives 602's dismissal at 13:00. Each control is the table made again
+// with one rule broken and filled by the agent's statement in two inserts. Without its version, the
+// 13:00 dismissal in one insert and the 14:00 one in a later insert, its merge keeps the last
+// inserted row, and the view then gives 14:00. With the version of the unsigned milliseconds,
+// which wraps a negative count, the 1970 delivery in one insert and the 1969 one in a later insert,
+// its merge keeps the 1970 delivery.
 func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 	store, _ := reviewRoundsStore(t)
-	again := newTimelineFixture(t)
-	again.reviewOf("d-602-dismissed-again", "2026-12-10T14:00:00Z", 7, 602, "dismissed", "dismissed", "legion-reviewer[bot]", "Dismissed.", headB, "2026-12-10T12:44:00Z")
-	again.send(store)
+	for _, delivery := range []struct{ id, at string }{
+		{"d-602-dismissed-again", "2026-12-10T14:00:00Z"},
+		{"d-607-after-epoch", "1970-01-01T00:00:00.001Z"},
+		{"d-607-before-epoch", "1969-12-31T23:59:59.999Z"},
+	} {
+		f := newTimelineFixture(t)
+		if delivery.id == "d-602-dismissed-again" {
+			f.reviewOf(delivery.id, delivery.at, 7, 602, "dismissed", "dismissed", "legion-reviewer[bot]", "Dismissed.", headB, "2026-12-10T12:44:00Z")
+		} else {
+			f.reviewOf(delivery.id, delivery.at, 9, 607, "submitted", "commented", "legion-reviewer[bot]", "Old.", headA, delivery.at)
+		}
+		f.send(store)
+	}
 	admin := store.Client(telemetrytest.Admin)
 	exec := func(statement string) {
 		t.Helper()
@@ -255,17 +270,21 @@ func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	const kept = "SELECT review_id, action, count(), arrayStringConcat(arraySort(groupArray(formatDateTime(received_at, '%H:%i'))), ',') " +
-		"FROM events.pull_request_reviews WHERE review_id IN (600, 602) AND (review_id, action) IN ((600, 'submitted'), (602, 'dismissed')) " +
+	const kept = "SELECT review_id, action, count(), arrayStringConcat(arraySort(groupArray(toString(received_at))), ',') " +
+		"FROM events.pull_request_reviews WHERE (review_id, action) IN ((600, 'submitted'), (602, 'dismissed'), (607, 'submitted')) " +
 		"GROUP BY review_id, action ORDER BY review_id"
 	const dismissed = "SELECT formatDateTime(dismissed_at, '%H:%i') FROM events.review_rounds WHERE project = 'TL' AND issue_key = 'TL-1' AND review_id = 602"
-	if got, want := timelineRows(t, store, kept), "600\tsubmitted\t2\t13:30,13:31\n602\tdismissed\t2\t13:00,14:00"; got != want {
-		t.Fatalf("events.pull_request_reviews before the merge:\n got %s\nwant %s", got, want)
+	const before = "600\tsubmitted\t2\t2026-12-10 13:30:00.000,2026-12-10 13:31:00.000\n" +
+		"602\tdismissed\t2\t2026-12-10 13:00:00.000,2026-12-10 14:00:00.000\n" +
+		"607\tsubmitted\t2\t1969-12-31 23:59:59.999,1970-01-01 00:00:00.001"
+	if got := timelineRows(t, store, kept); got != before {
+		t.Fatalf("events.pull_request_reviews before the merge:\n got %s\nwant %s", got, before)
 	}
 	exec("SYSTEM START MERGES events.pull_request_reviews")
 	exec("OPTIMIZE TABLE events.pull_request_reviews FINAL")
-	if got, want := timelineRows(t, store, kept), "600\tsubmitted\t1\t13:30\n602\tdismissed\t1\t13:00"; got != want {
-		t.Errorf("events.pull_request_reviews after OPTIMIZE FINAL:\n got %s\nwant %s", got, want)
+	const after = "600\tsubmitted\t1\t2026-12-10 13:30:00.000\n602\tdismissed\t1\t2026-12-10 13:00:00.000\n607\tsubmitted\t1\t1969-12-31 23:59:59.999"
+	if got := timelineRows(t, store, kept); got != after {
+		t.Errorf("events.pull_request_reviews after OPTIMIZE FINAL:\n got %s\nwant %s", got, after)
 	}
 	if got := timelineRows(t, store, dismissed); got != "13:00" {
 		t.Errorf("events.review_rounds gives review 602's dismissal at %q after the merge, want 13:00", got)
@@ -274,23 +293,40 @@ func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 		t.Errorf("events.review_rounds gives TL-1 %s rounds after the merge, want 3", got)
 	}
 
+	// remade makes the table again with old replaced by new, fills it by the agent's statement with
+	// each condition in its own insert, in order, merges it and answers what it keeps.
 	table := reviewStatement(t, "CREATE TABLE IF NOT EXISTS events.pull_request_reviews (")
-	const engine = "ENGINE = ReplicatedReplacingMergeTree(version)\n"
-	if !strings.Contains(table, engine) {
-		t.Fatalf("control: events.pull_request_reviews' statement holds no %q", engine)
+	remade := func(old, new string, conditions ...string) string {
+		t.Helper()
+		if !strings.Contains(table, old) {
+			t.Fatalf("control: events.pull_request_reviews' statement holds no %q", old)
+		}
+		exec("DROP TABLE events.pull_request_reviews SYNC")
+		exec(strings.Replace(table, old, new, 1))
+		for _, condition := range conditions {
+			exec(reviewDeliveriesFill + " AND " + condition)
+		}
+		exec("OPTIMIZE TABLE events.pull_request_reviews FINAL")
+		return timelineRows(t, store, kept)
 	}
-	exec("DROP TABLE events.pull_request_reviews SYNC")
-	exec(strings.Replace(table, engine, "ENGINE = ReplicatedReplacingMergeTree\n", 1))
-	exec(reviewDeliveriesFill + " AND received_at < '2026-12-10 14:00:00'")
-	exec(reviewDeliveriesFill + " AND received_at >= '2026-12-10 14:00:00'")
-	exec("OPTIMIZE TABLE events.pull_request_reviews FINAL")
-	if got := timelineRows(t, store, "SELECT count() FROM events.pull_request_reviews WHERE review_id = 602 AND action = 'dismissed'"); got != "1" {
-		t.Fatalf("control: the versionless table holds %s rows of review 602's dismissal after OPTIMIZE FINAL, want 1", got)
+	versionless := remade("ENGINE = ReplicatedReplacingMergeTree(version)\n", "ENGINE = ReplicatedReplacingMergeTree\n",
+		"received_at < '2026-12-10 14:00:00'", "received_at >= '2026-12-10 14:00:00'")
+	t.Logf("control: the versionless table keeps\n%s", versionless)
+	if !strings.Contains(versionless, "602\tdismissed\t1\t") {
+		t.Fatalf("control: the versionless table keeps %q after OPTIMIZE FINAL, want one row of review 602's dismissal", versionless)
 	}
 	if got := timelineRows(t, store, dismissed); got == "13:00" {
 		t.Errorf("control: over a versionless table, events.review_rounds still gives review 602's dismissal at 13:00 after the merge")
-	} else {
-		t.Logf("control: over a versionless table, events.review_rounds gives review 602's dismissal at %s after the merge", got)
+	}
+	unsigned := remade("bitNot(bitXor(reinterpretAsUInt64(toUnixTimestamp64Milli(received_at)), 9223372036854775808))",
+		"bitNot(toUInt64(toUnixTimestamp64Milli(received_at)))",
+		"received_at >= '1970-01-01 00:00:00'", "received_at < '1970-01-01 00:00:00'")
+	t.Logf("control: the table of the unsigned version keeps\n%s", unsigned)
+	if !strings.Contains(unsigned, "607\tsubmitted\t1\t") {
+		t.Fatalf("control: the table of the unsigned version keeps %q after OPTIMIZE FINAL, want one row of review 607", unsigned)
+	}
+	if strings.Contains(unsigned, "607\tsubmitted\t1\t1969-12-31 23:59:59.999") {
+		t.Errorf("control: the table of the unsigned version still keeps review 607's delivery before the epoch")
 	}
 }
 

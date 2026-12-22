@@ -25,11 +25,13 @@
 
 -- GitHub's review deliveries of each pull request: each submission and each dismissal of a review,
 -- one row per review and action once merged (a copy of a delivery folds into it). A merge keeps the
--- row of the greatest version, and version is the bitwise complement of the delivery time's
--- milliseconds, so the earliest delivery is the row that stays, whichever was inserted last; a
--- versionless table would keep the last inserted row, and a later redelivery would replace the
--- earliest time. Two deliveries of one millisecond tie, and either stays. Each fact is computed
--- once from the payload, which the table does not keep (EPHEMERAL).
+-- row of the greatest version, and version falls as the delivery time rises, so the earliest
+-- delivery is the row that stays, whichever was inserted last; a versionless table would keep the
+-- last inserted row, and a later redelivery would replace the earliest time. The version is the
+-- delivery time's milliseconds, a signed count, with its sign bit flipped, which orders every
+-- Int64 as an unsigned number (a time before 1970 below every later one), then complemented. Two
+-- deliveries of one millisecond tie, and either stays. Each fact is computed once from the
+-- payload, which the table does not keep (EPHEMERAL).
 CREATE TABLE IF NOT EXISTS events.pull_request_reviews (
     repository LowCardinality(String),
     number UInt64,
@@ -37,7 +39,7 @@ CREATE TABLE IF NOT EXISTS events.pull_request_reviews (
     action LowCardinality(String),
     fact_key String,
     received_at DateTime64(3, 'UTC'),
-    version UInt64 DEFAULT bitNot(toUInt64(toUnixTimestamp64Milli(received_at))),
+    version UInt64 DEFAULT bitNot(bitXor(reinterpretAsUInt64(toUnixTimestamp64Milli(received_at)), 9223372036854775808)),
     payload String EPHEMERAL,
     reviewer String DEFAULT JSONExtractString(payload, 'author'),
     state LowCardinality(String) DEFAULT lower(JSONExtractString(payload, 'state')),
