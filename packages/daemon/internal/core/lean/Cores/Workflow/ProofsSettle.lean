@@ -1066,14 +1066,24 @@ private theorem settleTaskCIWithoutFix_frame (x : Stepping) (i : Nat) (t : Task)
     · exact resumeCIPass_frame _ _ _ hi hn
     · exact Frame.refl _ _
   · rw [if_neg hEmpty]
-    split
-    · exact (foldl_same _ (fun _ _ => same_ciOwner _ _ _ _ _) _ _).whole.frame _
-    · split
-      · exact (same_tellCIStepFailures _ _ _ _ _ _).whole.frame _
-      · split
-        · exact ciAttester_frame _ _ _ _ _ _ hi hn ht
-        · split
-          · generalize hloop : (forIn failed (x, ([] : List String)) _ : Id (Stepping × List String)) = y
+    let step := (stepAt t t.«at»).1
+    let finished := t.state == TaskPassed || t.wait == WaitCI || waitsAtMergeGate t
+    let first := (t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))
+    by_cases hOwner : (step.phase == Retro || step.phase == Merging) = true
+    · rw [if_pos hOwner]
+      exact (foldl_same _ (fun _ _ => same_ciOwner _ _ _ _ _) _ _).whole.frame _
+    · rw [if_neg hOwner]
+      by_cases hImplement : (step.implements && !finished) = true
+      · rw [if_pos hImplement]
+        exact (same_tellCIStepFailures _ _ _ _ _ _).whole.frame _
+      · rw [if_neg hImplement]
+        by_cases hFirst : (first == 0) = true
+        · rw [if_pos hFirst]
+          exact ciAttester_frame _ _ _ _ _ _ hi hn ht
+        · rw [if_neg hFirst]
+          by_cases hStart : (finished || (t.«at» > first && isStepPlace t t.«at»)) = true
+          · rw [if_pos hStart]
+            generalize hloop : (forIn failed (x, ([] : List String)) _ : Id (Stepping × List String)) = y
             have hY : Same x y.1 := by
               rw [← hloop]
               refine forIn_inv' (fun p : Stepping × List String => Same x p.1) _ ?_ _ _ (Same.refl x)
@@ -1087,15 +1097,15 @@ private theorem settleTaskCIWithoutFix_frame (x : Stepping) (i : Nat) (t : Task)
             simp only [settleRun, settleBind, settlePure, Prod.fst, Prod.snd] at hY ⊢
             split
             · exact hY.whole.frame _
-            · let first : Int64 := (t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))
-              let fix : CIFix := { (default : CIFix) with place := first, head, claim := claimOf a.s t first }
+            · let fix : CIFix := { (default : CIFix) with place := first, head, claim := claimOf a.s t first }
               have h := (hY.whole.frame i).trans (addFixChecks_frame a i fix t fresh (by rwa [hY.1]) (by rwa [hY.1]))
               repeat' split
               all_goals first
                 | exact h.same (same_ciTell _ _ _ _)
                 | exact (h.same (same_ciTell _ _ _ _)).same (same_ciTell _ _ _ _)
                 | exact h
-          · exact Frame.refl _ _
+          · rw [if_neg hStart]
+            exact Frame.refl _ _
 
 private theorem settleTaskCI_frame (x : Stepping) (i : Nat) (hi : i < x.s.tasks.length)
     (hn : (x.s.tasks.map (·.id)).Nodup) :
