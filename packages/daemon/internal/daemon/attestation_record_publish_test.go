@@ -145,7 +145,7 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, log: quietLogger(),
 		dispatch:      dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	if err := runner.run(ctx, queued[0]); err != nil {
+	if err := runner.execute(ctx, queued[0]); err != nil {
 		t.Fatalf("publish the attestation: %v", err)
 	}
 
@@ -212,8 +212,8 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
 	attestations := &attestationDispatch{stepRecordDispatch: client}
 	runner := &outbox{dispatch: attestations, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	err = runner.run(ctx, queued[0])
-	if err == nil || !permanentRefusal(queued[0], err) {
+	err = runner.execute(ctx, queued[0])
+	if err == nil || !runner.effects().Permanent(queued[0], err) {
 		t.Fatalf("the publication of an attestation of no run answered %v, want a refusal no retry changes", err)
 	}
 	if len(attestations.taken) != 0 {
@@ -222,7 +222,7 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 
 	named := payload.(record.AttestationRecord)
 	named.Step = "7a8b9c0d-1e2f-5a3b-8c4d-5e6f7a8b9c0d"
-	if err := runner.run(ctx, mustOutboxRow(t, attestationIssue.Key, named, time.Now())); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, attestationIssue.Key, named, time.Now())); err != nil {
 		t.Fatalf("publish the control, the same row naming a step: %v", err)
 	}
 	if len(attestations.taken) != 1 || attestations.taken[0].Step != named.Step {

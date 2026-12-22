@@ -425,7 +425,11 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 		trees: outboxTreeStore(t, pool, root), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
-	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
+	issue, err := runner.issue(ctx, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload, issue)
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("removeWorkspace = %v, want it to wait for the second claim %s to be retired", err, second)
 	}

@@ -723,10 +723,11 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 	return store.PauseStopClaim{Claim: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 }
 
-// pauseStop is the `pause_stop` executor (decision 4): one role's stop for one pause. A row whose
-// pause has ended finishes without acting, since the resume ended what it asked. Otherwise the
-// claim's machine is asked to suspend for the pause (RequestSuspend, By released, the pause's id,
-// no deadline), and the row ends the pause's stop row with what the claim answers:
+// pauseStop is the `pause_stop` executor (decision 4): one role's stop for one pause, held, which
+// its validator read open (validatePauseStop): a row whose pause has ended finishes there without
+// acting, since the resume ended what it asked. The claim's machine is asked to suspend for the
+// pause (RequestSuspend, By released, the pause's id, no deadline), and the row ends the pause's
+// stop row with what the claim answers:
 //
 //   - suspended: the claim is stopped. A stop the pause's suspension made has ended its stop row
 //     already, through the stop transaction (projectPause.stopped); a stop row still open is ended
@@ -748,19 +749,8 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 // role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
 // project is the issue its payload names (pause.StopKey). Each line the executor writes names the
 // claim's issue.
-func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
-	if r.trees == nil {
-		return errors.New("pause stop executor has no store")
-	}
+func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, held store.Pause) error {
 	issue := payload.ClaimIssue(row.Issue)
-	held, err := r.trees.PauseByID(ctx, payload.Pause)
-	if err != nil {
-		return err
-	}
-	if held.Ended() {
-		r.pauseStopEnded(row, issue, payload.Role, held.ID)
-		return nil
-	}
 	token, err := payload.ClaimOf(r.project, issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)

@@ -28,8 +28,8 @@ func TestALevelResumeDoesNotCarryDesignNews(t *testing.T) {
 		t.Fatalf("the entry control carried %+v, error %v; want owed news", entry, err)
 	}
 	request.ResumeTask, request.ResendEntry = true, true
-	resume, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, child, request, run, nil, false, token)
-	if err != nil || finished || resume.task != request.Task || len(resume.news) != 0 {
-		t.Fatalf("the level resume carried %+v, finished %v, error %v; want its text and no news", resume, finished, err)
+	resume, why, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, child, request, run, nil, false, token)
+	if err != nil || why != "" || resume.task != request.Task || len(resume.news) != 0 {
+		t.Fatalf("the level resume carried %+v, finished because %q, error %v; want its text and no news", resume, why, err)
 	}
 }

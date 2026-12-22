@@ -97,7 +97,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 // holds the notice to, so a notice of a run that ended is never delivered. A later version of the
 // plan can change the text of the task's block while the notice waits, so the executor publishes
 // the Reason with the text the plan in force gives at the publish in its owners part (WithTaskText,
-// the daemon's deliverNotice), as the daemon's send of a held task does. It is the one writer of
+// the daemon's validateNotice), as the daemon's send of a held task does. It is the one writer of
 // the notice.
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := step.place.Notice(starts)

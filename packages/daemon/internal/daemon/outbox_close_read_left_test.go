@@ -599,7 +599,9 @@ func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
 				r.run()
 				r.set(readC, 1, at(0).Add(time.Hour))
 				clock.set(at(1))
-				if err := r.runner.closeRead(r.ctx, record.OutboxRow{ID: readA, Kind: record.OutboxKindCloseRead, Issue: closeReadLeftIssue}); err != nil {
+				row := mustOutboxRow(r.t, closeReadLeftIssue, record.CloseRead{Generation: 3}, at(1))
+				row.ID = readA
+				if err := r.runner.execute(r.ctx, row); err != nil {
 					r.t.Fatalf("A's read at t1 = %v, want it answered", err)
 				}
 				r.set(readC, 12, at(2))
@@ -630,7 +632,9 @@ func TestACloseReadThatFailsWhileAnotherAnswersRetriesSoon(t *testing.T) {
 				}
 				answered = true
 				clock.set(answeredAt)
-				if err := r.runner.closeRead(r.ctx, record.OutboxRow{ID: readA, Kind: record.OutboxKindCloseRead, Issue: a}); err != nil {
+				row := mustOutboxRow(t, a, record.CloseRead{Generation: 3}, answeredAt)
+				row.ID = readA
+				if err := r.runner.execute(r.ctx, row); err != nil {
 					t.Errorf("A's read while C's was in flight = %v, want it answered", err)
 				}
 			}

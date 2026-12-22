@@ -23,6 +23,7 @@ import (
 type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
+func (unsupportedOutboxPayload) outboxPayload()         {}
 
 func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	t.Parallel()

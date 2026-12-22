@@ -55,7 +55,7 @@ type Notice struct {
 	// and absent from the task-stopped notice of a task that no architect stopped (workflow's
 	// stopUnreturned and lostStop). The architect that made the call is answered by its own call,
 	// so the daemon's notice executor publishes the notice only when the architect the issue's
-	// notices reach is another claim (the daemon's deliverNotice). Published keeps it, so a re-held
+	// notices reach is another claim (the daemon's validateNotice). Published keeps it, so a re-held
 	// copy is judged the same way.
 	StoppedBy claim.Token `json:"stoppedBy,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward

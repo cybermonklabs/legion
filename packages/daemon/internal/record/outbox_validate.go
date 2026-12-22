@@ -625,7 +625,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
 		}
 	// The rest of what Dispatch takes is Dispatch's to judge, and a value it refuses ends the row
-	// with a warning (the outbox's permanentRefusal). These two it would not: an empty id
+	// with a warning (the outbox's recordRefused). These two it would not: an empty id
 	// addresses the route's parent path, which Dispatch's router answers NOT_FOUND "no route for
 	// …", the one answer the row waits on for ever; and a write without the step's identity is
 	// refused only when it is the record's first, so the same defect would make a record on one

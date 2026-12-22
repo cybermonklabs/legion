@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -53,7 +54,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -927,8 +928,9 @@ func (s *reserveThen) ReserveWorkflowTreeCleanup(ctx context.Context, project, t
 }
 
 // A left-tree suspend that names a second agent `…-implementer-2` suspends that agent's claim where
-// it still stands in the tree the issue has left (stopInLeftTree over ClaimOf, stopCarried), not
-// the role's own `…-implementer`. The control is stopInLeftTree taking claim.NewToken(payload.Role).
+// it still stands in the tree the issue has left (validateLeftTreeStop over ClaimOf, then
+// stopInLeftTree), not the role's own `…-implementer`. The control is validateLeftTreeStop looking up
+// claim.NewToken(payload.Role).
 func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"

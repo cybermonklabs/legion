@@ -167,9 +167,9 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // issue's own architect and to no other (the daemon's noticeArchitect): a child's catch-up that
 // reached the architect above it would be read there as that architect's own state. The issues it
 // states are the record at the moment the row is queued; the outbox states them again when it
-// delivers the row (the daemon's deliverNotice), from the same issue, so the architect reads the
+// delivers the row (the daemon's validateNotice), from the same issue, so the architect reads the
 // record as it stands then. The row still carries the whole of what it states as queued, not only
-// what deliverNotice keeps of it, because an older daemon put back after a rollback delivers a
+// what validateNotice keeps of it, because an older daemon put back after a rollback delivers a
 // queued row's payload as it stands (catch_up_delivery_test.go pins the queued payload for that
 // reason).
 //

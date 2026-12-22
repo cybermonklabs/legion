@@ -9,16 +9,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The lines the close_wait_publish executor logs: a version of close-wait.md the daemon's write
-// replaced, which a person's edit made since the daemon read the document's token, and a write
-// Dispatch refused the same way on every attempt, which finished the row.
+// The lines a close_wait_publish row logs: a version of close-wait.md the daemon's write replaced,
+// which a person's edit made since the daemon read the document's token, a row with no stored wait
+// to write, which its validator finishes (validateCloseWait), and a write Dispatch refused the same
+// way on every attempt, which finished the row.
 const (
 	closeWaitEditReplaced = "outbox close-wait.md changed since its token was read; the daemon's version replaced it"
 	closeWaitRefused      = "outbox close-wait.md write refused by Dispatch; the row finishes and the record keeps the wait"
@@ -49,23 +49,11 @@ const closeWaitStaleAttempts = 5
 // on every attempt (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED among them, is logged
 // and finishes the row: the record keeps the wait, and `legion state` shows it. Every other
 // failure fails the run, and the row runs again on its backoff.
-func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, payload record.CloseWaitPublish) error {
-	if r.dispatch == nil {
-		return errors.New("close-wait.md executor has no Dispatch client")
-	}
-	var issue *record.Issue
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = r.records.Issue(ctx, tx, row.Issue)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the stored wait of %s: %w", row.Issue, err)
-	}
-	if issue == nil || len(issue.CloseWait) == 0 {
-		r.log.Warn(closeWaitNoneStored, "row", row.ID, "issue", row.Issue, "generation", payload.Generation)
-		return nil
-	}
-	content, err := record.CloseWaitDocument(*issue)
+//
+// Its validator (validateCloseWait) read the issue the row writes, and finished the row of an
+// issue with no stored wait before it.
+func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, _ record.CloseWaitPublish, issue record.Issue) error {
+	content, err := record.CloseWaitDocument(issue)
 	if err != nil {
 		return err
 	}
@@ -99,10 +87,7 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		return nil
 	}
 	// A failure here fails the run, and the row writes the same version again before it clears.
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.TransactScoped(ctx, r.pool, "clear what close-wait.md showed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.ClearWaitShown(ctx, tx, row.Issue, shown)
 	}); err != nil {
 		return fmt.Errorf("take what close-wait.md of %s showed once out of its stored wait: %w", row.Issue, err)

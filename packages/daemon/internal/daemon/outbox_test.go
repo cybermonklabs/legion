@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -884,7 +885,7 @@ func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1569,7 +1570,7 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 }
 
 // A role message that a project's pause held for the role it stopped (record.OutboxRow.HeldByPause,
-// heldMessageOwed) and a merge-conflict notice (record.RoleMessage.Conflict, conflictRoleMessage)
+// heldMessageOwed) and a merge-conflict notice (record.RoleMessage.Conflict, validateConflictNotice)
 // each wait on the listener's 404 for a role nobody holds, where a plain role message ends there:
 // the held message is owed to a role that is coming back, and the conflict notice to the session of
 // the phase owner's launch (deliverHeld). Neither wait covers the listener's refusal of the message
@@ -1723,12 +1724,13 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 // logs exactly one line at Error, messageRefusedLine, naming the row, its kind, its issue, its
 // attempts and the refusal with the role's topic, and no "outbox row failed" line (settle,
 // messageRefused, finishRefused). Each row is queued as its kind's own tests queue it, so its run
-// reaches its publish: a merge-conflict notice is a role message its own executor runs
-// (conflictRoleMessage), so it has a row beside the plain role message's, and its row is run alone,
-// since the read that confirms the conflict stays queued beside it as its own tests leave it. Each
-// answer comes from a listener answering as the real one does (listenerStandIn) and is read by the
-// real publisher (notify.HTTPPublisher). The rows hold every kind the lanes run that WaitsForRole
-// names, so a kind added to that list fails this test until somebody gives it a row.
+// reaches its publish: a merge-conflict notice is a role message its own rules run
+// (validateConflictNotice, deliverHeld), so it has a row beside the plain role message's, and its
+// row is run alone, since the read that confirms the conflict stays queued beside it as its own
+// tests leave it. Each answer comes from a listener answering as the real one does
+// (listenerStandIn) and is read by the real publisher (notify.HTTPPublisher). The rows hold every
+// kind the lanes run that WaitsForRole names, so a kind added to that list fails this test until
+// somebody gives it a row.
 //
 // A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
 // it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
@@ -2205,7 +2207,13 @@ func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox
 // moment that test's first drain runs at, the row's id and the tester's topic.
 func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, listener.publisher, nil)
+	return queueConflictNoticeOn(t, listener.publisher)
+}
+
+// queueConflictNoticeOn is queueConflictNotice with the runner publishing to publisher.
+func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
@@ -4495,7 +4503,7 @@ func holdSlot(t *testing.T, pool *store.Pool, issues ...string) {
 func openTree(t *testing.T, pool *store.Pool, project, tree string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return openTreeTx(context.Background(), tx, project, tree)
+		return openTreeTx(ctx, tx, project, tree)
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
 	}
@@ -4508,6 +4516,9 @@ func openTreeTx(ctx context.Context, tx pgx.Tx, project, tree string) error {
 	if err != nil {
 		return fmt.Errorf("project token of %s: %w", project, err)
 	}
+	if err := testpg.TakeExclusive(ctx, tx); err != nil {
+		return err
+	}
 	_, err = record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 	return err
 }
@@ -4518,7 +4529,7 @@ func openTreeTx(ctx context.Context, tx pgx.Tx, project, tree string) error {
 func outboxTreeStore(t *testing.T, pool *store.Pool, roots ...string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -5453,7 +5464,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 // store's outboxInOrder). The status write's finish queues the architect's notice that the status
 // is not set, the message post's the architect's notice of the message it did not post, and the
 // claim release's tells nobody; each logs its line. A step record that meets the same answer in the
-// same run waits (waitsForTheRoute): it stays for its retry, logged as a wait and never as a
+// same run waits (its descriptor's outboxkit.Retry.RouteWait): it stays for its retry, logged as a wait and never as a
 // failure, since a Dispatch older than the record lane serves no route of it yet.
 func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.T) {
 	t.Parallel()
@@ -5567,7 +5578,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 // a claim through the store itself rather than through its machines (supervisor.Step).
 func openOutboxStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open a store on the test database: %v", err)
 	}

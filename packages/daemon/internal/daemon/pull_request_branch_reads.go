@@ -3,16 +3,12 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -25,8 +21,9 @@ import (
 // request an earlier daemon's record lost, or whose opened the daemon never got, before that close
 // is told.
 //
-// Each attempt first reads the issue's record, and finishes the row without reading GitHub where
-// the record holds no such issue, holds it at another generation than the row's, or names no GitHub
+// Each attempt's validator (validatePullRequestBranchRead) first reads the issue's record, and
+// finishes the row without reading GitHub where the record holds no such issue, holds it at
+// another generation than the row's, or names no GitHub
 // repository of it: the fact would decide nothing, and the workflow judges the rest of what moved
 // on itself. Otherwise it lists, in the issue's repository with the implement App, the open pull
 // requests on each branch the row names (openPullRequestsOn, as the per-issue read lists a task's
@@ -42,24 +39,8 @@ import (
 // again after its finish was lost applies it once. The list and the wait are the runtime's, which
 // attach gives the outbox: an outbox a test builds by hand has neither, and the row fails with an
 // error that names the missing read rather than reading nothing.
-func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestBranchRead) error {
-	if r.openPullRequestsOn == nil || r.heardSpelling == nil || r.mergeStateWait == nil {
-		return errors.New("branch read executor has no read of a branch's open pull requests from GitHub")
-	}
-	var issue *record.Issue
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		issue, err = r.records.Issue(ctx, tx, row.Issue)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the record of %s: %w", row.Issue, err)
-	}
+func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestBranchRead, issue record.Issue) error {
 	closed := fmt.Sprintf("%s#%d", payload.Repo, payload.Number)
-	if issue == nil || issue.Generation != payload.Generation || issue.GitHubRepo == "" {
-		r.log.Info("outbox branch read finished: the issue moved on since the close of its last open pull request, so nothing is read",
-			"row", row.ID, "issue", row.Issue, "closed", closed, "generation", payload.Generation)
-		return nil
-	}
 	attempt := row.Attempts + 1
 	repo := r.heardSpelling(issue.GitHubRepo)
 	// The stream's position just before the first list is the point at which the read records
