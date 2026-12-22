@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -497,10 +498,12 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	checkUnread(public, true)
 	checkUnread(private, true)
 	seedMember(t, database, deps, "bob", "restricted", "")
-	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 0 || len(page.Rows) != 0 {
-		t.Errorf("a restricted member with no project access saw %d rows and a reply count of %d", len(page.Rows), page.Total)
-	}
+	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?limit=1", nil, "bob")
+	requireRefused(t, refused, http.StatusForbidden, apicode.RestrictedMember.V1Name())
 	seedMember(t, database, deps, "bob", "full", "")
+	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 2 || len(page.Rows) != 1 {
+		t.Fatalf("before HUSH becomes private, Bob saw %d rows and a reply count of %d; want one row and a count of two", len(page.Rows), page.Total)
+	}
 	held := beginGateHold(t, database, "Bob's Inbox marks")
 	if err := lockPersonMarks(t.Context(), held.tx, "bob", marksAlone); err != nil {
 		t.Fatal(err)
@@ -556,6 +559,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 
 func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 	t.Parallel()
+	const session = "session-snapshot-ask"
 	for _, tc := range []struct {
 		path  string
 		empty []byte
@@ -563,7 +567,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 		{"/api/v1/inbox", []byte("[]")},
 		{"/api/v1/me/asks/waiting-count", []byte(`{"count":0}`)},
 		{"/api/v2/asks", nil},
-		{"/api/v1/asks/open?author_session=session-snapshot-ask", nil},
+		{"/api/v1/asks/open?author_session=" + session, nil},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -573,11 +577,32 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 			createTestProject(t, writer, countsPrivateProject)
 			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": countsPrivateProject, "title": "Release checklist", "assignee": "bob"}, "alice"))
+			// Alice will own HUSH after the access change. Her agent token lists it so the
+			// writer can still open an ask as the session the author_session read selects.
+			minted := dispatchRequest(t, writer, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+				"name": "snapshot ask writer", "projects": []string{countsPrivateProject},
+			}, "alice")
+			if minted.Code != http.StatusCreated {
+				t.Fatalf("mint the HUSH writer's token: status=%d body=%s", minted.Code, minted.Body.String())
+			}
+			token := decodeBody[createAgentTokenResponse](t, minted).Token
 
 			var askID string
 			commits.Arm(func() {
 				makeInboxFixtureProjectPrivate(t, database, deps)
-				askID = openAskAs(t, writer, issue.Key, "session-snapshot-ask", "Is the checklist ready?")
+				opened := agentRequest(t, writer, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+					"question": "Is the checklist ready?",
+					"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+					"actor":    model.Actor{Kind: "session", ID: session},
+				}, token)
+				if opened.Code != http.StatusCreated {
+					t.Fatalf("open the ask after HUSH becomes private: status=%d body=%s", opened.Code, opened.Body.String())
+				}
+				ask := decodeBody[model.Ask](t, opened)
+				if ask.Author.Kind != "session" || ask.Author.ID != session {
+					t.Fatalf("new ask author is %s %q, want session %q", ask.Author.Kind, ask.Author.ID, session)
+				}
+				askID = ask.ID
 			})
 			response := dispatchRequest(t, handler, http.MethodGet, tc.path, nil, "bob")
 			if !commits.Fired() || askID == "" {

@@ -111,7 +111,8 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL})
+	handler, deps := rig.handler, rig.deps
 	issue := createInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	seedMember(t, deps.Store, deps, "bob", "full", "")
 	var issueRoots []string
@@ -122,8 +123,20 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		issueRoots = append(issueRoots, root.ID)
 	}
 	makeMessageProjectPrivate(t, deps)
+	caller := newBrokerCaller(t)
+	const replyToken = "s1's token for VAULT"
+	answer := liveNamedToken(caller.jkt)
+	answer.Session, answer.Projects = "s1", []string{"VAULT"}
+	rig.broker.Says(replyToken, answer)
+	replyAsSession := func(id, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/messages/"+id+"/reply?follow_up=true", replyToken, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
+		}))
+	}
 	for _, id := range issueRoots {
-		if response := replyTo(t, handler, id, "Seen."); response.Code != http.StatusCreated {
+		response := replyAsSession(id, "Seen.")
+		if response.Code != http.StatusCreated {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
 		}
 	}
@@ -144,7 +157,7 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}
 		root := decodeBody[model.Message](t, response)
 		roots[login] = root.ID
-		if response := replyTo(t, handler, root.ID, "The server is ready."); response.Code != http.StatusCreated {
+		if response := replyAsSession(root.ID, "The server is ready."); response.Code != http.StatusCreated {
 			t.Fatalf("reply to %s: %d %s", login, response.Code, response.Body.String())
 		}
 	}

@@ -64,19 +64,28 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 // into one, or one that leaves out the day's bounds or the project's visibility fails here.
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	rig := newBrokerTokenRig(t)
+	handler, database := rig.handler, rig.database
 	seedPeople(t, database, "alice", "bob")
 	issue := createTestIssue(t, handler, "WF", "A planned issue")
+	const restrictedViewer = "carol@example.org"
+	seedMember(t, database, rig.deps, restrictedViewer, "restricted", "WF")
 	hidden := createTestIssue(t, handler, "PRIV", "A private planned issue")
 	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 
 	plan, privatePlan := uuid.NewString(), uuid.NewString()
-	for _, write := range []struct{ issue, project, id string }{{issue, "WF", plan}, {hidden, "PRIV", privatePlan}} {
-		putPlanRecordOK(t, handler, write.issue, write.id, map[string]any{
-			"actor": daemonSessionOf(write.project), "generation": 1, "source": "default",
+	planBody := func(project string) map[string]any {
+		return map[string]any{
+			"actor": daemonSessionOf(project), "generation": 1, "source": "default",
 			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
-		})
+		}
 	}
+	putPlanRecordOK(t, handler, issue, plan, planBody("WF"))
+	caller := newBrokerCaller(t)
+	const privateDaemonToken = "PRIV daemon token"
+	rig.broker.Says(privateDaemonToken, liveDaemonTokenOf(caller.jkt, "PRIV"))
+	written := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+hidden+"/plans/"+privatePlan, privateDaemonToken, planBody("PRIV")))
+	requireTaken(t, "write the private plan", written, http.StatusOK)
 	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
 	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
 	putStepOK(t, handler, issue, acceptance, map[string]any{
@@ -131,7 +140,10 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			got)
 	}
 	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
-		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's, whose project he does not see", got)
+		t.Errorf("bob's changes of 2026-12-07 = %+v, want none of PRIV's, whose project he does not see", got)
+	}
+	if got, _ := read(restrictedViewer, "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
+		t.Errorf("%s's changes of 2026-12-07 = %+v, want WF's plan and acceptance start and none of PRIV's", restrictedViewer, got)
 	}
 	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {
 		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the acceptance run's end alone", got)
