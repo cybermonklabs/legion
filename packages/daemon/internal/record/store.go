@@ -171,6 +171,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 	return marked, nil
 }
 
+func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
 // it was written, and so an empty list of the children a wait was on, and a NULL view_of as "", an
 // issue that is a view on no ancestor; and it reads the priority column as it stands, Dispatch's
@@ -292,7 +300,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
 // them but the back-fill of 20261111045636_experiment_assignments, and the copy by hand an
-// operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
+// operator runs on a roll forward (docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md), so an update this statement makes
 // leaves them at whatever the draw before this release left, and a row it inserts takes the
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
 // end or carry of its task can write its identity, and no PutStanding can put back an owed mark
