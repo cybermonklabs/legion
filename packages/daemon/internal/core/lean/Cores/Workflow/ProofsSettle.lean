@@ -458,6 +458,7 @@ elab "same_step" : tactic => do
     | some ``Workflow.mootAgentTask => `(tactic| refine Same.trans ?_ (same_mootAgentTask _ _ _))
     | some ``Workflow.mootAgentMember => `(tactic| refine Same.trans ?_ (same_mootAgentMember _ _ _ _))
     | some ``Workflow.waitMember => `(tactic| refine Same.trans ?_ (same_waitMember _ _ _ _ _ _))
+    | some ``Workflow.clearSignOff => `(tactic| refine Same.trans ?_ (same_clearSignOff _ _))
     | some ``ite => `(tactic| refine same_ite ?_ ?_)
     | some ``Workflow.forgetRunningAgent => `(tactic| refine Same.trans ?_ (same_forgetRunningAgent _ _))
     | some ``Workflow.rememberRunningAgent => `(tactic| refine Same.trans ?_ (same_rememberRunningAgent _ _ _ _))
@@ -1538,7 +1539,7 @@ theorem atAcceptance_of_signedOff {s : State} {t : Task} (h : signedOff s t = tr
   generalize stepAt t t.«at» = q at h ⊢
   obtain ⟨step, ok⟩ := q
   simp only [Bool.and_eq_true, beq_iff_eq] at h
-  exact ⟨h.1.1.1.2, h.1.1.2, h.1.2⟩
+  exact ⟨h.1.1.1.1.2, h.1.1.1.2, h.1.1.2⟩
 
 /-- What a move left of task `j` of `st0`, with `m` the effects since: waiting for its attestation and not passed, or
 its step ended or its join asked by an effect of `m` that names it. -/
@@ -1625,15 +1626,15 @@ theorem Named.marked {a : Stepping} {m : List Effect} {j : Nat} (h : Named a m j
   rw [hk', hs, hj]
   exact h
 
-/-- A move of a task that does not wait for its attestation ends its step: the move emits the `end_step` of its run,
+/-- An ordinary move of a task outside a member take ends its step if it was not waiting for its attestation,
 also where the merge's gate holds it (`moveOn`'s `waited`). -/
 theorem moveOn_endStep (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup)
-    (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
+    (hG : st.group = none) (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
     ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task := by
   obtain ⟨hF, -⟩ := passAttested_frame st j
   unfold moveOn
-  dsimp only [Id.run, pure, bind]
+  simp only [hG, Id.run, pure, bind]
   generalize passAttested st j = p at hF ⊢
   obtain ⟨held, st1⟩ := p
   cases held
@@ -1730,6 +1731,14 @@ theorem settled_signOffMove {b : Stepping} {ti : Nat} {t : Task} (hlt : ti < b.s
     (hN : (b.s.tasks.map (·.id)).Nodup) (hcur : b.s.tasks.getD ti default = t) (hs : signedOff b.s t = true)
     (c : Handoff) (w : StepRecord) (hwt : w.task = t.id) (p : Phase) :
     SignSettled b (acceptedMove p t b.effects.length (moveOn b ti c default w)) := by
+  by_cases hG : b.group = none
+  case neg =>
+    cases hg : b.group with
+    | none => exact (hG hg).elim
+    | some g =>
+      rw [moveOn_group _ _ _ _ _ hg]
+      exact SignSettled.acceptedMove
+        ⟨rfl, rfl, rfl, [], by simp only [List.append_nil], fun _ => Or.inl (DoneOrSame.refl _)⟩ (Nat.le_refl _) p t
   obtain ⟨⟨⟨ya, ym, yid, l, hl⟩, hrest⟩, -⟩ := moveOn_frame b ti c default w hlt hN
   refine SignSettled.acceptedMove ⟨ya, ym, yid, l, hl, fun j => ?_⟩ (Nat.le_refl _) p t
   by_cases hj : j = ti
@@ -1739,7 +1748,7 @@ theorem settled_signOffMove {b : Stepping} {ti : Nat} {t : Task} (hlt : ti < b.s
     have hw : (b.s.tasks.getD ti default).wait ≠ WaitAttestation := by
       rw [hcur, hA.2.1]
       decide
-    obtain ⟨l', hl', f, hf, hk, ht⟩ := moveOn_endStep b ti c default w hlt hN hw
+    obtain ⟨l', hl', f, hf, hk, ht⟩ := moveOn_endStep b ti c default w hlt hN hG hw
     rw [hl'] at hl
     have hll := List.append_cancel_left hl
     subst hll
