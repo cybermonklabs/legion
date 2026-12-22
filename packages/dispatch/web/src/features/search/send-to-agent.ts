@@ -13,7 +13,7 @@ import { press } from "./offer";
  * The person's own words follow it, as they typed them: nothing here rewrites them, and nothing
  * here adds a word of its own.
  */
-export function handoffBody(issue: string, block: string | undefined, words: string): string {
+function handoffBody(issue: string, block: string | undefined, words: string): string {
   return `${block === undefined ? issue : `${issue}, ${block}`}: ${words}`;
 }
 
