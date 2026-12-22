@@ -45,7 +45,12 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //     credential that admitted the socket still resolves and still reads the project of the
 //     socket's room (documentSocketStillResolves). It sits inside the credential rule and the
 //     caller's decision, so the request it copies carries the caller they decided
-//     (documentSocketReaderKey);
+//     (documentSocketReaderKey), and outside the sight gate, so the request it copies carries no
+//     viewer and each beat reads what that caller sees now;
+//   - the sight gate (holdToSight's until-private rule), which reads what the credential that
+//     admitted the socket sees (documentSocketViewer) and refuses a restricted member, since what
+//     the socket relays is held to no viewer yet. It judges the upgrade alone, as the live
+//     socket's gate does, and carries its viewer to the project check behind it;
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
 //
@@ -57,13 +62,11 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	// The sight gate stands behind the credential's caller (decideDocumentSocketCaller), so it reads
-	// what the credential that admitted the socket sees (documentSocketViewer), and refuses a
-	// restricted member, since what the socket relays is held to no viewer yet.
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.decideBrokerToken(
 		trackTransactions(s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
-			s.decideDocumentSocketCaller(s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
-				s.whileCallerResolves(s.documentSocketStillResolves, s.seenDocumentSocket(socket))))))))), s.clock(), s.deps.Logger)
+			s.decideDocumentSocketCaller(s.whileCallerResolves(s.documentSocketStillResolves,
+				s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
+					s.seenDocumentSocket(socket))))))))), s.clock(), s.deps.Logger)
 }
 
 // documentSocketReaderKey carries, on a document socket's request, the caller whose sight decides
