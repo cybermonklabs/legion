@@ -129,6 +129,7 @@ go_test(
     srcs = [
         "acceptance_edges_test.go",
         "design_gate_golden_test.go",
+        "dispatch_record_golden_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
@@ -150,10 +151,13 @@ go_test(
         anchored(CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
-    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden.
+    # TestTheDesignGateCaseIsWhatTheDaemonsStateLanePublishes reads the daemon's state lane golden, and
+    # dispatch_record_golden_test.go holds the dispatch-record case to the outbox's events.
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
+        "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",
+        "//packages/contracts:fixtures/dispatch-events/step-recorded.json",
     ],  # keep
     embed = [":telemetry"],
     deps = [

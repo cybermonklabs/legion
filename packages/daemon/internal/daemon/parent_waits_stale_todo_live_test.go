@@ -25,8 +25,9 @@ import (
 // The change's actual marked todo remains in HTTP history while its change resolves and the
 // checks close commits. A real controller read, not a pre-classified tick, must keep that close
 // and the parent's work. Later passes make no new reading, including after the marked delivery.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark, marked := closedAfterRealNextChange(t)
 	// Writing todo when Dispatch already shows todo changes no status. The actual newest status
 	// source remains the marked write, not this later person's event at observation sequence V.
@@ -74,8 +75,9 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 
 // With no marked source at all, a newer todo holds before its own event and afterward. The close
 // is the real checks close, not a seeded done state or a fact carrying a fabricated source flag.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
 	r.holdDone.Store(true)
@@ -97,8 +99,9 @@ func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T)
 // The architect's rerun is an actual route write, held after Dispatch records its unmarked todo
 // and before the route can apply its answer. The issue still has its earlier change's identity,
 // but neither that unrelated identity nor the route's daemon actor proves this new todo stale.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, _, _, marked := closedAfterRealNextChange(t)
 	r.releaseClose()
 	r.holdChangeWrites.Store(false)
