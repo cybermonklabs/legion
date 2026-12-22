@@ -305,7 +305,7 @@ structure Rej (sa sb : State) : Prop where
 
 theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     attestedInputs sb t p = attestedInputs sa t p := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [h.attests, implementationInputs_rej h.tasks t]
 
 theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
