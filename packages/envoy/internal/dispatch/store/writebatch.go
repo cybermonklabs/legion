@@ -287,13 +287,9 @@ func (r batchRow) Scan(dest ...any) error {
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	last := b.last
 	b.last = nil
-	if len(last) > 0 {
-		b.Queue("", rowTrySet)
-		for _, statement := range last {
-			what, sql, args := statement.build(statement.values)
-			b.queueTried(what, sql, args...)
-		}
-		b.Queue("", rowTryRestore)
+	for _, statement := range last {
+		what, sql, args := statement.build(statement.values)
+		b.Queue(what, sql, args...)
 	}
 	if b.batch.Len() == 0 {
 		return nil
