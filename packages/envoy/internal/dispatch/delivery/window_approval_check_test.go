@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -161,6 +162,9 @@ func newApprovalCheckReconcile(t *testing.T) (*WindowReconcile, *windowTestGitHu
 	t.Helper()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	r.WithApprovalCheck(windowTestApprovalCheck)
+	// The record holds a head's checks as whole only on a lane activated before their GitHub
+	// times (cievents' activation rule); the rig's deliveries all come after LaneActivatedAt.
+	cieventstest.ActivateLongAgo(t, r.pool)
 	fake.app.handle("GET /repos/acme/widgets/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{
 			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
