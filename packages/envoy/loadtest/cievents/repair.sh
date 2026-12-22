@@ -53,9 +53,15 @@ while [ "$#" -gt 0 ]; do
 done
 seed_limit=()
 control_limit=()
+seed_args=()
+control_args=()
 if [ "$D7_REFRESH_DIAGNOSIS" = 1 ]; then
   seed_limit=(timeout --kill-after=20s 12m)
   control_limit=(timeout --kill-after=20s 15m)
+  # d2vh7's seed.json, frontier-control.json and first failed pass id respectively.
+  seed_args=(-at 2026-12-22T21:32:24.346123995Z)
+  control_args=(-fixture-at 2026-12-22T21:34:31.700388471Z)
+  D7_REFRESH_AT=2026-12-22T21:50:37.841572017Z
 fi
 OUT=${OUT:-/work/out/ci-repair}
 DATA=${DATA:-/work/data/ci-repair}
@@ -333,7 +339,7 @@ fi
 
 # The seed: 30 days of the CI record, the askable heads and the year's given-up rows, then the
 # view's query time over them.
-"${seed_limit[@]}" "$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
+"${seed_limit[@]}" "$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" "${seed_args[@]}" > "$OUT/seed.log" 2>&1 ||
   unknown "the seed failed; see $OUT/seed.log"
 ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), read at \(.read_at)"' "$OUT/seed.json")
 if [ "$D7_BENCH" = 1 ]; then
@@ -343,11 +349,17 @@ if [ "$D7_BENCH" = 1 ]; then
   mkdir -p "$D7_DIR"
   d7_control_rc=0
   "${control_limit[@]}" "$DATA/bin/sim" d7bench -mode frontier-control -database "$DATABASE" -out "$D7_DIR" \
-    -repair-source "$BASE_ENVOY/internal/dispatch/cievents/repair.go" > "$OUT/d7bench-control.log" 2>&1 || d7_control_rc=$?
+    -repair-source "$BASE_ENVOY/internal/dispatch/cievents/repair.go" "${control_args[@]}" > "$OUT/d7bench-control.log" 2>&1 || d7_control_rc=$?
   cat "$OUT/d7bench-control.log"
   D7_AT=$(jq -er '.at | select(test("^[0-9T:.Z+-]+$"))' "$D7_DIR/frontier-control.json")
   if [ "$D7_REFRESH_DIAGNOSIS" = 1 ]; then
     [ "$d7_control_rc" -eq 0 ] || failed "seed plants and old-view control did not complete"
+    seed_shape=$(jq -cS '{at, days, rows, given_up_need_10_rows, median_filled_in_days}' "$OUT/seed.json" | sha256sum)
+    [ "${seed_shape%% *}" = 0d51c0832f91ac5a86f521bc1fd8c977911a1d35293b174489c5137d5fcb1241 ] ||
+      failed "the pinned seed's daily buckets or row counts differ from d2vh7"
+    plant_shape=$(jq -cS '.planted | map({name, needs, head, ok})' "$D7_DIR/frontier-control.json" | sha256sum)
+    [ "${plant_shape%% *}" = c41c1bc32263d4869b1e6ad6461f7eb159d6212fbf7cb665bac241fa85b820c2 ] ||
+      failed "the planted head identities differ from d2vh7"
     migration=internal/dispatch/store/migrations/20261222203719_ci_repair_frontier.up.sql
     git -C "$ROOT" diff --exit-code cbcbb17cc9783d9cb9f995408343f50519c95e61 -- \
       "packages/envoy/$migration" packages/envoy/internal/dispatch/cievents/repair_frontier.go ||
@@ -360,7 +372,7 @@ if [ "$D7_BENCH" = 1 ]; then
       unknown "candidate schema bootstrap did not complete; see $OUT/d7bench/frontier-migration.log"
     mark refresh-diagnosis-profile
     python3 "$ENVOY/loadtest/cievents/d7_refresh_diagnosis.py" \
-      --database "$DATABASE" --migration "$ENVOY/$migration" --at "$D7_AT" --out "$D7_DIR/refresh"
+      --database "$DATABASE" --migration "$ENVOY/$migration" --at "$D7_REFRESH_AT" --out "$D7_DIR/refresh"
     exit
   fi
   explain_only "$BASE_ENVOY" "'$D7_AT'::timestamptz"

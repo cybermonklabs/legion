@@ -23,7 +23,8 @@ COHORTS = (("heads-1", 1), ("heads-10", 10), ("heads-100", 100), ("heads-1000", 
 BUSY = """\
 insert into ci_repair_dirty (id, xact, repo_lower, head_sha) overriding system value
 select -g, ((4611686018427387904::numeric + g)::text)::xid8, h.repo_lower, h.head_sha
-from (select repo_lower, head_sha from ci_repair_dirty order by id limit 1) h
+from (select repo_lower, head_sha from ci_repair_dirty
+    where (repo_lower,head_sha) = ('simorg/repo-03','5f4a9bcaeee344b1ee8bfe0f9a50c28ed579671f') limit 1) h
 cross join generate_series(1, 200000) g;
 """
 NESTED = """\
@@ -127,7 +128,7 @@ def cohort_sql(label):
 def inventory(args, out, label, limit):
     sql = SETUP + cohort_sql(label) + """\
 select json_build_object('marks',count(*),'heads',count(distinct (repo_lower,head_sha)),
-    'min_id',min(id),'max_id',max(id)) from
+    'min_id',min(id),'max_id',max(id),'transaction_now',now(),'refresh_p_now',:'at'::timestamptz) from
     (select id, repo_lower, head_sha from ci_repair_dirty order by id limit :k) picked;
 rollback;
 """
@@ -246,22 +247,6 @@ def read_plan(path):
     return {"planning_ms": plan.get("Planning Time"), "execution_ms": plan.get("Execution Time"), "nodes": compact}
 
 
-def save_snapshot(args, out):
-    path = out / "seeded-database.dump.partial"
-    cmd = ["pg_dump", "--format=custom", "--compress=1", "--no-owner", "--no-acl",
-           "--file", str(path), "--dbname", args.database]
-    with (out / "pg-dump.log").open("wb") as log:
-        try:
-            status = subprocess.run(cmd, stdout=log, stderr=log, timeout=900, check=False).returncode
-        except subprocess.TimeoutExpired:
-            status = 124
-    if status == 0:
-        path.rename(out / "seeded-database.dump")
-    else:
-        path.unlink(missing_ok=True)
-    return status
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", required=True)
@@ -289,7 +274,13 @@ copy (select id,xact,repo_lower,head_sha from ci_repair_dirty order by id) to st
     if sql_run(args, out, "baseline-and-marks", baseline, limit=90) != "exit-0":
         raise SystemExit("could not record PostgreSQL settings and fixed mark cohorts")
     nested, control = nested_setup(args, out)
-    summary = {"clock": args.at, "nested_positive_control": nested, "nested_control_status": control, "cohorts": []}
+    summary = {
+        "p_now": args.at,
+        "scope": "pinned d2vh7 seed and fixture heads; no concurrent Dispatch, CI reconcile, or paced writers",
+        "nested_positive_control": nested,
+        "nested_control_status": control,
+        "cohorts": [],
+    }
     error = None
     try:
         for label, limit in COHORTS:
@@ -316,13 +307,8 @@ copy (select id,xact,repo_lower,head_sha from ci_repair_dirty order by id) to st
     except (RuntimeError, OSError, ValueError) as exc:
         error = str(exc)
         summary["error"] = error
-    finally:
-        # All writes in the probes roll back, so this captures the same cold
-        # frontier, mark ordering and facts used by the failed probe.
-        summary["snapshot_exit"] = save_snapshot(args, out)
-        (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-        print(f"d7-refresh: snapshot exit {summary['snapshot_exit']}", flush=True)
-    if error or summary["snapshot_exit"] or len(summary["cohorts"]) != len(COHORTS):
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if error or len(summary["cohorts"]) != len(COHORTS):
         raise SystemExit(error or "incomplete refresh diagnostic archive; see summary.json")
 
 

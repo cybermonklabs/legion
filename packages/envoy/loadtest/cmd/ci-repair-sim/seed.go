@@ -90,11 +90,21 @@ func seedCmd(ctx context.Context, args []string) error {
 	database := fs.String("database", "", "Dispatch's database URL")
 	out := fs.String("out", "", "the seed's summary file")
 	workers := fs.Int("workers", 8, "days seeded at once")
+	pinnedAt := fs.String("at", "", "RFC3339Nano seed time; by default use the current clock")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *database == "" || *out == "" {
 		return errors.New("seed needs -database and -out")
+	}
+	at := time.Now().UTC()
+	if *pinnedAt != "" {
+		var err error
+		at, err = time.Parse(time.RFC3339Nano, *pinnedAt)
+		if err != nil {
+			return fmt.Errorf("seed -at: %w", err)
+		}
+		at = at.UTC()
 	}
 	shapes, err := loadShapes()
 	if err != nil {
@@ -105,7 +115,7 @@ func seedCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	defer pool.Close()
-	summary, err := seed(ctx, pool, shapes, time.Now().UTC(), *workers)
+	summary, err := seed(ctx, pool, shapes, at, *workers)
 	if err != nil {
 		return err
 	}
