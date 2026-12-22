@@ -309,6 +309,12 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 				t.Fatalf("#70's own gate from %s did not take its claim: results=%+v readiness=%+v", tc.headRepo, results, ready)
 			}
 			requireGateFailures(t, r, newHeadCommit, 71, nil)
+			if tc.linked {
+				// A merged pull request comes from the broader heads read, not the
+				// gate's open-claim list. It still fails only its own check.
+				r.head(t, 70, partBranch, headCommit, &merged)
+				requireGateFailures(t, r, headCommit, 70, []string{"w1"})
+			}
 			if tc.linked || tc.branch {
 				return
 			}

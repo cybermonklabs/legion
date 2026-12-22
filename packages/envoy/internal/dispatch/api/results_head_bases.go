@@ -19,10 +19,10 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
-// gateOpenHeads is pull request number of repo, whose gate reads, the named-head one and the
-// ordinary one, take the repository's open heads from the explicit claims (forIssue). It holds no
-// answer: the comparison reader's issueHeads holds each one for a head generation, and a head the
-// read learns clears it (clearHeadComparisons).
+// gateOpenHeads is the pull request number and repository whose gate takes its read at the head
+// and its read of the asked pull request's stored head (GateReader.resultsOfChecks) from explicit
+// claims (forIssue). It holds no answer: the comparison reader's issueHeads holds each one for a
+// head generation, and a head the read learns clears it (clearHeadComparisons).
 type gateOpenHeads struct {
 	repo   string
 	number int
@@ -110,7 +110,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		heads = slices.Clone(heads)
 	}
 	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.HeadRef), check.BlockID)
+		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
 	})
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)

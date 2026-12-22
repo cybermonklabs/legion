@@ -100,7 +100,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if !known {
 			stale = &mergebot.StaleHead{Stored: row.HeadSHA, Asked: head}
 		}
-		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.HeadRef)
+		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
 	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
 	if err != nil {

@@ -107,9 +107,9 @@ type statesRun struct {
 	startedAt, completedAt   time.Time
 }
 
-// statesPull is one pull request GitHub holds, as a read of it answers: open, unless state or
-// closed says GitHub closed it, merged at mergedAt where merged says so. body is its description,
-// where a standalone `Dispatch: <key>` line claims its issue for the merge bot (statesClaim).
+// statesPull is one pull request GitHub holds. It is open unless state is closed or it merged.
+// body is its description, where a standalone `Dispatch: <key>` line claims its issue for the
+// merge bot (statesClaim).
 type statesPull struct {
 	number      int
 	repo        string
@@ -119,10 +119,13 @@ type statesPull struct {
 	body        string
 	updatedAt   time.Time
 	state       string
-	closed      bool
 	merged      bool
 	mergedAt    time.Time
 	mergeCommit string
+}
+
+func (p statesPull) open() bool {
+	return !p.merged && (p.state == "" || p.state == "open")
 }
 
 // statesClaim is the body of a pull request that claims issue key, as a Legion pull request's
@@ -518,7 +521,7 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 		g.mu.Lock()
 		var listed []any
 		for _, pull := range g.pulls {
-			if pull.repository() == parts[0]+"/"+parts[1] && (pull.state == "" || pull.state == "open") {
+			if pull.repository() == parts[0]+"/"+parts[1] && pull.open() {
 				listed = append(listed, statesPullObject(pull))
 			}
 		}
@@ -540,6 +543,25 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
+func TestStatesGitHubOmitsMergedPullsFromTheOpenList(t *testing.T) {
+	g := startStatesGitHub(t)
+	g.pull(statesPull{number: 1})
+	g.pull(statesPull{number: 2, merged: true})
+	path := "/repos/" + liveRepo + "/pulls"
+	status, body := g.daemonAnswer(http.MethodGet, path)
+	if status != http.StatusOK {
+		t.Fatalf("list pull requests: status %d, body %v", status, body)
+	}
+	listed := body.([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["number"] != 1 {
+		t.Fatalf("open list = %v, want only #1", listed)
+	}
+	status, body = g.daemonAnswer(http.MethodGet, path+"/2")
+	if status != http.StatusOK || body.(map[string]any)["state"] != "closed" {
+		t.Fatalf("read merged pull request: status %d, body %v, want closed #2", status, body)
+	}
+}
+
 // statesRepository is a repository as GitHub's REST answers it.
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
@@ -550,8 +572,8 @@ func statesRepository(full string) map[string]any {
 // branch of its repository, mergeable and clean, unless pull says GitHub closed or merged it.
 func statesPullObject(pull statesPull) map[string]any {
 	repo := pull.repository()
-	state := pull.state
-	if state == "" {
+	state := "closed"
+	if pull.open() {
 		state = "open"
 	}
 	object := map[string]any{
@@ -563,8 +585,8 @@ func statesPullObject(pull statesPull) map[string]any {
 		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
 	}
-	if pull.closed || pull.merged {
-		object["state"], object["closed_at"] = "closed", pull.updatedAt.UTC().Format(time.RFC3339)
+	if state == "closed" {
+		object["closed_at"] = pull.updatedAt.UTC().Format(time.RFC3339)
 	}
 	if pull.merged {
 		mergeCommit := pull.mergeCommit
