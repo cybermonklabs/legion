@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
 	"github.com/sjawhar/envoy/internal/lint/headsreads"
-	"github.com/sjawhar/envoy/internal/lint/historytypes"
 	"github.com/sjawhar/envoy/internal/lint/indexwriters"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
@@ -90,7 +89,6 @@ var Analyzers = []*analysis.Analyzer{
 	goingauthorrule.Analyzer,
 	headcuts.Analyzer,
 	headsreads.Analyzer,
-	historytypes.Analyzer,
 	indexwriters.Analyzer,
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,

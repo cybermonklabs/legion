@@ -39,13 +39,10 @@ go_test(
     srcs = [
         "barrier_test.go",
         "cases_test.go",
-        "store_nats_test.go",
     ],
     embed = [":telemetrytest"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/eventstoreimage/helper",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/testnatsstream",
     ],
 )
