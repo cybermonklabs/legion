@@ -342,5 +342,7 @@ GitHub shows the run to every reader of the repository, so it names nothing of a
 private project, neither its key nor its board rank, the pull request's own issue included, which a
 rank writes as `an issue of a private project`; where the issue a rank is inherited from is of a
 private project, the line reads `, inheriting a higher rank from an unfinished issue that waits on
-it through blocked_by`. The pass's log line, which only operators read, names each issue and its
-board rank either way.
+it through blocked_by`. On a public repository, as the reconcile's last read of the repository
+found it (or where no read recorded it), a pull request whose own issue is of a private project and
+one with no Dispatch issue both read `no public Dispatch issue`, the same text for both. The
+pass's log line, which only operators read, names each issue and its board rank either way.

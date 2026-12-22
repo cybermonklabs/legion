@@ -110,6 +110,35 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 	return tag.RowsAffected(), nil
 }
 
+// clearBootGenerations keeps the old run's generation starts without treating them as evidence
+// about what the new run reports. A null row also lets the next boot know to refresh generations
+// after a rollback, when none are current. It writes legion_current's null rows itself, by
+// upsertCurrent's rule, and appends each row it moved to the history after, as recordEvents does:
+// legion_current is not made from the history (appendHistory).
+func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
+	var tracked bool
+	if err := tx.QueryRow(ctx, `
+		with generations as (
+			select issue_key, value, observed_at
+			from legion_current where project = $1 and field = $2
+		), written as (
+		insert into legion_current as kept (project, issue_key, field, value, observed_at, changed_at)
+		select $1, issue_key, $2, 'null'::jsonb,
+			greatest($3::timestamptz, observed_at + interval '1 microsecond'), $3::timestamptz
+		from generations where value <> 'null'::jsonb
+	`+upsertCurrent+`
+		returning kept.project, kept.issue_key, kept.field, kept.value, kept.observed_at
+		), appended as (
+			insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+			select project, issue_key, field, value, observed_at, $3::timestamptz from written
+		)
+		select exists (select 1 from generations)
+	`, project, FieldGeneration, at).Scan(&tracked); err != nil {
+		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
+	}
+	return tracked, nil
+}
+
 // lastValues is each field the events name at its last value, in sequence order: one fact can
 // write a field twice in one transaction (a slot released and granted again), and only the value
 // the transaction committed is one the daemon's state ever held.
@@ -203,12 +232,13 @@ type stateChange struct {
 
 // The fields a change event names (packages/contracts' legionStateChange).
 const (
-	changePhase     = "phase"
-	changeTree      = "tree"
-	changeSlot      = "slot"
-	changeWaitingOn = "waitingOn"
-	changeClaim     = "claim"
-	changeStepRole  = "stepRole"
+	changePhase      = "phase"
+	changeTree       = "tree"
+	changeSlot       = "slot"
+	changeWaitingOn  = "waitingOn"
+	changeClaim      = "claim"
+	changeStepRole   = "stepRole"
+	changeGeneration = "generation"
 )
 
 // decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
@@ -360,6 +390,12 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			stepRole = *role
 		}
 		observation.Field, observation.Value = FieldStepRole, stepRoleValue(stepRole)
+	case changeGeneration:
+		var generation int64
+		if err := decodeNew(change.New, &generation); err != nil {
+			return Observation{}, false, err
+		}
+		observation.Field, observation.Value = FieldGeneration, generationValue(generation)
 	default:
 		return Observation{}, false, nil
 	}
