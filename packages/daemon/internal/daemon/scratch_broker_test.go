@@ -232,16 +232,14 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		_ = json.NewEncoder(w).Encode(caller)
 		return true
 	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
-		var binding struct {
-			Session  *string `json:"session"`
-			Revision int64   `json:"revision"`
-		}
+		var binding dispatch.ProjectControllerPublication
 		if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
 			http.Error(w, "the controller publication is no JSON body", http.StatusBadRequest)
 			return true
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"session": binding.Session, "revision": binding.Revision, "written_at": time.Now().UTC()})
+		_ = json.NewEncoder(w).Encode(dispatch.ProjectControllerRecord{Session: binding.Session,
+			StatusSession: binding.StatusSession, Revision: &binding.Revision, WrittenAt: new(time.Now().UTC())})
 		return true
 	}
 	return false

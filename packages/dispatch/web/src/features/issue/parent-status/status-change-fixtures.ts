@@ -33,10 +33,10 @@ const FIXTURES = join(
 );
 
 /** The names of the recorded answers, each the file the Go test writes without its `.json`:
- *  `changed` (ACME-2 to `in_progress` with `include_parent` and `unlink_children`), `dry-run`
- *  (ACME-4 to `done` with `include_children`, a dry run), `conflict` (ACME-4 to `done` with no
- *  option, a child in work), `conflict-midway` (a call refused after its first step) and `stale`
- *  (a stale `expected_sequence`). */
+ *  `changed` (ACME-2, under an epic on the backlog, to `in_progress` with `unlink_children`),
+ *  `dry-run` (ACME-4 to `done` with `include_children`, a dry run), `conflict` (ACME-4 to `done`
+ *  with no option, over an open child), `conflict-midway` (a call refused after its first step)
+ *  and `stale` (a stale `expected_sequence`). */
 type StatusChangeFixture = "changed" | "conflict" | "conflict-midway" | "dry-run" | "stale";
 
 /** Each recorded answer's text, read from its file once. Each call parses it anew, so no test
