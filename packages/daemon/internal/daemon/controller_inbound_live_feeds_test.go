@@ -100,9 +100,13 @@ func TestControllerFeedsLive(t *testing.T) {
 	baseline = controllerFeedHorizon(t, db)
 	kept := createControllerFeedIssue(t, a, "FEEDA", "Record work while the role is empty", "")
 	awaitControllerFeedRow(t, db, baseline, "FEEDA", true)
-	// The controller's operator path uses the suspended session's exact ID to start fresh.
+	// Forget the stopped session without launching another. Retiring the claim lets
+	// the daemon's keeper start its replacement instead of resuming the old session.
 	controllerFeedOperator(t, a, "forget-session", map[string]string{"session": previous})
-	controllerFeedOperator(t, a, "resume", nil)
+	if held, found := a.heldClaim(a.controller); !found || held.State != string(supervise.StateSuspended) || held.Session != "" {
+		t.Fatalf("release: forgetting the old session did not leave a suspended claim with no session: %+v", held)
+	}
+	controllerFeedOperator(t, a, "stop", nil)
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		holder, state, err := a.roleHolder(a.controller)
 		return err == nil && holder != "" && holder != previous && state == notify.StateLive
