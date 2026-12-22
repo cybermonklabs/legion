@@ -48,6 +48,7 @@ Follow the issue's workflow for claims and status changes.
 Answer a status question with progress toward the goal, work left and blockers.
 Keep results on the issue that owns the work.
 Record a pass only after the named check finishes and passes at the revision you tested.
+If a check still waits on something, record the wait, not a pass for a prerequisite that finished.
 
 Before ending a turn, check the plan, your issues and open asks.
 
