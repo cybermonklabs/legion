@@ -35,7 +35,7 @@
 # builds nothing and writes nothing, so it runs wherever psql reaches the database, an issue pod's
 # own test server included. It exits 0 where the check passes, or where the base schema predates
 # server_process_excerpts_owed_by_document, and 1 where it refuses, printing what it checked.
-# <database url> must carry no password, as the repository's docs/kubernetes.md says ("Reaching
+# <database url> must carry no password, as the repository's docs/kubernetes/reaching-the-daemons-database-by-hand.md says ("Reaching
 # the daemon's database by hand"): bash and psql hold it on their command lines, which every
 # process on the machine can read. libpq takes the password from the file PGPASSFILE names, or
 # from PGPASSWORD.
@@ -559,12 +559,12 @@ take_tree() {
 step "build the base commit $base_sha's envoy-dispatch and dispatch-seed"
 take_tree "$base_sha" "$base_tree"
 mkdir -p "$scratch/bin/base" "$scratch/bin/head"
-(cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
+(cd "$base_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/base/envoy-dispatch" ./cmd/dispatch)
 (cd "$base_tree/packages/envoy" && go build -o "$scratch/bin/base/dispatch-seed" ./cmd/dispatch-seed)
 
 step "build the head commit $head_sha's envoy-dispatch"
 take_tree "$head_sha" "$head_tree"
-(cd "$head_tree/packages/envoy" && go build -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
+(cd "$head_tree/packages/envoy" && go build -tags testhooks -o "$scratch/bin/head/envoy-dispatch" ./cmd/dispatch)
 
 # 3. The database and its seed.
 step "make the database $database and seed it at --scale $scale with the base commit's dispatch-seed"

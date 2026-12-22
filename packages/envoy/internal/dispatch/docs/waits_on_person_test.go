@@ -33,8 +33,9 @@ Which region?
 )
 
 // useInquiryAsTheWaitingType installs, through the server's path for the store's manifest, a block
-// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person, and clears that
-// property on `ask`. The caller restores the process-wide schema (pmdoctest.UseBlockSchema).
+// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person and a parent of
+// `reading`, and clears that property on `ask`. The caller restores the process-wide schema
+// (pmdoctest.UseBlockSchema).
 func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -60,6 +61,9 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 
 		update graph_nodes set attributes = attributes || '{"waits_on_person":false}'::jsonb
 		where kind = 'supertag' and id = 'ask';
+
+		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', coalesce(attributes->'parents', '[]'::jsonb) || '["inquiry"]'::jsonb)
+		where kind = 'supertag' and id = 'reading';
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}

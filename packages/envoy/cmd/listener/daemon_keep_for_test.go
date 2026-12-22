@@ -126,9 +126,10 @@ func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 
 // TestADaemonsKeptCopyEndsWithItsOwnDeadLetter: a copy the listener kept for a time a Legion
 // daemon's token asked for, which no session took within that time, is the daemon's own, a copy that
-// names the daemon's session as its sender: it ends with one dead letter on that session's agent
-// subject, which the stream captures, and the expiry subject Dispatch reads holds no notice for it.
-// It is not counted as one whose end told no one (envoy_role_kept_expired_unaccounted_total). The
+// names the daemon's session as its sender: it ends with one dead letter on the daemon's report
+// subject (bus.LegionReportSubject), which the stream captures, and the expiry subject Dispatch
+// reads holds no notice for it. It is not counted as one whose end told no one
+// (envoy_role_kept_expired_unaccounted_total). The
 // control is TestARoleSendKeepsForTheTimeItAsks, whose copy kept for a time Dispatch's principal
 // chose ends with one expiry notice.
 func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
@@ -171,7 +172,7 @@ func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 		t.Fatalf("the expiry subject holds %d notices for the daemon's copy, want none: Dispatch answers for no copy of a daemon's", len(notices))
 	}
 	if letters := rig.deadLetters(daemonSession, kept.EventID); len(letters) != 1 {
-		t.Fatalf("%s's agent subject holds %d dead letters of event %s, want one: the copy is the daemon's own", daemonSession, len(letters), kept.EventID)
+		t.Fatalf("%s's report subject holds %d dead letters of event %s, want one: the copy is the daemon's own", daemonSession, len(letters), kept.EventID)
 	}
 	drops := rig.lines(hourDropLine, map[string]any{"role": role})
 	if len(drops) != 1 || drops[0]["level"] != "WARN" || drops[0]["kept_by"] != "listener" || drops[0]["source_session"] != daemonSession {
