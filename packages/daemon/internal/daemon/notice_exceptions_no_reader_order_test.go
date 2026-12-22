@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A listener's failed-forward event can reach the exception subscriber before its HTTP success
@@ -76,7 +77,7 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 			if !reported.Load() {
 				t.Fatal("the listener never emitted its failed-forward report")
 			}
-			if err := <-reportResult; err != nil {
+			if err := testwait.Receive(t, "the failed-forward report's rehold", reportResult); err != nil {
 				t.Fatalf("process the failed-forward report: %v", err)
 			}
 

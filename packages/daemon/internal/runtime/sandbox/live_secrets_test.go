@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // secretsBlocked reports r.secretsBlockReason first — the broker refused the token login newLiveRig
@@ -495,7 +496,7 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 // directory, as a process of the harness's own: the pod's environment is reproduced from the run's
 // inputs.
 func runAgentSecretsOnDevbox(r *liveRig, keyDir string, args ...string) (string, int) {
-	cmd := exec.CommandContext(r.ctx, r.env.agentSecretsBin, args...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.env.agentSecretsBin, args...)
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+keyDir)
 	out, err := cmd.CombinedOutput()
 	code := 0
