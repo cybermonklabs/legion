@@ -102,14 +102,16 @@ type ackFact struct {
 
 // eventLinesRun is what the test caused, which the lines it kept must show (check): the routes,
 // the moments it marked as the number of lines kept by then, the answers to the durables, and the
-// 10014 answers the wire carried to the held durables' lookups.
+// 10014 answers the wire carried to the held durables' lookups (notFound) and to the reads of
+// their creates (createNotFound).
 type eventLinesRun struct {
-	mu       sync.Mutex
-	replica  string
-	routes   map[string]routeFact
-	marks    map[string]int
-	acks     []ackFact
-	notFound int
+	mu             sync.Mutex
+	replica        string
+	routes         map[string]routeFact
+	marks          map[string]int
+	acks           []ackFact
+	notFound       int
+	createNotFound int
 }
 
 func (r *eventLinesRun) route(fact routeFact) {
@@ -225,7 +227,7 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	rig.run.notFound = watch.notFound()
+	rig.run.notFound, rig.run.createNotFound = watch.notFound()
 	rig.run.mark("10014", len(rig.keptLines(t)))
 
 	rig.publisher = bustest.Client(t, natsURL)
@@ -783,6 +785,9 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the three durables' %d: lookupDurable's and readDurable's",
 			r.run.notFound, heldLookups)
 	}
+	if r.run.createNotFound != 3 {
+		t.Fatalf("%d of the held durables' creates read 10014 on a fresh server, want each of the three durables' one", r.run.createNotFound)
+	}
 	if failures := r.run.checkNotFound(r.keptLines(t)); len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "\n"))
 	}
@@ -972,27 +977,34 @@ func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 
 // checkNotFoundLocked: the lines kept by the moment the held durables were bound hold one 10014
 // line of CONSUMER.INFO from heldDurable.consumerInfo for each 10014 answer the wire carried to
-// their lookups, and every such line names that family and that caller.
+// their lookups, one from refusalReads.AddConsumer for each the wire carried to the read their
+// create makes before it creates the durable, and no other 10014 line.
 func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine) []string {
 	at, ok := r.marks["10014"]
 	if !ok {
 		return nil
 	}
-	n := 0
+	lookups, creates := 0, 0
 	var failures []string
 	for _, line := range lines[:min(at, len(lines))] {
 		f := line.fields
 		if f["event"] != "envoy.jetstream_api_error" || f["code"] != float64(10014) {
 			continue
 		}
-		if f["family"] != "CONSUMER.INFO" || f["caller"] != "heldDurable.consumerInfo" {
-			failures = append(failures, "a 10014 line not of CONSUMER.INFO from heldDurable.consumerInfo: "+line.raw)
-			continue
+		switch {
+		case f["family"] == "CONSUMER.INFO" && f["caller"] == "heldDurable.consumerInfo":
+			lookups++
+		case f["family"] == "CONSUMER.INFO" && f["caller"] == "refusalReads.AddConsumer":
+			creates++
+		default:
+			failures = append(failures, "a 10014 line of neither a held durable's lookup nor its create's read: "+line.raw)
 		}
-		n++
 	}
-	if n != r.notFound {
-		failures = append(failures, fmt.Sprintf("%d lines of CONSUMER.INFO 10014 from heldDurable.consumerInfo, want one for each of the %d 10014 answers the held durables' lookups got", n, r.notFound))
+	if lookups != r.notFound {
+		failures = append(failures, fmt.Sprintf("%d lines of CONSUMER.INFO 10014 from heldDurable.consumerInfo, want one for each of the %d 10014 answers the held durables' lookups got", lookups, r.notFound))
+	}
+	if creates != r.createNotFound {
+		failures = append(failures, fmt.Sprintf("%d lines of CONSUMER.INFO 10014 from refusalReads.AddConsumer, want one for each of the %d 10014 answers the held durables' creates read", creates, r.createNotFound))
 	}
 	return failures
 }
@@ -1253,9 +1265,9 @@ type consumerInfoAnswers struct {
 }
 
 // heldLookups is how many CONSUMER.INFO requests a held durable's first attempt makes on a fresh
-// server, each answered 10014: lookupDurable's and readDurable's, both through
-// heldDurable.consumerInfo. A request nats.go makes of its own, inside a create, is no request
-// of a call site's and has no line.
+// server before its create, each answered 10014: lookupDurable's and readDurable's, both through
+// heldDurable.consumerInfo. The create then reads the durable once more through the bus
+// (bus.refusalReads.AddConsumer), which answers 10014 too and has its line there.
 const heldLookups = 2
 
 // watchConsumerInfoAnswers watches, on the server at url, every CONSUMER.INFO request of the three
@@ -1291,15 +1303,18 @@ func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 }
 
 // notFound is how many of the first heldLookups CONSUMER.INFO requests of each held durable got
-// an answer carrying 10014.
-func (w *consumerInfoAnswers) notFound() int {
+// an answer carrying 10014, and how many of the request after them, its create's read, did.
+func (w *consumerInfoAnswers) notFound() (lookups, creates int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	n := 0
 	for _, replies := range w.requests {
-		for _, reply := range replies[:min(heldLookups, len(replies))] {
-			n += w.answers[reply]
+		for i, reply := range replies[:min(heldLookups+1, len(replies))] {
+			if i < heldLookups {
+				lookups += w.answers[reply]
+			} else {
+				creates += w.answers[reply]
+			}
 		}
 	}
-	return n
+	return lookups, creates
 }

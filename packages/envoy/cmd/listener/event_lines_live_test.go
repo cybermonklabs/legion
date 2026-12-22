@@ -102,13 +102,15 @@ type linesRecipient struct{ kind, name string }
 func sessionRecipient(id string) linesRecipient { return linesRecipient{"session", id} }
 func roleRecipient(role string) linesRecipient  { return linesRecipient{"role", role} }
 
-// linesFrame is one frame a stand-in of the run received, with the replies its rule sent.
+// linesFrame is one frame a stand-in of the run received, with the replies its rule sent. notice
+// is a frame the relay sent in place of a message too large to relay (publishTooLargeNotice).
 type linesFrame struct {
 	recipient linesRecipient
 	seq       uint64
 	subject   string
 	delivered uint64
 	words     []string
+	notice    bool
 }
 
 // linesWebhook is one webhook delivery's line as the ledger expects it.
@@ -440,7 +442,11 @@ func (r *linesRun) standIn(t *testing.T, session string, recipient linesRecipien
 		words := rule(f)
 		seq, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 		delivered, _ := strconv.ParseUint(f.Msg.Header.Get(bus.RelayHeaderDelivered), 10, 64)
-		r.ledger.addFrame(linesFrame{recipient: recipient, seq: seq, subject: f.Msg.Header.Get(bus.RelayHeaderSubject), delivered: delivered, words: words})
+		var item contracts.Envelope
+		var payload relayTooLargePayload
+		notice := json.Unmarshal(f.Msg.Data, &item) == nil && item.Source == "envoy" &&
+			json.Unmarshal([]byte(item.Payload), &payload) == nil && payload.Reason == relayTooLargeReason
+		r.ledger.addFrame(linesFrame{recipient: recipient, seq: seq, subject: f.Msg.Header.Get(bus.RelayHeaderSubject), delivered: delivered, words: words, notice: notice})
 		return words
 	})
 	seq := r.listener.Control.Seq(t)
@@ -1378,7 +1384,8 @@ type linesKey = struct {
 // copies cause, by recipient, sequence and outcome: each copy sent, each copy again but the one
 // after the recipient's nak redelivered, a nak for each nak, the first receipt received and the
 // first completion done, each at the delivery count of its copy; a refusal for each message too
-// large to relay, and the expired copy's kept_hour and dead letter.
+// large to relay, at its first notice, whose receipts and completions count nothing; and the
+// expired copy's kept_hour and dead letter.
 func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 	want := map[linesKey][]map[string]any{}
 	add := func(recipient linesRecipient, seq uint64, outcome, family, reason string, count uint64) {
@@ -1405,7 +1412,7 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 	for _, m := range order {
 		frames := byMessage[m]
 		family := eventline.SubjectFamily(frames[0].subject)
-		afterNak, received, done := false, false, false
+		afterNak, received, done, refused := false, false, false, false
 		var last uint64
 		for i, f := range frames {
 			add(m.recipient, m.seq, "sent", family, "", f.delivered)
@@ -1414,7 +1421,14 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 			}
 			afterNak = false
 			last = f.delivered
+			if f.notice && !refused {
+				refused = true
+				add(m.recipient, m.seq, "refused", family, "", f.delivered)
+			}
 			for _, word := range f.words {
+				if f.notice && word != bus.RelayReplyNak {
+					continue
+				}
 				switch word {
 				case bus.RelayReplyNak:
 					add(m.recipient, m.seq, "nak", family, "", f.delivered)
