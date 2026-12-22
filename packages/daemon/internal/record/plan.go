@@ -1839,6 +1839,45 @@ func firstPlanInputs(ctx context.Context, store Store, tx pgx.Tx, issue string) 
 	return current[issue], inForce, nil
 }
 
+// PlansOfEarlierOwners is each plan in force of issue (Store.PlansInForce) that only earlier owners
+// gave, as store reads the issue's tree (GivenByEarlierOwners), in the order they were given: the
+// plans the issue's first step passes over. The architect of the tree's root and each
+// sub-architect of the tree are owners, so no plan one of them gave is among them.
+func PlansOfEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
+	return plansInForceWhere(ctx, store, tx, issue, fmt.Sprintf("read the plans of %s that earlier owners gave", issue.Key), GivenByEarlierOwners)
+}
+
+// PlansOfOwners is each plan in force of issue (Store.PlansInForce) of which a giver is an
+// architect of the issue's tree now, as store reads the tree (GivenByOwner), in the order they
+// were given: every plan an owner gave that a first step could take, generation 0 and each copy a
+// carry wrote among them.
+func PlansOfOwners(ctx context.Context, store Store, tx pgx.Tx, issue Issue) ([]PlanVersion, error) {
+	return plansInForceWhere(ctx, store, tx, issue, fmt.Sprintf("read the plans of %s that its owners gave", issue.Key), GivenByOwner)
+}
+
+// plansInForceWhere is each plan in force of issue (Store.PlansInForce) that keep keeps, judged
+// through store, in the order they were given; describe names the read in an error. The versions
+// are read, and their rows closed, before keep judges any, since a transaction runs one statement
+// at a time.
+func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue, describe string,
+	keep func(context.Context, Store, pgx.Tx, PlanVersion, Issue) (bool, error)) ([]PlanVersion, error) {
+	given, err := store.PlansInForce(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	var plans []PlanVersion
+	for _, version := range given {
+		kept, err := keep(ctx, store, tx, version, issue)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
+		if kept {
+			plans = append(plans, version)
+		}
+	}
+	return plans, nil
+}
+
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
 // holds, counts, branches, joins, the base each task started on (PlanTask.StartedBase) and the start
