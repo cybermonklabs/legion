@@ -1601,8 +1601,8 @@ func noteStoredRefusal(r *http.Request, status int, body []byte) {
 // written again only where its code is one of upstreamRefusalMessages
 // (replayedUpstreamRefusal), and every other local refusal (PRECONDITION_FAILED,
 // EXTERNAL_LINK_TAKEN, REQUEST_TOO_LARGE, NUL_CHARACTER, NOT_FOUND, FEATURE_OFF,
-// CHECK_NOT_THIS_JOBS and the rest) keeps its words, as the architect's rule has it: its words are
-// Dispatch's own. On a route the rules of /api/v2 bind, such a refusal an earlier build kept as
+// CHECK_NOT_THIS_JOBS and the rest) keeps its words, which are Dispatch's own. On a route the
+// rules of /api/v2 bind, such a refusal an earlier build kept as
 // {code, error} is answered as this build answers it, an RFC 9457 problem (keptProblem).
 func replayedBody(r *http.Request, route keyedRoute, status int, stored []byte) []byte {
 	if status/100 == 2 {

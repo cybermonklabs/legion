@@ -1084,17 +1084,17 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	}
 }
 
-// A layer of a row's mount may write a few codes the document names for no operation: the codes of
-// the router's guards, the slow-write test hook's cut-off and the missing store's answer, which
-// apiRoute.layerRefusalCodes admits beside the operation's own codes. No operation of the
-// committed /api/v2 document lists one of those, whatever a row declares.
+// apiRoute.layerRefusalCodes admits on a row's mount, beside its operation's own codes, a few the
+// document names for no operation: the codes of the router's guards in front of every mount, the
+// slow-write test hook's cut-off and the missing store's answer. No operation of the committed
+// /api/v2 document lists one of those, whatever a row declares.
 func TestNoV2OperationListsACodeTheDocumentLeavesOut(t *testing.T) {
 	t.Parallel()
 	var document openAPIDocumentForTest
 	if err := json.Unmarshal(committedOpenAPIOf(t, apiV2), &document); err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}
-	left := map[apicode.Code]bool{}
+	left := map[string]bool{}
 	for _, route := range openAPIRoutes(apiV2) {
 		if !route.v2Bound() {
 			continue
@@ -1102,7 +1102,7 @@ func TestNoV2OperationListsACodeTheDocumentLeavesOut(t *testing.T) {
 		published := codeSet(route.operationCodes())
 		for _, code := range route.layerRefusalCodes() {
 			if !published[code] {
-				left[code] = true
+				left[code.Name()] = true
 			}
 		}
 	}
@@ -1111,9 +1111,9 @@ func TestNoV2OperationListsACodeTheDocumentLeavesOut(t *testing.T) {
 	}
 	for _, pattern := range slices.Sorted(maps.Keys(document.Paths)) {
 		for method, operation := range document.Paths[pattern] {
-			for code := range left {
-				if _, listed := operation.RefusalCodes[code.Name()]; listed {
-					t.Errorf("%s %s lists %s, which the document leaves out of every operation", strings.ToUpper(method), pattern, code.Name())
+			for _, code := range slices.Sorted(maps.Keys(left)) {
+				if _, listed := operation.RefusalCodes[code]; listed {
+					t.Errorf("%s %s lists %s, a code layerRefusalCodes admits beside the operation's own", strings.ToUpper(method), pattern, code)
 				}
 			}
 		}

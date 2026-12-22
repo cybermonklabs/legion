@@ -55,8 +55,8 @@ var (
 	// limitedTokenRoutesNamed is a limited token's refusal naming the caller-introspection routes
 	// among the routes the token may call.
 	limitedTokenRoutesNamed = messageChange{Kind: "limited-token message", PullRequest: 6997}
-	// parentStatusRuleRestated is the parent-status rule's refusal stating the rule as each
-	// project now keeps it: a closed issue has no open issue below it.
+	// parentStatusRuleRestated is the parent-status rule's refusal stating the rule as it reads in
+	// the projects it holds in: a closed issue has no open issue below it.
 	parentStatusRuleRestated = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
 )
 
