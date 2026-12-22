@@ -15,7 +15,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["chromium-runtime.lock.json"])
+exports_files([
+    "chromium-runtime.lock.json",
+    "firefox-runtime.lock.json",
+    "webkit-runtime.lock.json",
+])
 
 # Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
 # targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
