@@ -165,6 +165,7 @@ private theorem retired_task_absent (q : Stepping) (id : String) (hk : q.s.runni
 
 /-- A rejoin into `WaitJoin` leaves no occupant for that task, including its joined members. -/
 theorem actual_rejoin_removes_occupants (x : Stepping) (i : Nat) (hk : x.s.runningAgentsKnown = true)
+    (hv : aTaskVerifies x.s.tasks = false)
     (hi : implements (x.s.tasks.getD i default) = false)
     (hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2 = true) :
     ∀ o ∈ (rejoinAttester x i).s.runningAgents, o.task ≠ (x.s.tasks.getD i default).id := by
@@ -175,8 +176,61 @@ theorem actual_rejoin_removes_occupants (x : Stepping) (i : Nat) (hk : x.s.runni
   obtain ⟨step, ok⟩ := p
   dsimp only at hs
   subst ok
-  simp only [hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit, clearRejoinedRound_eq]
+  simp only [hi, hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, emit, clearRejoinedRound_eq]
   exact retired_task_absent _ _ (by rw [mootOwed_eq]; exact hk)
+
+/-- While a task verifies, a holdable attester waits for verification instead of rejoining. No occupant is removed
+and no join or other effect is emitted. -/
+theorem actual_rejoin_waits_for_verifying (x : Stepping) (i : Nat) (hv : aTaskVerifies x.s.tasks = true)
+    (hi : implements (x.s.tasks.getD i default) = false)
+    (hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2 = true)
+    (hh : holdable (x.s.tasks.getD i default) = true) :
+    let out := rejoinAttester x i
+    (out.s.tasks.getD i default).wait = WaitVerifying ∧
+      out.s.runningAgents = x.s.runningAgents ∧ out.effects = x.effects := by
+  have he : rejoinAttester x i = waitVerifying x i := by
+    unfold rejoinAttester
+    dsimp only [Id.run, pure, bind]
+    generalize hT : x.s.tasks.getD i default = T at hi hs ⊢
+    generalize hS : stepAt T (firstAttesting T) = p at hs ⊢
+    obtain ⟨step, ok⟩ := p
+    dsimp only at hs
+    subst ok
+    simp [hi, hv]
+  have hl : i < x.s.tasks.length := by
+    rcases Nat.lt_or_ge i x.s.tasks.length with h | h
+    · exact h
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h] at hh
+      exact absurd hh (by decide)
+  change ((rejoinAttester x i).s.tasks.getD i default).wait = WaitVerifying ∧
+    (rejoinAttester x i).s.runningAgents = x.s.runningAgents ∧ (rejoinAttester x i).effects = x.effects
+  rw [he]
+  refine ⟨?_, ?_⟩
+  · rw [waitVerifying_getD_self x i hl, verifyingHeld, if_pos hh]
+  · rcases waitVerifying_cases x i with h | ⟨-, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
+
+private def rejoinWhileVerifying (verifying : Bool) : State :=
+  let s := rejoinBefore true
+  let tasks := s.tasks.set 0 { s.tasks.getD 0 default with wait := WaitAttestation }
+  let verifier : Task := { (default : Task) with id := "v", state := TaskVerifying }
+  { s with tasks := if verifying then tasks ++ [verifier] else tasks }
+
+theorem verifying_defers_rejoin :
+    let x := atEvent (rejoinWhileVerifying true)
+    let task := x.s.tasks.getD 0 default
+    let out := rejoinAttester x 0
+    x.s.runningAgentsKnown = true ∧ implements task = false ∧
+      (stepAt task (firstAttesting task)).2 = true ∧ aTaskVerifies x.s.tasks = true ∧
+      (out.s.tasks.getD 0 default).wait = WaitVerifying ∧
+      attester ∈ out.s.runningAgents ∧ attester.task = task.id := by
+  decide +kernel
+
+theorem verifying_deferral_control :
+    let x := atEvent (rejoinWhileVerifying false)
+    let out := rejoinAttester x 0
+    aTaskVerifies x.s.tasks = false ∧ (out.s.tasks.getD 0 default).wait = WaitJoin ∧
+      out.s.runningAgents = [] := by
+  decide +kernel
 
 /-- Dropping the occupant removal from the actual rejoin leaves an occupant on a task waiting for its join. -/
 theorem transition_and_plant :
@@ -192,6 +246,24 @@ theorem transition_and_plant :
  Classical.choice,
  Quot.sound] -/
 #guard_msgs in #print axioms actual_rejoin_removes_occupants
+/--
+info: 'Workflow.Faults.StaleAgentReservations.actual_rejoin_waits_for_verifying' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms actual_rejoin_waits_for_verifying
+/--
+info: 'Workflow.Faults.StaleAgentReservations.verifying_defers_rejoin' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms verifying_defers_rejoin
+/--
+info: 'Workflow.Faults.StaleAgentReservations.verifying_deferral_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms verifying_deferral_control
 /-- info: 'Workflow.Faults.StaleAgentReservations.transition_and_plant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms transition_and_plant
 
