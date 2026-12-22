@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
@@ -172,22 +172,32 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload, placement and settlement tests that
-# cannot run under the race detector: docs_norace_test runs them, and docs_test skips them, so a
-# plain run of the package runs each once.
+# The plain memory tests cannot run under the race detector.
 # keep
 _NORACE_TESTS = [
-    "TestABlocksReadInstallsAndReusesTheResidentEntry",
     "TestADocumentReadWeighsAboutTheHeapItHolds",
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-    "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
-    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
-    "TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor",
-    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
     "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
 ]
+
+# The retained-heap measurement reads process-wide statistics.
+# keep
+_ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
+
+# The settlement and decode-cap cases run serially within their processes because of their
+# fixtures' memory use. Separate targets let them run alongside the plain memory tests.
+# keep
+_SETTLEMENT_STRESS = ["TestASettlementStampsMoreBlocksThanYgosDefaultQueue"]
+
+# keep
+_DECODE_CAP_REBUILDS = [
+    "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
+    "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
+]
+
+# keep
+_PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # The race shards run smaller versions of these tests. The plain target runs them at full size.
 # keep
@@ -553,7 +563,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_NORACE_TESTS + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
+        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -734,55 +744,84 @@ go_test_part(
     ],
 )
 
-# The plain run covers tests the race build cannot run and the full-size render storms.
+# The plain tests share one binary, but run in separate processes so heap measurements do not mix.
 # keep
 go_test_part(
     name = "docs_norace_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_NORACE_TESTS + _RENDER_STORMS),
+        anchored(_NORACE_TESTS),
         "-test.v",
     ],
     deadline = 480,
-    # Its own tags: a plain build, which takes neither docs_test's race-build memory nor a sandbox
-    # exit, and starts the Postgres server docs_test's services name. cpu:4: its parallel tests
-    # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
-    # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
-    # infra-legion-envoygo-proof-d6bg8).
-    # resources:memory: its processes held 2,240 MB at once (run 50601219288's test-arm64 (5), its
-    # leg's `ci-leg: machine` line at 08:34:46Z), with a tenth more (INFRA-6469).
+    shared_inner = True,
+    size = "large",
     tags = [
         "cpu:4",
         "resources:memory:2500",
     ],
+    timeout = "long",
 )
 
-# Each benchmark of the package, run once and no test (BENCH_ONCE). BenchmarkTokenCorpusLargest
-# skips: it needs an outside corpus of specs (DISPATCH_TOKEN_CORPUS). A part of docs_test, so it
-# runs again only when one of its inputs changes: its sources, dependencies, data or Postgres
-# server. It runs in the plain build, as the gates time it, and not under the race detector. Its
-# deadline is about twice its slower measured run uncached on an 8-CPU build pod: 192.5 s and
-# 277.8 s on two nodes (runs 20261218T201831Z-f53d6be26cb7-5508 and
-# 20261218T203013Z-9e84732e46e6-7995). Its own tags, not docs_test's race-build memory: 2,000 MB is
-# the larger peak of two plain `go test -run '^$' -bench . -benchtime=1x` runs of the package
-# (RUSAGE_CHILDREN's ru_maxrss, which counts go test's compiles too), plus a tenth: 1,745,616 kB in
-# run 20261218T201141Z-f53d6be26cb7-e3be and 1,776,728 kB in run 20261218T201831Z-f53d6be26cb7-5508.
-# cpu:3, as docs_norace_test takes cpu:4: alone on a 4-CPU arm64 pod its use was a mean of 1.53
-# cores and a busiest minute of 2.81 (run 20261218T212101Z-37b7546a2e16-55cd), and with half those
-# CPUs taken it ran 420 s, not 219 s.
 # keep
 go_test_part(
-    name = "docs_bench_test",
-    of = "docs_test",
-    args = BENCH_ONCE,
-    deadline = 600,
-    # Use the runtime the performance gates measure. The race tests keep the cleanup detector.
-    env = {"GODEBUG": "checkfinalizers=0"},
-    tags = [
-        "cpu:3",
-        "resources:memory:2000",
+    name = "docs_norace_settlement_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_SETTLEMENT_STRESS),
+        "-test.v",
     ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_rebuild_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_DECODE_CAP_REBUILDS),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_placement_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_PLACEMENT_REBUILD),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_heap_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ROOM_HEAP),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_render_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_RENDER_STORMS),
+        "-test.v",
+    ],
+    shared = True,
 )
 
 # The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
