@@ -29,7 +29,7 @@ theorem plant_at : onePass wCs = settlePass wCs := by
 rejoins it. -/
 theorem releasable_differs :
     onePass wCs = settlePass wCs ∧ ((settlePass wCs).s.tasks.getD 2 default).wait = WaitAttestation ∧
-    RejoinsWaiting (settlePass wCs).s ((settlePass wCs).s.tasks.getD 2 default) ∧
+    RejoinsWaiting (settlePass wCs).s (settleAt (settlePass wCs) 2).s ((settlePass wCs).s.tasks.getD 2 default) ∧
     ((settleAttestations wCs).s.tasks.getD 2 default).wait = WaitJoin :=
   ⟨plant_at, one_pass_leaves_spared.2.2.2.2.2.2.1, one_pass_leaves_spared.2.2.2.2.2.2.2.1,
     settle_leaves_nothing_spared.2.2.2.2.1⟩

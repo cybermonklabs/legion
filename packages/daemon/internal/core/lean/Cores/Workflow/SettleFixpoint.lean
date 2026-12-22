@@ -225,7 +225,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
   have hlen : ∀ k, k ≤ n → (settleAt x k).effects.length ≤ x.effects.length := fun k hk => by
     rw [← hxe]; exact (hlen' k hk).le
   have hnorej : ∀ k, k < n → (RejoinsIdle x.s (x.s.tasks.getD k default) ∨
-      RejoinsWaiting x.s (x.s.tasks.getD k default)) →
+      RejoinsWaiting x.s (settleAt x k).s (x.s.tasks.getD k default)) →
       (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2 = false := by
     intro k hk hr
     cases hok : (stepAt (x.s.tasks.getD k default) (firstAttesting (x.s.tasks.getD k default))).2
@@ -238,7 +238,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
         exact List.eq_nil_of_length_eq_zero (by omega)
       subst this
       exact absurd hf (List.not_mem_nil)
-  have hnomove : ∀ k, k < n → SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
+  have hnomove : ∀ k, k < n → SettleAttest.MovesOn x.s (settleAt x k).s (x.s.tasks.getD k default) →
       GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k := by
     intro k hk hmv
     by_cases hc : ¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k
@@ -253,15 +253,16 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     · simp only [not_or, Decidable.not_not] at hc
       exact ⟨hc.1, hc.2⟩
   have hstep : ∀ k, k < n → settleAt x (k + 1) = settleAt x k ∨
-      (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
+      (SettleAttest.MovesOn x.s (settleAt x k).s (x.s.tasks.getD k default) ∧
         settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) := by
     intro k hk
     have hs := hsteps k hk
     unfold SettleStep at hs
     dsimp only at hs
-    by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨ RejoinsWaiting x.s (x.s.tasks.getD k default)
+    by_cases hr : RejoinsIdle x.s (x.s.tasks.getD k default) ∨
+        RejoinsWaiting x.s (settleAt x k).s (x.s.tasks.getD k default)
     · exact Or.inl ((hs.1 hr).2 (hnorej k hk hr))
-    · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
+    · by_cases hmv : SettleAttest.MovesOn x.s (settleAt x k).s (x.s.tasks.getD k default)
       · have hms := hs.2.1 hmv
         unfold MovedStep at hms
         dsimp only at hms
@@ -392,7 +393,7 @@ its agent. -/
 theorem moves_lower_waits (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
     (hl : x.s.lingers = false) :
     waitCount (settlePass x).s.tasks ≤ waitCount x.s.tasks ∧
-      ((∃ k, k < x.s.tasks.length ∧ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
+      ((∃ k, k < x.s.tasks.length ∧ SettleAttest.MovesOn x.s (settleAt x k).s (x.s.tasks.getD k default) ∧
           (¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k)) →
         waitCount (settlePass x).s.tasks < waitCount x.s.tasks) := by
   have hW := waits_pass x hN
@@ -519,7 +520,8 @@ theorem settle_bound (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
       have hnm : ¬ NoMove (passes i st) := fun h => hex ⟨i, hi, h⟩
       unfold NoMove at hnm
       have hmv : ∃ k, k < (passes i st).s.tasks.length ∧
-          SettleAttest.MovesOn (passes i st).s ((passes i st).s.tasks.getD k default) ∧
+          SettleAttest.MovesOn (passes i st).s (settleAt (passes i st) k).s
+            ((passes i st).s.tasks.getD k default) ∧
           (¬ GateRead ((passes i st).s.tasks.getD k default) ∨ GateOpensAt (settleAt (passes i st) k) k) := by
         refine Classical.byContradiction fun hno => hnm fun k hk hm => ?_
         refine ⟨Classical.byContradiction fun hr => hno ⟨k, hk, hm, Or.inl hr⟩,

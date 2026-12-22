@@ -157,14 +157,17 @@ theorem same_eq {x y : Stepping} (h : SameStepping x y) : x = y := by
 /-- In `wHold` one pass leaves a passed task whose attestation is complete, which the next pass makes done.
 In `wA`, `wB` and `wC`, the first pass rejoins `u` on main, so `u` waits for its join, and leaves `t` as it was. -/
 theorem one_pass_leaves :
-    onMain (wA.s.tasks.getD 1 default) = true ∧ RejoinsWaiting wA.s (wA.s.tasks.getD 1 default) ∧
-    WorkRejected wA.s (wA.s.tasks.getD 1 default) ∧
+    onMain (wA.s.tasks.getD 1 default) = true ∧
+    RejoinsWaiting wA.s (settleAt wA 1).s (wA.s.tasks.getD 1 default) ∧
+    WorkRejected wA.s (settleAt wA 1).s (wA.s.tasks.getD 1 default) ∧
     ((settlePass wA).s.tasks.getD 1 default).wait = WaitJoin ∧
     (settlePass wA).s.tasks.getD 2 default = wA.s.tasks.getD 2 default ∧
-    onMain (wB.s.tasks.getD 1 default) = true ∧ RejoinsWaiting wB.s (wB.s.tasks.getD 1 default) ∧
+    onMain (wB.s.tasks.getD 1 default) = true ∧
+    RejoinsWaiting wB.s (settleAt wB 1).s (wB.s.tasks.getD 1 default) ∧
     ((settlePass wB).s.tasks.getD 1 default).wait = WaitJoin ∧
     (settlePass wB).s.tasks.getD 2 default = wB.s.tasks.getD 2 default ∧
-    onMain (wC.s.tasks.getD 1 default) = true ∧ RejoinsWaiting wC.s (wC.s.tasks.getD 1 default) ∧
+    onMain (wC.s.tasks.getD 1 default) = true ∧
+    RejoinsWaiting wC.s (settleAt wC 1).s (wC.s.tasks.getD 1 default) ∧
     ((settlePass wC).s.tasks.getD 1 default).wait = WaitJoin ∧
     (settlePass wC).s.tasks.getD 2 default = wC.s.tasks.getD 2 default ∧
     ((settlePass wHold).s.tasks.getD 0 default).state = TaskPassed ∧
@@ -195,7 +198,7 @@ theorem old_statements_false :
       RejoinsIdle (settlePass wB).s ((settlePass wB).s.tasks.getD 2 default) ∧
       ((settlePass (settlePass wB)).s.tasks.getD 2 default).wait = WaitJoin ∧
       ((settlePass wC).s.tasks.getD 2 default).wait = WaitAttestation ∧
-      RejoinsWaiting (settlePass wC).s ((settlePass wC).s.tasks.getD 2 default) ∧
+      RejoinsWaiting (settlePass wC).s (settleAt (settlePass wC) 2).s ((settlePass wC).s.tasks.getD 2 default) ∧
       ((settlePass (settlePass wC)).s.tasks.getD 2 default).wait = WaitJoin) ∧
     ¬ (((settleAttestations wA).s.tasks.getD 2 default).state = TaskDone ∧
       ((settleAttestations wB).s.tasks.getD 2 default).wait = WaitJoin ∧
@@ -220,7 +223,7 @@ theorem one_pass_leaves_spared :
     RejoinsIdle (settlePass wBs).s ((settlePass wBs).s.tasks.getD 2 default) ∧
     ((settlePass (settlePass wBs)).s.tasks.getD 2 default).wait = WaitJoin ∧
     ((settlePass wCs).s.tasks.getD 2 default).wait = WaitAttestation ∧
-    RejoinsWaiting (settlePass wCs).s ((settlePass wCs).s.tasks.getD 2 default) ∧
+    RejoinsWaiting (settlePass wCs).s (settleAt (settlePass wCs) 2).s ((settlePass wCs).s.tasks.getD 2 default) ∧
     ((settlePass (settlePass wCs)).s.tasks.getD 2 default).wait = WaitJoin := by
   decide +kernel
 
