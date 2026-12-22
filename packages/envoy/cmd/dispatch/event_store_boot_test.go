@@ -184,8 +184,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if _, err := database.Exec(context.Background(), "update projects set visibility = 'private' where key = $1", stale); err != nil {
 		t.Fatalf("step 4: make %s private in Postgres: %v", stale, err)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events.project_visibility DELETE WHERE project_key = '"+unstated+"' SETTINGS mutations_sync = 2"); err != nil {
-		t.Fatalf("step 4: remove %s's visibility rows from the store: %v", unstated, err)
+	// The store keeps each visibility row twice: in events.project_visibility and in its ranked copy,
+	// which events.public_projects reads (the timeline migration's), so a store that holds no
+	// visibility of a project holds none in either.
+	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+table+" DELETE WHERE project_key = '"+unstated+"' SETTINGS mutations_sync = 2"); err != nil {
+			t.Fatalf("step 4: remove %s's visibility rows from events.%s: %v", unstated, table, err)
+		}
 	}
 	unstatedRows := storeCount(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_events WHERE project_key = '"+unstated+"'")
 	unstatedBefore := publicRows(t, store, unstated)
@@ -194,9 +199,12 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Errorf("step 4: before the snapshot %s is %d events of events.dispatch_events and %d of the public views, want some and none: a project the store holds no visibility of is no reader's", unstated, unstatedRows, unstatedBefore)
 	}
 	// The views must read the snapshot right as the rows stand: no merge runs between its insert
-	// and the reads below, so a view that needs one to pick the newest row fails here.
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events.project_visibility"); err != nil {
-		t.Fatalf("step 4: stop events.project_visibility's merges: %v", err)
+	// and the reads below, so a view that needs one to pick the newest row fails here. Both tables
+	// hold the rows: events.public_projects reads the ranked copy.
+	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events."+table); err != nil {
+			t.Fatalf("step 4: stop events.%s's merges: %v", table, err)
+		}
 	}
 	recorded := store.Query(t, telemetrytest.Admin, "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL ORDER BY version")
 	first.Terminate(t)
