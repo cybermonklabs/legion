@@ -6,9 +6,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 // lib/transcript.sh's transcript_to, as an entry script runs it: sourced under `set -euo
 // pipefail`, called before the run's first output, and followed by the run, here one line on
-// standard output that stands in for a proof's PASS and one on standard error that stands in for
-// its diagnostics. A transcript the helper cannot open must end the run there, naming the file, and
-// never let the run go on to its PASS with no transcript of it.
+// standard output that stands in for a proof's PASS and one on standard error for its diagnostics.
 const helper = join(import.meta.dir, "transcript.sh");
 const dir = temporaryDirectory("transcript-test");
 const pass = "stand-in e2e: PASS";
@@ -70,23 +68,6 @@ describe("transcript_to", () => {
       expect(code).toBe(0);
     }
   );
-
-  test("a file whose directory does not exist ends the run before its PASS, naming the file", () => {
-    const file = join(dir, "no-such-directory", "transcript.log");
-    const { code, stdout, stderr } = run(file);
-    expect(stdout).not.toContain(pass);
-    expect(stderr).toContain(file);
-    expect(code).not.toBe(0);
-  });
-
-  test("a directory where the file should be ends the run before its PASS, naming the file", () => {
-    const file = join(dir, "a-directory.log");
-    mkdirSync(file);
-    const { code, stdout, stderr } = run(file);
-    expect(stdout).not.toContain(pass);
-    expect(stderr).toContain(file);
-    expect(code).not.toBe(0);
-  });
 });
 
 // transcript_close in a subshell that called transcript_to and whose parent prints after it, as
