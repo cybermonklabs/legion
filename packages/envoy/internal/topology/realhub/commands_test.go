@@ -175,7 +175,10 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		{"control_08_seed_without_consumer_create", controlSeedWithoutCreate},
 		{"control_11_fixed_names", controlFixedNames},
 	} {
-		t.Run(control.name, func(t *testing.T) { control.run(t, bin) })
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			control.run(t, bin)
+		})
 	}
 }
 

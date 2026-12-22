@@ -26,6 +26,7 @@ go_test(
         "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
         "-envoy-intake-receiver=$(rootpath //packages/envoy/cmd/intake-receiver)",
         "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        "-test.parallel=4",
         "-test.v",
     ],  # keep
     data = [
