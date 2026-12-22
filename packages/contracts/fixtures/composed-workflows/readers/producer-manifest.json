@@ -1,7 +1,7 @@
 {
-  "production_source": "fdc25b062b6e5d65cf1cc0711baa0db628be3c18",
+  "production_source": "ba049042e33750a2c98493676a98ee89651f4c48",
   "previous_source": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
-  "harness_revision": "fdc25b062b6e5d65cf1cc0711baa0db628be3c18",
+  "harness_revision": "ba049042e33750a2c98493676a98ee89651f4c48",
   "harness_file": "packages/daemon/internal/daemon/composed_workflows_capture_test.go",
   "harness_file_sha256": "84b50ff78eac77395184fb2431471bb784d1f553de8f4c2bd0b843acb6be624b",
   "previous_readers_on_current_server": {

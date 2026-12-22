@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,33 +28,13 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 				return nil, nil, err
 			}
 		}
-		var reader io.Reader
-		if body != nil {
-			b, err := json.Marshal(body)
-			if err != nil {
-				return nil, nil, err
-			}
-			reader = bytes.NewReader(b)
-		}
-		u := path
-		if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-			u = c.github + path
-		}
-		req, err := http.NewRequestWithContext(ctx, method, u, reader)
+		req, err := c.newRequest(ctx, method, path, body)
 		if err != nil {
-			return nil, nil, fmt.Errorf("GitHub request URL is invalid")
-		}
-		if c.githubToken != "" {
-			req.Header.Set("Authorization", "Bearer "+c.githubToken)
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
+			return nil, nil, err
 		}
 		resp, err := c.http.Do(req)
 		if err != nil {
-			return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
+			return nil, nil, requestFailed(method, req.URL.Path, err)
 		}
 		c.budget.note(resp.Header)
 		if c.budget.refused(resp) {

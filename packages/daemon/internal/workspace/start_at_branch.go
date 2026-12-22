@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -145,7 +146,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		// The role deleted the local bookmark with jj bookmark delete, and origin's row stays
 		// tracked at its commit. Restore the local bookmark there.
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
-			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark)))
+			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark)))
 	case !local.present:
 		// The daemon creates an issue's branch on origin (record.IssueBranch).
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
@@ -156,7 +157,7 @@ func StartAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is at %s, and origin's at %s. Its move there was never pushed, so origin does not hold the commit. "+
 			"The working copy of %s did not move. Push the bookmark, or set it back to origin's with %s, then start again.",
 			bookmark, local.added[0], listed(origin.added), workspace,
-			wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark), "--allow-backwards"))
+			wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark), "--allow-backwards"))
 	}
 	at := rows.local.added[0]
 
@@ -214,7 +215,7 @@ func conflictAtBranch(workspace, bookmark string, local bookmarkRow) error {
 	return fmt.Errorf("Bookmark %s is conflicted. It adds %s and removes %s. The working copy of %s did not move. "+
 		"To start at origin's branch, run %s. To keep a local commit instead, run %s with that commit.",
 		bookmark, listed(local.added), listed(local.removed), workspace,
-		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark), "--allow-backwards"),
+		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark), "--allow-backwards"),
 		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", "<commit>"))
 }
 

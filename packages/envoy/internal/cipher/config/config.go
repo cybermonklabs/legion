@@ -1086,6 +1086,8 @@ type Config struct {
 	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
 	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
 	// takes no machine id and refuses -;
+	// consumer-drill, the one job that manages the drill durable and reads the notification
+	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
