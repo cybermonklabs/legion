@@ -1704,7 +1704,7 @@ func TestAStaleFrameRefusalIsLoggedOnceWithItsFields(t *testing.T) {
 	}
 	s.schemaAdmissions.admit(admission)
 	const connection = 41
-	ctx = context.WithValue(ctx, connectionContextKey{}, &connectionState{room: room, id: connection, actor: classifiedAgent, admission: admission})
+	ctx = context.WithValue(ctx, connectionContextKey{}, &connectionState{room: room, id: connection, caller: SocketCaller{Actor: classifiedAgent}, admission: admission})
 	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 856)
 	text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "requirement"))
 	update := docspeer.Transact(writer, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })

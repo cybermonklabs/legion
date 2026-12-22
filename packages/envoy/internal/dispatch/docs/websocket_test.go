@@ -237,7 +237,9 @@ func TestIssueReopenClosesADocumentConnectionAdmittedWhileClosed(t *testing.T) {
 
 // admittedRequest is request on a request context of its own carrying the admission ServeHTTP
 // puts on every document socket's context, that context's cancel included, and the one read of
-// the document's issue ServeHTTP makes for it: authorize fills the admission in and takes that
+// the document's issue ServeHTTP makes for it, for the person the request's header names, as the
+// header identity ServeHTTP falls back to resolves them (requestCaller), so that only the document
+// service's own conditions can leave it read-only: authorize fills the admission in and takes that
 // read, and cancelling the context with errSchemaRevoked is how a re-check closes the socket
 // (revokeUnless).
 func admittedRequest(t *testing.T, service *Service, request *http.Request) *http.Request {
@@ -248,13 +250,13 @@ func admittedRequest(t *testing.T, service *Service, request *http.Request) *htt
 	if err != nil {
 		t.Fatalf("read the document's issue as the socket's admission does: %v", err)
 	}
-	// As serveSocket does, the admission carries what the page presents and is registered before
+	// As ServeHTTP does, the admission carries what the page presents and is registered before
 	// authorize decides it.
 	query := request.URL.Query()
 	admission := &schemaAdmission{key: schemaAdmissionKey{room: request.PathValue("room"), token: query.Get("schema_version")}, page: schemaPageOf(query), cancel: cancel}
 	service.schemaAdmissions.admit(admission)
 	testcleanup.Add(t, func() { service.schemaAdmissions.remove(admission) })
-	connection := &connectionState{issue: issue, admission: admission}
+	connection := &connectionState{caller: PersonCaller(request.Header.Get("X-Dispatch-User")), issue: issue, admission: admission}
 	return request.WithContext(context.WithValue(ctx, connectionContextKey{}, connection))
 }
 
