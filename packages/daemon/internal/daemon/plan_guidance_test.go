@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,19 +77,19 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 		{"without", specs{stateDir: stateDir, project: "s1", prompts: composer, instructions: instructions, appOwners: noAppOwners, subOwnerRole: readSubOwner}},
 	}
 	launches := []struct {
-		name, issue string
-		role        claim.Role
-		owner       bool
+		name, issue    string
+		role, subOwner claim.Role
+		owner          bool
 	}{
-		{"the root architect", "S1-1", claim.RoleArchitect, true},
-		{"a sub-architect", "S1-2", claim.RoleArchitect, true},
-		{"an inline sub-owner", "S1-2", claim.RoleSubOwner, true},
-		{"a bound child's architect", "S1-3", claim.RoleArchitect, true},
-		{"the planner", "S1-2", claim.RolePlanner, false},
-		{"the implementer", "S1-2", claim.RoleImplementer, false},
-		{"the tester", "S1-2", claim.RoleTester, false},
-		{"the reviewer", "S1-2", claim.RoleReviewer, false},
-		{"the merger", "S1-2", claim.RoleMerger, false},
+		{"the root architect", "S1-1", claim.RoleArchitect, "", true},
+		{"a sub-architect", "S1-2", claim.RoleArchitect, "", true},
+		{"an inline sub-owner", "S1-2", claim.RoleSubOwner, claim.RolePlanner, true},
+		{"a bound child's architect", "S1-3", claim.RoleArchitect, claim.RoleTester, true},
+		{"the planner", "S1-2", claim.RolePlanner, "", false},
+		{"the implementer", "S1-2", claim.RoleImplementer, "", false},
+		{"the tester", "S1-2", claim.RoleTester, "", false},
+		{"the reviewer", "S1-2", claim.RoleReviewer, "", false},
+		{"the merger", "S1-2", claim.RoleMerger, "", false},
 	}
 	composed := map[string]map[string]string{}
 	for _, build := range builds {
@@ -114,9 +115,11 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 					t.Fatalf("ComposePrompt: %v", err)
 				}
 				composed[build.name][launch.name] = text
-				if launch.name == "an inline sub-owner" || launch.name == "a bound child's architect" {
-					if !strings.Contains(text, "# The sub-owner of a task") || strings.Contains(text, "# The architect of a child") {
-						t.Fatalf("the launch for %s did not compose the sub-owner's prompt", launch.name)
+				if launch.subOwner != "" {
+					want, err := composer.ComposeSubOwner(launch.subOwner)
+					if err != nil || !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) {
+						t.Fatalf("the %s launch has prompt parts %q, want %s's sub-owner parts %q: %v",
+							launch.name, spec.Prompt.RolePromptPaths, launch.subOwner, want.RolePromptPaths, err)
 					}
 				}
 				guided := build.name == "with" && launch.owner
