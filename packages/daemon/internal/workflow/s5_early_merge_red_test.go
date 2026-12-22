@@ -200,6 +200,35 @@ func TestAMergeEntryBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 	}
 }
 
+// GitHub's merge of the own pull request of a task standing at its merge takes it for that task
+// alone: before the last task's merge, a ends done while b keeps working and the issue stands where
+// b puts it, its status unchanged; the same merge under another intake key changes nothing more. The
+// last task's merge, and the merge of a plan's one task, verify once.
+func TestAMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, sibling := range s5Siblings() {
+		t.Run(sibling.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), noCheckEngine()
+			root := stepRoot(t, pool, phase.Implementing)
+			s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
+			apply := applyFacts(t, pool, engine)
+			bootBefore(t, pool, engine)
+			status, mark := storedIssue(t, pool, root.Key).Status, lastOutboxID(t, pool)
+			merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock}
+			mustSpend(t, "GitHub's merge of a's pull request", apply("s5-merged-a", merged))
+			after := "GitHub's merge of a's pull request"
+			if !sibling.early {
+				s5VerifiesOnce(t, pool, root, mark, after)
+				return
+			}
+			s5EndsOnlyItsTask(t, pool, root, status, mark, phase.Implementing, after)
+			mustSpend(t, "the same merge under another intake key", apply("s5-merged-a-again", merged))
+			s5EndsOnlyItsTask(t, pool, root, status, mark, phase.Implementing, "the same merge under another intake key")
+		})
+	}
+}
+
 // A merge that lands while the tree lingers, of the own pull request of a member's task at its merge
 // (takeMerge's lingering branch, which writes the move and the status itself), ends that task alone
 // before the last: a done, b where it stood, the member standing where b puts it, its status
