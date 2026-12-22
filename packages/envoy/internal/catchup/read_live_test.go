@@ -478,6 +478,10 @@ func (refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) er
 	return fmt.Errorf("the delivery recorded a CI suite")
 }
 
+func (refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, fmt.Errorf("the delivery recorded a held CI head")
+}
+
 // deliverGitHub hands body, a GitHub webhook payload of event, to the listener's own GitHub webhook
 // handler (webhook.GitHubHandler) signed as GitHub signs it under delivery, and returns each
 // envelope the handler published, as storingPublisher stored it.
