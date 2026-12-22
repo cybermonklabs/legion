@@ -116,6 +116,10 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
+  gh)
+    names LEGION_TEST_GH gh
+    prints "$release" gh --version
+    ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
