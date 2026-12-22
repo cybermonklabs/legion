@@ -128,6 +128,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 			`update pull_request_settled_heads set number = 2 where number = 1`}, false},
 		{"pull_request: a row deleted from B", &trees, []string{`delete from pull_requests where number = 2`}, false},
 		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
+		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
+		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
 		{"open: the listener's ready report, under None()", &none, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
 		{"outbox: a state_change row of B", &trees, []string{outboxRow("state_change", "B-1")}, true},
@@ -220,6 +222,34 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 	}
 	if !slices.Equal(held, []string{"OTHER-1"}) {
 		t.Errorf("remaining holds = %v, want only OTHER-1", held)
+	}
+}
+
+func TestTruncatingAFencedTableRefusesUnderAProjectExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	pool := st.Pool()
+	testpg.ForProject(pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, fenceSeed+`;
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('OTHER-1', 'OTHER-1', 'OTHER', 'other', 'implementing', 1, 'in_progress', 'A', 1);
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('OTHER-1', now())`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := store.TransactScoped(ctx, pool, "truncate under one project's exclusive barrier", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var fence string
+		if err := tx.QueryRow(ctx, `select current_setting('legion.fence', true)`).Scan(&fence); err != nil {
+			return err
+		}
+		if want := "exclusive:" + testpg.Project; fence != want {
+			return fmt.Errorf("held fence %q, want %q", fence, want)
+		}
+		_, err := tx.Exec(ctx, `truncate issue_holds`)
+		return err
+	})
+	if verdict := fenceVerdict(err, false); verdict != "" {
+		t.Fatal(verdict)
 	}
 }
 
@@ -446,8 +476,8 @@ func outboxRow(kind, issue string) string {
 		values ('` + kind + `', '` + issue + `', '{}', 0, now(), '')`
 }
 
-// openTables are the store's tables without a row-level write fence, each with the reason rows
-// may be written without tree keys.
+// openTables are the store's tables that no write fence trigger holds, each with the reason a write
+// of any tree may write them: none holds a row of one tree's state.
 var openTables = map[string]string{
 	"processed_events":            "the intake's mark of each event it applied, by source and event id",
 	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
@@ -457,6 +487,7 @@ var openTables = map[string]string{
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
+	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
 	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
@@ -470,9 +501,9 @@ var openTables = map[string]string{
 	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
-// Each table outside openTables has both write-fence triggers. The read check uses row triggers
-// to find tree state. Listener reports need no row trigger, but keep the statement trigger:
-// a table-wide truncate would remove every project's report.
+// Every table has both write-fence triggers or is listed in openTables. The read check uses
+// the row triggers to know which tables hold tree state. The controls add a table without a
+// trigger or drop a trigger from a fenced table.
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -496,15 +527,17 @@ func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 		t.Fatalf("read the tables and their fence triggers: %v", err)
 	}
 	for _, table := range tables {
-		_, open := openTables[table.Table]
-		if open && table.Row {
-			t.Errorf("openTables names %s, which has a row fence trigger", table.Table)
+		if _, open := openTables[table.Table]; open {
+			if table.Row || table.Truncate {
+				t.Errorf("openTables names %s, which has a fence trigger", table.Table)
+			}
+			continue
 		}
-		if !open && !table.Row {
+		if !table.Row {
 			t.Errorf("table %s has no %s_tree_fence trigger and openTables gives no reason it may stay open", table.Table, table.Table)
 		}
-		if want := !open || table.Table == "listener_reports"; table.Truncate != want {
-			t.Errorf("table %s has %s_truncate_fence BEFORE TRUNCATE trigger = %t, want %t", table.Table, table.Table, table.Truncate, want)
+		if !table.Truncate {
+			t.Errorf("table %s has no %s_truncate_fence BEFORE TRUNCATE trigger", table.Table, table.Table)
 		}
 	}
 	for table, reason := range openTables {

@@ -384,6 +384,66 @@ func TestAnUnreadableClaimedRowStopsOnlyItsLane(t *testing.T) {
 	}
 }
 
+// rewriteBeforeReleaseHold commits a rewrite after the lane has claimed and
+// decided to put back the readable snapshot, but before the store tries to put it back.
+type rewriteBeforeReleaseHold struct {
+	record.Store
+	race *rewriteRace
+}
+
+func (s rewriteBeforeReleaseHold) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, token string, due time.Time, lastErr string) (bool, error) {
+	if id == s.race.prompt {
+		s.race.rewrite()
+	}
+	return s.Store.HoldOutbox(ctx, tx, id, token, due, lastErr)
+}
+
+func TestAReleaseHoldRefusesARewrittenRowAndStopsOnlyItsLane(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	for _, mode := range []string{"drain", "RunOnce"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			publisher := &holderPublisher{}
+			r := newRewriteRace(t, publisher)
+			r.runner.now, r.runner.clock = r.clock.Now, r.clock
+			r.runner.release = releasedMark(t)
+			enqueueOutbox(t, r.pool, r.runner.records, mustOutboxRow(t, issue, record.CapPrompt{
+				Role: claim.RoleImplementer, Claim: mustClaimToken(t, issue, claim.RoleImplementer), Body: "The later prompt.",
+			}, r.started))
+			rows, err := r.runner.listDue(ctx, issue, record.LaneRoleMessage, nil, r.started)
+			if err != nil || len(rows) != 2 || rows[0].ID != r.prompt {
+				t.Fatalf("role lane listed %+v, error %v; want both prompts with %d first", rows, err, r.prompt)
+			}
+			later := rows[1].ID
+			before, ok := keptColumnsOf(t, r.pool, later)
+			if !ok {
+				t.Fatalf("later row %d was not queued", later)
+			}
+			r.runner.records = rewriteBeforeReleaseHold{Store: r.runner.records, race: r}
+			if mode == "RunOnce" {
+				if err := r.runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneRoleMessage}, nil)
+				r.runner.drain(ctx, record.LaneKey{Issue: issue, Lane: record.LaneBoard}, nil)
+			}
+			r.kept("after the release hold met the rewrite", true)
+			if got, ok := keptColumnsOf(t, r.pool, later); !ok || got != before {
+				t.Errorf("the refused release hold let the lane change later row %d: present=%t, got %+v, want %+v", later, ok, got, before)
+			}
+			if publishes, _ := publisher.snapshot(); publishes != 0 {
+				t.Errorf("role-lane publications = %d, want none", publishes)
+			}
+			if !r.boardRan() {
+				t.Error("the board lane did not run beside the held role lane")
+			}
+		})
+	}
+}
+
 // afterUnfinishedRead runs the publication of a newly noticed lane after the
 // sweep has read its snapshot, but before it can reconcile its warning history.
 type afterUnfinishedRead struct {

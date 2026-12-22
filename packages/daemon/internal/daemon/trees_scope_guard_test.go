@@ -43,6 +43,7 @@ var everyFactType = []intake.Fact{
 	intake.DispatchApprovalMoved{}, intake.DispatchClaim{}, intake.DispatchCheckState{}, intake.DispatchResultChanged{}, intake.MergeQueueReadDone{},
 	intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.ForwardMergeComputed{}, intake.MergeRead{}, intake.MergeUnread{},
 	intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{},
+	intake.StackedCarryReadDone{},
 	intake.PullRequestMissing{}, intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{},
 	intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{}, intake.PlanGiven{}, intake.TaskStopped{}, intake.TaskJoined{},
 	intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{},

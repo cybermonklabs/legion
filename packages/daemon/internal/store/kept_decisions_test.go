@@ -107,6 +107,40 @@ func (r *keptRig) row(ref string) (stands bool, claimedBy int64, heldBy, heldDel
 	return true, claimedBy, heldBy, heldDelivery
 }
 
+func TestAToldDecisionThatMovedTreesReleasesOnlyItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	r := newKeptRig(t)
+	const old, current, moved = "LEGION-301", "LEGION-302", "LEGION-303"
+	const mine, other = "dispatch://LEGION-303/ask/ask-1", "dispatch://LEGION-303/ask/ask-2"
+	for _, root := range []string{old, current} {
+		r.issue(root, root)
+	}
+	r.issue(moved, old)
+	delivered, undelivered := r.startRow(old), r.startRow(current)
+	if delivered == undelivered {
+		t.Fatalf("the two starts share row %d", delivered)
+	}
+	r.keep(moved, mine, delivered)
+	r.keep(moved, other, undelivered)
+	r.issue(moved, current)
+
+	kept := record.KeptDecisions{Decisions: []record.DecisionMark{
+		{Issue: moved, Ref: mine, At: r.at},
+		{Issue: moved, Ref: other, At: r.at},
+	}}
+	if err := Transact(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().ForgetKeptDecisions(ctx, tx, old, kept, delivered)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stands, claim, _, _ := r.row(mine); !stands || claim != 0 {
+		t.Errorf("the delivered decision stands=%t claimed_by=%d, want it kept without the old claim", stands, claim)
+	}
+	if stands, claim, _, _ := r.row(other); !stands || claim != undelivered {
+		t.Errorf("the other decision stands=%t claimed_by=%d, want its own claim %d", stands, claim, undelivered)
+	}
+}
+
 // A confirmation the machine takes back (a prompt refused busy after a turn of the agent's own
 // confirmed it, a late refusal) writes the delivery back unconfirmed. The confirmation's write
 // told the decision the delivery held and deleted it; the architect never read it, so the write

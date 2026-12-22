@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -390,7 +391,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				t.Cleanup(server.Close)
 				baseURL = server.URL
 			}
-			client := dispatch.New(baseURL, dispatch.BearerTransport("dispatch-token", nil))
+			client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))
 			r.client.answer = func(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 				if tc.bound > 0 {
 					bounded, cancel := context.WithTimeout(ctx, tc.bound)

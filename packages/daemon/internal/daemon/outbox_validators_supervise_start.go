@@ -15,16 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// startValidation is what a start's validator (validateStart) read for its executor: the machine
-// of the start's claim, looked up once and after any claim the validator retired
-// (retireUnstartedOfLeftIssue), whether the daemon supervises one, the production check a look's
-// start is fenced on (checkLookHolds), which a hold of the check's role ends (checkLookHeld), and
-// what the start carries of news of the approved design (startNewsOf).
+// startValidation is what validateStart reads for the executor: the claim's pinned machine,
+// any production check or approved design news, and the request that passed the fences. The
+// request can be a taskless restart of a claim the project release stopped.
 type startValidation struct {
 	machine *supervise.Machine
 	found   bool
 	check   *record.ProductionCheck
 	news    startNews
+	payload record.SuperviseRequest
 }
 
 // validateStart holds a start to every fence that finishes it, or holds it, before it acts, in
@@ -42,8 +41,8 @@ func (r *outbox) validateStart(ctx context.Context, row record.OutboxRow, payloa
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return read, outboxkit.Verdict{}, err
 	}
-	var run record.Run
-	if workflowStart(payload) {
+	inWorkflow := workflowStart(payload)
+	if inWorkflow {
 		// A claim no start has run against, of an issue that no longer stands in the workflow, is
 		// retired here, before the fences below finish that start's retry and every later start of
 		// the issue without acting (retireUnstartedOfLeftIssue, which says why). A look's start is
@@ -53,19 +52,22 @@ func (r *outbox) validateStart(ctx context.Context, row record.OutboxRow, payloa
 		if _, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key); err != nil {
 			return read, outboxkit.Verdict{}, err
 		}
-		stale, fenced, err := r.superviseFences(ctx, row, payload, issue, token)
-		if err != nil {
-			return read, outboxkit.Verdict{}, err
-		}
-		if stale != "" {
-			return r.dropSupervise(ctx, row, payload, stale)
-		}
-		run = fenced
 	}
 	return r.withSuperviseClaim(ctx, read, func(read superviseValidation, machine *supervise.Machine, found bool) (superviseValidation, outboxkit.Verdict, error) {
-		start := &startValidation{machine: machine, found: found}
+		start := &startValidation{machine: machine, found: found, payload: payload}
 		read.start = start
-		why, err := r.staleStart(ctx, row, payload, issue, token, run, start)
+		var run record.Run
+		if inWorkflow {
+			stale, fenced, err := r.superviseFences(ctx, row, &start.payload, issue, token, machine)
+			if err != nil {
+				return read, outboxkit.Verdict{}, err
+			}
+			if stale != "" {
+				return r.dropSupervise(ctx, row, payload, stale)
+			}
+			run = fenced
+		}
+		why, err := r.staleStart(ctx, row, issue, token, run, start)
 		if err != nil {
 			return read, outboxkit.Verdict{}, err
 		}
@@ -81,8 +83,8 @@ func (r *outbox) validateStart(ctx context.Context, row record.OutboxRow, payloa
 // in (superviseTreeMismatch), each an error, as any other failed read. Each fence writes the
 // line it wrote when the executor read it, and run is the run the entry fence read (superviseFences),
 // which the design gate's fence of a first phase reads its move from (firstPhaseStart). start is
-// the claim's machine as validateStart looked it up; this fills in what the executor acts on: the
-// check a look's start read, and the news the start carries.
+// the claim's machine and request from validateStart; this fills in the check and news and may
+// replace the request with a taskless start of a claim the project release stopped.
 //
 // A look's start (CheckLook) is fenced on the open check — the instance the row names — its look
 // and the look's id (checkLookHolds), where a phase start is fenced on the generation and the
@@ -95,37 +97,48 @@ func (r *outbox) validateStart(ctx context.Context, row record.OutboxRow, payloa
 // idle release released, on the run's open retro and its agent (retroHolds), and the wake of a
 // tree root's architect for a finding that retro publishes (RetroWake) on the tree's open retros
 // (retroWakeHolds).
-func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token,
+func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, issue record.Issue, token claim.Token,
 	run record.Run, start *startValidation) (string, error) {
+	payload := &start.payload
 	switch {
 	case payload.CheckLook > 0:
-		check, why, err := r.checkLookHolds(ctx, row, payload, issue, token)
-		if err != nil || why != "" {
-			return why, err
+		check, why, err := r.checkLookHolds(ctx, row, *payload, issue, token)
+		if err != nil {
+			return "", err
 		}
-		start.check = check
-	case checkWaitStart(payload):
-		if why, err := r.checkerWakeHolds(ctx, row, payload, issue, token, start.machine, start.found); err != nil || why != "" {
+		if why != "" {
+			released := start.found && start.machine.View().ProjectReleased()
+			replacement, run, err := r.releaseStoppedInRun(ctx, released, *payload, issue, "production check start finishes without acting",
+				"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
+			if err != nil || !run {
+				return why, err
+			}
+			*payload = replacement
+		} else {
+			start.check = check
+		}
+	case checkWaitStart(*payload):
+		if why, err := r.checkerWakeHolds(ctx, row, *payload, issue, token, start.machine, start.found); err != nil || why != "" {
 			return why, err
 		}
 	case payload.RetroRun > 0:
-		if why, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || why != "" {
+		if why, err := r.retroHolds(ctx, row, *payload, issue, token); err != nil || why != "" {
 			return why, err
 		}
 	case payload.RetroWake:
-		if why, err := r.retroWakeHolds(ctx, row, payload, issue); err != nil || why != "" {
+		if why, err := r.retroWakeHolds(ctx, row, *payload, issue); err != nil || why != "" {
 			return why, err
 		}
 	}
 	if payload.FirstMessage {
-		if why, err := r.firstMessageHolds(ctx, row, payload, issue, token); err != nil || why != "" {
+		if why, err := r.firstMessageHolds(ctx, row, *payload, issue, token); err != nil || why != "" {
 			return why, err
 		}
 	}
 	// A start of a tree its issue does not stand in is refused here, after the fences above, which
 	// can finish it, and ahead of every fence below (superviseTreeMismatch).
 	if payload.Tree != issue.Tree {
-		return "", superviseTreeMismatch(row, payload, issue)
+		return "", superviseTreeMismatch(row, *payload, issue)
 	}
 	// A wake's start (WakeKind) brings a released role back, and one a park, a close or a moved
 	// phase took over while the row waited — the pause holds a wake's row for as long as it stands —
@@ -138,23 +151,29 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 	// finishes here too, once the claim is no longer suspended by its exit: another start or a
 	// delivery's exitWake resumed it, or another holder took it over, and its task, which says that
 	// exit stopped the session and this wake starts it again, would reach a session that is running
-	// or held.
-	if start.found {
+	// or held. If the project release took over, the boot counts this wake as the claim's
+	// one start. Where the boot would start it, use the row to restart it without that task.
+	if start.found && (payload.WakeKind != "" || payload.ExitWake) {
 		held := start.machine.Claim()
-		if payload.WakeKind != "" && !afterCloseStart(payload) &&
+		if payload.WakeKind != "" && !afterCloseStart(*payload) &&
 			held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 			r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 				"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 			return "the daemon took over the role it wakes", nil
 		}
 		if payload.ExitWake && !held.ExitSuspended() {
-			r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
-				"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
-			return "its own exit no longer holds the role it wakes suspended", nil
+			replacement, run, err := r.releaseStoppedInRun(ctx, held.ProjectReleased(), *payload, issue,
+				"outbox wake start of a role its own exit no longer holds suspended; finished without acting",
+				"serves a wake of a role its own exit no longer holds suspended", "row", row.ID, "issue", issue.Key,
+				"role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
+			if err != nil || !run {
+				return "its own exit no longer holds the role it wakes suspended", err
+			}
+			*payload = replacement
 		}
 	}
-	if workflowStart(payload) {
-		if why, err := r.workflowStartStale(ctx, row, payload, issue, start.found); err != nil || why != "" {
+	if workflowStart(*payload) {
+		if why, err := r.workflowStartStale(ctx, row, *payload, issue, start.found); err != nil || why != "" {
 			return why, err
 		}
 	}
@@ -165,17 +184,17 @@ func (r *outbox) staleStart(ctx context.Context, row record.OutboxRow, payload r
 		}
 		if !current {
 			r.log.Info("outbox wait-time start is stale; finished without a launch or delivery", "row", row.ID, "wait", payload.WaitID, "claim", token)
-			return r.owedDropped(ctx, issue.Key, payload, "its wait time is stale")
+			return r.owedDropped(ctx, issue.Key, *payload, "its wait time is stale")
 		}
 	}
-	finished, err := r.startOnStepSuspension(ctx, row, issue, payload, start.machine, start.found)
+	finished, err := r.startOnStepSuspension(ctx, row, issue, *payload, start.machine, start.found)
 	if err != nil {
 		return "", err
 	}
 	if finished {
 		return "it names no agent, and its claim is suspended for another agent's step", nil
 	}
-	news, why, err := r.startNewsOf(ctx, row, issue, payload, run, start.machine, start.found, token)
+	news, why, err := r.startNewsOf(ctx, row, issue, *payload, run, start.machine, start.found, token)
 	if err != nil || why != "" {
 		return why, err
 	}
@@ -259,7 +278,7 @@ func (r *outbox) workflowStartStale(ctx context.Context, row record.OutboxRow, p
 		return "", err
 	}
 	if waitsFor != "" {
-		return "", routineWaiting{err: wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor)}
+		return "", wait.Routine(wait.Errorf("the first start of the own architect of %s waits for %s", issue.Key, waitsFor))
 	}
 	if root != nil && root.Lingers() {
 		r.log.Info("outbox start of a member of a lingering tree; finished without acting", "row", row.ID, "issue", issue.Key,
