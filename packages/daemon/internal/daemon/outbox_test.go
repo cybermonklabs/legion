@@ -112,47 +112,6 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 	}
 }
 
-func TestAParkedResumeDoesNotWriteOverALaterParkWithTheSameStatus(t *testing.T) {
-	t.Parallel()
-	for _, moved := range []bool{false, true} {
-		t.Run(fmt.Sprint("reparked=", moved), func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
-			root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "acme/widgets",
-				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Root", Phase: phase.Done,
-				Status: "backlog", HandedOver: true, Generation: 1, LingerUntil: &until, LastDispatchSeq: 4}
-			putOutboxIssue(t, pool, records, root)
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutParkedResume(ctx, tx, root, record.ParkedResume{Seq: 4})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			event := json.RawMessage(`{"seq":6,"type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{}}`)
-			if moved {
-				event = json.RawMessage(`{"seq":6,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"status":"backlog","changed":["status"]}}`)
-			}
-			client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog", LastSeq: 6, HandedOver: true}, events: []json.RawMessage{event}}
-			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, now: time.Now,
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, record.ParkedResumeStatusWrite("backlog", 4, ""), time.Now()))
-			if err := runner.execute(t.Context(), row); err != nil {
-				t.Fatal(err)
-			}
-			var want []string
-			var wantSequences []int64
-			if !moved {
-				want = []string{"todo"}
-				wantSequences = []int64{6}
-			}
-			if !slices.Equal(client.statuses, want) || !slices.Equal(client.statusSeqs, wantSequences) || !slices.Equal(client.afters, []int64{4}) {
-				t.Fatalf("status writes=%v at %v, history reads=%v; want writes %v at %v and one read from the original park",
-					client.statuses, client.statusSeqs, client.afters, want, wantSequences)
-			}
-		})
-	}
-}
-
 func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 	t.Parallel()
 	row, err := record.NewOutboxRow("LEGION-208", record.MessagePost{Body: "Pull request checks are blocked."}, time.Now())

@@ -900,8 +900,6 @@ type Claim struct {
 	// attempt limit here, since a limit would fail every claim of a project at once in a provider
 	// outage.
 	ProviderErrorRun int
-	// ProviderErrorEpoch distinguishes runs even if a failed count write causes the same run to be reported again.
-	ProviderErrorEpoch int64
 	// Step is what the daemon last saw this claim's agent do, as the tool frames of its stream
 	// report it. It is written by the store's PutClaimStep alone and read back with the claim;
 	// no write a machine makes carries it or erases it, a launch's included: the store's putClaim
@@ -7087,7 +7085,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.Session, c.SessionFile = "", ""
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
-	c.resetProviderErrorRun()
+	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{}
 }
 

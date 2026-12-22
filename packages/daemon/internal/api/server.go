@@ -821,7 +821,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},
 		{"POST /legion/v1/operator/intake/discard", s.operator(s.operatorIntakeDiscard)},
-		{"GET /legion/v1/operator/faults", s.operator(s.operatorFaults)},
 		{"POST /legion/v1/operator/project/pause", s.operator(s.operatorProjectPause)},
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},

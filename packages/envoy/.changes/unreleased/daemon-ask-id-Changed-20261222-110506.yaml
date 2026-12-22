@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-    Dispatch shares its calculation of keyed daemon ask IDs with Legion. Existing ask IDs and requests do not change.
-time: 2026-12-22T11:05:06Z
-custom:
-    Issue: INFRA-9487

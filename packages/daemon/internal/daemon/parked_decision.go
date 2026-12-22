@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -75,12 +73,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	now := r.now().UTC()
 	outcome, fresh, recorded, replaced := record.RelayNone, false, false, false
 	var superseded *workflow.Supersession
-	// A parked decision may now queue a board write, so serialize it with
-	// admission and the other facts that can change which park is current.
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			switch {
 			case !fresh:
@@ -140,82 +133,15 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		if at.IsZero() {
 			at = now
 		}
-		kept := record.ParkedDecision{Issue: issue, Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at,
-			Seq: notice.Review.Seq, Artifact: notice.Artifact, Version: notice.Version}
-		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true, kept, notice, r.gatedSteps)
-		if err != nil || outcome != record.RelaySent {
-			return err
-		}
-		if issue != root {
-			member, err := r.records.Issue(ctx, tx, issue)
-			if err != nil || member == nil || member.Tree != root {
-				return err
-			}
-		}
-		return workflow.ApplyParkedDecision(ctx, tx, r.records, *stored, kept, "", r.gatedSteps, now)
+		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
+			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
+				Artifact: notice.Artifact, Version: notice.Version},
+			notice, r.gatedSteps)
+		return err
 	}); err != nil {
-		return fmt.Errorf("record the parked decision %s on %s: %w", key, issue, err)
+		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
 	}
 	return nil
-}
-
-// parkedResumeRule fences both the initial PATCH and a retry on the park that
-// authorized the row. Status text alone cannot distinguish a later park.
-type parkedResumeRule struct{ personHandoverRule }
-
-func (rule parkedResumeRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
-	return rule.stillWanted(ctx, r, row, payload, issue)
-}
-
-func (parkedResumeRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
-	if payload.ObservedSeq <= 0 || issue.LastSeq < payload.ObservedSeq || issue.Status != payload.ObservedStatus ||
-		!r.personHandoverStands(row, issue) {
-		return false, nil
-	}
-	if issue.LastSeq > payload.ObservedSeq {
-		events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
-		if err != nil {
-			return false, err
-		}
-		newer, err := intake.NewestStatusChange(events, issue.LastSeq)
-		if err != nil || newer != nil {
-			return false, err
-		}
-	}
-	wanted := false
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		root, err := r.records.Issue(ctx, tx, row.Issue)
-		if err != nil || root == nil || !record.ParkedTree(*root) || root.Status != payload.ObservedStatus || root.Tree != root.Key {
-			return err
-		}
-		park, err := r.records.ParkedResume(ctx, tx, *root)
-		if err != nil || park.Seq != payload.ObservedSeq {
-			return err
-		}
-		if held, err := record.OperatorHoldsTree(ctx, r.records, tx, *root); err != nil || held {
-			return err
-		}
-		if payload.ResumeGate == "" {
-			wanted = true
-			return nil
-		}
-		if payload.ResumeGate != park.Gate {
-			return nil
-		}
-		gates, err := r.records.GatesOf(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		for step, gate := range gates {
-			if gate.ArtifactID == payload.ResumeGate && gate.LatestVersion >= park.GateVersion &&
-				record.TakesStep(r.gatedSteps, step) && record.GateOpen(gate) {
-				wanted = true
-				break
-			}
-		}
-		return nil
-	})
-	return wanted, err
 }
 
 // keptPodControllerSource is the processed-event source of the copies of workspace-kept and
@@ -225,19 +151,39 @@ func (parkedResumeRule) stillWanted(ctx context.Context, r *outbox, row record.O
 // one controller row however often its row runs and however many copies carry it.
 const keptPodControllerSource = "workspace-kept-controller"
 
-// Disk evidence must outlive delivery because the workspace or its only reachable owner may be gone.
+// diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
+// told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
+// still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
+// Where its owning architect will not hold its role again, it goes to the controller
+// (tellControllerOfKeptPod).
 func diskNotice(kind record.NoticeKind) bool {
 	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
 }
 
-// The original delivery key also identifies retries and re-held copies of the same disk notice.
+// tellControllerOfKeptPod hands a notice of an issue pod's disk (diskNotice) whose owning
+// architect will not hold its role again, for why, to the project's controller (the Legion
+// reviewer's point 1 on R6 of #5285). The daemon counts a kept pod told when it
+// queues the notice (store's recordDecline), and keeps the pod until a read finds it clean, and a
+// workspace-taken notice is the one word of a disk that is gone, so neither must finish with
+// nobody told: the controller gets a controller notice of its own with the notice's words
+// (record.ControllerNotice, published on the controller's role topic by its own row once the
+// registered controller session holds that role live, controllerNotice), queued once under key in
+// a transaction that marks key processed, so a row whose finish did not commit runs again and
+// queues nothing more. The undelivered row then finishes.
+//
+// It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
+// is no spec decision, so every place a notice finishes undelivered because nobody will hold its
+// architect's role calls both, before its own line: an architect that will not hold its role
+// again (noticeAnswered), and one that stopped with its finished tree, found before a publish
+// (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
+// (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
+// its notice, sent or handed over before under the same key, once the transaction has committed.
 func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if !diskNotice(notice.Kind) {
 		return nil
 	}
-	now := r.now().UTC()
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), now)
+	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
 	}
@@ -257,36 +203,11 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 		if !fresh {
 			return nil
 		}
-		id, err := r.records.EnqueueID(ctx, tx, copied)
-		if err != nil {
-			return err
-		}
-		evidence := record.ControllerNotice(notice)
-		evidence.Reason = operatorDiskFailureReason(notice, architect, why)
-		_, err = r.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-			Kind: string(notice.Kind), Issue: issue, Dedupe: "workspace-delivery/" + issue + "/" + key,
-			NoticeRow: &id, Evidence: evidence, OpenedAt: now,
-		}, true)
-		return err
+		return r.records.Enqueue(ctx, tx, copied)
 	}); err != nil {
 		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
-}
-
-func operatorDiskFailureReason(notice record.Notice, architect claim.Token, why string) string {
-	reason := fmt.Sprintf("The workspace notice did not reach architect %s. The delivery reason, in quotes, is %s. ",
-		architect, farSideQuoted(why))
-	if notice.Kind == record.WorkspaceTakenNotice {
-		return reason + notice.Reason +
-			" Check the recorded disk disposition. If the volume was kept, verify that it still exists before you attempt recovery. " +
-			"If the disk is gone, reconcile the work from pushed copies."
-	}
-	disk := strings.Replace(notice.Reason, "The project's controller can also ask for a round. ", "", 1)
-	disk = strings.Replace(disk, "Each round, the daemon's or the controller's, keeps the pod again", "Each round keeps the pod again", 1)
-	return reason + disk +
-		" Preserve the pod and its disk. Contact an eligible architect if one can act. " +
-		"Restore the workspace reader or use the operator grant to recover and push the work. " + noReaderCarryWork
 }
 
 // settleKept settles what an architect start row's task named of what its tree is owed, once the

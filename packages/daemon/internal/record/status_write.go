@@ -30,7 +30,6 @@ const (
 	// at delivery when the re-read issue no longer carries the label: a person who took it off
 	// withdrew the handover. A HandOverStatusRow, also a todo, is not one.
 	PersonHandoverStatusRow StatusRowKind = "person-handover"
-	ParkedResumeStatusRow   StatusRowKind = "parked-resume"
 	// ReassertStatusRow is the daemon setting its own status back over a status that it does not
 	// take (ReassertStatusWrite names the cases): a session's write, which the workflow
 	// keeps out of the record (workflow's sessionStatusWrite), or the daemon's own stale
@@ -68,8 +67,8 @@ const (
 
 // StatusRowKinds is every kind of status row, listed once. The daemon's rule switch, the
 // migration that gave the stored rows their kind and the tests of both packages read this list,
-// so a kind is added in one place and every reader is held to the same list.
-var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ParkedResumeStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
+// so a kind is added in one place and every reader of it is held to the same six.
+var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
 
 // StatusWrite is a Dispatch status the daemon writes. ObservedStatus is the status Dispatch shows
 // until the write runs: the runner writes Status only while Dispatch still shows ObservedStatus, so a
@@ -111,8 +110,6 @@ type StatusWrite struct {
 	// release decodes a payload strictly, so a rollback removes the key first (the way back of
 	// migration 20261120012547).
 	ObservedSeq int64 `json:"observedSeq,omitempty"`
-	// ResumeGate is set only when the approval of this document authorized the resume.
-	ResumeGate string `json:"resumeGate,omitempty"`
 }
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }
@@ -129,11 +126,6 @@ func OrdinaryStatusWrite(status, observed, reason string) StatusWrite {
 // person's act found (PersonHandoverStatusRow).
 func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 	return StatusWrite{Kind: PersonHandoverStatusRow, Status: status, ObservedStatus: observed}
-}
-
-// ParkedResumeStatusWrite queues admission without turning a later park into a restart.
-func ParkedResumeStatusWrite(observed string, parkSeq int64, gate string) StatusWrite {
-	return StatusWrite{Kind: ParkedResumeStatusRow, Status: "todo", ObservedStatus: observed, ObservedSeq: parkSeq, ResumeGate: gate}
 }
 
 // ReassertStatusWrite is the daemon's own status set back over a status that the daemon does not

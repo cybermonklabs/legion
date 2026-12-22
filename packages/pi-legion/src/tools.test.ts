@@ -661,7 +661,7 @@ test("the legion tool sends each escalation destination without changing retry o
   const cases = [
     { op: "retry_or_escalate", issue, decision: "retry" },
     { op: "request_backward_move", issue, to: "implementing", reason },
-    ...["parent", "person", "operator"].flatMap((to) => [
+    ...["parent", "person"].flatMap((to) => [
       { op: "escalate", reason, to },
       { op: "retry_or_escalate", issue, decision: "escalate", to, task: "b", reason },
     ]),
@@ -703,7 +703,7 @@ test("the legion tool refuses a missing, wrong, or unnecessary escalation destin
   for (const args of [
     direct,
     held,
-    ...["implementing", "controller", "", 1, null].flatMap((to) => [
+    ...["implementing", "controller", "operator", "", 1, null].flatMap((to) => [
       { ...direct, to },
       { ...held, to },
     ]),
@@ -720,7 +720,7 @@ test("the legion tool refuses a missing, wrong, or unnecessary escalation destin
       tool.execute("", { ...args, to: "parent" }, undefined, undefined, context())
     ).resolves.toMatchObject({
       isError: true,
-      content: [{ type: "text", text: expect.stringMatching(/\bto\b.*\bperson\b.*\boperator\b/) }],
+      content: [{ type: "text", text: expect.stringContaining("Use to: person.") }],
     });
   }
   expect(posted).toEqual([]);

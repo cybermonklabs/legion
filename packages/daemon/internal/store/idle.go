@@ -720,8 +720,6 @@ type IdleReleaseDecline struct {
 	Message  *IdleReleaseRow
 	Kept     bool
 	NoReader *WorkspaceNoReader
-	// OnNotice lets a caller pair a durable effect with the new notice's ID before commit.
-	OnNotice func(context.Context, pgx.Tx, int64) error
 }
 
 // check refuses a decline the rules could not read.
@@ -1061,14 +1059,8 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	if !tells {
 		return false, nil
 	}
-	row, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message)
-	if err != nil {
+	if _, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message); err != nil {
 		return false, err
-	}
-	if decline.OnNotice != nil {
-		if err := decline.OnNotice(ctx, tx, row); err != nil {
-			return false, err
-		}
 	}
 	return true, nil
 }

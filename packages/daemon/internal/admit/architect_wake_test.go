@@ -1,7 +1,9 @@
 package admit
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -1096,23 +1098,24 @@ func TestTheArchitectWakeOpensTheEntrySweepsGateUntilItIsTold(t *testing.T) {
 	}
 }
 
-// The replacement fault opens the gate once, but does not mark a controller wake as sent.
+// The log and the legacy controller copy use distinct marks.
 func TestAnArchitectWakeWaitsForARegisteredController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 1)
+	var logged bytes.Buffer
+	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 	const root = "LEGION-842"
 	fixture := architectWakeRoot(root)
 	fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	if !entrySweepGateOpens(t, pool, admission) {
-		t.Fatal("the sweep owes an operator fault even without a controller")
+		t.Fatal("the sweep owes a stall log even without a controller")
 	}
 	applySweep(t, pool, admission, "unregistered-1")
 	applySweep(t, pool, admission, "unregistered-2")
 	if entrySweepGateOpens(t, pool, admission) {
-		t.Fatal("the recorded fault no longer justifies a sweep with no controller registered")
+		t.Fatal("the logged stall no longer justifies a sweep with no controller registered")
 	}
 	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 		t.Fatalf("the architect wakes of %s = %q, want none: no controller is registered to read one", root, reasons)
@@ -1132,6 +1135,8 @@ func TestAnArchitectWakeWaitsForARegisteredController(t *testing.T) {
 	}
 	applySweep(t, pool, admission, "registered-1")
 	applySweep(t, pool, admission, "registered-2")
+	assertStallLog(t, &logged, root, "architect-took-nothing", 1)
+	assertNoStallPost(t, pool, root)
 	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectTookNothing},
 		"the first pass after the controller registered tells it, and the mark keeps it to one wake")
 	if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectTookNothing}) {

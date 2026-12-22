@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"strings"
 	"time"
@@ -19,11 +18,6 @@ type PersonAsk struct {
 }
 
 func (PersonAsk) OutboxKind() OutboxKind { return OutboxKindPersonAsk }
-
-// RequestKey keeps the same Dispatch ask when a retry gets a new outbox row.
-func (ask PersonAsk) RequestKey(issue string) string {
-	return fmt.Sprintf("legion-person-ask-%x", sha256.Sum256([]byte(issue+"\x00"+ask.Episode)))
-}
 
 func (ask PersonAsk) validate(issue string) error {
 	if !claim.IsIssueKey(issue) || strings.TrimSpace(ask.Question) == "" || strings.TrimSpace(ask.Episode) == "" {

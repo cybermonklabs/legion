@@ -1093,20 +1093,9 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // no controller ran is told at a later pass instead of being marked told and lost
 // (tellStalledTrees). Every other caller has nothing to record and drops the answer.
 func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
-	row, ready, err := a.controllerWakeRow(ctx, tx, notice, issue, dueAt)
-	if err != nil || !ready {
-		return false, err
-	}
-	if err := a.store.Enqueue(ctx, tx, row); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func (a *Admission) controllerWakeRow(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (record.OutboxRow, bool, error) {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
-		return record.OutboxRow{}, false, err
+		return false, err
 	}
 	of, from, named := "", claim.Role(""), claim.Token("")
 	if record.NoticePerClaim(notice.Kind) {
@@ -1114,13 +1103,15 @@ func (a *Admission) controllerWakeRow(ctx context.Context, tx pgx.Tx, notice rec
 	}
 	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
 	if err != nil || pending {
-		return record.OutboxRow{}, false, err
+		return false, err
 	}
 	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
 		notice.OpenCapabilities = a.openCapabilities()
 	}
-	row, err := record.NewOutboxRow(issue, notice, dueAt)
-	return row, err == nil, err
+	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // TellController queues notice on issue in the caller's transaction, for a caller outside any
@@ -1132,15 +1123,6 @@ func (a *Admission) controllerWakeRow(ctx context.Context, tx pgx.Tx, notice rec
 func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
 	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
 	return err
-}
-
-// TellControllerID also identifies the legacy row when a producer records a fault beside it.
-func (a *Admission) TellControllerID(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) (int64, error) {
-	row, ready, err := a.controllerWakeRow(ctx, tx, notice, issue, a.now())
-	if err != nil || !ready {
-		return 0, err
-	}
-	return a.store.EnqueueID(ctx, tx, row)
 }
 
 // queuePersonHandover queues the todo write of a person's handover of key: a root a person handed

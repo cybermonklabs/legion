@@ -227,9 +227,6 @@ type DispatchIssue struct {
 	// another session or a historical daemon echo, and comments, edits and same-status writes
 	// prove no move. No other decoded event sets it.
 	StatusMoveSeq int64
-	// ParkedAt comes from Dispatch, so a carried review on a different issue can be
-	// placed against this park without comparing the two issues' local sequences.
-	ParkedAt time.Time
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
 	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
@@ -399,7 +396,6 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
-	event.ParkedAt = written.ParkedAt
 	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
@@ -1010,8 +1006,6 @@ type DispatchAskClosed struct {
 	Decline  *record.AskDecline
 	Actor    dispatch.Actor
 	Mark     record.EventMark
-	// SelectedOption is a direct person's single structured selection, not their answer text.
-	SelectedOption string
 }
 
 // ResolutionDeclined is the resolution kind of an ask a person chose not to answer
@@ -2216,17 +2210,16 @@ const (
 type EscalationTarget string
 
 const (
-	EscalationParent   EscalationTarget = "parent"
-	EscalationPerson   EscalationTarget = "person"
-	EscalationOperator EscalationTarget = "operator"
+	EscalationParent EscalationTarget = "parent"
+	EscalationPerson EscalationTarget = "person"
 )
 
 func (t EscalationTarget) Valid() bool {
-	return t == EscalationParent || t == EscalationPerson || t == EscalationOperator
+	return t == EscalationParent || t == EscalationPerson
 }
 
 func InvalidEscalationTarget() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent, person or operator"}
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent or person"}
 }
 
 // RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect

@@ -1,7 +1,10 @@
 package admit
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func TestAnUnconfirmedArchitectEntryIsOneFaultWithoutASecondTask(t *testing.T) {
+func TestAnUnconfirmedArchitectEntryIsLoggedWithoutASecondTask(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
@@ -24,7 +27,8 @@ func TestAnUnconfirmedArchitectEntryIsOneFaultWithoutASecondTask(t *testing.T) {
 			if registered {
 				registerController(t, pool)
 			}
-			a := quiet(t, 1)
+			var logged bytes.Buffer
+			a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 			f := architectWakeRoot("LEGION-820")
 			f.queuedAt, f.confirmed = fixedNow.Add(-pastTheHandshake), false
 			seedArchitectWakeRoot(t, pool, f)
@@ -33,13 +37,14 @@ func TestAnUnconfirmedArchitectEntryIsOneFaultWithoutASecondTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			applySweep(t, pool, a, "unconfirmed-1")
-			assertOneStallFault(t, pool, f.key, "architect-took-nothing", registered, "outbox:21", "phase entry", "launch", "confirmed", "send-1")
+			assertStallLog(t, &logged, f.key, "architect-took-nothing", 1, "outbox:21", "phase entry", "launch", "confirmed", "send-1")
 			if !registered {
 				registerController(t, pool)
 			}
 			applySweep(t, pool, a, "unconfirmed-2")
 			applySweep(t, pool, a, "unconfirmed-3")
-			assertOneStallFault(t, pool, f.key, "architect-took-nothing", true, "outbox:21")
+			assertStallLog(t, &logged, f.key, "architect-took-nothing", 1)
+			assertNoStallPost(t, pool, f.key)
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 0 {
 				t.Fatalf("unconfirmed entry queued new starts: %+v", starts)
 			}
@@ -51,7 +56,7 @@ func TestAnUnconfirmedArchitectEntryIsOneFaultWithoutASecondTask(t *testing.T) {
 	}
 }
 
-func TestAFailedRootClaimIsRetriedByTheDaemonBeforeItIsAFault(t *testing.T) {
+func TestAFailedRootClaimIsRetriedByTheDaemonBeforeItIsLogged(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
@@ -59,12 +64,13 @@ func TestAFailedRootClaimIsRetriedByTheDaemonBeforeItIsAFault(t *testing.T) {
 			if registered {
 				registerController(t, pool)
 			}
-			a := quiet(t, 1)
+			var logged bytes.Buffer
+			a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 			f := architectWakeRoot("LEGION-820")
 			f.state, f.task = supervise.StateFailed, false
 			seedArchitectWakeRoot(t, pool, f)
 			applySweep(t, pool, a, "failed-1")
-			assertStallFaultCount(t, pool, f.key, 0)
+			assertStallLog(t, &logged, f.key, "", 0)
 			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 				t.Fatalf("the eligible recheck queued controller wakes before recovery: %v", wakes)
 			}
@@ -77,12 +83,13 @@ func TestAFailedRootClaimIsRetriedByTheDaemonBeforeItIsAFault(t *testing.T) {
 				t.Fatalf("failed claim starts = %+v; want one taskless retry of its session", starts)
 			}
 			applySweep(t, pool, a, "failed-2")
-			assertStallFaultCount(t, pool, f.key, 0)
+			assertStallLog(t, &logged, f.key, "", 0)
 			if _, err := pool.Exec(t.Context(), `update claims set state = 'idle' where issue = $1`, f.key); err != nil {
 				t.Fatal(err)
 			}
 			applySweep(t, pool, a, "recovered")
-			assertStallFaultCount(t, pool, f.key, 0)
+			assertStallLog(t, &logged, f.key, "", 0)
+			assertNoStallPost(t, pool, f.key)
 			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 				t.Fatalf("the recovered claim queued controller wakes: %v", wakes)
 			}
@@ -90,7 +97,7 @@ func TestAFailedRootClaimIsRetriedByTheDaemonBeforeItIsAFault(t *testing.T) {
 	}
 }
 
-func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
+func TestARootClaimThatCannotBeRecoveredIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
@@ -98,7 +105,8 @@ func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
 			if registered {
 				registerController(t, pool)
 			}
-			a := quiet(t, 1)
+			var logged bytes.Buffer
+			a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 			f := architectWakeRoot("LEGION-820")
 			f.state, f.task = supervise.StateFailed, false
 			seedArchitectWakeRoot(t, pool, f)
@@ -109,7 +117,7 @@ func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
 				t.Fatal(err)
 			}
 			applySweep(t, pool, a, "unreachable-leased")
-			assertStallFaultCount(t, pool, f.key, 0)
+			assertStallLog(t, &logged, f.key, "", 0)
 			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 				t.Fatalf("a recheck with a live lease queued controller wakes: %v", wakes)
 			}
@@ -121,7 +129,8 @@ func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
 			})
 			applySweep(t, pool, a, "unreachable-2")
 			applySweep(t, pool, a, "unreachable-3")
-			assertOneStallFault(t, pool, f.key, "architect-unreachable", registered, "failed", "phase entry", "launch", "runtime refused restart")
+			assertStallLog(t, &logged, f.key, "architect-unreachable", 1, "failed", "phase entry", "launch", "runtime refused restart")
+			assertNoStallPost(t, pool, f.key)
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 1 {
 				t.Fatalf("persistent failure queued %d starts; want the original retry alone", len(starts))
 			}
@@ -129,51 +138,52 @@ func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
 	}
 }
 
-func TestAnAcceptanceArchitectThatCannotBeRecoveredOpensOneParkAsk(t *testing.T) {
+func TestAFailedAcceptanceRestartOpensNoAsk(t *testing.T) {
 	t.Parallel()
 	for _, recovered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recovered=%t", recovered), func(t *testing.T) {
 			pool := migratedPool(t)
-			a := quiet(t, 1)
+			var logged bytes.Buffer
+			a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 			f := architectWakeRoot("LEGION-820")
 			f.stands, f.status, f.state, f.task = phase.Accepting, "needs_review", supervise.StateFailed, false
 			seedArchitectWakeRoot(t, pool, f)
-			ask := func(want int) {
+			assertNoAsk := func() {
 				t.Helper()
 				var count int
-				var question string
-				if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'question'), '')
-					from outbox where issue = $1 and kind = 'person_ask'`, f.key).Scan(&count, &question); err != nil {
-					t.Fatal(err)
-				}
-				if count != want || want == 1 && (!strings.Contains(question, "acceptance") || !strings.Contains(question, "backlog")) {
-					t.Fatalf("person asks = %d, %q; want %d with the acceptance and backlog act", count, question, want)
+				err := pool.QueryRow(t.Context(), `select count(*) from outbox
+					where issue = $1 and kind = 'person_ask'`, f.key).Scan(&count)
+				if err != nil || count != 0 {
+					t.Fatalf("person asks = %d, %v; want none", count, err)
 				}
 			}
 			applySweep(t, pool, a, "first-failure")
-			ask(0)
+			assertNoAsk()
 			var pending int64
 			if err := pool.QueryRow(t.Context(), `update outbox set lease_token = 'lane', lease_until = now() + interval '1 minute'
 				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' returning id`, f.key).Scan(&pending); err != nil {
 				t.Fatal(err)
 			}
 			applySweep(t, pool, a, "live-retry")
-			ask(0)
+			assertNoAsk()
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := record.NewStore().RetryOutbox(t.Context(), tx, pending, "lane", fixedNow, "runtime refused restart", nil); err != nil {
 					t.Fatal(err)
 				}
 			})
-			want := 1
 			if recovered {
 				if _, err := pool.Exec(t.Context(), `update claims set state = 'idle' where issue = $1`, f.key); err != nil {
 					t.Fatal(err)
 				}
-				want = 0
 			}
 			applySweep(t, pool, a, "after-retry")
 			applySweep(t, pool, a, "repeated-sweep")
-			ask(want)
+			assertNoAsk()
+			if recovered {
+				assertStallLog(t, &logged, f.key, "", 0)
+			} else {
+				assertStallLog(t, &logged, f.key, "architect-unreachable", 1, "runtime refused restart")
+			}
 			if root := issue(t, pool, f.key); root.Phase != phase.Accepting || root.Status != f.status {
 				t.Fatalf("root moved after failure: %s at %s", root.Status, root.Phase)
 			}
@@ -181,7 +191,42 @@ func TestAnAcceptanceArchitectThatCannotBeRecoveredOpensOneParkAsk(t *testing.T)
 	}
 }
 
-func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *testing.T) {
+func assertStallLog(t *testing.T, logged *bytes.Buffer, issue, arm string, want int, facts ...string) {
+	t.Helper()
+	var count int
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Level    string `json:"level"`
+			Message  string `json:"msg"`
+			Issue    string `json:"issue"`
+			Arm      string `json:"arm"`
+			Evidence string `json:"evidence"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Message != "admission: the daemon cannot recover a root architect" || entry.Issue != issue {
+			continue
+		}
+		count++
+		if entry.Level != "ERROR" || entry.Arm != arm {
+			t.Errorf("root architect log level = %s, arm = %s; want ERROR, %s", entry.Level, entry.Arm, arm)
+		}
+		for _, fact := range facts {
+			if !strings.Contains(entry.Evidence, fact) {
+				t.Errorf("log evidence %q omits %q", entry.Evidence, fact)
+			}
+		}
+	}
+	if count != want {
+		t.Fatalf("root architect logs on %s = %d, want %d; log:\n%s", issue, count, want, logged)
+	}
+}
+
+func TestABlockedArchitectRecheckIsLoggedAtTheExistingBound(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
 		for _, tc := range []struct {
@@ -199,7 +244,8 @@ func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *tes
 				if registered {
 					registerController(t, pool)
 				}
-				a := quiet(t, 1)
+				var logged bytes.Buffer
+				a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 				f := architectWakeRoot("LEGION-820")
 				f.state, f.task = supervise.StateFailed, false
 				seedArchitectWakeRoot(t, pool, f)
@@ -219,7 +265,7 @@ func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *tes
 					})
 					attempts = 1
 					applySweep(t, pool, a, "young-pod-wait")
-					assertStallFaultCount(t, pool, f.key, 0)
+					assertStallLog(t, &logged, f.key, "", 0)
 					if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 						t.Fatalf("a young recheck waiting for a pod queued controller wakes: %v", wakes)
 					}
@@ -231,13 +277,14 @@ func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *tes
 				}
 				applySweep(t, pool, a, "read-blocked-recheck")
 				if tc.pauseFloor {
-					assertStallFaultCount(t, pool, f.key, 0)
+					assertStallLog(t, &logged, f.key, "", 0)
 					if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 						t.Fatalf("the pause floor kept the recheck within its bound, but it queued wakes: %v", wakes)
 					}
 				} else {
-					assertOneStallFault(t, pool, f.key, "architect-unreachable", registered, fmt.Sprintf("%d unsuccessful attempts", attempts))
+					assertStallLog(t, &logged, f.key, "architect-unreachable", 1, fmt.Sprintf("%d unsuccessful attempts", attempts))
 				}
+				assertNoStallPost(t, pool, f.key)
 				if starts := architectStartsOf(t, pool, f.key); len(starts) != 1 {
 					t.Fatalf("blocked recheck queued %d starts; want the original probe alone", len(starts))
 				}
@@ -249,21 +296,22 @@ func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *tes
 func TestOnlyAnActingArchitectStartPreventsARecheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		news       bool
-		obsolete   bool
-		expired    bool
-		wantNew    int
-		wantFaults int
+		name     string
+		news     bool
+		obsolete bool
+		expired  bool
+		wantNew  int
+		wantLogs int
 	}{
 		{name: "news alone", news: true, wantNew: 1},
 		{name: "recheck names an earlier launch", obsolete: true, wantNew: 1},
 		{name: "ordinary start on its way"},
-		{name: "ordinary start past the bound still stands in the outbox", expired: true, wantFaults: 1},
+		{name: "ordinary start past the bound still stands in the outbox", expired: true, wantLogs: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			a := quiet(t, 1)
+			var logged bytes.Buffer
+			a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 			f := architectWakeRoot("LEGION-820")
 			f.state, f.task = supervise.StateFailed, false
 			seedArchitectWakeRoot(t, pool, f)
@@ -293,7 +341,8 @@ func TestOnlyAnActingArchitectStartPreventsARecheck(t *testing.T) {
 			if probes != tc.wantNew {
 				t.Fatalf("queued %d rechecks of the current failed launch, want %d", probes, tc.wantNew)
 			}
-			assertStallFaultCount(t, pool, f.key, tc.wantFaults)
+			assertStallLog(t, &logged, f.key, "architect-unreachable", tc.wantLogs)
+			assertNoStallPost(t, pool, f.key)
 		})
 	}
 }
@@ -313,73 +362,6 @@ func ageArchitectStarts(t *testing.T, pool *pgxpool.Pool, key string, attempts i
 	}
 }
 
-func TestArchitectStallWayBackKeepsLegacyNoticesAndOperatorEvidence(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	const root = "LEGION-820"
-	owed := &record.ObligationRef{Kind: "step", Subject: root + "/a", Episode: 1}
-	start := record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 2}
-	recheck := start
-	recheck.RecheckFailedLaunch = new(uint64(2))
-	wake := record.ControllerNotice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect,
-		Reason: record.ArchitectClaimUnreachable.Words() + ": the root's architect claim failed"}
-	cases := []struct {
-		payload record.OutboxPayload
-		kept    bool
-	}{
-		{start, true},
-		{recheck, false},
-		{record.Notice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: "The root has no registered design gate."}, false},
-		{record.Notice{Kind: record.CoreObligationConfigNotice, Obligation: owed, Reason: "The checker role is not configured."}, false},
-		{record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Obligation: owed, Reason: "The checker role is not configured."}, true},
-		{wake, true},
-		{record.MessagePost{Body: "The architect claim failed."}, true},
-	}
-	ctx := t.Context()
-	var ids []int64
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		for _, source := range []string{architectStallRecheckSource, architectStallActionSource} {
-			if fresh, err := records.MarkProcessed(ctx, tx, source, "rollback-test"); err != nil || !fresh {
-				t.Fatalf("record the rollback control mark for %s: %t, %v", source, fresh, err)
-			}
-		}
-		for _, tc := range cases {
-			row, err := record.NewOutboxRow(root, tc.payload, fixedNow)
-			if err != nil {
-				t.Fatal(err)
-			}
-			id, err := records.EnqueueID(ctx, tx, row)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ids = append(ids, id)
-			if tc.payload.OutboxKind() == record.OutboxKindControllerNotice && tc.payload.(record.ControllerNotice).Kind == record.ArchitectStalledNotice {
-				if _, err := records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-					Kind: "architect-unreachable", Issue: root, Dedupe: "rollback-test", NoticeRow: &id, Evidence: wake, OpenedAt: fixedNow,
-				}, false); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-	})
-	if _, err := pool.Exec(ctx, headerWayBack(t, 20261222082912)); err != nil {
-		t.Fatal(err)
-	}
-	for i, tc := range cases {
-		var found bool
-		if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, ids[i]).Scan(&found); err != nil || found != tc.kept {
-			t.Errorf("after rollback, row %T %+v remains = %t, %v; want %t", tc.payload, tc.payload, found, err, tc.kept)
-		}
-	}
-	assertStallFaultCount(t, pool, root, 1)
-	var retainedMarks int
-	if err := pool.QueryRow(ctx, `select count(*) from processed_events where event_id = 'rollback-test'
-		and source in ($1, $2)`, architectStallRecheckSource, architectStallActionSource).Scan(&retainedMarks); err != nil || retainedMarks != 2 {
-		t.Fatalf("rollback retained %d recovery and reporting marks, %v; want both", retainedMarks, err)
-	}
-}
-
 func TestARetiredOrSuspendedRootClaimIsNotRetried(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
@@ -389,7 +371,8 @@ func TestARetiredOrSuspendedRootClaimIsNotRetried(t *testing.T) {
 				if registered {
 					registerController(t, pool)
 				}
-				a := quiet(t, 1)
+				var logged bytes.Buffer
+				a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
 				f := architectWakeRoot("LEGION-820")
 				f.state, f.task = state, false
 				seedArchitectWakeRoot(t, pool, f)
@@ -399,10 +382,11 @@ func TestARetiredOrSuspendedRootClaimIsNotRetried(t *testing.T) {
 					t.Fatalf("%s claim queued starts: %+v", state, starts)
 				}
 				if state == supervise.StateRetired {
-					assertOneStallFault(t, pool, f.key, "architect-unreachable", registered, "retired")
+					assertStallLog(t, &logged, f.key, "architect-unreachable", 1, "retired")
 				} else {
-					assertStallFaultCount(t, pool, f.key, 0)
+					assertStallLog(t, &logged, f.key, "", 0)
 				}
+				assertNoStallPost(t, pool, f.key)
 			})
 		}
 	}
@@ -418,6 +402,7 @@ func TestAProjectPauseOrIssueHoldPreventsFailedRootRecheck(t *testing.T) {
 					registerController(t, pool)
 				}
 				f := architectWakeRoot("LEGION-820")
+				var logged bytes.Buffer
 				f.state, f.task = supervise.StateFailed, false
 				seedArchitectWakeRoot(t, pool, f)
 				if paused {
@@ -427,19 +412,19 @@ func TestAProjectPauseOrIssueHoldPreventsFailedRootRecheck(t *testing.T) {
 					root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 					putIssue(t, pool, root)
 				}
-				applySweep(t, pool, quiet(t, 1), "paused-or-held")
+				applySweep(t, pool, newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil))), "paused-or-held")
 				if starts := architectStartsOf(t, pool, f.key); len(starts) != 0 {
 					t.Fatalf("paused or held root queued recovery: %+v", starts)
 				}
 				if paused {
-					assertStallFaultCount(t, pool, f.key, 0)
+					assertStallLog(t, &logged, f.key, "", 0)
 				}
 			})
 		}
 	}
 }
 
-func TestARootSlowBeforeItsGateNotifiesItsArchitectOnce(t *testing.T) {
+func TestASlowBeforeGateRootTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	for _, registered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
@@ -473,38 +458,10 @@ func TestARootSlowBeforeItsGateNotifiesItsArchitectOnce(t *testing.T) {
 	}
 }
 
-func assertStallFaultCount(t *testing.T, pool *pgxpool.Pool, issue string, want int) {
+func assertNoStallPost(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
-	var count int
-	if err := pool.QueryRow(t.Context(), `select count(*) from operator_faults where issue = $1`, issue).Scan(&count); err != nil || count != want {
-		t.Fatalf("operator faults on %s = %d, %v; want %d", issue, count, err, want)
-	}
-}
-
-func assertOneStallFault(t *testing.T, pool *pgxpool.Pool, issue, kind string, paired bool, facts ...string) {
-	t.Helper()
-	assertStallFaultCount(t, pool, issue, 1)
-	var evidence string
-	var row *int64
-	if err := pool.QueryRow(t.Context(), `select notice_row, evidence::text from operator_faults where issue = $1 and kind = $2`, issue, kind).Scan(&row, &evidence); err != nil {
-		t.Fatal(err)
-	}
-	wakes := architectWakes(t, pool, issue)
-	if paired {
-		var wakeID int64
-		if err := pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'architect-stalled'`, issue).Scan(&wakeID); err != nil || row == nil || *row != wakeID || len(wakes) != 1 {
-			t.Fatalf("fault row link = %v, controller wake = %d, %v; want one paired row", row, wakeID, err)
-		}
-	} else if row != nil || len(wakes) != 0 {
-		t.Fatalf("controller not registered: notice id %v, queued wakes %v", row, wakes)
-	}
-	for _, fact := range facts {
-		if !strings.Contains(evidence, fact) {
-			t.Errorf("fault evidence %q omits %q", evidence, fact)
-		}
-	}
 	var posts int
-	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`, issue, record.OutboxKindDispatchMessage).Scan(&posts); err != nil || posts != 1 {
-		t.Fatalf("issue reason posts = %d, %v; want 1", posts, err)
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`, issue, record.OutboxKindDispatchMessage).Scan(&posts); err != nil || posts != 0 {
+		t.Fatalf("issue reason posts = %d, %v; want none", posts, err)
 	}
 }

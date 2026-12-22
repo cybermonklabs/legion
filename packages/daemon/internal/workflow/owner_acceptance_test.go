@@ -481,7 +481,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	}
 }
 
-func TestARootAcceptanceAskWaitsForAnAcceptedRestartToExhaustItsBudget(t *testing.T) {
+func TestARootAcceptanceExhaustingItsRestartBudgetDoesNotAsk(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
@@ -579,8 +579,7 @@ func TestARootAcceptanceAskWaitsForAnAcceptedRestartToExhaustItsBudget(t *testin
 	applyOwned(t, pool, engine, "stale-terminal-failure", first)
 	assertAsks(0)
 	applyOwned(t, pool, engine, "exhausted-accepted-restart", second)
-	assertAsks(1)
-	execSQL(t, pool, `delete from outbox where kind = 'person_ask'`)
+	assertAsks(0)
 	applyOwned(t, pool, engine, "exhausted-another-accepted-restart", fail(retry(readClaim())))
 	assertAsks(0)
 	if at := issueAt(t, pool, root.Key); at != phase.Accepting {

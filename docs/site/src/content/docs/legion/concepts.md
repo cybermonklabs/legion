@@ -536,24 +536,27 @@ another owner took. A root whose architect requested approval of its spec and re
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-Parking a root clears its live wait. When you approve its spec, the daemon sets it to `todo` itself,
+A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
 whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
 project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
 in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
 version you approved (`carries_version`), and the daemon tells a carry by that mark alone, never by
 the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
-as your own approval, which queues the root.
-
-The daemon keeps a person's decision for the next architect start.
-If the root already waits for a slot, the decision does not add another start.
-If an approval opens the exact gate the daemon kept from a controller park, the daemon sets the root to `todo`.
-Otherwise the daemon opens a restart ask.
-Select **Resume** to return the root to admission, or **Keep it parked** to leave it where it is.
-The daemon does not use free text, an answer to another daemon ask, or an approval of a different gate as permission to restart.
-
-The controller still receives parked decisions.
-It can also set a parked root to `todo` on a person's request or when it sees that its own hold no longer applies.
-On admission, the architect reads the decision and asks for approval of the current spec if the approval no longer stands.
+as your own approval, which queues the root. Those two approvals, a request for changes, and an
+answer or a reply on one of its asks go to the
+controller, which reads the decision. If the controller parked the root for a hold of its own, which
+it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
+the work a next step, the controller sets the root back to `todo`, and the architect starts by
+reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
+that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
+other park, a root you parked yourself, one another agent's session parked, or one an operator
+parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
+spec as above, or asks the controller to start it. The controller says so in a comment, and the
+architect then starts with the decision. When the approval no longer stands for the spec's current
+version, the architect asks for approval of the current one. A question alone leaves the root parked:
+the controller answers it on its ask from the issue's record, or says that setting the root to
+`todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
+decision: it stays on the ask for the person who asked, and nothing wakes.
 
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
@@ -1409,7 +1412,6 @@ The `escalate` operation also requires `to` and acts on the architect's own issu
 
 - `parent` notifies the parent issue's architect about a remedy that architect owns.
 - `person` opens a Dispatch ask on the issue for a decision that only a person can make.
-- `operator` records a fault that needs the operator.
 
 A root issue cannot select `parent`. It has no parent architect in its Legion tree.
 

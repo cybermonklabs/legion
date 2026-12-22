@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The architect's `escalate` requires `to`. Give `to` to `retry_or_escalate` only with
   `decision: "escalate"`. Select `parent` for the parent issue's architect, `person` for a
-  Dispatch ask on the issue, or `operator` for an operator fault. A root issue cannot select
+  Dispatch ask on the issue. A root issue cannot select
   `parent`. `request_backward_move` still takes a phase in `to`.
 time: 2026-12-22T10:07:37Z
 custom:

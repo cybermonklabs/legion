@@ -31,10 +31,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Status == "" {
 			return fmt.Errorf("outbox status write has empty status")
 		}
-		if value.Kind == ParkedResumeStatusRow && (value.Status != "todo" || value.ObservedSeq <= 0 ||
-			(value.ObservedStatus != "backlog" && value.ObservedStatus != "icebox")) {
-			return fmt.Errorf("a parked resume writes todo from backlog or icebox at a known park sequence")
-		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
 		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move
@@ -170,7 +166,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		// again (changesRequestKind).
 		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
 			return fmt.Errorf("a %s notice carries a review's mark or document; "+
-				"only design approvals, changes requests and carried gate openings carry it", value.Kind)
+				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
 		}
 		if value.Decision != "" || value.Root != "" {
 			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
@@ -241,7 +237,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
 			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval, changes request or carried gate opening does",
+				"parked-decision notice relaying a design approval or changes request does",
 				value.Kind)
 		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
@@ -755,7 +751,7 @@ func carriesReview(n Notice) bool {
 // changes request: the two decisions whose notice, and whose relay to the controller, may carry
 // the review's mark and document (carriesReview).
 func designReview(decision DecisionKind) bool {
-	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested || decision == DecisionCarriedGateOpened
+	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested
 }
 
 // validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's

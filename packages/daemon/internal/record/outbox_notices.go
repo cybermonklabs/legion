@@ -269,11 +269,9 @@ func (s NoticeStep) StepPlace() StepPlace {
 // in intake_failures, which a replay or a discard names, the consumer that delivered it and its
 // subject.
 type NoticeGiveUp struct {
-	ID        int64  `json:"id"`
-	Consumer  string `json:"consumer"`
-	Subject   string `json:"subject"`
-	StreamSeq uint64 `json:"streamSeq,omitempty"`
-	LastError string `json:"lastError,omitempty"`
+	ID       int64  `json:"id"`
+	Consumer string `json:"consumer"`
+	Subject  string `json:"subject"`
 }
 
 // ProjectPause is what the controller is told when the operator pauses or resumes its project:

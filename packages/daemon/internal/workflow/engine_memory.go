@@ -209,34 +209,8 @@ func (e *Engine) controllerMemoryGuardKill(ctx context.Context, tx pgx.Tx, fact 
 	default:
 		note, told = controllerMemoryGuardNote(report), "workflow: the controller whose program the memory guard ended is told why"
 	}
-	at := e.now()
-	legacy := record.ControllerNotice{Kind: record.MemoryGuardKillNotice, Role: claim.RoleController, Reason: note}
-	row, err := record.NewOutboxRow(e.cfg.Project, legacy, at)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	id, err := e.store.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	source, usage, next := "launcher's memory guard", report.ReadingBytes, "The controller session continues."
-	switch report.Cause {
-	case shimwire.MemoryKillCauseKernel:
-		source, usage = "pod kernel", report.CounterBytes
-	case shimwire.MemoryKillCauseKernelProtected:
-		source, usage = "pod kernel", report.CounterBytes
-		next = "If the process was the controller's agent, normal supervision restarts its session."
-	}
-	evidence := legacy
-	evidence.Claim = fact.Token
-	evidence.Reason = fmt.Sprintf("The %s stopped %s (PID %d) in controller pod %s. "+
-		"The process held %s. Pod memory read %s against a %s limit. %s Report %s/%d.",
-		source, codeSpan(report.Executable), report.PID, fact.PodUID, binarySize(report.SizeBytes), binarySize(usage),
-		binarySize(report.LimitBytes), next, report.Guard, report.Sequence)
-	if _, err := e.store.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: "memory-guard-kill", Issue: e.cfg.Project, NoticeRow: &id, OpenedAt: at,
-		Dedupe: fmt.Sprintf("memory-guard-kill:%s:%s:%d", e.cfg.Project, report.Guard, report.Sequence), Evidence: evidence,
-	}, false); err != nil {
+	if err := e.enqueue(ctx, tx, e.cfg.Project, record.ControllerNotice(record.Notice{
+		Kind: record.MemoryGuardKillNotice, Role: claim.RoleController, Reason: note})); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, told,

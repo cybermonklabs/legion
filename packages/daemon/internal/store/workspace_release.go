@@ -142,11 +142,6 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect, controller); err != nil {
 		return false, fmt.Errorf("record the read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 	}
-	if decline.OnNotice != nil {
-		if err := decline.OnNotice(ctx, tx, controller); err != nil {
-			return false, err
-		}
-	}
 	return true, nil
 }
 
