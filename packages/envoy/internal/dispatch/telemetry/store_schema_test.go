@@ -273,10 +273,12 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows"}, timelineViews)
 
-// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline; each has
-// a public view, <name>_public, that legion_reader reads.
+// timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, and the
+// visit versions of 20261222063453_stage_visit_versions; each has a public view, <name>_public,
+// that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
-	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries"}
+	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries",
+	"stage_visit_versions"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE.
