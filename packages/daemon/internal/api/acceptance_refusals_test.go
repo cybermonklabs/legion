@@ -183,6 +183,11 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		}, status: http.StatusBadGateway, code: "ISSUE_CLOSED",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: issue is closed",
 			step:  dispatchRefusedStep},
+		{name: "Dispatch answers the checks code with 400", only: "close_root", arrange: func(statuses *statusRecorder) {
+			statuses.err = &dispatch.Error{Status: http.StatusBadRequest, Code: "ISSUE_CHECKS_NOT_PASSING", Message: "bad request"}
+		}, status: http.StatusBadGateway, code: "ISSUE_CHECKS_NOT_PASSING",
+			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: bad request",
+			step:  dispatchRefusedStep},
 		{name: "Dispatch's parent status rule refuses the close naming no child", only: "close_root", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
 				Message: "this change would leave a parent's status out of line with its children's."}
@@ -262,6 +267,9 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 					}
 					if step := say(row.step); !strings.Contains(message, step) {
 						t.Errorf("the %s refusal says %q, want it naming the next step, %q", row.code, message, step)
+					}
+					if row.status == http.StatusBadGateway && strings.Contains(h.serverLog.String(), "code=CLOSE_CHECKS_NOT_PASSING") {
+						t.Errorf("a gateway failure logged a checks conflict:\n%s", h.serverLog)
 					}
 					if got := facts.recorded(); len(got) != 0 {
 						t.Fatalf("facts = %#v, want none applied", got)
