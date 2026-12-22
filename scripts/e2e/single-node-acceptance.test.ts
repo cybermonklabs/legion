@@ -1,0 +1,99 @@
+// single-node-acceptance.sh's container teardown, run against a stand-in docker: a container whose
+// id docker answered is gone once docker says so, and one whose create docker never answered, or a
+// compose project whose `up` never answered, fails the teardown with its outcome unknown, since
+// docker may still be making it.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { scriptFunctions } from "./lib/script-functions";
+
+const fn = scriptFunctions(join(import.meta.dir, "single-node-acceptance.sh"));
+const functions = ["remove_container", "remove_postgres", "envoy_compose", "remove_envoy"]
+  .map(fn)
+  .join("\n");
+let dir = "";
+
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), "single-node-teardown-"));
+  mkdirSync(join(dir, "bin"));
+  mkdirSync(join(dir, "logs"));
+  // docker records its arguments and answers as a daemon that holds no container and no volume.
+  writeFileSync(
+    join(dir, "bin", "docker"),
+    `#!/bin/sh
+printf '%s\\n' "$*" >>"$RECORDS/docker"
+case "$1 \${2-}" in
+  "container inspect") echo "Error response from daemon: No such container: $3" >&2; exit 1 ;;
+esac
+exit 0
+`,
+    { mode: 0o755 }
+  );
+});
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function teardownPart(call: string, settings: Record<string, string>) {
+  const records = mkdtempSync(join(dir, "records-"));
+  const assigned = Object.entries(settings)
+    .map(([name, value]) => `${name}='${value}'`)
+    .join("\n");
+  const script = `set -Eeuo pipefail
+evidence='${dir}' work='${dir}' compose_project=legion-sna-test envoy_compose_file='${dir}/compose.yml'
+listener_container=legion-sna-listener-test pg_container=legion-sna-pg-test
+rig_postgres_id= rig_postgres_creating= envoy_compose_started= envoy_compose_answered=
+${assigned}
+${functions}
+status=0
+${call} || status=$?
+echo "status $status"`;
+  const run = Bun.spawnSync(["bash", "-c", script], {
+    env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, RECORDS: records },
+  });
+  let calls = "";
+  try {
+    calls = readFileSync(join(records, "docker"), "utf8");
+  } catch {}
+  return { out: run.stdout.toString(), err: run.stderr.toString(), calls };
+}
+
+describe("remove_postgres", () => {
+  test("a container whose id docker answered is removed by that id and gone at docker's word", () => {
+    const r = teardownPart("remove_postgres", { rig_postgres_id: "abc123" });
+    expect(r.out).toContain("status 0");
+    expect(r.calls).toContain("rm -f -v abc123");
+    expect(r.calls).not.toContain("legion-sna-pg-test");
+  });
+
+  test("a create docker never answered fails the teardown, though docker says no such container", () => {
+    const r = teardownPart("remove_postgres", { rig_postgres_creating: "1" });
+    expect(r.out).toContain("status 1");
+    expect(r.calls).toContain("rm -f -v legion-sna-pg-test");
+    expect(r.err).toContain("unknown");
+  });
+
+  test("a run that started no create removes nothing", () => {
+    const r = teardownPart("remove_postgres", {});
+    expect(r.out).toContain("status 0");
+    expect(r.calls).toBe("");
+  });
+});
+
+describe("remove_envoy", () => {
+  test("a compose project whose up answered is gone, its built image too, once docker lists nothing of it", () => {
+    const r = teardownPart("remove_envoy", {
+      envoy_compose_started: "1",
+      envoy_compose_answered: "1",
+    });
+    expect(r.out).toContain("status 0");
+    expect(r.calls).toContain("down -v --rmi local");
+    expect(r.calls).toContain("image ls -q --filter reference=legion-sna-test-*");
+  });
+
+  test("a compose up that never answered fails the teardown, though docker lists nothing of it", () => {
+    const r = teardownPart("remove_envoy", { envoy_compose_started: "1" });
+    expect(r.out).toContain("status 1");
+    expect(r.calls).toContain("down -v");
+    expect(r.err).toContain("unknown");
+  });
+});

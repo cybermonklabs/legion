@@ -42,7 +42,8 @@ So a build whose reviewers submit through that route reads `COUNT` on any run wi
 
 `count` reads, in [`--since`, `--until`], every write GitHub records on the branches `legion/<KEY>` and `legion/<KEY>.*` of each issue:
 the repository's activity (branch creations, pushes, force pushes, deletions), and for each pull request whose head is one of those branches its opening, its closes, reopens, merges and head deletions, its reviews and its comments.
-Every list is read page by page, by the cursor of each page's `Link` header, the pull requests' events, reviews and comments among them; the activity and the pull requests, newest first, stop at a page that ends before `--since`.
+Every list is read page by page, by the cursor of each page's `Link` header, the pull requests' events, reviews and comments among them.
+The activity, newest first, stops at a page that ends before `--since`; the pull requests are read whole, since one created before `--since` can take a close, a merge, a review or a comment inside the window.
 A page that cannot be read, or a list past 100 pages, stops the read, and the verdict is `UNKNOWN`.
 The daemon and the implementer agents act as one App, so GitHub's actor cannot tell them apart; the outbox and `submitted_reviews` do.
 

@@ -331,4 +331,41 @@ describe("readGitHub", () => {
       "HTTP 502"
     );
   });
+
+  test("an owned pull request created before the window, on a page behind older pull requests, has its close read", async () => {
+    const pulls = `repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100`;
+    const older = {
+      number: 6,
+      created_at: "2026-12-22T04:00:00Z",
+      user: { login: "someone" },
+      head: { ref: "unrelated", sha: "d".repeat(40) },
+    };
+    const owned = { ...pull, number: 5, created_at: "2026-12-22T03:00:00Z" };
+    const behind: Record<string, GitHubPage<unknown>> = {
+      ...pages,
+      [pulls]: { body: [older], next: `${pulls}&page=2` },
+      [`${pulls}&page=2`]: { body: [owned], next: "" },
+      [`repos/${repo}/issues/5/events?per_page=100`]: {
+        body: [
+          {
+            id: 9,
+            event: "closed",
+            created_at: "2026-12-22T05:40:00Z",
+            actor: null,
+            commit_id: null,
+          },
+        ],
+        next: "",
+      },
+      [`repos/${repo}/pulls/5/reviews?per_page=100`]: { body: [], next: "" },
+      [`repos/${repo}/issues/5/comments?per_page=100`]: { body: [], next: "" },
+    };
+    const read = async (path: string) => {
+      const answer = behind[path];
+      if (!answer) throw new Error(`no page ${path}`);
+      return answer;
+    };
+    const writes = await readGitHub(repo, [issue], since, until, {}, read as never);
+    expect(writes.map((w) => `${w.kind} #${w.pr}`)).toContain("pr_close #5");
+  });
 });

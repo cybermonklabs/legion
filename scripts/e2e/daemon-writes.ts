@@ -577,8 +577,9 @@ type Comment = { id: number; created_at: string; user: { login: string } | null 
 // repository's activity on each branch of the issues (creations, pushes, force pushes, deletions),
 // and of each pull request whose head is one of them its opening, its closes, reopens, merges and
 // head deletions, its reviews and its comments. Every list is read page by page through the cursor
-// of each page's Link header (readPages); the activity and the pull requests, newest first, stop
-// at a page that ends before since.
+// of each page's Link header (readPages). The activity, newest first, stops at a page that ends
+// before since; the pull requests are read whole, since one created before since can take a close,
+// a merge, a review or a comment inside the window.
 export async function readGitHub(
   repo: string,
   issues: string[],
@@ -612,8 +613,7 @@ export async function readGitHub(
   const pulls = (
     await readPages<Pull>(
       page,
-      `repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100`,
-      (rows) => rows.some((row) => ms(row.created_at) < from)
+      `repos/${repo}/pulls?state=all&sort=created&direction=desc&per_page=100`
     )
   ).filter((pull) => issueOfRef(pull.head.ref, issues));
   raw.pulls = pulls;

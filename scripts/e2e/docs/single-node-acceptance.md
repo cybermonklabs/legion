@@ -24,7 +24,7 @@ Every branch the run touches is one the shared runner's manifest owns for one of
 Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
 That file gives NATS, the bucket one-shot and the listener their loopback ports and container names, adds `envoy_ci_state` (the bucket the GitHub webhook route opens) to the buckets made, gives the listener the image of `--source`'s commit, the webhook route and the review App as its verdict App, and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
 The listener image is built from `--source`'s own `packages/envoy/docker/Dockerfile`, once per commit, as `legion-sna-envoy:<commit>`, and the run checks the image's revision label is that commit; a `--source` with changes no commit holds is refused.
-The image stays on the box after the run, as a build cache.
+The image stays on the box after the run, as a build cache of that commit; remove one with `docker image rm legion-sna-envoy:<commit>`.
 The listener's ports are picked free just before compose binds them, since compose takes no held socket.
 
 Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
@@ -49,7 +49,7 @@ No process the run starts inherits an App credential: the two broker secrets and
 
 The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
 The design gate is off, so the architect's `register_gate` opens the issue's work at once.
-A run fails at once when the daemon gives up the architect's claim before it answers, and when the relay ends while the runner waits, with the relay's last line.
+A run fails at once when the daemon gives up the architect's claim before it answers, and when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 A run whose plan registers fails when the issue does not reach `done` within 90 minutes, or when the listener took none of the relay's deliveries.
 
 ## Inputs
@@ -95,8 +95,10 @@ Keep the transcripts private; share reviewed excerpts.
 One teardown runs once, from the run's last step or its `EXIT` trap, and a stop signal (`TERM`, `INT`, `HUP`) reaches it at once, also during the runner's 90-minute watch, which runs in the background while the script waits on it.
 It stops what can write to the test repository first: the relay, the daemon and every pane.
 It then runs the shared runner's cleanup of each issue, which closes the pull requests and deletes the branches that issue's manifest owns and refuses any other, and reads back that GitHub holds none of the issue's branches and that each of its pull requests is closed.
-It then stops Dispatch and the other services by their recorded pids, sweeps every process carrying the run's mark, takes the compose project down with its volume (`down -v`) and reads back that docker holds none of its containers and volumes, and removes the Postgres container by the id docker answered, or by its fresh name where a create was cut off before docker answered, reading that back too.
+It then stops Dispatch and the other services by their recorded pids, sweeps every process carrying the run's mark, takes the compose project down with its volume and the bucket image compose built for it (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, and removes the Postgres container by the id docker answered, reading that back too.
+A create docker answered no id for, a Postgres `docker run` or a compose `up` cut off or failed before it answered, fails the teardown with its outcome unknown after the removal is tried: docker may still be making it, so its absence proves nothing.
 A cleanup, a list, a read or a removal that fails fails the run: a passing run prints its `PASS` line only after the whole teardown held.
+`bun test scripts/e2e/single-node-acceptance.test.ts` runs these removals against a stand-in docker.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
 A line that changes under the sweep, such as a short test binary of another session whose parent exits during the read, reads as one that may carry the run's mark; the sweep is tried three times, 10 s apart, and only a third failure fails the run, since a process of the run that cannot be read stays and fails each try.
 A run that passed removes its work directory.

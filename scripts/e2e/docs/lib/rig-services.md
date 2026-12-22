@@ -10,7 +10,7 @@ It is sourced, never run, after [`lib/rig.sh`](rig.md#librigsh) and the caller's
   `claude-backend-tmux.sh` unsets them in a role's process; `single-node-acceptance.sh` starts its daemon without them.
 
 - `start_docker_postgres` starts the run's Postgres as the container `pg_container` names, the pg_textsearch image CI's Postgres services run, with its data on a tmpfs, `--cpus 2 --memory 2g` and its password in an `--env-file`, and makes the daemon's database `legion` beside Dispatch's.
-  It sets `rig_postgres_creating` before the create, so a teardown can remove a create cut off before docker answered by its name, and `rig_postgres_id`, the id docker answers, then `port_pg` and `pg_url`.
+  It sets `rig_postgres_creating` before the create and clears it once docker answers an id, which it keeps in `rig_postgres_id`, so a teardown knows a create docker answered no id for; then `port_pg` and `pg_url`.
 
 - `start_scratch_dispatch BINARY` starts a Dispatch built with `-tags testhooks` on a held port, on the run's Postgres, NATS and listener, trusting `X-Dispatch-User` as a scratch Dispatch does, with a scratch home, none of `app_key_unsets` and `rig_path`, and sets `dispatch_base`.
 

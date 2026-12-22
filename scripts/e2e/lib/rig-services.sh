@@ -31,8 +31,9 @@ session_environment_names() {
 # database legion beside Dispatch's. The password reaches the container through a file of the
 # run's own that only its user reads (--env-file), not through docker's arguments, which every user
 # of the machine can read until the container starts. It sets rig_postgres_creating before the
-# create, and rig_postgres_id, the id docker answers, so a teardown removes this container and no
-# other; then port_pg, its loopback port, and pg_url, from which a caller builds its DSNs.
+# create and clears it once docker answers an id, which it keeps in rig_postgres_id, so a teardown
+# removes this container and no other, and knows a create docker answered no id for; then port_pg,
+# its loopback port, and pg_url, from which a caller builds its DSNs.
 start_docker_postgres() {
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
@@ -41,6 +42,7 @@ start_docker_postgres() {
     -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off) ||
     fail "docker could not start $pg_container"
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
+  rig_postgres_creating=
   port_pg=$(docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')
   [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
   until_true "$rig_service_wait" "Postgres to accept TCP connections" docker exec "$rig_postgres_id" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch

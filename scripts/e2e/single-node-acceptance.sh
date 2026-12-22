@@ -66,6 +66,7 @@ compose_project="legion-sna-$run_word-$$"
 listener_container="legion-sna-listener-$run_word-$$"
 envoy_compose_file=
 envoy_compose_started=
+envoy_compose_answered=
 rig_postgres_id=
 rig_postgres_creating=
 teardown_done=
@@ -82,6 +83,8 @@ port_pg=
 port_nats=
 nats_host=127.0.0.1
 dispatch_base=
+# The proof human writes to Dispatch through the trusted user header, as no session.
+dispatch_actor=
 rig_path=$PATH
 issue=
 run_dir=
@@ -171,11 +174,9 @@ remove_run_github() {
   return "$failed"
 }
 
-# remove_container REF removes a container this run created, by the id docker answered or, for a
-# create cut off before docker answered, by the run's own fresh name, and reads back that docker
-# holds it no more. A docker daemon still creating it answers a removal with an error and creates
-# it afterwards, so the removal is tried six times, ten seconds apart. A read docker cannot answer
-# is no removal.
+# remove_container REF removes a container by REF and reads back that docker holds it no more. A
+# loaded docker daemon can answer a removal with an error, so the removal is tried six times, ten
+# seconds apart. A read docker cannot answer is no removal.
 remove_container() {
   local ref=$1 attempt out
   for attempt in 1 2 3 4 5 6; do
@@ -193,22 +194,45 @@ remove_container() {
   return 1
 }
 
+# remove_postgres removes the run's Postgres container by the id docker answered. One whose create
+# docker answered no id for, cut off or failed, goes by its fresh name too, but its absence proves
+# nothing, since docker may still be making it, so the teardown fails with that outcome unknown.
+remove_postgres() {
+  if [ -n "$rig_postgres_id" ]; then
+    remove_container "$rig_postgres_id"
+    return
+  fi
+  [ -n "$rig_postgres_creating" ] || return 0
+  remove_container "$pg_container" || true
+  printf 'docker answered no id for the create of %s, so whether docker holds or makes it after this teardown is unknown: check docker ps -a --filter name=%s\n' \
+    "$pg_container" "$pg_container" >&2
+  return 1
+}
+
 # remove_envoy takes the run's compose project down with its volume and reads back that docker
-# holds no container and no volume of the project.
+# holds no container and no volume of the project. A compose up that never answered fails it with
+# its outcome unknown, since docker may still be making the project's containers.
 remove_envoy() {
-  local containers volumes
+  local containers volumes images
   [ -n "$envoy_compose_started" ] || return 0
   docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose down -v --remove-orphans --timeout 30 \
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose down -v --rmi local --remove-orphans --timeout 30 \
     >>"$evidence/logs/envoy-compose.log" 2>&1 ||
     printf 'docker compose down of %s failed (logs/envoy-compose.log)\n' "$compose_project" >&2
   if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$compose_project") ||
-    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$compose_project"); then
+    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$compose_project") ||
+    ! images=$(docker image ls -q --filter "reference=$compose_project-*"); then
     printf 'docker could not list what compose project %s holds\n' "$compose_project" >&2
     return 1
   fi
-  [ -z "$containers$volumes" ] || {
-    printf 'docker still holds compose project %s: %s\n' "$compose_project" "${containers//$'\n'/ } ${volumes//$'\n'/ }" >&2
+  [ -z "$containers$volumes$images" ] || {
+    printf 'docker still holds compose project %s: %s\n' "$compose_project" \
+      "${containers//$'\n'/ } ${volumes//$'\n'/ } ${images//$'\n'/ }" >&2
+    return 1
+  }
+  [ -n "$envoy_compose_answered" ] || {
+    printf 'docker compose up of %s never answered, so whether docker makes its containers after this teardown is unknown: check docker ps -a --filter label=com.docker.compose.project=%s\n' \
+      "$compose_project" "$compose_project" >&2
     return 1
   }
 }
@@ -218,7 +242,7 @@ remove_envoy() {
 # the run's other services, every process carrying the run's mark, and the containers. It returns
 # non-zero when any part was not removed.
 teardown() {
-  local failed=0 attempt swept target
+  local failed=0 attempt swept
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
   rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
@@ -243,8 +267,7 @@ teardown() {
   done
   [ "$swept" = 0 ] || failed=1
   remove_envoy || failed=1
-  target=${rig_postgres_id:-${rig_postgres_creating:+$pg_container}}
-  [ -z "$target" ] || remove_container "$target" || failed=1
+  remove_postgres || failed=1
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
   rm -rf "$work/model-gateway-cache"
   teardown_status=$failed
@@ -337,12 +360,15 @@ services:
       ENVOY_VERDICT_APP_ID: "$review_app_id"
 EOF
   envoy_compose_started=1
+  local up=0
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
     env "${dispatch_identity_listener_env[@]}" docker compose -p "$compose_project" -f "$envoy_compose_file" \
     -f "$work/envoy.compose.yml" up -d --wait --wait-timeout "$rig_service_wait" >>"$evidence/logs/envoy-compose.log" 2>&1 ||
-    fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
+    up=$?
+  envoy_compose_answered=1
+  [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
   until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
@@ -411,16 +437,21 @@ fresh_project_key() {
 # signal's trap only once its foreground child ends, and a watch runs up to 90 minutes, so the
 # runner runs in the background and the shell waits on it: a stop signal then reaches the teardown
 # at once, whose sweep ends the runner by the run's mark. In the driver's own shell it waits on the
-# relay too, and a relay that ends first fails the run at once, with its last line, since the issue
-# can make no progress with no relay.
+# relay too: a relay that has already ended, as one can while the run polls for the architect's
+# answer, or that ends first, fails the run at once, with its last line, since the issue can make
+# no progress with no relay.
 runner_in() {
   local dir=$1 command=$2 runner_pid finished status=0
   shift 2
+  if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ] && ! kill -0 "$relay_pid" 2>/dev/null; then
+    relay_pid=
+    fail "the GitHub relay stopped before the runner's $command: $(tail -n1 "$evidence/relay.jsonl" 2>/dev/null)"
+  fi
   STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
     STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
     bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@" &
   runner_pid=$!
-  if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ] && kill -0 "$relay_pid" 2>/dev/null; then
+  if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ]; then
     wait -n -p finished "$runner_pid" "$relay_pid" || status=$?
     if [ "$finished" != "$runner_pid" ]; then
       kill "$runner_pid" 2>/dev/null || true
