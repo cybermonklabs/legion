@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The event store gives every check run its stage record. A result a session records against a
+  check (`dispatch result`, Dispatch's `result.recorded`) joins the stage visit it was recorded in,
+  and the results recorded in no visit (a merger's after its step, a farm or devbox session's, a
+  person's) are a visit of their own, one per session, role, revision and check project, so
+  `events.stage_visits` no longer misses checks run outside a tester's visit (INFRA-979 plan row
+  73). Each visit lists its results in a new `checks` column (when, the result's id, role and
+  session, the check, the revision, the verdict, and whether a retraction withdrew it), every
+  hand-off that joined it in `handoff_ids`, and the next comparable check attempt (the same check
+  at the same revision, after the visit ended) in `next_check`. A new table,
+  `events.check_results`, keeps the results by the project and issue each was recorded on, from the
+  result columns of `events.issue_facts`. `events.stage_visits_public` shows nothing of a result of
+  a private project's check, and `events.issue_intervals` reads no check run, so a private result
+  moves no public visit or segment. Migration `20261222124223_check_attempts`, which Dispatch
+  applies at boot, fills nothing from stored events; REFERENCE.md gives the one-time fill.
+time: 2026-12-22T07:35:00Z
+custom:
+  Issue: INFRA-979
