@@ -2305,11 +2305,14 @@ See [`TestTheBrokersAccountReadsThePersonAnswer`](https://github.com/cybermonkla
 The answer carries `member_kind` and its database read time, `member_kind_as_of`.
 If Dispatch can read whether the person is held, the answer also carries `held` and the database time of that separate read, `as_of`.
 The broker orders its saved member kind in `person_member_kind` by `member_kind_as_of`, and its saved hold in `person_standing` by `as_of`.
-An answer without `member_kind_as_of` saves neither fact and removes the saved member kind, not the saved hold.
+An answer with missing or zero `member_kind_as_of` saves neither fact and attempts to remove the saved member kind, not the saved hold.
+If removal fails, the broker process that read the answer stops serving the saved member kind during a Dispatch outage until it can save a timed member-kind answer.
+Another or restarted process can still read the older row if it remains in the database.
 See [`Client.Person`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/projectaccess/person.go) and [`keepPerson`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/projectaccess/kept.go).
 
-For an answer with no usable `held`, the broker uses the last saved hold and does not increment `broker_hold_unchecked_total` for that answer.
-Each broker process logs at most one warning of each kind per minute, across all people:
+Two partial replies use the last saved hold without incrementing `broker_hold_unchecked_total`: a reply with missing or zero `member_kind_as_of`, and a reply with that time but without `held`.
+If a reply has both `member_kind_as_of` and `held` but lacks a nonzero `as_of`, it is an ordinary read failure; serving from the saved answer can increment the outage metric.
+For the two partial replies, each broker process logs at most one warning of each kind per minute, across all people:
 
 - `broker: Dispatch's person answer carries no member_kind_as_of, as a Dispatch older than this broker sends; answering each person from the last hold answer kept for them`
   Outside an intentional Dispatch rollback, check the Dispatch release and restore one that sends `member_kind_as_of`.
@@ -2318,11 +2321,16 @@ Each broker process logs at most one warning of each kind per minute, across all
   Check Dispatch's logs for the failed hold read; the broker can still save the member kind.
 
 When Dispatch cannot be reached, the broker keeps refusing anyone whose last answer said held.
-It serves a person with no saved hold or a saved not-held answer at the hold check, but a separate member-kind check without a current answer accepts only a saved full member kind less than one hour old.
+The hold check can serve a person with no saved hold or a saved not-held answer, but refuses if the deadline on a saved not-held answer has passed.
+A separate member-kind check without a current answer accepts only a saved full member kind less than one hour old.
 Watch `broker_hold_unchecked_total` and `broker_member_kind_unchecked_total` during an outage.
 If Dispatch refuses the broker's account, or the broker cannot read a needed saved hold or save a held answer, the hold check refuses with `503 HOLD_UNCHECKABLE`.
 Check the broker's issuer, audience and allowed subject when the broker logs `broker: Dispatch refused the broker's own account, so whether a person is held cannot be read`.
 See [`Gate.Decide` and its warnings](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/hold/hold.go) and [`keptKind`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/projectaccess/kept.go).
+
+The broker refuses a held person's new session connection to the NATS message bus, but a hold does not immediately close a connection that was already admitted.
+An open session ends no later than the earlier of the token's expiry and ten minutes after admission, or sooner if the answer that admitted it carried an earlier deadline.
+See [`decideSession`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/natscallout/decide.go) and [`TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/cipher/natscallout/storm_test.go).
 
 On a relayed approve or deny for a machine login or a box sign-in approval, the broker checks the approver's hold before starting the decision transaction.
 It asks Dispatch again if the request has time left to ask, even if a cached answer exists.
@@ -2572,6 +2580,7 @@ gets one until the broker is rolled forward again.
 - The model judge reads one Dispatch issue, its spec and the ask the reason cites, using the bearer from `BROKER_JUDGE_DISPATCH_TOKEN_FILE`.
   That same credential reads the assignee for a Legion worker pod's claim; it writes nothing to Dispatch.
   A projected Kubernetes service-account token cannot make those reads ([Dispatch and model access for the judge](#dispatch-and-model-access-for-the-judge)).
+  Dispatch enforces this in [`servesServiceToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/project_repositories.go); none of the judge's read routes is on a service-account list.
   The model call carries the broker's own Google identity, not the calling session's.
   The model receives the secret's name and rules, the request's reason and the issue, but no secret value.
   With `BROKER_JUDGE_MODEL_ACCOUNT` set, the broker first uses its principal's metadata access token to call `generateIdToken` at `iamcredentials.googleapis.com` on port 443.
