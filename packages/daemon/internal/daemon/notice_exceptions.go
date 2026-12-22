@@ -638,7 +638,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 	kept := notice.CatchUp != nil && notice.CatchUp.Kept != nil
 	var root string
 	stopped := false
-	if !holdsRole(held) {
+	if held.ProjectReleased() || !holdsRole(held) {
 		var lingers bool
 		var err error
 		root, lingers, err = r.issueTree(ctx, issue)
@@ -646,6 +646,13 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			return err
 		}
 		stopped = stoppedWithTree(lingers, held)
+		if lingers && !stopped && held.ProjectReleased() {
+			_, starts, err := r.bootStartComing(ctx, held)
+			if err != nil {
+				return err
+			}
+			stopped = !starts
+		}
 	}
 	_, decision := record.SpecDecision(notice.Kind)
 	lock := settleLocks{kept: kept || stopped && decision, handOver: kept && !stopped}

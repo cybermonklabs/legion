@@ -332,21 +332,19 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 1)
 	})
 
+	// On boot, replaying the merger's stored failure does not hold the issue. The workflow core
+	// owes the merger a start (worker_lost), but the closed design gate holds it, so the claim
+	// stays failed.
 	for _, tc := range []struct {
 		name  string
 		issue dequeueIssue
 		state supervise.ClaimState
-		// before puts the issue where the case reads it, nil where the boot already has.
-		before func(t *testing.T, issue dequeueIssue)
 	}{
 		{name: "a retired merger is not told", issue: retired, state: supervise.StateRetired},
-		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
+		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := tc.issue
-			if tc.before != nil {
-				tc.before(t, issue)
-			}
 			reads := rig.publish(t, issue, issue.head)
 			rig.await(t, "the message's row to end on the merger's claim", func() bool {
 				return len(rig.logged(t, dequeueMergerEnded, issue.key)) == 1 &&
@@ -1077,22 +1075,6 @@ func (r *dequeueRig) nobodyWoken(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if resumed, resumes := podResumes(t, r.pool, issue.key), len(resumesOf(r.rt, issue.merger)); resumed != 0 || resumes != 0 {
 		t.Fatalf("%d resumes are recorded for %s and the runtime resumed its merger %d times, want neither", resumed, issue.key, resumes)
-	}
-}
-
-// retryHeld is the architect's retry of issue's held merging phase (intake.RetryOrEscalate),
-// applied through the engine as the API's route applies it, once the boot's replay of the
-// merger's stored failure (replayTerminal, workflow's claimFailed) has held the phase. The retry
-// puts the issue back in merging and writes the start that relaunches the failed merger, which
-// the issue's closed design gate holds, so the merger's claim stays failed.
-func (r *dequeueRig) retryHeld(t *testing.T, issue dequeueIssue) {
-	t.Helper()
-	r.await(t, "the boot's replay of the merger's failure to hold the phase", func() bool {
-		return r.phase(t, issue.key) == phase.Held
-	})
-	applyFact(t, r.pool, "api", "retry:"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}, r.engine)
-	if stands := r.phase(t, issue.key); stands != phase.Merging {
-		t.Fatalf("%s stands in %s after the retry of its held phase, want %s", issue.key, stands, phase.Merging)
 	}
 }
 

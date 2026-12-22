@@ -5928,11 +5928,9 @@ flag and this section.
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the key-value buckets
-`envoy_listener` and `legion_tasks`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with
-`clickhouse-ci`. It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and
-`envoy-intake-slack`, and the object store `envoy_intake_bodies`. Apply these intake rows before
-starting the [webhook intake receiver](../cmd/intake-receiver/README.md).
+The table contains `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
+It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
+Apply these intake rows before starting the [webhook intake receiver](../cmd/intake-receiver/README.md).
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -6952,12 +6950,9 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
-`packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each. The
-NATS auth service answers each connection it admits with a grant of the same table
-([The auth service](docs/nats-hub.md#the-auth-service)),
-so a hub's static user and an admitted connection of the same kind hold the same lists, deny
-lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
-`-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
+`packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
+The NATS auth service answers each connection it admits with a grant of the same table ([The auth service](docs/nats-hub.md#the-auth-service)), so a hub's static user and an admitted connection of the same kind hold the same lists, deny lists included, but for the private-projects bucket's calls, which the auth service alone adds (below).
+Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' and the merge-state purge is the base `HostPermissions` and
@@ -7262,6 +7257,16 @@ The listener, listener-host, webhook-listener, host, Dispatch, session and edge 
 subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
+
+The topology provisioner creates `envoy_private_projects`, which holds one key per private Dispatch project and the completion marker `synced`.
+Dispatch binds it and writes keys; its auth-service grant (`natsgrant.PrivateProjectsWrite`) contains the five listener reads and `$KV.envoy_private_projects.>` for puts and deletes, but no stream create or update.
+The topology service receives the stream's info, create and update calls from the table.
+The auth service grants listeners and webhook listeners the five reads (`natsgrant.PrivateProjectsRead`); an edge listener receives neither grant.
+Static serving users receive neither grant.
+Each Dispatch process writes without a lease and retries when the provisioned bucket is missing.
+Before a listener has seen a synced listing, a missing or unsynced bucket is absent and no project is private; a refused read is unknown.
+After a synced listing, a missing, unsynced or refused bucket is unknown until another synced listing.
+The provisioner, Dispatch, auth service and listeners may roll out in any order; `deploy/README.md` (Private projects rollout) describes the states and checks.
 
 Then in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
@@ -7644,21 +7649,22 @@ acknowledges it, and is refused a publish on Dispatch's lane.
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the info, both create forms, pull and acknowledgements of
-`merge-bot-runner-events`, but no delete of that durable; the key-value calls for
-`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+on every Legion daemon's state lane); the info, unfiltered create, pull and acknowledgements of
+`dispatch-ci`, which Dispatch creates itself and never deletes; the info, both create forms, pull
+and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
+calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; and publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
 `gcp:NatsHub` user with `dispatchMachineId`
-holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
+holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
+binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
+`merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
-Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
-lane, `notifications.ci.>`, taken off, so it still publishes Dispatch's lane: `envoy-dispatch`
-publishes every event there. It keeps the CI lane open for the release pins the base entries' deny
-above names. It still denies GitHub's lane: Dispatch publishes nothing there, and its redelivery
-sweep asks GitHub to send a missed delivery to the webhook listener again. It also denies the
-listener's resume lane, `notifications.envoy.resume.>`, which holds each session's resume record:
-the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
+Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
+`notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
+Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
+It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
+resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
 user that could would write a whole record, a floor and the stream's id, which
 `$JS.API.STREAM.INFO` reads. A session that comes back would then start past the messages stored
@@ -7780,9 +7786,13 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, and its barrier key
   `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; and the snapshot and restore of every other
-  protected stream. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
-  backup`), is taken under a hold.
+  bucket; every stream's and consumer's delete; the stored-message get and the purge of
+  `ENVOY_NOTIFICATIONS`, which `envoy-dispatch ci-purge` sends after it records each range
+  `dispatch-ci` may still need as a gap
+  ([Purging the notification stream](docs/nats-hub.md#purging-the-notification-stream)); and the
+  snapshot and restore of every other protected stream. Every snapshot, and so every backup of a
+  copied bucket (`envoy-infra buckets backup`), and every purge of the notification stream is taken
+  under a hold.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,

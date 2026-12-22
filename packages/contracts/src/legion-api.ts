@@ -1941,13 +1941,14 @@ const legionCapabilityState = z.object({
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
- * credential file path left out (contract 35). Its keys are legion.yaml's own; the one the spec
- * names is typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
+ * credential file path left out (contract 35). Its keys are legion.yaml's own; the ones the spec
+ * names are typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
  * contract change. `max_fix_attempts` was typed here until contract 59 removed the key, and
  * `review_round_cap` until contract no-round-count removed it: the daemon counts no review rounds
  * and holds no cap on them. */
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
+  blocker_merge_ends_wait: z.boolean().optional(),
 });
 
 /** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and
@@ -2435,6 +2436,7 @@ const legionObservedClaim = z.object({
  * alone. */
 const legionObservedIssue = z.object({
   key: nonEmptyString,
+  generation: z.number().int().positive().optional(),
   phase: z.enum(LEGION_PHASES),
   stepRole: stepRole.optional(),
   tree: issueKey.optional(),
@@ -2471,11 +2473,11 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 
 /** The fields a state event's change names (the `state_change` outbox payload of
  * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
- * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
- * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
- * defines); and `designGate`, whether one step of the issue's design gate stands open
- * (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader that keeps
- * its history, so that each opening and closing of a gate has a time. */
+ * its phase, its generation, its tree, its admission slot, what it waits on from a person, one
+ * role's claim, and the role of its running step at `step` or held from it (`stepRole`, a role
+ * the deployment defines); and `designGate`, whether one step of the issue's design gate stands
+ * open (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader
+ * that keeps its history, so that each opening and closing of a gate has a time. */
 const LEGION_STATE_FIELDS = [
   "phase",
   "tree",
@@ -2483,13 +2485,14 @@ const LEGION_STATE_FIELDS = [
   "waitingOn",
   "claim",
   "stepRole",
+  "generation",
   "designGate",
 ] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
- * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, and the
- * running step's role; and a step's design-gate answer, `open` or `closed`, of which the route
- * serves no member of its own. */
+ * key of the tree's root, the slot's index, the `waitingOn` view, the claim's state, the running
+ * step's role, and the generation; and a step's design-gate answer, `open` or `closed`, of which
+ * the route serves no member of its own. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2497,12 +2500,14 @@ const legionStateFieldValues = {
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
   stepRole: stepRole,
+  generation: z.number().int().positive(),
   designGate: z.enum(["open", "closed"]),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no gate
- * row of the step — and as `old` on the issue's first write, or on a step's first registration. */
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no
+ * generation, no gate row of the step — and as `old` on the issue's first write, or on a step's
+ * first registration. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,
@@ -2511,6 +2516,7 @@ const legionStateValue = z
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
     legionStateFieldValues.stepRole,
+    legionStateFieldValues.generation,
     legionStateFieldValues.designGate,
   ])
   .nullable();
@@ -3213,6 +3219,11 @@ export const LegionPodUpdateResponse = z.object({
   opened: z.boolean().optional(),
 });
 
+/** `api.PodReleaseWarningHeader`: the complete warning on a successful confirmation covered by a
+ * recorded pause stop while the workflow or a retro keeps the pod live. It is a response header,
+ * not a JSON field, so older clients can still parse the unchanged records body. */
+export const LEGION_POD_RELEASE_WARNING_HEADER = "Legion-Pod-Release-Warning";
+
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
  * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
  * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
@@ -3246,9 +3257,16 @@ export const LegionControllerNoticeResponse = z.object({
  * a runtime that cannot say which pod the issue has (`POD_UNREAD`), a pod it does not keep
  * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
  * read, keeps its pod whatever a person says, and so does work that an earlier read of the same pod
- * found, until a role pushes it; and a request while a role of the issue is in a turn, whose work
- * can write to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry
- * answers the route 404 `no route`. The confirmation stops no role and ends no turn. */
+ * found, until a role pushes it. A recorded pause stop that covers the pod while the workflow or a
+ * retro keeps it live adds `LEGION_POD_RELEASE_WARNING_HEADER` to the successful response rather
+ * than refusing consent. A stop still owed by a machine does not trigger the warning. Neither
+ * kind of stop lets idle release, an update round or a launch use the confirmation. Only a later
+ * left-pod close may use it once the issue has left the workflow and no retro holds the pod. To
+ * preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md,
+ * "Carrying unpushed work out of an issue's pod".
+ * The daemon also refuses a request while a role of the issue is in a turn, whose work can write
+ * to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the operation answers
+ * the route 404 `no route`. The confirmation stops no role and ends no turn. */
 export const LegionPodReleaseConfirmationRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -3260,9 +3278,11 @@ export const LegionPodReleaseConfirmationRequest = z.strictObject({
 
 /** `api.PodReleaseRecordsView`, what the controller's confirmation answers: the issue's records of
  * its pods that no path could read, the confirmation among them (`legionPodReleaseRecords`). The
- * same request for the same pod and fence answers the record on file, its first person and moment
- * kept. The `legion` tool's confirm_pod_release hands the answer to its agent whole, which is no
- * read, so the reader takes every field as optional (`LEGION_ANSWER_READS`). */
+ * same request for the same pod and fence answers the original record if the refusal checks still
+ * pass, with any applicable `LEGION_POD_RELEASE_WARNING_HEADER` warning again. A newly recorded
+ * pause stop adds that warning without changing the original record or the HTTP 200 body. The
+ * `legion` tool's confirm_pod_release hands the records to its agent whole, which is no read, so
+ * the reader takes every field as optional (`LEGION_ANSWER_READS`). */
 export const LegionPodReleaseRecordsResponse = legionPodReleaseRecords;
 
 /** `api.OperatorClaim`, the body of the operator routes that act on one claim (`POST
