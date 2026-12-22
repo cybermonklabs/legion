@@ -15,8 +15,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/delivery-rank", Auth: authAny,
-		// The handler holds every issue it reads to the projects its caller sees, by the gate's
-		// one read of them (deliveryRankReadable), and its path names no row.
+		// The handler holds every issue it reads to the projects its caller sees, read in the
+		// rank's own snapshot (deliveryRankReadable), and its path names no row.
 		Sight:    sightFiltered,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
@@ -68,20 +68,20 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	// The projects are read before the rank's snapshot opens, so a read of them never takes a
-	// second connection inside it.
-	readable, err := s.deliveryRankReadable(ctx, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-
+	// The projects are read first in the rank's snapshot, on its own connection, so the issues it
+	// reads are held to the grants of that snapshot (deliveryRankReadable): a project the caller
+	// lost after the sight gate's read lends no rank, whatever was written in it since.
+	readable, err := deliveryRankReadable(ctx, tx, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var readAt time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&readAt); err != nil {
 		s.writeHandlerError(w, r, err)
