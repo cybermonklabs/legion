@@ -251,7 +251,8 @@ def dispatch_rig_test(script, size, deadline, natsd, fixturebuckets, data):
 
 # The entry scripts of lib/rig.sh's Dispatch server: each starts this checkout's envoy-dispatch on
 # a database of its own, beside the fake Envoy listener (and the fake GitHub where it reads one),
-# and drives it with Bun clients.
+# and drives it with Bun clients. Each is medium, but verification-results, whose uncached runs on
+# the build cluster took 126 s and 158 s, which is large.
 _FAKE_SERVICES = "//packages/dispatch:reads_scripts_e2e"
 
 DISPATCH_RIG_PROOFS = {
@@ -269,7 +270,7 @@ DISPATCH_RIG_PROOFS = {
     ]),
     # It runs the `dispatch` command a person runs (VERIFICATION_RESULTS_E2E_DISPATCH_CLI unset), and
     # reads the quoted-metadata fixture beside its driver.
-    "verification-results.sh": struct(natsd = True, fixturebuckets = False, data = [
+    "verification-results.sh": struct(size = "large", natsd = True, fixturebuckets = False, data = [
         "e2e/testdata/quoted-metadata-neutral.json",
         "e2e/verification-results.ts",
         _FAKE_SERVICES,
@@ -292,10 +293,11 @@ def live_proofs():
             data = getattr(proof, "data", []),
         )
     for script, proof in DISPATCH_RIG_PROOFS.items():
+        size = getattr(proof, "size", "medium")
         dispatch_rig_test(
             script = script,
-            size = "large",
-            deadline = _DEADLINES["large"],
+            size = size,
+            deadline = _DEADLINES[size],
             natsd = proof.natsd,
             fixturebuckets = proof.fixturebuckets,
             data = proof.data,
