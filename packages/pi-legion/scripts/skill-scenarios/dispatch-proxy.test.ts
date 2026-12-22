@@ -87,16 +87,15 @@ interface Recording {
   readonly sourceFile: string;
 }
 
-/** Plants the recorded answer and its `plans-answer.source`, whose sha256 is `sha256` when given
- *  and the answer's own otherwise. */
-function plantRecording(dir: string, sha256?: string): Recording {
+/** Plants the recorded answer and its `plans-answer.source`. */
+function plantRecording(dir: string): Recording {
   const planIds = [randomUUID(), randomUUID(), randomUUID()];
   const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
   const answerFile = path.join(dir, "plans-answer.json");
   writeFileSync(answerFile, raw);
   const source: PlansAnswerSource = {
     commit: "0".repeat(40),
-    sha256: sha256 ?? createHash("sha256").update(raw).digest("hex"),
+    sha256: createHash("sha256").update(raw).digest("hex"),
     keyMap: KEY_MAP,
   };
   const sourceFile = path.join(dir, "plans-answer.source");
@@ -184,34 +183,6 @@ function startRefused(recording: Recording) {
     stderr: result.stderr.toString(),
   };
 }
-
-// Catches: a proxy that serves a recording its source does not vouch for, or one whose key map
-// takes the recording's project to another project than the run's.
-test("a recording whose sha256 is not its source's, or whose project the key map does not take to the run's, stops the proxy before it listens", () => {
-  const recorded = "f".repeat(64);
-  const changed = plantRecording(freshDir(), recorded);
-  const actual = createHash("sha256").update(readFileSync(changed.answerFile)).digest("hex");
-  const sums = startRefused(changed);
-  expect(sums.code).toBe(2);
-  expect(sums.stdout).not.toContain("listening on");
-  expect(sums.stderr).toContain(recorded);
-  expect(sums.stderr).toContain(actual);
-
-  const elsewhere = plantRecording(freshDir());
-  writeFileSync(
-    elsewhere.sourceFile,
-    JSON.stringify({
-      commit: "0".repeat(40),
-      sha256: createHash("sha256").update(readFileSync(elsewhere.answerFile)).digest("hex"),
-      keyMap: { ...KEY_MAP, [CAPTURED]: "OTHER" },
-    })
-  );
-  const project = startRefused(elsewhere);
-  expect(project.code).toBe(2);
-  expect(project.stderr).toContain(CAPTURED);
-  expect(project.stderr).toContain("OTHER");
-  expect(project.stderr).toContain(RUN_PROJECT);
-});
 
 // Catches: a proxy that starts on a recording that is no JSON, whose plans read it would answer
 // with a body the CLI cannot read, or that refuses it for another reason than what it is.

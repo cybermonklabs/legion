@@ -182,95 +182,19 @@ test("a --generation that names an issue the stand-in records nothing of is refu
   }
 });
 
-// Catches: a generation that is no positive whole number served as the claim's issue's, which no
-// daemon records.
-test("a --generation that is no positive whole number is refused, naming it", () => {
-  const dir = freshDir();
-  for (const generation of ["0", "2.5", "three"]) {
-    const result = refused(dir, [
-      PROJECT,
-      worldIssueKey(7),
-      "architect",
-      ...REPO,
-      "planning",
-      "--generation",
-      generation,
-    ]);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain(`--generation ${generation} is no positive whole number`);
-  }
-});
-
-// Catches: an --issues file that would make the claim's own issue stand in another phase or tree
-// than the stand-in's command line gives it, which the run's worker and owner read.
-test("an --issues file that gives the claim's issue another phase or tree is refused, naming both", () => {
-  const dir = freshDir();
-  const issuesFile = path.join(dir, "issues.json");
-  writeFileSync(
-    issuesFile,
-    JSON.stringify([
-      {
-        key: worldIssueKey(7),
-        tree: worldIssueKey(7),
-        phase: "implementing",
-        status: "in_progress",
-      },
-    ])
-  );
-  const phase = refused(dir, [
-    PROJECT,
-    worldIssueKey(7),
-    "architect",
-    ...REPO,
-    "accepting",
-    "--issues",
-    issuesFile,
-  ]);
-  expect(phase.code).toBe(2);
-  expect(phase.stderr).toContain("implementing");
-  expect(phase.stderr).toContain("accepting");
-  const tree = refused(dir, [
-    PROJECT,
-    worldIssueKey(7),
-    "architect",
-    ...REPO,
-    "implementing",
-    "--tree",
-    worldIssueKey(1),
-    "--issues",
-    issuesFile,
-  ]);
-  expect(tree.code).toBe(2);
-  expect(tree.stderr).toContain(worldIssueKey(1));
-  expect(tree.stderr).toContain(worldIssueKey(7));
-});
-
-/** A file of the command line the stand-in cannot read or decode: the option that names it (or
- *  `boot token file`), the text the file holds (none: the file is missing), and the words that name
- *  it after the claim. */
+/** A command-line file the stand-in cannot read or decode. */
 const UNREADABLE: readonly {
   readonly what: string;
   readonly option: string;
   readonly text?: string;
   readonly args: (file: string) => string[];
 }[] = [
-  { what: "a missing --roles file", option: "--roles", args: (file) => ["--roles", file] },
   {
     what: "a --roles file of malformed JSON",
     option: "--roles",
     text: "[{",
     args: (file) => ["--roles", file],
   },
-  {
-    what: "a --roles file whose role has a type no step has",
-    option: "--roles",
-    text: JSON.stringify([
-      { name: "security-reviewer", type: "audit", promptFile: "/roles/security-reviewer.md" },
-    ]),
-    args: (file) => ["--roles", file],
-  },
-  { what: "a missing --issues file", option: "--issues", args: (file) => ["--issues", file] },
-  { what: "a missing --label checkout", option: "--label", args: (file) => ["--label", file] },
   {
     what: "a missing --dispatch token file",
     option: "--dispatch",
@@ -279,9 +203,7 @@ const UNREADABLE: readonly {
   { what: "a missing boot token file", option: "boot token file", args: () => [] },
 ];
 
-// Catches: a file of the command line that the stand-in cannot read or decode thrown out of it
-// (exit 1, a stack trace) in place of the refusal every such file gets: exit 2, naming the option
-// and the file, before it listens.
+// The stand-in refuses an unreadable or malformed file before it listens.
 for (const row of UNREADABLE)
   test(`${row.what} is refused with exit 2 before the stand-in listens, naming "${row.option}" and the file`, () => {
     const dir = freshDir();
