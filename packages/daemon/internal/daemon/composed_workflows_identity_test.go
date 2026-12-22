@@ -220,7 +220,11 @@ func compositionStepsCLI(t *testing.T, base, issue string) string {
 
 func composedNested(t *testing.T) {
 	control := os.Getenv("COMPOSED_WORKFLOWS_CONTROL")
-	if control != "nested-no-acceptance" && !t.Run("nested join and refusals", runVNested) {
+	if control != "nested-no-acceptance" && !t.Run("nested join and refusals", func(t *testing.T) {
+		// This run publishes GitHub events. Do not leave them in the broker used by the acceptance run.
+		t.Setenv(liveNATSURLEnv, workflowNATS(t))
+		runVNested(t)
+	}) {
 		return
 	}
 	if !t.Run("explicit acceptance", func(t *testing.T) {
