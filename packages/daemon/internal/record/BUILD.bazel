@@ -30,6 +30,7 @@ go_library(
         "design_news_store.go",
         "dispatch_issues.go",
         "fact_writes.go",
+        "first_plan_kept.go",
         "forward_merge.go",
         "gate_basis.go",
         "gate_publish.go",
