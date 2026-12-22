@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -35,7 +36,7 @@ func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		issues, err := records.LiveIssues(ctx, tx, "LEGION")
 		must(t, err)
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFactsUnder(ctx, tx, records, "LEGION", issues, nil, SlotRule{}, ghrepo.Renames{})
 		must(t, err)
 		line, _ := Waiting(issues, nil, facts)
 		if !inLine(line, child) {

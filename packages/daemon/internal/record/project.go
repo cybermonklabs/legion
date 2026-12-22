@@ -1108,12 +1108,12 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // released, where any is), the three judgements of a parent's open children — the started parents'
 // (LineFacts.StartedParentWaits), the children-first waits ChildWaitsOf hands on and those of the
 // parents held before their retro or merge (LineFacts.RetroHolds) — from one read of the children
-// with the plans those judgements need (readChildWaits: no read where no issue can wait on its
-// children, and a fixed number where any can), after the children, where any parent is held before
+// with the plans those judgements need (readChildWaits batches the reads and loads the stored
+// plans and work only where an earlier plan can be kept), after the children, where any parent is held before
 // its retro or merge, the roots resting on them (RestingRootsOn: two reads, and none where no
 // parent is held so), and the selected pull requests for accepting parents and saved terminal
-// starts in one statement (childHoldPullRequests). project is the Dispatch project key and
-// steps are the deployment's gated design steps.
+// starts in one statement (childHoldPullRequests). project is the Dispatch project key, steps
+// are the deployment's gated design steps, and renames is its repository rename configuration.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -1124,11 +1124,7 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // false, and the member of that tree read design_gate where the state read the ladder's own
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
-func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
-	return readLineFacts(ctx, tx, store, project, issues, steps, ghrepo.Renames{})
-}
-
-func readLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep, renames ghrepo.Renames) (LineFacts, error) {
+func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep, renames ghrepo.Renames) (LineFacts, error) {
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1294,7 +1290,7 @@ func ownPullsMerged(own map[string]Issue, held []string, pulls map[string]*PullR
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule, renames ghrepo.Renames,
 ) (LineFacts, error) {
-	facts, err := readLineFacts(ctx, tx, store, project, issues, steps, renames)
+	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps, renames)
 	if err != nil {
 		return LineFacts{}, err
 	}

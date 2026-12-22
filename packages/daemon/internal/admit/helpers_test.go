@@ -291,7 +291,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, project string, steps []recor
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, project, issues, steps)
+		facts, err := record.ReadLineFactsUnder(ctx, tx, records, project, issues, steps, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

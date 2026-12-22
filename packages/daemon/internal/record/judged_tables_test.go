@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -30,13 +31,14 @@ import (
 //   - a start the project owes;
 //   - an admitted child whose Dispatch row has a claim and waits on an unfinished issue, and that
 //     has an open child of its own in Dispatch;
+//   - an admitted parent whose first step keeps an earlier owner's plan for an unmerged run;
 //   - a member whose parent is done;
 //   - a member of a tree whose root is done;
 //   - a member at a step of a role the deployment defines, with that step's open run, whose
 //     record computes its step role from the step-run rows (stepRoleSQL), so the judgement's
 //     read of it reads step_starts.
 //
-// The test reads the slots and judges the admission as a pass does (blockers.JudgeAdmission), in a
+// The test reads the slots and judges the admission as a pass does (blockers.JudgeAdmissionUnder), in a
 // new transaction. Then it reads in that same transaction each user table that Postgres counts a
 // scan of (pg_stat_xact_user_tables), and fails with the name of each scanned table that is not on
 // the list. It reads those counts at the start of the transaction too, and takes as scanned only
@@ -53,6 +55,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		member, doneParent               = "LEGION-4", "LEGION-5"
 		stepping                         = "LEGION-6"
 		doneRoot, doneRootMember         = "LEGION-10", "LEGION-11"
+		keptParent, keptChild             = "LEGION-12", "LEGION-13"
 	)
 	issue := func(key, tree, parent string, at phase.Phase, status string) record.Issue {
 		seeded := record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: status,
@@ -73,6 +76,34 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			issue(doneRootMember, doneRoot, doneRoot, phase.Admitted, "todo"),
 		} {
 			seedAt(t, tx, seeded, seeded.Phase)
+		}
+		kept := issue(keptParent, root, root, phase.Admitted, "todo")
+		kept.Generation = 2
+		seedAt(t, tx, kept, kept.Phase)
+		earlierGiver, err := claim.AgentToken("legion", doneRoot, claim.Agent(claim.RoleArchitect))
+		if err != nil {
+			return err
+		}
+		earlierVersion := record.PlanVersion{Issue: keptParent, Generation: 1, Version: 1, ArtifactID: "artifact-older-plan",
+			Source: record.PlanSourceOwner, GivenBy: earlierGiver, GivenAt: now.Add(-time.Minute)}
+		earlierPlace := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		earlierTask := record.PlanTask{Issue: keptParent, Generation: 1, Task: "keep", PlanVersion: 1, BlockText: "Keep the work.",
+			State: record.TaskRunning, Place: earlierPlace}
+		earlierStep := record.PlanStep{Issue: keptParent, Generation: 1, Task: "keep", Position: 1,
+			Role: string(claim.RoleImplementer), Type: "implementation"}
+		if err := records.PutPlan(ctx, tx, earlierVersion, []record.PlanTask{earlierTask}, []record.PlanStep{earlierStep}); err != nil {
+			return err
+		}
+		earlierID, err := recordtest.TaskOf(ctx, tx, records, keptParent, 1, earlierTask.Task)
+		if err != nil {
+			return err
+		}
+		implementer, err := claim.AgentToken("legion", keptParent, claim.Agent(claim.RoleImplementer))
+		if err != nil {
+			return err
+		}
+		if _, err := startTestRun(ctx, tx, earlierID, earlierPlace, implementer, string(claim.RoleImplementer), record.RunEntry{}, now.Add(-time.Minute)); err != nil {
+			return err
 		}
 		// The member at step: its plan `implementer checker`, its task running at the checker's
 		// step, and that step's open run, the run the record of it reads its step role from.
@@ -110,6 +141,8 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			{Key: child, Project: "LEGION", Seq: 2, Status: record.Carry("todo"), Parent: record.Carry(root),
 				Blockers: record.Carry([]string{blocker}), ClaimedBy: "user:alice", ClaimSeq: 2},
 			{Key: grandchild, Project: "LEGION", Seq: 3, Status: record.Carry("todo"), Parent: record.Carry(child),
+				Blockers: record.Carry[[]string](nil)},
+			{Key: keptChild, Project: "LEGION", Seq: 4, Status: record.Carry("todo"), Parent: record.Carry(keptParent),
 				Blockers: record.Carry[[]string](nil)},
 			{Key: blocker, Project: "LEGION", Seq: 4, Status: record.Carry("in_progress"), Parent: record.Carry(""),
 				Blockers: record.Carry[[]string](nil)},
@@ -159,7 +192,8 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the slots: %v", err)
 	}
-	judged, err := blockers.JudgeAdmission(ctx, tx, records, "LEGION", []record.DesignStep{record.DesignStepSpec}, slots, 3, now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, tx, records, "LEGION", []record.DesignStep{record.DesignStepSpec},
+		record.SlotRule{}, ghrepo.Renames{}, slots, 3, now)
 	if err != nil {
 		t.Fatalf("judge the admission: %v", err)
 	}
@@ -172,7 +206,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		"the owed start":                  len(facts.OwedRows) > 0,
 		"the done parent":                 len(facts.Parents) > 0,
 		"the done root":                   len(facts.Roots) > 0,
-		"the child's open Dispatch child": len(facts.ChildWaits) > 0,
+		"the child's open Dispatch child": len(facts.ChildWaits[child].Open) > 0,
 		"the child's Dispatch row":        len(judged.Rows[child].Blockers) > 0,
 	} {
 		if !found {
@@ -182,6 +216,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if len(unread) > 0 {
 		slices.Sort(unread)
 		t.Fatalf("the judgement did not read %s: the seed no longer makes every read of a judgement", strings.Join(unread, ", "))
+	}
+	if wait, waits := facts.ChildWaits[keptParent]; waits {
+		t.Fatalf("admission holds %s on %+v, want it to select the earlier owner's plan that still has a run", keptParent, wait.Open)
 	}
 
 	var scanned []string
@@ -193,6 +230,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	slices.Sort(scanned)
 	if !slices.Contains(scanned, "issues") {
 		t.Fatalf("the transaction counts scans of %v and none of issues: Postgres counted none of the judgement's reads", scanned)
+	}
+	if !slices.Contains(scanned, "plan_roles") || !slices.Contains(scanned, "run_retros") {
+		t.Fatalf("the transaction counted reads of %v, want plan_roles and run_retros from the kept-plan selection", scanned)
 	}
 	var outside []string
 	for _, table := range scanned {

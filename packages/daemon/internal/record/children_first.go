@@ -73,12 +73,10 @@ func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 // children can hold the start. It also reads the children of started parents, including those
 // held before retro, and the current plan source of parents with a saved start.
 //
-// Its reads do not grow with the number of parents: one of the mirror's children of every parent a
-// judgement reads, one of the daemon's record of every child, one of the plan versions of the
-// candidates and waiting parents, and a fixed number more for the candidates' first plans
-// (firstPlanVersions); none where no issue can wait on its children. It runs under the one fact lock
-// every fact takes (intake.ApplyFact), so a read per parent would cost a round trip per parent on
-// every fact.
+// The pass batches the mirror's child rows, the daemon's record of each child, the current plan
+// versions of candidates and waiting parents, and the inputs to each candidate's first plan.
+// Only a candidate whose first step can keep an earlier plan needs per-issue reads of its
+// stored plans and work (firstPlanVersions). The pass runs under the intake fact lock.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts *LineFacts,
 	pass *passChain,
 ) (map[string]ChildWait, error) {

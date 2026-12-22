@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,7 +18,7 @@ import (
 // A child can start before its root merges, but its work still holds the root's close.
 
 // lineOffersASlot says whether the waiting line offers key one of the project's slots, read as
-// an admission pass reads it (record.ReadLineFacts, record.Waiting).
+// an admission pass reads it (record.ReadLineFactsUnder, record.Waiting).
 func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 	t.Helper()
 	offered := false
@@ -27,7 +28,7 @@ func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFactsUnder(t.Context(), tx, records, "LEGION", issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			return err
 		}

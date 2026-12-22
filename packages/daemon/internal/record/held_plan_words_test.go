@@ -39,7 +39,7 @@ func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 }
 
 // withRetroHolds is facts with the three holds on the acceptance of each parent among issues held
-// before its retro put together as ReadLineFacts puts them (retroHoldsOf): over issues and the
+// before its retro put together as ReadLineFactsUnder puts them (retroHoldsOf): over issues and the
 // records above them facts carries (LineFacts.Parents), with the open Dispatch children and the
 // resting roots a case gives each parent.
 func withRetroHolds(facts LineFacts, issues []Issue, children map[string]ChildWait, resting map[string][]RestingRoot) LineFacts {

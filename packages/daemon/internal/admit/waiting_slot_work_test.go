@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -256,7 +257,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("list the project's issues: %v", err)
 			}
-			facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+			facts, err := record.ReadLineFactsUnder(ctx, tx, records, testProject, issues, admission.engine.GatedSteps(), record.SlotRule{}, ghrepo.Renames{})
 			if err != nil {
 				t.Fatalf("read the line facts: %v", err)
 			}

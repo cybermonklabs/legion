@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -80,7 +81,7 @@ func TestTheJudgedAdmissionBlockIsTheBlockTheStateServes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the slots: %v", err)
 			}
-			judged, err := blockers.JudgeAdmission(ctx, nil, records, "LEGION", nil, slots, tc.cap, projectedAt)
+			judged, err := blockers.JudgeAdmissionUnder(ctx, nil, records, "LEGION", nil, record.SlotRule{}, ghrepo.Renames{}, slots, tc.cap, projectedAt)
 			if err != nil {
 				t.Fatalf("JudgeAdmission: %v", err)
 			}

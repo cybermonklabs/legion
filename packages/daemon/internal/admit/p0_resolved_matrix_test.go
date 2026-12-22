@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -143,7 +144,7 @@ func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFactsUnder(ctx, tx, records, testProject, issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
@@ -674,7 +675,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if err != nil {
 			t.Fatalf("list slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+		facts, err := record.ReadLineFactsUnder(ctx, tx, records, testProject, issues, admission.engine.GatedSteps(), record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

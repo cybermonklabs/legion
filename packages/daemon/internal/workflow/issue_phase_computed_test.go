@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -159,7 +160,7 @@ func openRunEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role)
 }
 
 // openChildrenJudged is the key of each open Dispatch child key waits on as the admission pass
-// judges it (record.ReadLineFacts over the project's live issues: LineFacts.StartedParentWaits),
+// judges it (record.ReadLineFactsUnder over the project's live issues: LineFacts.StartedParentWaits),
 // the judgement the pass moves a started parent into awaiting_children by and takes it back by;
 // none where key waits on no open child.
 func openChildrenJudged(t *testing.T, pool *pgxpool.Pool, key string) []string {
@@ -171,7 +172,7 @@ func openChildrenJudged(t *testing.T, pool *pgxpool.Pool, key string) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFactsUnder(t.Context(), tx, records, "LEGION", issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		for _, child := range facts.StartedParentWaits[key].Open {
 			open = append(open, child.Key)
 		}

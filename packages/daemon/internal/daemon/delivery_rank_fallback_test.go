@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -97,7 +98,7 @@ func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 		if err != nil {
 			return nil, err
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, records, rankLineProject, nil, slots, 1, time.Now())
+		judged, err := blockers.JudgeAdmissionUnder(ctx, tx, records, rankLineProject, nil, record.SlotRule{}, ghrepo.Renames{}, slots, 1, time.Now())
 		return judged.Block.Waiting, err
 	})
 	if err != nil {

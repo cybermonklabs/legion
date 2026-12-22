@@ -273,7 +273,7 @@ func TestBootReconcileHoldsATodoUnderAnUnreleasedChildOfALiveTree(t *testing.T) 
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, "CAPTURE", issues, nil)
+		facts, err := record.ReadLineFactsUnder(ctx, tx, records, "CAPTURE", issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			return err
 		}
@@ -466,7 +466,7 @@ func (l *ancestryLine) waiting(key string) bool {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, l.records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFactsUnder(context.Background(), tx, l.records, "LEGION", issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		line, _ := record.Waiting(issues, slots, facts)
 		waiting = slices.ContainsFunc(line, func(entry record.LineEntry) bool { return entry.Issue.Key == key })
 		return err

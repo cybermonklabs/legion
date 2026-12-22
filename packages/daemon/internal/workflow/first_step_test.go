@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -257,7 +258,8 @@ func TestFirstStartAgreesWithChildrenFirstOnTheOwnersPlan(t *testing.T) {
 		t.Helper()
 		counts := &firstPlanReadCount{Store: engine.store}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			facts, err := record.ReadLineFacts(t.Context(), tx, counts, root.Project, []record.Issue{root}, engine.GatedSteps())
+			facts, err := record.ReadLineFactsUnder(t.Context(), tx, counts, root.Project, []record.Issue{root}, engine.GatedSteps(),
+				record.SlotRule{}, ghrepo.Renames{})
 			if err != nil {
 				return err
 			}
@@ -313,7 +315,8 @@ func TestFirstStartAgreesWithChildrenFirstOnARetainedEarlierOwnersPlan(t *testin
 
 	var waits bool
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		facts, err := record.ReadLineFacts(t.Context(), tx, engine.store, root.Project, []record.Issue{root}, engine.GatedSteps())
+		facts, err := record.ReadLineFactsUnder(t.Context(), tx, engine.store, root.Project, []record.Issue{root}, engine.GatedSteps(),
+			record.SlotRule{}, ghrepo.Renames{})
 		if err == nil {
 			_, waits = record.ChildWaitsOf(facts)[root.Key]
 		}
@@ -389,7 +392,8 @@ func TestFirstStartAgreesWithChildrenFirstOnAKeptEarlierPlan(t *testing.T) {
 			readmitted := issueOf(t, pool, engine, root.Key)
 			var waits bool
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				facts, err := record.ReadLineFacts(t.Context(), tx, engine.store, readmitted.Project, []record.Issue{readmitted}, engine.GatedSteps())
+				facts, err := record.ReadLineFactsUnder(t.Context(), tx, engine.store, readmitted.Project, []record.Issue{readmitted}, engine.GatedSteps(),
+					record.SlotRule{}, ghrepo.Renames{})
 				if err != nil {
 					return err
 				}

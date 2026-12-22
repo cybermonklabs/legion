@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -99,7 +100,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
 
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFactsUnder(ctx, tx, records, "LEGION", issues, nil, SlotRule{}, ghrepo.Renames{})
 		must(t, err)
 		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{
 			{Key: readyChild, Status: "todo", Released: true},

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -393,7 +394,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the slots: %v", err)
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, slots, r.src.admissionCap, observedAt)
+		judged, err := blockers.JudgeAdmissionUnder(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, record.SlotRule{}, ghrepo.Renames{}, slots, r.src.admissionCap, observedAt)
 		if err != nil {
 			t.Fatalf("judge the admission: %v", err)
 		}

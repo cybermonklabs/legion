@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -211,7 +212,7 @@ func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx p
 		if err != nil {
 			return err
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, r.cfg.Project, r.cfg.Gates.Steps(), slots, r.cfg.AdmissionCap, r.now)
+		judged, err := blockers.JudgeAdmissionUnder(ctx, tx, r.scoped, r.cfg.Project, r.cfg.Gates.Steps(), record.SlotRule{}, ghrepo.Renames{}, slots, r.cfg.AdmissionCap, r.now)
 		if err != nil {
 			return err
 		}

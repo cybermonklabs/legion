@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -147,7 +148,7 @@ func passFacts(t *testing.T, pool *pgxpool.Pool) (record.LineFacts, []record.Slo
 		if slots, err = records.Slots(ctx, tx); err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		if facts, err = record.ReadLineFacts(ctx, tx, records, testProject, issues, nil); err != nil {
+		if facts, err = record.ReadLineFactsUnder(ctx, tx, records, testProject, issues, nil, record.SlotRule{}, ghrepo.Renames{}); err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if _, facts, _, _, err = blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, fixedNow); err != nil {
@@ -709,7 +710,7 @@ func lineMoves(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 		if err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
+		facts, err := record.ReadLineFactsUnder(ctx, tx, records, testProject, issues, admission.engine.GatedSteps(), record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

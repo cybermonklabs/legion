@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -45,7 +46,7 @@ func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFactsUnder(ctx, tx, records, "LEGION", issues, nil, SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}

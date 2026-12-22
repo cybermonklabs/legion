@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -191,7 +192,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the project's issues: %v", err)
 		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
+		facts, err := record.ReadLineFactsUnder(ctx, tx, records, testProject, issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

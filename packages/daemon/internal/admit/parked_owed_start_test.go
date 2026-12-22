@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -63,7 +64,7 @@ func TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt(t *testing.T) 
 		if err != nil {
 			t.Fatalf("list the live issues: %v", err)
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues, nil)
+		facts, err := record.ReadLineFactsUnder(context.Background(), tx, record.NewStore(), testProject, issues, nil, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			t.Fatalf("read the line's facts: %v", err)
 		}

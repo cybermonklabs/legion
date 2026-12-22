@@ -30,12 +30,12 @@ type AdmissionJudgement struct {
 	Live map[string]struct{}
 }
 
-// JudgeAdmission is project's admission block, judged from one read of tx: the project's live
+// JudgeAdmissionUnder is project's admission block, judged from one read of tx: the project's live
 // records (record.Store.LiveIssues), its own slots among slots, every project's as the caller read
 // them in tx (record.Store.Slots, record.OwnSlots), the pass's facts (record.ReadLineFacts) under
 // the design-gate steps the deployment gates, and the line those leave (JudgeLine), from which
-// AdmissionOf builds the block under cap. now is the caller's clock, the one thing the judgement
-// reads beside the records (JudgeLine).
+// AdmissionOf builds the block under cap. The slot rule and repository renames are the deployment's.
+// now is the caller's clock, the one thing the judgement reads beside the records (JudgeLine).
 //
 // It is the state route's judgement of the block, for the whole state (projection.Project) and for
 // the observed view (projection.Observe) alike; AdmissionOf says which judgement each reader of
@@ -44,17 +44,6 @@ type AdmissionJudgement struct {
 // and the two cannot differ for any record of the project. The records a live read leaves out
 // still reach the judgement where it needs them: a done parent on a chain (LineFacts.Parents) and
 // a done or parked root (LineFacts.Roots), each read by ReadLineFacts.
-func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	slots []record.Slot, cap int, now time.Time,
-) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, ghrepo.Renames{}, slots, cap, now)
-}
-
-// JudgeAdmissionUnder is JudgeAdmission for a reader that judges under rule, as
-// record.ReadLineFactsUnder is record.ReadLineFacts for one: the facts are read with rule set on
-// them, so the line, the waits and the held words of the block are rule's. The state projection
-// judges under the rule it was handed (projection.Inputs.SlotRule), which for the daemon is its
-// own, and JudgeAdmission judges under the daemon's own.
 func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	rule record.SlotRule, renames ghrepo.Renames, slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {

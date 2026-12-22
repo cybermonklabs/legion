@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -211,7 +212,7 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 }
 
 // waitingLine is the keys of the admission waiting line, built by record.Waiting over
-// record.ReadLineFacts from the stored state. The real pass judges the line through
+// record.ReadLineFactsUnder from the stored state. The real pass judges the line through
 // blockers.JudgeLine, which also fills the held set and the waits (record.LineFacts.Held,
 // ChildWaits and Waits); this leaves them empty.
 func waitingLine(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
@@ -227,7 +228,7 @@ func waitingLine(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues, engine.cfg.Steps)
+		facts, err := record.ReadLineFactsUnder(t.Context(), tx, store, "LEGION", issues, engine.cfg.Steps, record.SlotRule{}, ghrepo.Renames{})
 		if err != nil {
 			return err
 		}

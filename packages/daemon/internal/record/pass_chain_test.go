@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -68,7 +69,7 @@ func allocated(do func()) uint64 {
 // The records above the pass are many (aboveRecords, which the read of them answers), each a done
 // tree of its own that no walk climbs, so one copy of them outweighs everything else the pass,
 // its line and its held list allocate. Their bytes, less those of the read of those records
-// (ReadParents, which ReadLineFacts makes as it is) and of the one walk that lists every record of
+// (ReadParents, which ReadLineFactsUnder makes as it is) and of the one walk that lists every record of
 // the chain (openBeneathIn, for the held root), are a whole number of chains, each the bytes of
 // one build (chainOf). The band around one catches a walk that builds a copy of its own, which
 // adds one chain: a line and a held list that each build their own bring the pass to three.
@@ -123,7 +124,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		var dropped, heldRows []HeldIssue
 		var err error
 		pass := allocated(func() {
-			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
+			if facts, err = ReadLineFactsUnder(ctx, tx, records, "LEGION", issues, nil, SlotRule{}, ghrepo.Renames{}); err != nil {
 				return
 			}
 			// The line is handed the children-first waits as blockers.JudgeLine hands them on.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -191,7 +192,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			if err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			facts, err := record.ReadLineFacts(scoped, tx, store, "LEGION", issues, engine.cfg.Steps)
+			facts, err := record.ReadLineFactsUnder(scoped, tx, store, "LEGION", issues, engine.cfg.Steps, record.SlotRule{}, ghrepo.Renames{})
 			if err != nil {
 				t.Fatalf("read the line facts: %v", err)
 			}
