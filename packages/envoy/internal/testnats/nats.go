@@ -114,13 +114,14 @@ func init() {
 // TestMain: os.Exit(testnats.Main(m)). A TestMain that composes with another fixture's Main calls
 // MainRun instead.
 func Main(m *testing.M) int {
-	return MainRun(m.Run)
+	return MainRun(func() int { return testwait.Run(m) })
 }
 
 // MainRun runs the package's tests through run, then shuts the shared server down and removes its
 // store if a test started it, and returns the exit code. A package whose tests use URL calls it
-// from TestMain, directly or composed with another fixture's Main:
-// os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })).
+// from TestMain, directly or composed with another fixture's Main, with a run that runs the tests
+// through testwait.Run:
+// os.Exit(storetest.Run(func() int { return testnats.MainRun(func() int { return testwait.Run(m) }) })).
 func MainRun(run func() int) int {
 	mainRuns = true
 	code := run()
@@ -144,7 +145,7 @@ func MainRun(run func() int) int {
 func URL(t testing.TB) string {
 	t.Helper()
 	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m) or testnats.MainRun(m.Run), which shuts the shared NATS server down")
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
 	}
 	return sharedServer(t).url(t)
 }
@@ -213,12 +214,10 @@ func (s *sharedTB) Errorf(format string, args ...any) {
 // (runAfterTests) every wait there gives up at the test binary's deadline itself rather than
 // testwait's margin before it (testwait.DeadlineGivingUpAt): the margin is room for go test's
 // alarm, which m.Run has turned off by then. That deadline is the earlier of the test's, where it
-// has one (a benchmark has none), and the one a TestMain counts (testwait.MainDeadline): testing
-// counts the test's from when m.Run starts its alarm, after the TestMain's setup, while
-// MainDeadline counts from the process's start and, for a Bazel target given a deadline, comes
-// no later than the TERM bazel/sh/deadline.sh sends the run, which a Go test binary ignores, and
-// 30 s or more before its KILL. So a shutdown that has not ended by then is reported, naming the
-// server, before the kill.
+// has one (a benchmark has none), and the one a TestMain counts (testwait.MainDeadline): when go
+// test's alarm rings, or, for a Bazel target given a deadline, the end of bazel/sh/deadline.sh's
+// budget where that comes first, 5 s before the TERM the script sends. So a shutdown that has not
+// ended by then is reported, naming the server, before that TERM.
 func (s *sharedTB) Deadline() (time.Time, bool) {
 	var deadline time.Time
 	bounded := false
@@ -2090,8 +2089,7 @@ func Context(t testing.TB) context.Context {
 }
 
 // waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect. Kept separate
-// so its transient boundary has a direct unit test.
+// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {

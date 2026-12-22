@@ -330,9 +330,9 @@ func TestMainRunWaitsForAShutdownPastTheGiveUpAfterTheTests(t *testing.T) {
 }
 
 // A shutdown after the last test that has not ended at the test binary's deadline fails the binary
-// then, naming the server (stop), rather than holding it to a kill that prints nothing: under
-// Bazel, the TERM of a target's deadline, which the binary ignores, and the KILL 30 s later
-// (bazel/sh/deadline.sh). Here the server's shutdown never ends, and the deadline is 2 s ahead.
+// then, naming the server (stop), rather than holding it to a TERM that prints nothing: under
+// Bazel, the TERM bazel/sh/deadline.sh sends 5 s after its budget's end. Here the server's
+// shutdown never ends, and the deadline is 2 s ahead.
 func TestMainRunFailsAShutdownAfterTheTestsThatOutlastsTheDeadline(t *testing.T) {
 	// Not parallel: it sets the package's shared server, which every other test's URL reads.
 	server, _, letGo := heldShutdown(t)
@@ -376,11 +376,10 @@ func TestASharedTBAfterTheTestsGivesUpAtTheDeadlineATestMainCounts(t *testing.T)
 	}
 }
 
-// The deadline a TestMain counts is no later than the end of the run's Bazel deadline, which
-// bazel/sh/deadline.sh exports as LEGION_DEADLINE_END, in epoch seconds rounded down, so no later
-// than the TERM it sends: a runner that starts the binary late, such as a service test starting its
-// services first, moves the -timeout span's end past it. Here that end is 5 s ahead, before the
-// binary's own deadline.
+// The deadline a TestMain counts is no later than the end of bazel/sh/deadline.sh's budget, which
+// it exports as LEGION_DEADLINE_END, 5 s before its TERM: a runner that starts the binary late,
+// such as a service test starting its services first, moves the -timeout span's end past it. Here
+// that end is 5 s ahead, before the binary's own deadline.
 func TestTheDeadlineATestMainCountsIsNoLaterThanTheRunsDeadlineEnd(t *testing.T) {
 	// Not parallel: it sets LEGION_DEADLINE_END, which MainDeadline reads.
 	end := time.Unix(time.Now().Add(5*time.Second).Unix(), 0)

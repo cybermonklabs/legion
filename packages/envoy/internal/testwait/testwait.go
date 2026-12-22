@@ -130,7 +130,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -618,27 +617,19 @@ func MainGiveUpAt() (time.Time, bool) {
 	return lessMargin(flagDeadline())
 }
 
-// MainDeadline is the test binary's deadline as a TestMain counts it: the -timeout flag's span from
-// the process's start (MainGiveUpAt before its margin is taken off), or the end of the run's Bazel
-// deadline where that comes first, and false when there is neither. Code that runs after m.Run,
-// which turns testing's alarm off once the tests have run, has no use for that margin and may wait
-// up to it. The end of the run's deadline is LEGION_DEADLINE_END, which bazel/sh/deadline.sh sets
-// for a target given a deadline: the deadline's end in epoch seconds, rounded down, so no later
-// than the TERM it sends at that deadline, which a Go test binary ignores, and 30 s or more before
-// the KILL after it. A runner that starts the binary late, such as the services a service test
-// starts first, does not move it, where it moves the -timeout span's end. It parses the command
-// line as MainGiveUpAt does.
+// MainDeadline is the test binary's deadline as a TestMain counts it: when go test's alarm rings
+// (flagDeadline), or the end of bazel/sh/deadline.sh's budget where that comes first
+// (shared.ByOuterDeadline), and false when there is neither. Code that runs after m.Run, which turns
+// testing's alarm off once the tests have run, has no use for MainGiveUpAt's margin and may wait up
+// to it. The budget's end is LEGION_DEADLINE_END, which deadline.sh exports for a target given a
+// deadline, 5 s before the TERM it sends the target, and a runner that starts the binary late,
+// such as the services a service test starts first, does not move it. It parses the command line
+// as MainGiveUpAt does.
 func MainDeadline() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()
 	}
-	deadline, bounded := flagDeadline()
-	if seconds, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64); err == nil {
-		if end := time.Unix(seconds, 0); !bounded || end.Before(deadline) {
-			deadline, bounded = end, true
-		}
-	}
-	return deadline, bounded
+	return shared.ByOuterDeadline(flagDeadline())
 }
 
 // DeadlineGivingUpAt is the deadline a stand-in for a test reports, through its Deadline method,
@@ -656,9 +647,13 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-margin), true
 }
 
-// flagDeadline is the -timeout flag's span from the process's start, and false when the flag is
-// absent or 0.
+// flagDeadline is when go test's alarm rings as Run recorded it (shared.AlarmDeadline), once the
+// TestMain has run its tests through Run; before that, or in a binary whose TestMain does not, the
+// -timeout flag's span from the process's start. It is false when the flag is absent or 0.
 func flagDeadline() (time.Time, bool) {
+	if at, set := shared.AlarmDeadline(); set {
+		return at, true
+	}
 	timeout := flag.Lookup("test.timeout")
 	if timeout == nil {
 		return time.Time{}, false
