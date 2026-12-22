@@ -293,7 +293,7 @@ func (s *memoryClaims) ReserveOperatorTreeCleanup(_ context.Context, project, tr
 	return treelifecycle.Lifecycle{Project: project, Tree: tree, Epoch: 1, Authority: treelifecycle.AuthorityOperator, CleanupStarted: true}, true, nil
 }
 
-func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, _ uint64, releaser store.TreeReleaser) error {
+func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, _ uint64, releaser store.TreeReleaser, _ ...func(context.Context, pgx.Tx, string) error) error {
 	return releaser.CleanupTree(ctx, tree)
 }
 

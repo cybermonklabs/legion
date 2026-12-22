@@ -891,7 +891,7 @@ func TestAReopenedChildReentersItsTree(t *testing.T) {
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
 					}
-					lifecycle, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", root, treelififecycle.AuthorityWorkflow)
+					lifecycle, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", root, treelifecycle.AuthorityWorkflow)
 					if err != nil {
 						t.Fatal(err)
 					}
