@@ -15,7 +15,9 @@ var _ = declareRoute(routeDecl{
 		"the maximum length of one block in an item body, in UTF-16 code units. item_blocks is the maximum " +
 		"number of blocks in one item body. ask_options is the maximum number of options in an ask. ask_units " +
 		"is the maximum combined length of the question and all option labels and descriptions, in UTF-16 " +
-		"code units. event_body_units is the maximum length of a body that an event includes in full, in " +
+		"code units. ask_question_units is the maximum length of a new ask's question, and " +
+		"approval_summary_units is the maximum length of an approval request's summary, both in UTF-16 code units. " +
+		"event_body_units is the maximum length of a body that an event includes in full, in " +
 		"UTF-16 code units. request_bytes is the maximum size of a JSON request body without a route-specific " +
 		"limit, in UTF-8 bytes. document_bytes is the maximum size of a Markdown document, in UTF-8 bytes. " +
 		"handoff_bytes is the maximum size of the decoded handoff body, in UTF-8 bytes. The dispatch limits " +

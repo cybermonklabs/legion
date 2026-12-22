@@ -259,13 +259,15 @@ starts. When the list leaves older items out, its last line says how many; `disp
 reads them all. The request waits at most 800 ms for the list and carries the last one read when
 Dispatch does not answer.
 
-`dispatch ask` limits the submitted question to 1,000 UTF-16 units, not counting options or
-references and images the command appends. The command accepts questions without options. When
-the question offers choices, give each choice its own `--option` so the reader can select it.
+`dispatch ask` checks the question before it adds links and images.
+When the question offers choices, give each choice its own `--option` so the reader can select it.
+Put supporting facts in the issue or in a document it links to.
 
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
 
+- a new question sent to the API may have at most 1,000 UTF-16 code units, including links and images appended by the command;
+- an approval request's summary may have at most 1,000 UTF-16 code units, before Dispatch adds the document name and version;
 - an ask's question and its options together are at most 32,000 characters, with at most eight
   options;
 - a comment or message body is bounded block by block: each block — a paragraph, list, quote,
@@ -340,7 +342,8 @@ A person's answered ask is their decision: it stays in the spec, and your readin
 it as a `:::reading` block.
 
 When every ask block is settled and the spec proposes something the person has not already
-agreed to, run `dispatch request-approval` with a short `--summary` of what is new. The person
+agreed to, run `dispatch request-approval` with a short `--summary` of what is new.
+The command checks the length before it sends a request. The person
 approves that version, or requests changes with a reason. Their answer to an ask block, its
 resolve or decline, and the issue's close or reopen each write one version. When the answer,
 resolve, decline, close or reopen is that version's whole change, the version changes only that

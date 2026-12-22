@@ -218,6 +218,8 @@ function answerFor(
         item_blocks: 32768,
         ask_options: 8,
         ask_units: 32000,
+        ask_question_units: 1000,
+        approval_summary_units: 1000,
         event_body_units: 32000,
         request_bytes: 1048576,
         document_bytes: 1048576,

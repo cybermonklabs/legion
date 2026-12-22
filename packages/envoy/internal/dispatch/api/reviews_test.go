@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -260,22 +259,18 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 			t.Fatalf("summary %q: status=%d body=%s", blank, refused.Code, refused.Body.String())
 		}
 	}
-	// "Approve spec.md (version 9999999999)?", the question at the longest version a request can
-	// reach, the space after it and the fixed options leave the rest of the ask bound for the
-	// summary; each "é" is one UTF-16 unit and two bytes, and the padding around a summary is
-	// not part of it.
-	room := contracts.DispatchEventBodyMax -
-		docs.AskWordingUnits(docs.ApprovalQuestion(approvalOf("spec.md", maxApprovalVersion), ""), approvalAskOptions) - 1
-	over := strings.Repeat("é", room+1)
-	overCap := "summary is 1 characters over the " + strconv.Itoa(room) + "-character limit (" + strconv.Itoa(room+1) + "/" + strconv.Itoa(room) + ")"
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) || !strings.Contains(refused.Body.String(), overCap) {
+	// The summary limit counts UTF-16 units before Dispatch trims the summary or renders
+	// the rest of the approval question. Each "é" is one code unit and two bytes.
+	atCap := strings.Repeat("é", 997)
+	padded := "  " + atCap + "\n"
+	over := padded + " "
+	const overCap = "Shorten the summary to 1,000 characters or fewer"
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"SUMMARY_INPUT"`) || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 	if got := readApproval(t, handler, issue.PrimaryArtifactID); got.Approval.State != "draft" {
 		t.Fatalf("approval after refused requests = %#v, want draft with nothing opened", got.Approval)
 	}
-	atCap := strings.Repeat("é", room)
-	padded := "  " + atCap + "\n"
 	first := request(issue.PrimaryArtifactID, &padded)
 	if first.Code != http.StatusCreated {
 		t.Fatalf("summary at the cap: status=%d body=%s", first.Code, first.Body.String())
@@ -299,7 +294,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 		t.Fatalf("ask events after a refused rewording = %#v, want the opening alone", counts)
 	}
 	// The cap is checked before the turn, as on every request.
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) {
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap on a repeat at the same version: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 
@@ -311,7 +306,7 @@ func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 	}
 
 	// Once the latest version is approved a request opens nothing, and its summary is still checked.
-	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"CAP_EXCEEDED"`) {
+	if refused := request(issue.PrimaryArtifactID, &over); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), overCap) {
 		t.Fatalf("summary over the cap on an approved document: status=%d body=%s", refused.Code, refused.Body.String())
 	}
 	if satisfied := request(issue.PrimaryArtifactID, &other); satisfied.Code != http.StatusOK || !strings.Contains(satisfied.Body.String(), `"ask":null`) || !strings.Contains(satisfied.Body.String(), `"state":"approved"`) {
@@ -374,16 +369,7 @@ func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.
 			"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"actor": sessionActor(), "summary": summary})
 	}
-	refused := request(strings.Repeat("é", contracts.DispatchEventBodyMax))
-	match := regexp.MustCompile(`the (\d+)-character limit`).FindStringSubmatch(refused.Body.String())
-	if refused.Code != http.StatusBadRequest || match == nil {
-		t.Fatalf("summary past the cap: status=%d body=%s, want CAP_EXCEEDED naming the limit", refused.Code, refused.Body.String())
-	}
-	limit, err := strconv.Atoi(match[1])
-	if err != nil {
-		t.Fatalf("parse the summary limit %q: %v", match[1], err)
-	}
-	summary := strings.Repeat("é", limit)
+	summary := strings.Repeat("é", 1000)
 	requested := request(summary)
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval with the longest summary: status=%d body=%s", requested.Code, requested.Body.String())

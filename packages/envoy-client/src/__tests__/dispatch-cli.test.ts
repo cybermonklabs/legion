@@ -2985,6 +2985,17 @@ describe("the dispatch CLI", () => {
     expect(dry).toEqual(call);
   });
 
+  test("request-approval refuses a 1001-unit summary before sending a request", async () => {
+    const argv = ["request-approval", "--issue", "DSP-1", "--summary"];
+    const summary = `${"x".repeat(999)}😀`;
+    const call = await run([...argv, summary], omp);
+    expect(requests).toEqual([]);
+    expect(call.code, call.stdout).toBe(2);
+    expect(call.stdout).toMatch(
+      /^- The summary is 1001 UTF-16 units\. Shorten it to 1000 or fewer\./m
+    );
+  });
+
   test("the follow notice is printed once per ask across processes", async () => {
     const ask = ["ask", "--issue", "DSP-1", "--question", "Which way?", "--option", "A"];
     const first = await run(ask, omp);
