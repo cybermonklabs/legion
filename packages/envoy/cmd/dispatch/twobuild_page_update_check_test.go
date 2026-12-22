@@ -146,12 +146,12 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 	}
 }
 
-// This tree's process stores a page update U that parks on a predecessor P, with its marker. The
-// earlier build then boots alone, its boot's compaction sweep folds the document's rows, U's
-// bytes among them, into one row, and it serves the document without U's list item. This tree
-// boots again, loads the compacted history, still keeps U apart by its marker, which now names the
-// folded row, and when a page sends P it refuses U, keeps the page open and removes U's client
-// from the store.
+// This tree's process stores a page update U that parks on a predecessor P, with its marker, and
+// stores the document's read floor before it. The earlier build then boots alone: the storage guard
+// refuses its boot sweep's fold of the document's rows (DSG01), so they stay as stored, and it
+// serves the document without U's list item. This tree boots again, loads that history, still
+// keeps U apart by its marker, which names U's own row, and when a page sends P it refuses U, keeps
+// the page open and removes U's client from the store.
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
@@ -160,7 +160,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	ctx := context.Background()
 	project := uniqueProjectKey(t, "MARK")
 	current.createProject(t, project, "Markers beside an earlier build")
-	_, id := current.createIssueIn(t, project, "The earlier build compacts a marked history", checkedPageSeed)
+	_, id := current.createIssueIn(t, project, "The earlier build meets a marked history", checkedPageSeed)
 	page := checkedPageRoom(t, current, id)
 	base := checkedPageRoomDoc(t, page)
 	state := crdt.EncodeStateAsUpdateV1(base, nil)
@@ -177,8 +177,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		return markerVersion, markerVersion > 0
 	})
 	rowsAfterU := checkedPageRows(t, b.database, id)
-	// Write one ordinary edit after U so the earlier build's compaction folds U's marked row into
-	// a higher version: the smallest-row-at-or-above rule must then map markerVersion to that row.
+	// One ordinary edit after U, which the refusal of U keeps.
 	checkedPageApply(t, page.Doc, parking.valid)
 	if err := page.Write(ygsync.EncodeUpdate(parking.valid)); err != nil {
 		t.Fatalf("send the edit after U: %v", err)
@@ -197,7 +196,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	stop(t, current)
 
 	// The document's rows come of age, and nothing owes its settlement or holds this hour's sweep,
-	// so the earlier build's boot sweep folds them, by its own code.
+	// so the earlier build's boot sweep tries to fold them, by its own code.
 	for _, statement := range []string{
 		`delete from doc_settlements_pending where artifact_id = $1`,
 		`update doc_updates set created_at = now() - interval '1 hour' where artifact_id = $1`,
@@ -211,16 +210,25 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	}
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
 	checkedPageLogBuild(t, b.previousName(), earlier)
-	folded := testwait.Until(t, "the earlier build's compaction sweep to fold the document", func() ([]checkedPageRow, bool) {
-		folded := checkedPageRows(t, b.database, id)
-		return folded, len(folded) == 1
+	refused := testwait.Until(t, "the storage guard to refuse the earlier build's compaction of the document", func() ([]string, bool) {
+		lines := earlier.logLines("dispatch: compact a document", "room="+id)
+		return lines, len(lines) > 0
 	})
-	logCheckedPageRows(t, b.database, id, "after the earlier build's compaction")
-	if folded[0].version != rows[len(rows)-1].version || folded[0].version <= markerVersion {
-		t.Fatalf("the compaction folded the rows into version %d (marker at %d), want the head %d above the marker", folded[0].version, markerVersion, rows[len(rows)-1].version)
+	if !strings.Contains(refused[0], "DSG01") {
+		t.Fatalf("the earlier build's compaction of the document failed with no refusal of the storage guard: %s", refused[0])
 	}
-	if !checkedPageHasClient(t, folded[0].update, checkedPageInvalidClient) {
-		t.Fatal("the earlier build's compaction dropped U's bytes")
+	t.Logf("the earlier build's refused compaction: %s", refused[0])
+	kept := logCheckedPageRows(t, b.database, id, "after the earlier build's refused compaction")
+	if len(kept) != len(rows) || kept[len(kept)-1].version != rows[len(rows)-1].version {
+		t.Fatalf("the document holds %d rows to version %d after the earlier build's sweep, want its %d rows to version %d as stored",
+			len(kept), kept[len(kept)-1].version, len(rows), rows[len(rows)-1].version)
+	}
+	ownRow := int64(0)
+	for _, row := range rows {
+		if row.version >= markerVersion {
+			ownRow = row.version
+			break
+		}
 	}
 	var named int64
 	if err := b.database.Pool.QueryRow(ctx, `
@@ -229,8 +237,8 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 		where g.artifact_id = $1 and g.client = $2`, id, int64(checkedPageInvalidClient)).Scan(&named); err != nil {
 		t.Fatalf("read the row U's marker names: %v", err)
 	}
-	if named != folded[0].version {
-		t.Fatalf("U's marker names row %d, want the folded row %d", named, folded[0].version)
+	if named != ownRow {
+		t.Fatalf("U's marker names row %d, want U's own row %d", named, ownRow)
 	}
 	earlierPage := checkedPageRoom(t, earlier, id)
 	requireCheckedPageSame(t, checkedPageRoomDoc(t, earlierPage), withValid, "the earlier build's room")
@@ -242,8 +250,8 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	current = b.startCurrent(t, checkedPageSettleEnv)
 	sender := checkedPageRoom(t, current, id)
 	observer := checkedPageRoom(t, current, id)
-	requireCheckedPageSame(t, checkedPageRoomDoc(t, observer), withValid, "this tree's room on the compacted history")
-	requireCheckedPageSame(t, checkedPageStored(t, b.database, id), withValid, "the real stored load of the compacted history")
+	requireCheckedPageSame(t, checkedPageRoomDoc(t, observer), withValid, "this tree's room on the stored history")
+	requireCheckedPageSame(t, checkedPageStored(t, b.database, id), withValid, "the real stored load of the stored history")
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	checkedPageApply(t, want, parking.valid, parking.predecessor)
 	checkedPageApply(t, sender.Doc, parking.predecessor)
