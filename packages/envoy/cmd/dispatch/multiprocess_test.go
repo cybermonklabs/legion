@@ -3662,6 +3662,17 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	// has had three polling intervals to try for the hold.
 	proxy := pair.proxy(holder)
 	proxy.Cut()
+	// Control: keep the PostgreSQL connection working but reject this hold's renewals.
+	if _, err := pair.database.Pool.Exec(t.Context(), `
+		create function reject_delivery_renewal() returns trigger language plpgsql as $$
+		begin return null; end;
+		$$;
+		create trigger reject_delivery_renewal before update of expires_at on duty_holds
+		for each row when (old.name = 'delivery-intake-delivery-events' and old.holder = new.holder)
+		execute function reject_delivery_renewal();
+	`); err != nil {
+		t.Fatalf("plant the delivery renewal fault: %v", err)
+	}
 	cutAt := time.Now()
 	var disconnectedAt, lastExpiry time.Time
 	renewals := 0
