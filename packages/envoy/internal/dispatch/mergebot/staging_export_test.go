@@ -183,6 +183,25 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	}
 }
 
+func TestLegionStagingRequiresCIAtTheStagedHead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, head, conclusion string
+		state                  RunState
+	}{
+		{"ci", "sha", "success", RunGreen},
+		{"ci", "sha", "failure", RunRed},
+		{"ci", "other", "success", RunIncomplete},
+		{"ci", "sha", "skipped", RunIncomplete},
+		{CIOKCheck, "sha", "success", RunIncomplete},
+	} {
+		jobs := []RunJob{{Name: row.name, HeadSHA: row.head, Status: "completed", Conclusion: row.conclusion}}
+		if got := judgeRun(jobs, "sha"); got != row.state {
+			t.Errorf("%s %s at %s: staging verdict = %s, want %s", row.name, row.conclusion, row.head, got, row.state)
+		}
+	}
+}
+
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
 		"Download this run's selection", "Pull the test container images",
