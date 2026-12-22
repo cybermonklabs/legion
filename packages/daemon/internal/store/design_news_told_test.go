@@ -36,6 +36,8 @@ func newToldRig(t *testing.T) *toldRig {
 	r := &toldRig{keptRig: newKeptRig(t)}
 	r.issue(toldRoot, toldRoot)
 	r.issue(toldChild, toldRoot)
+	r.exec(`insert into design_gates (issue, step, artifact_id, latest_version) values
+		($1, 'spec', 'artifact-spec', 5), ($1, 'criteria', 'artifact-checks', 2)`, toldRoot)
 	token, err := claim.NewToken("legion", toldChild, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +58,9 @@ func (r *toldRig) tell(issue string, audience record.DesignAudience, versions ma
 		r.t.Fatal(err)
 	}
 	r.exec(`insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
-		values ($1, $2, design_news_scope($1), $3, $4, $5)
+		select $1::text, $2::text, design_news_scope($1),
+			coalesce(jsonb_object_agg(design_news_document(gate.step, gate.artifact_id), seeded.value), '{}'::jsonb), $4::boolean, $5::timestamptz
+		from jsonb_each($3::jsonb) seeded join design_gates gate on gate.issue = design_news_scope($1) and gate.step = seeded.key
 		on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions, opening_owed = excluded.opening_owed`,
 		issue, string(audience), encoded, openingOwed, r.at)
 }
@@ -307,7 +311,7 @@ func TestAFoldKeepsAWriteOfTheSameRowThatCommitsWhileItWaits(t *testing.T) {
 		t.Fatalf("read the fill's backend: %v", err)
 	}
 	if _, err := fill.Exec(r.ctx, `insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
-		values ($1, 'holder', design_news_scope($1), '{"criteria": 2}', false, $2)
+		values ($1, 'holder', design_news_scope($1), jsonb_build_object(design_news_document('criteria', 'artifact-checks'), 2), false, $2)
 		on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions || design_news_told.versions`, toldChild, r.at); err != nil {
 		t.Fatalf("fill the child's holder row: %v", err)
 	}
@@ -554,7 +558,7 @@ func TestARetirementOfAConfirmedTaskGivesBackWhatItsTurnHasNotMadeFinal(t *testi
 func (r *toldRig) agentRecord(agent claim.Agent) (read, stored int) {
 	r.t.Helper()
 	if err := r.store.Pool().QueryRow(r.ctx, `select coalesce((told.versions ->> 'spec')::int, -1),
-			coalesce((select (stored.versions ->> 'spec')::int from design_news_told stored
+			coalesce((select (stored.versions ->> design_news_document('spec', 'artifact-spec'))::int from design_news_told stored
 				where stored.issue = told.issue and stored.audience = told.audience and stored.agent = told.agent), -1)
 		from design_news_told_in($1) told where told.issue = $2 and told.audience = 'holder' and told.agent = $3`,
 		toldRoot, toldChild, string(agent)).Scan(&read, &stored); err != nil {
@@ -584,7 +588,7 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 			t.Fatalf("put the claim of %s: %v", agent, err)
 		}
 		r.exec(`insert into design_news_told (issue, audience, agent, lifecycle_tree, session, versions, told_at)
-			values ($1, 'holder', $2, design_news_scope($1), $3, '{"spec": 3}', $4)`,
+			values ($1, 'holder', $2, design_news_scope($1), $3, jsonb_build_object(design_news_document('spec', 'artifact-spec'), 3), $4)`,
 			toldChild, string(agent), "ses-"+string(agent), r.at)
 	}
 	task := func(agent claim.Agent, to int) supervise.Delivery {
@@ -728,7 +732,8 @@ func TestTheMarkOfARecordsOpeningOrdersItsLastWrite(t *testing.T) {
 			[]record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", To: 3}}, r.at); err != nil {
 			return err
 		}
-		return records.FillTold(ctx, tx, toldChild, toldRoot, record.AudienceHolder, reviewer, map[record.DesignStep]int{record.DesignStepCriteria: 1}, r.at)
+		return records.FillTold(ctx, tx, toldChild, toldRoot, record.AudienceHolder, reviewer,
+			[]record.ToldVersion{{Step: record.DesignStepCriteria, ArtifactID: "artifact-checks", Version: 1}}, r.at)
 	})
 	if got := read(reviewer); got.OpeningMark != last {
 		t.Fatalf("a raise and a fill moved the reviewer's mark to %d, want %d", got.OpeningMark, last)

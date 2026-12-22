@@ -283,6 +283,13 @@ func TestTheDesignNewsMigrationLeavesAMemberThatRunsNoStepOwedWhatItsOneRowOwed(
 			LatestVersion: 5, ApprovedVersion: new(5)}); err != nil {
 			return err
 		}
+		// The old migration does not know about documents. Give its migrated versions the
+		// fixture's known document so the current reader still tests the opening-credit mark.
+		if _, err := tx.Exec(ctx, `update design_news_told set versions = versions ||
+			jsonb_build_object(design_news_document('spec', 'doc-1'), versions->'spec')
+			where issue = 'LEGION-2' and versions ? 'spec'`); err != nil {
+			return err
+		}
 		facts, err := record.TreeNewsFacts(ctx, records, tx, nil, "LEGION-1")
 		news = record.OwedNews(facts)
 		return err

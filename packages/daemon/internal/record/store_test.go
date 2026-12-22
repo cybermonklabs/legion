@@ -4438,9 +4438,13 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + "."}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
 			LatestVersion: 3, ApprovedVersion: new(3)}))
-		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
+		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", []NewsItem{
+			{Step: DesignStepSpec, ArtifactID: "doc-" + root.Key, To: 3},
+		}, at))
 	}
-	must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
+	must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", []NewsItem{
+		{Step: DesignStepSpec, ArtifactID: "doc-" + root.Key, To: 3},
+	}, at))
 }
 
 // A next change of an issue clears the facts of the generation it leaves and keeps the gate:

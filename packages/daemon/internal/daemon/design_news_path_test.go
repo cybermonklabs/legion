@@ -208,16 +208,21 @@ func (r *newsPathRig) member(m pathMember, i int) {
 func (r *newsPathRig) told(issue string, audience record.DesignAudience, version int) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.RaiseTold(r.ctx, tx, issue, audience, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: version}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, issue, audience, "",
+			[]record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: pathDoc, To: version}}, time.Now())
 	})
 }
 
 // raisedTo is the raise of each step of versions to its version from whatever the row took
 // (record.Store.RaiseTold with no From): what a case seeds a told row with.
-func raisedTo(versions map[record.DesignStep]int) []record.NewsItem {
+func raisedTo(versions map[record.DesignStep]int, spec, criteria string) []record.NewsItem {
 	items := make([]record.NewsItem, 0, len(versions))
 	for step, version := range versions {
-		items = append(items, record.NewsItem{Step: step, To: version})
+		artifact := spec
+		if step == record.DesignStepCriteria {
+			artifact = criteria
+		}
+		items = append(items, record.NewsItem{Step: step, ArtifactID: artifact, To: version})
 	}
 	return items
 }

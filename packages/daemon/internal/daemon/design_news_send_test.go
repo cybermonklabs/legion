@@ -71,7 +71,7 @@ func newNewsRig(t *testing.T) *newsRig {
 			{newsReviewed, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}},
 			{newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}},
 		} {
-			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
+			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions, "artifact-spec", "artifact-checks"), time.Now()); err != nil {
 				return err
 			}
 		}
@@ -331,7 +331,8 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 
 	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, newsTested, newsRoot, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, newsTested, newsRoot, record.AudienceHolder, "",
+			[]record.ToldVersion{{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", Version: 4}}, time.Now())
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, tester)
 	if !strings.Contains(task, unreadWords) || strings.Contains(task, "since version 4") {

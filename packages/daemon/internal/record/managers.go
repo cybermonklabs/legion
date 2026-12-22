@@ -41,9 +41,9 @@ func (s *Postgres) IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) 
 	return managers, nil
 }
 
-// PutIssueManager freezes the legacy handoff key's tree run before moving management.
-// Keep ended attempts too: a report may have committed and its reply been lost before
-// another open attempt blocked the move into the receiving environment.
+// PutIssueManager saves the old tree run's decimal digits for the handoff key before moving
+// management. Keep ended attempts too: a report may have committed and its reply been lost
+// before another open attempt blocked the move into the receiving environment.
 func (s *Postgres) PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, m Manager) error {
 	_, err := tx.Exec(ctx, `with prior as (
 		select case when manager.managed_away then manager.tree else owner.tree end as tree
@@ -57,11 +57,11 @@ func (s *Postgres) PutIssueManager(ctx context.Context, tx pgx.Tx, issue string,
 		returning tree, managed_away
 	), frozen_handoffs as (
 		update step_starts attempt
-		set handoff_tree_run = coalesce(nullif(root.tree_generation, 0), root.generation)
+		set handoff_attempt = coalesce(nullif(root.tree_generation, 0), nullif(root.generation, 0))::text
 		from issues member left join issues root on root.key = member.tree cross join written
 		where member.key = $1 and written.tree <> member.tree
 		  and attempt.issue = member.key and attempt.generation = member.generation
-		  and attempt.handoff_tree_run = 0
+		  and attempt.handoff_attempt is null
 	)
 	update issues set design_news_moved = true from prior, written
 	where issues.key = $1 and not issues.design_news_moved and written.managed_away and written.tree <> prior.tree`,

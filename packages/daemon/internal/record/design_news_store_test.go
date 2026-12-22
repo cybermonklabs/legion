@@ -16,10 +16,14 @@ import (
 
 // raisedTo is the raise of each step of versions to its version from whatever the row took
 // (Postgres.RaiseTold with no From): what a case seeds a told row with.
-func raisedTo(versions map[DesignStep]int) []NewsItem {
+func raisedTo(versions map[DesignStep]int, spec, criteria string) []NewsItem {
 	items := make([]NewsItem, 0, len(versions))
 	for step, version := range versions {
-		items = append(items, NewsItem{Step: step, To: version})
+		artifact := spec
+		if step == DesignStepCriteria {
+			artifact = criteria
+		}
+		items = append(items, NewsItem{Step: step, ArtifactID: artifact, To: version})
 	}
 	return items
 }
@@ -78,9 +82,9 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepCriteria: 2}), at.Add(2*time.Hour)))
-		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}), at.Add(3*time.Hour)))
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at.Add(3*time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepCriteria: 2}, "", "doc-criteria"), at.Add(2*time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, "doc-spec", "doc-criteria"), at.Add(3*time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}, "doc-spec", ""), at.Add(3*time.Hour)))
 	})
 	if got := toldOf(child.Key, AudienceHolder).Versions; !reflect.DeepEqual(got, map[DesignStep]int{DesignStepSpec: 3, DesignStepCriteria: 2}) {
 		t.Fatalf("%s's versions after the raises = %v, want spec 3 kept against a lower raise and criteria filled at 2", child.Key, got)
@@ -220,13 +224,20 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	var settled, rows []DesignTold
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, root, root.Phase)
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4}))
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}, "doc-spec", ""), at))
 		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, "", true))
 		var err error
 		settled, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
-		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceHolder, "", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
-		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceArchitect, "", map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
+		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceHolder, "", []ToldVersion{
+			{Step: DesignStepSpec, ArtifactID: "doc-spec", Version: 2},
+			{Step: DesignStepCriteria, ArtifactID: "doc-criteria", Version: 1},
+		}, at.Add(time.Hour)))
+		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceArchitect, "", []ToldVersion{
+			{Step: DesignStepSpec, ArtifactID: "doc-spec", Version: 3},
+		}, at.Add(time.Hour)))
 		rows, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
 	})
@@ -241,6 +252,33 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("the told rows after the fills = %+v, want %+v: the known spec kept at 4, the unknown criteria filled at 1, the opening still owed, and the architect's row written", rows, want)
 	}
+}
+
+func TestAFillOfAnEarlierDocumentDoesNotTellTheReplacement(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	root := issueFixture("LEGION-310")
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, root, root.Phase)
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-b", LatestVersion: 2, ApprovedVersion: new(2)}))
+		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceHolder, "", []ToldVersion{
+			{Step: DesignStepSpec, ArtifactID: "doc-a", Version: 8},
+		}, time.Now().UTC()))
+		rows, err := records.TreeTold(ctx, tx, root.Key)
+		must(t, err)
+		if got, known := ToldRow(rows, root.Key, AudienceHolder, "").Took(DesignStepSpec); known {
+			t.Errorf("after filling the earlier document's version 8, the replacement's version is known as %d; want it unknown", got)
+		}
+		must(t, records.FillTold(ctx, tx, root.Key, root.Key, AudienceHolder, "", []ToldVersion{
+			{Step: DesignStepSpec, ArtifactID: "doc-b", Version: 1},
+		}, time.Now().UTC()))
+		rows, err = records.TreeTold(ctx, tx, root.Key)
+		must(t, err)
+		if got, known := ToldRow(rows, root.Key, AudienceHolder, "").Took(DesignStepSpec); !known || got != 1 {
+			t.Errorf("after filling the replacement's version 1, it is %d (known %v); want 1", got, known)
+		}
+	})
 }
 
 // One reconcile of a tree's news stands queued at a time: a queue beside one that has not begun to
@@ -547,10 +585,10 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "doc-other", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, issue := range []string{root.Key, child.Key} {
-			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
+			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}, "doc-spec", ""), at))
 		}
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
-		must(t, records.RaiseTold(ctx, tx, other.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 1}), at))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}, "doc-spec", ""), at))
+		must(t, records.RaiseTold(ctx, tx, other.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 1}, "doc-other", ""), at))
 	})
 	count := func(tree string) int {
 		t.Helper()
@@ -612,9 +650,9 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
 			ApprovedVersion: new(5), EverOpened: true}))
 		for _, issue := range []string{root.Key, stacked.Key, merged.Key} {
-			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
+			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}, "doc-spec", ""), at))
 		}
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 5}), at))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 5}, "doc-spec", ""), at))
 		intoRoot := pullRequest(stacked, 43, "legion/"+root.Key)
 		intoRoot.MergedIntoIssueBase = true
 		must(t, records.PutPullRequest(ctx, tx, intoRoot))

@@ -27,6 +27,7 @@ func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 	engine, _ := waitEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 2, ApprovedVersion: new(2)})
 	seedTold(t, pool, root.Key, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 2})
 	sessions := map[claim.Agent]string{"k": "ses-k", "j": "ses-j"}
 	for agent, session := range sessions {

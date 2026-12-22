@@ -80,7 +80,6 @@ func seedTakenOverGateHolder(t *testing.T, pool *pgxpool.Pool) {
 		})
 	})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
-	seedTold(t, pool, "LEGION-209", record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3, record.DesignStepCriteria: 1})
 }
 
 func TestTakenOverFormerRootHearsOnlyItsGoverningDesignGate(t *testing.T) {
@@ -94,6 +93,7 @@ func TestTakenOverFormerRootHearsOnlyItsGoverningDesignGate(t *testing.T) {
 		})
 	}
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
+	seedTold(t, pool, former, record.AudienceHolder, took3)
 	seedTold(t, pool, receiving, record.AudienceHolder, took3)
 	seedTold(t, pool, receiving, record.AudienceArchitect, took3)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -129,6 +129,7 @@ func TestTakeoverDesignNewsUsesItsGoverningMembersAndToldRows(t *testing.T) {
 	seedGate(t, pool, record.DesignGate{
 		Issue: former, Step: record.DesignStepCriteria, ArtifactID: "old-criteria", LatestVersion: 1, ApprovedVersion: new(1),
 	})
+	seedTold(t, pool, former, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3, record.DesignStepCriteria: 1})
 	seedTold(t, pool, receiving, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 2})
 	records := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -642,12 +643,28 @@ func seedTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.De
 func seedAgentTold(t *testing.T, pool *pgxpool.Pool, issue string, audience record.DesignAudience, agent claim.Agent,
 	versions map[record.DesignStep]int) {
 	t.Helper()
-	items := make([]record.NewsItem, 0, len(versions))
-	for step, version := range versions {
-		items = append(items, record.NewsItem{Step: step, To: version})
-	}
+	records := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().RaiseTold(t.Context(), tx, issue, audience, agent, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
+		member, err := records.Issue(t.Context(), tx, issue)
+		if err != nil {
+			return err
+		}
+		if member == nil {
+			t.Fatalf("seed what %s took: issue not found", issue)
+		}
+		gates, err := records.GatesOf(t.Context(), tx, member.LifecycleTree())
+		if err != nil {
+			return err
+		}
+		items := make([]record.NewsItem, 0, len(versions))
+		for step, version := range versions {
+			gate, ok := gates[step]
+			if !ok {
+				t.Fatalf("seed what %s took: no gate for %s", issue, step)
+			}
+			items = append(items, record.NewsItem{Step: step, ArtifactID: gate.ArtifactID, To: version})
+		}
+		return records.RaiseTold(t.Context(), tx, issue, audience, agent, items, time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC))
 	})
 }
 

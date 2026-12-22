@@ -550,6 +550,7 @@ func TestTheSecondStepOfStepWritesItsOwnAgentsRecord(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), "update plan_steps set agent = role where issue = $1 and task = 'a'", root.Key); err != nil {
 		t.Fatalf("name the steps' agents: %v", err)
 	}
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
 	seedTold(t, pool, root.Key, record.AudienceHolder, took3)
 

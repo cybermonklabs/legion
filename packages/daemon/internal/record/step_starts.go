@@ -230,11 +230,10 @@ type Run struct {
 	EndCommit     string
 	Wait          *RunWait
 
-	// HandoffTreeRun is 0 for an ordinary attempt, whose key uses the tree's run.
-	// A positive value preserves the legacy key for an attempt already recorded at
-	// takeover, even if Dispatch committed the handoff before the daemon applied it.
-	// -1 makes the key of a new transferred attempt use Ref instead.
-	HandoffTreeRun int64
+	// HandoffAttempt is the saved discriminator in this run's completion key: a
+	// frozen tree run in decimal or a fresh transferred run's step-based key part.
+	// Nil leaves an ordinary run's key to use the live tree run.
+	HandoffAttempt *string
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -522,7 +521,7 @@ func queuedStartStandsSQL(row string) string {
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
 	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
-	given_pull_known, given_pull_repo, given_pull_number, handoff_tree_run, ` + runRole
+	given_pull_known, given_pull_repo, given_pull_number, handoff_attempt, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -632,7 +631,7 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role, block_id, handoff_tree_run)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role, block_id, handoff_attempt)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
@@ -646,8 +645,8 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 				select from step_starts previous
 				where previous.issue = $1 and previous.generation = $2 and previous.task = $3
 				  and previous.kind = $4 and previous.place = $5 and previous.starts = $6 - 1
-				  and previous.handoff_tree_run <> 0
-			) then -1 else 0 end
+				  and previous.handoff_attempt is not null
+			) then concat('step/', $3::text, '/', $4::text, '/', $5::integer, '/', $6::bigint) else null end
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
@@ -1230,7 +1229,7 @@ func scanRun(row pgx.Row) (Run, error) {
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
 		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number,
-		&run.HandoffTreeRun, &run.Role); err != nil {
+		&run.HandoffAttempt, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)

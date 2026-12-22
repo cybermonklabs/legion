@@ -170,19 +170,17 @@ func (r *newsReconcileRig) told(issue string, audience record.DesignAudience, ve
 // does for the issue's own record.
 func (r *newsReconcileRig) toldAgent(issue string, audience record.DesignAudience, agent claim.Agent, version int) {
 	r.t.Helper()
-	versions := map[record.DesignStep]int{}
+	var versions any
 	if version >= 0 {
-		versions[record.DesignStepSpec] = version
-	}
-	encoded, err := json.Marshal(versions)
-	if err != nil {
-		r.t.Fatal(err)
+		versions = version
 	}
 	r.inTx(func(tx pgx.Tx) error {
 		_, err := tx.Exec(r.ctx, `insert into design_news_told (issue, audience, agent, lifecycle_tree, versions, opening_owed, told_at)
-			values ($1, $2, $3, design_news_scope($1), $4, false, now())
+			select $1::text, $2::text, $3::text, design_news_scope($1),
+				coalesce(jsonb_object_agg(design_news_document(step, artifact_id), $4::int), '{}'::jsonb), false, now()
+			from design_gates where issue = design_news_scope($1) and step = 'spec' and $4::int is not null
 			on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions`,
-			issue, string(audience), string(agent), encoded)
+			issue, string(audience), string(agent), versions)
 		return err
 	})
 }
@@ -946,10 +944,11 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 			LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true}); err != nil {
 			return err
 		}
-		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {
+		told := []record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: "artifact-700", To: 5}}
+		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", told, time.Now()); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now())
+		return r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceArchitect, "", told, time.Now())
 	})
 	sweeper := &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(), dispatchProject: "LEGION",
 		log: quietLogger()}

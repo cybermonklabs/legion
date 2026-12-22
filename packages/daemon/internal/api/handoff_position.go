@@ -234,9 +234,8 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		pos.lingers = root.Lingers()
-		// Ordinary attempts still use the old key. A takeover reports under the
-		// saved attempt, whose key does not depend on either root's current run.
-		if pos.run.HandoffTreeRun == 0 && issue.ManagingTree() == issue.Tree {
+		// Only an ordinary attempt reads the current tree run for its completion key.
+		if pos.run.HandoffAttempt == nil && issue.ManagingTree() == issue.Tree {
 			pos.treeGeneration = root.TreeRun()
 		}
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {

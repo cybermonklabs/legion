@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// Read the gate and its projected told versions in the same snapshot. A document can be
+// replaced before the next statement in a read-committed transaction.
+var designNewsSnapshot = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
+
 // designNews answers supervise's Deps.DesignNews: what a task that carries news of the approved
 // design says now, at the moment it is about to be sent. The start that queued the task read the
 // record when it ran, and the task can wait behind a turn, a busy agent or a provider's error long
@@ -60,7 +64,7 @@ import (
 //     can have been given back, and the pair the send names is the pair the audience is owed now;
 //   - every item and opening it keeps is marked with the run its issue stands in now (inRun): the
 //     issue's generation and its tree root's. The credit of the prompt that carries it counts only
-//     while the record still holds that run (the SQL function design_news_current), so what a
+//     while the record still holds that run (the SQL function design_news_credit_tree), so what a
 //     prompt sent before a clear of a generation told counts nothing for the run after it, and a
 //     send after the clear tells the next run what that run is owed;
 //   - an item that names its pair (From) is told with that pair's change set, and is dropped as well
@@ -111,7 +115,7 @@ func (w *workflowRuntime) designNews(ctx context.Context, c supervise.Claim, d s
 		return "", nil, err
 	}
 	var sent renderedNews
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, w.pool, designNewsSnapshot, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		sent, err = renderNews(ctx, tx, w.records, w.gatedSteps, c.Token, carried, d.News, d.RoundNamed, time.Now)
 		return err
@@ -495,8 +499,8 @@ func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 //   - a fact of the tree: the tree still holds a gate row of the item's step. A gate that is gone
 //     (a clear of the tree's generation deleted it) holds no approval to tell an audience of, so
 //     the item drops. This is no second rule of the person's word, which the clear leaves standing;
-//   - a fact of the audience: its told row holds a version of that step below the item's, or none
-//     it knows, so the item is still news to it.
+//   - a fact of the audience: its told row holds a version of that step's document below the
+//     item's, or none it knows, so the item is still news to it.
 func itemStands(item record.DeliveryNewsItem, gates map[record.DesignStep]record.DesignGate, told record.DesignTold) bool {
 	if !workflow.StepApprovalStands(gates, item.Step, item.Artifact, item.To, true) {
 		return false
@@ -536,14 +540,14 @@ func rekeyed(item record.DeliveryNewsItem, told record.DesignTold) record.Delive
 // item's audience on its issue, and treeGeneration, the run of the tree the issue stands in
 // (record.DeliveryNewsItem.Generation and TreeGeneration), as the transaction reads them. The
 // credit of the prompt that carries it counts only while the record still holds that run (the SQL
-// function design_news_current), so a send after a clear of a generation marks the item with the
-// next run, and tells that run what it is owed now.
+// function design_news_credit_tree). The item's Artifact identifies the document: a send may
+// re-key the version pair, but cannot turn an old item's credit into another document's.
 func inRun(item record.DeliveryNewsItem, tree string, generation, treeGeneration uint64) record.DeliveryNewsItem {
 	item.Generation, item.TreeGeneration, item.LifecycleTree = generation, treeGeneration, tree
 	return item
 }
 
-// newsRun is the run news told to audience on issue is rendered in, as design_news_current reads
+// newsRun is the run news told to audience on issue is rendered in, as design_news_credit_tree reads
 // it back: the tree's generation of root for the tree's architect, told on its root, and the
 // issue's own generation for every other audience and issue, beside the tree's generation of the
 // root of the tree the issue stands in. A root's next change raises the root's own generation

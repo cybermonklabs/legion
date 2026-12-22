@@ -430,8 +430,8 @@ func TestTakeoverDoesNotCountTheFormerDesignAsReceivingCredit(t *testing.T) {
 	putOutboxGate(t, r.pool, r.records, record.DesignGate{Issue: receiving, ArtifactID: newDoc, LatestVersion: 4, ApprovedVersion: new(4)})
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.RaiseTold(ctx, tx, former, record.AudienceHolder, "", []record.NewsItem{
-			{Step: record.DesignStepSpec, To: 9},
-			{Step: record.DesignStepSpec, From: new(10), To: 12},
+			{Step: record.DesignStepSpec, ArtifactID: oldDoc, To: 9},
+			{Step: record.DesignStepSpec, ArtifactID: oldDoc, From: new(10), To: 12},
 		}, r.clock()); err != nil {
 			return err
 		}
@@ -478,7 +478,7 @@ func TestTakeoverDoesNotCountTheFormerDesignAsReceivingCredit(t *testing.T) {
 			return err
 		}
 		if err := r.records.RaiseTold(ctx, tx, former, record.AudienceHolder, "", []record.NewsItem{
-			{Step: record.DesignStepSpec, To: 10},
+			{Step: record.DesignStepSpec, ArtifactID: newDoc, To: 10},
 		}, r.clock()); err != nil {
 			return err
 		}
@@ -502,6 +502,12 @@ func TestFormerGateCreditCannotFoldAfterAnEqualGenerationJoin(t *testing.T) {
 			r := newGatePublishRig(t, 2, []record.DesignStep{record.DesignStepSpec})
 			r.seedRoot(former, phase.Testing, "A")
 			r.seedRoot(receiving, phase.Planning, "B")
+			// Use the same artifact in both trees, so filtering only by document cannot pass.
+			for _, tree := range []string{former, receiving} {
+				putOutboxGate(t, r.pool, r.records, record.DesignGate{
+					Issue: tree, ArtifactID: "old-spec", LatestVersion: 9, ApprovedVersion: new(9), EverOpened: true,
+				})
+			}
 			token := mustClaimToken(t, former, claim.RoleTester)
 			claims := outboxTreeStore(t, r.pool)
 			if _, err := claims.AdmitClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: former, Issue: former,

@@ -76,7 +76,7 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 	}
 	var root *record.Issue
 	var owed record.TreeNews
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, designNewsSnapshot, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if root, err = r.records.Issue(ctx, tx, row.Issue); err != nil || root == nil {
 			return err
@@ -147,12 +147,12 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 }
 
 // resolvedBaselines is what the second step's first half resolved (resolveBaselines): the version
-// each told row is filled with, by row and step (fills); each question of the review history that
+// each told row is filled with, by row, step and document (fills); each question of the review history that
 // answered (answered), whose unread row, where the record holds one, goes in the same write; each
 // question the reconcile gave up on, to be recorded unread (unread); and every pair of versions the
 // items name once their versions are known (pairs), each once.
 type resolvedBaselines struct {
-	fills    map[record.ToldKey]map[record.DesignStep]int
+	fills    map[record.ToldKey][]record.ToldVersion
 	answered []record.DesignHistoryQuestion
 	unread   []record.DesignHistoryUnread
 	pairs    []record.VersionPair
@@ -179,7 +179,7 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 		err     error
 	}
 	answers := map[record.DesignHistoryQuestion]answer{}
-	resolved := resolvedBaselines{fills: map[record.ToldKey]map[record.DesignStep]int{}}
+	resolved := resolvedBaselines{fills: map[record.ToldKey][]record.ToldVersion{}}
 	at := r.now().UTC()
 	var failed error
 	for _, owed := range items {
@@ -208,10 +208,9 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 			if got.err != nil {
 				continue
 			}
-			if resolved.fills[owed.Told] == nil {
-				resolved.fills[owed.Told] = map[record.DesignStep]int{}
-			}
-			resolved.fills[owed.Told][item.Step] = got.version
+			resolved.fills[owed.Told] = append(resolved.fills[owed.Told], record.ToldVersion{
+				Step: item.Step, ArtifactID: item.ArtifactID, Version: got.version,
+			})
 			pair = record.VersionPair{ArtifactID: item.ArtifactID, From: got.version, To: item.To}
 		}
 		if !slices.Contains(resolved.pairs, pair) {
@@ -630,7 +629,7 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
 	roundNamed := payload.RoundNamed
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, designNewsSnapshot, func(ctx context.Context, tx pgx.Tx) error {
 		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.LifecycleTree())
 		if err != nil {
 			return err
@@ -728,7 +727,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (bool, error) {
 	var unrecorded bool
 	tree := issue.LifecycleTree()
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, r.pool, designNewsSnapshot, func(ctx context.Context, tx pgx.Tx) error {
 		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, tree)
 		if err != nil {
 			return err
@@ -782,7 +781,7 @@ func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (
 // outbox's own hold reads (record's outboxPauseFree), as admit's readStallFloor reads it.
 func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 	var owed []string
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, w.pool, designNewsSnapshot, func(ctx context.Context, tx pgx.Tx) error {
 		owed = nil
 		pause, found, err := store.OpenOrLastPauseTx(ctx, tx, w.dispatchProject)
 		if err != nil || (found && !pause.Ended()) {

@@ -51,7 +51,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 		if migration.Version >= legacyAgentWaitsMigration &&
 			migration.Version != attestationBlockIdentityStamp &&
 			migration.Version != 20261221135801 && // take_ins, required by the takeover migration
-			migration.Version != 20261222010854 { // issue_managers and handoff_tree_run, used to seed the issue and runs
+			migration.Version != 20261222010854 { // issue_managers and saved handoff attempts, used to seed the issue and runs
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

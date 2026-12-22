@@ -1392,10 +1392,8 @@ type Store interface {
 	// CloseOpenings settles the gate's close on every told row of tree's issues: none owes an
 	// opening, and each takes its next opening number (Postgres.CloseOpenings).
 	CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error
-	// FillTold writes each step of versions on the record of agent of issue's audience where the
-	// record knows no version of that step, and leaves every step it knows as it stands
-	// (Postgres.FillTold).
-	FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error
+	// FillTold records versions for the documents the row does not already know (Postgres.FillTold).
+	FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, audience DesignAudience, agent claim.Agent, versions []ToldVersion, at time.Time) error
 	// DesignNewsPending says whether a reconcile of tree's news (DesignNewsReconcile) is queued and
 	// has not begun to run at now (Postgres.DesignNewsPending).
 	DesignNewsPending(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)

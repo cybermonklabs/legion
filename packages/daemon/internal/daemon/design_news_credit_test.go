@@ -259,6 +259,122 @@ func TestTakenOverWorkerNewsIsRenderedAndCreditedInItsGoverningTree(t *testing.T
 	}
 }
 
+func TestAReplacementDesignDoesNotBorrowItsPredecessorsBaselineOrUnreachedCredit(t *testing.T) {
+	t.Parallel()
+	r := newNewsReconcileRig(t)
+	r.member(reconcileChild, reconcileRoot, phase.Implementing)
+	const replacement, criteria = "replacement-spec", "unchanged-criteria"
+	r.inTx(func(tx pgx.Tx) error {
+		for _, gate := range []record.DesignGate{
+			{Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: reconcileDoc, LatestVersion: 8, ApprovedVersion: new(8), EverOpened: true},
+			{Issue: reconcileRoot, Step: record.DesignStepCriteria, ArtifactID: criteria, LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true},
+		} {
+			if err := r.records.PutGate(r.ctx, tx, gate); err != nil {
+				return err
+			}
+		}
+		at := time.Now().UTC()
+		if err := r.records.BaselineAgentTold(r.ctx, tx, reconcileChild, record.ToldAgent{}, reconcileRoot, at); err != nil {
+			return err
+		}
+		return r.records.RaiseTold(r.ctx, tx, reconcileChild, record.AudienceHolder, "", []record.NewsItem{
+			{Step: record.DesignStepSpec, ArtifactID: reconcileDoc, From: new(10), To: 12},
+		}, at)
+	})
+	if got, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); !known || got != 8 {
+		t.Fatalf("before replacement the holder took spec version %d (known %v); want the baseline 8", got, known)
+	}
+
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: replacement, LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true,
+	})
+	r.inTx(func(tx pgx.Tx) error {
+		facts, err := record.TreeNewsFacts(r.ctx, r.records, tx, r.runner.gatedSteps, reconcileRoot)
+		if err != nil {
+			return err
+		}
+		member, owed := record.OwedNews(facts).Member(reconcileChild)
+		if !owed || len(member.Items) != 1 || member.Items[0].ArtifactID != replacement ||
+			member.Items[0].From != nil || member.Items[0].To != 2 {
+			t.Errorf("after replacement, child news = %+v (owed %v); want version 2 of %s with no earlier version", member, owed, replacement)
+		}
+		return nil
+	})
+	if got, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepCriteria); !known || got != 5 {
+		t.Errorf("after replacing the spec, holder took criteria version %d (known %v); want the unchanged baseline 5", got, known)
+	}
+
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: replacement, LatestVersion: 10, ApprovedVersion: new(10), EverOpened: true,
+	})
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.RaiseTold(r.ctx, tx, reconcileChild, record.AudienceHolder, "", []record.NewsItem{
+			{Step: record.DesignStepSpec, ArtifactID: replacement, To: 10},
+		}, time.Now().UTC())
+	})
+	if got, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); !known || got != 10 {
+		t.Errorf("after telling replacement version 10, holder took spec version %d (known %v); want 10, not the predecessor's pending 12", got, known)
+	}
+}
+
+func TestALateDesignDeliveryCannotTellTheReplacementOnItsOwnOrAnInheritedRow(t *testing.T) {
+	t.Parallel()
+	r := &creditRig{newsReconcileRig: newNewsReconcileRig(t)}
+	r.member(reconcileChild, reconcileRoot, phase.Implementing)
+	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	r.store = outboxTreeStore(t, r.pool)
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.BaselineAgentTold(r.ctx, tx, reconcileChild, record.ToldAgent{}, reconcileRoot, time.Now().UTC())
+	})
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: reconcileDoc, LatestVersion: 8, ApprovedVersion: new(8), EverOpened: true,
+	})
+	old := r.confirmedTask("outbox:1", 5, 8)
+	const next claim.Agent = "reviewer"
+	r.inTx(func(tx pgx.Tx) error {
+		return r.records.BaselineAgentTold(r.ctx, tx, reconcileChild, record.ToldAgent{Name: next}, reconcileRoot, time.Now().UTC())
+	})
+	for _, agent := range []claim.Agent{"", next} {
+		row := r.recordOf(reconcileChild, record.AudienceHolder, agent)
+		if got, known := row.Took(record.DesignStepSpec); row.Agent != agent || !known || got != 8 {
+			t.Fatalf("confirmed original delivery: requested row %q, got row %q at %d (known %v); want its own row at 8", agent, row.Agent, got, known)
+		}
+	}
+
+	const replacement = "replacement-spec"
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: replacement, LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true,
+	})
+	wantOwed := func(when string) {
+		t.Helper()
+		for _, agent := range []claim.Agent{"", next} {
+			row := r.recordOf(reconcileChild, record.AudienceHolder, agent)
+			if got, known := row.Took(record.DesignStepSpec); row.Agent != agent || known {
+				t.Errorf("%s: requested row %q, got row %q at %d (known %v); want its own row with no replacement version", when, agent, row.Agent, got, known)
+			}
+		}
+		if got := r.owed(); len(got) != 1 || got[0].ArtifactID != replacement || got[0].From != nil || got[0].To != 2 {
+			t.Errorf("%s: child news = %+v; want version 2 of %s with no earlier version", when, got, replacement)
+		}
+	}
+	wantOwed("while the original delivery is still confirmed")
+	if err := r.store.MarkDeliveryRan(r.ctx, r.token, old.ID); err != nil {
+		t.Fatalf("fold the late result of the original delivery: %v", err)
+	}
+	wantOwed("after the original delivery is final")
+
+	// The late fold is still credit for the original document, including the agent's copy.
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: reconcileDoc, LatestVersion: 8, ApprovedVersion: new(8), EverOpened: true,
+	})
+	for _, agent := range []claim.Agent{"", next} {
+		row := r.recordOf(reconcileChild, record.AudienceHolder, agent)
+		if got, known := row.Took(record.DesignStepSpec); row.Agent != agent || !known || got != 8 {
+			t.Errorf("original document restored: requested row %q, got row %q at %d (known %v); want its own final version 8", agent, row.Agent, got, known)
+		}
+	}
+}
+
 // Trace (b), a raise past an unfinal credit. Task D1's confirmation credited version 4 of the spec
 // since version 3, and its turn's result has not come. Version 5 changed ask blocks alone
 // since version 4, so the reconcile raises the holder's row past that pair and sends nothing. D1 is

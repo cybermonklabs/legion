@@ -135,10 +135,17 @@ func hashTree(t *testing.T, pool *pgxpool.Pool, took int) {
 		Tree: gatedRoot, Project: "LEGION", Title: "a child under test", Parent: new(gatedRoot), Phase: phase.Testing,
 		Generation: 4, Status: "testing", Rank: "V"}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-	versions := map[record.DesignStep]int{record.DesignStepSpec: took}
-	seedTold(t, pool, gatedRoot, record.AudienceHolder, versions)
-	seedTold(t, pool, "LEGION-209", record.AudienceHolder, versions)
-	seedTold(t, pool, gatedRoot, record.AudienceArchitect, versions)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		items := []record.NewsItem{{Step: record.DesignStepSpec, ArtifactID: gateDoc, To: took}}
+		at := time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)
+		for _, issue := range []string{gatedRoot, "LEGION-209"} {
+			if err := records.RaiseTold(t.Context(), tx, issue, record.AudienceHolder, "", items, at); err != nil {
+				return err
+			}
+		}
+		return records.RaiseTold(t.Context(), tx, gatedRoot, record.AudienceArchitect, "", items, at)
+	})
 }
 
 // hashWaitingRoot records LEGION-208 waiting on a person's review of version waited of its spec,

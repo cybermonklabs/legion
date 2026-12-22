@@ -158,3 +158,70 @@ func TestTakeoverWayBackRestoresThePhysicalDesignNewsReader(t *testing.T) {
 	check(receivingTree)
 	check(oldCredit, "LEGION-1")
 }
+
+func TestTakeoverMigrationKeepsUnattributedDesignNewsAsHistory(t *testing.T) {
+	t.Parallel()
+	const version = 20261222010854
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 1, 'in_progress', 'A', 1)`,
+		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+		values ('LEGION-1', 'spec', 'replacement', 2, 2)`,
+		`insert into design_news_told (issue, audience, versions, unreached, told_at)
+		values ('LEGION-1', 'holder', '{"spec":8}', '[{"step":"spec","from":10,"to":12}]', now())`)
+	const active = `select versions::text from design_news_told_in('LEGION-1')`
+	if got := rowsAsText(t, st, active); !slices.Equal(got, []string{`{"spec": 8}`}) {
+		t.Fatalf("the previous reader credits %v; want the unscoped version 8", got)
+	}
+	applyVersion(t, st, version)
+	if got := rowsAsText(t, st, active); !slices.Equal(got, []string{`{}`}) {
+		t.Fatalf("the new reader credits %v; legacy history must not satisfy the replacement", got)
+	}
+	execAll(t, st, `select design_news_folded('LEGION-1', 'holder', '', '',
+		'[{"step":"spec","artifact":"replacement","from":null,"to":10}]', now(), 'LEGION-1')`)
+	if got := rowsAsText(t, st, active); !slices.Equal(got, []string{`{"spec": 10}`}) {
+		t.Fatalf("after telling replacement 10, the reader credits %v; want 10 without the unattributed link to 12", got)
+	}
+	if got := rowsAsText(t, st, `select ((versions->>'spec') = '8' and unreached @> '[{"step":"spec","from":10,"to":12}]')::text
+		from design_news_told`); !slices.Equal(got, []string{"true"}) {
+		t.Fatalf("the old versions and unreached links were not both kept as history: %v", got)
+	}
+}
+
+func TestTakeoverWayBackPacksOnlyTheCurrentDesignDocument(t *testing.T) {
+	t.Parallel()
+	const version = 20261222010854
+	st := emptyStore(t)
+	migrateThrough(t, st, version-1)
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'implementing', 1, 1, 'in_progress', 'A', 1)`,
+		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
+		values ('LEGION-1', 'spec', 'doc-a', 5, 5), ('LEGION-1', 'criteria', 'doc-c', 4, 4)`)
+	applyVersion(t, st, version)
+	execAll(t, st, `select design_news_folded('LEGION-1', 'holder', '', '', '[
+		{"step":"spec","artifact":"doc-a","from":null,"to":5},
+		{"step":"criteria","artifact":"doc-c","from":null,"to":4},
+		{"step":"spec","artifact":"doc-a","from":7,"to":8}
+	]', now(), 'LEGION-1')`,
+		`update design_gates set artifact_id = 'doc-b', latest_version = 2, approved_version = 2 where step = 'spec'`)
+	back := wayBackOf(t, version, "the release that adds workflow takeover")
+	conn := openWayBackConn(t, st)
+	_, err := conn.run(t, back, "")
+	var refusal *pgconn.PgError
+	if !errors.As(err, &refusal) || refusal.Message != "cannot roll back design news whose versions or credits cannot be assigned to the current document of their step" {
+		t.Fatalf("roll back after replacing doc-a = %v; want refusal to treat its credits as doc-b's", err)
+	}
+
+	// Once the original document is the current document again, all credits can be packed.
+	execAll(t, st, `update design_gates set artifact_id = 'doc-a', latest_version = 5, approved_version = 5 where step = 'spec'`)
+	if _, err := conn.run(t, back, ""); err != nil {
+		t.Fatalf("roll back with only current-document versions and links: %v", err)
+	}
+	if got := rowsAsText(t, st, `select versions::text from design_news_told_in('LEGION-1')`); !slices.Equal(got, []string{`{"spec": 5, "criteria": 4}`}) {
+		t.Fatalf("the restored reader credits %v; want spec 5 and criteria 4", got)
+	}
+	if got := rowsAsText(t, st, `select (unreached = '[{"step":"spec","from":7,"to":8}]')::text from design_news_told`); !slices.Equal(got, []string{"true"}) {
+		t.Fatalf("the restored ledger did not keep the unreached link in the earlier format: %v", got)
+	}
+}

@@ -41,9 +41,9 @@ func scanTold(row scanner) (DesignTold, error) {
 // every confirmed delivery whose turn's result has not yet made it final (the claim store's
 // carried_news), each item and opening of it on the record of the agent it names, and the copy of
 // such a credit a fresh agent's record inherited while that confirmation stands (BaselineAgentTold),
-// only while the record still holds the run it was rendered in (DeliveryNewsItem.Generation and
-// TreeGeneration), so every reader of a told row — OwedNews, the reconcile's settlement and raise,
-// a start and a send — weighs the same answer, and the give-back of a credit needs no write here.
+// for the governing gate's current artifact at each step, and only while the record still holds
+// the run it was rendered in (DeliveryNewsItem.Generation and TreeGeneration). Every reader
+// weighs the same answer, and the give-back of a credit needs no write here.
 func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, tree string) ([]DesignTold, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -71,9 +71,10 @@ type ToldAgent struct {
 	BeforeOf func() (claim.Agent, error)
 }
 
-// gateApprovals is the approved version of each step whose design_gates row holds an approval, as
-// a JSON object by step, over the rows a statement selects: the versions a baseline starts from.
-const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb)`
+// gateApprovals is the approved version of each document the selected design_gates rows hold,
+// keyed by step and artifact: the versions a baseline starts from.
+const gateApprovals = `coalesce(jsonb_object_agg(design_news_document(step, artifact_id), approved_version)
+	filter (where approved_version is not null), '{}'::jsonb)`
 
 // BaselineTold writes the record the architect's entry starts from: the approved version of each
 // step whose gate row root holds an approval, written where issue holds no architect's row yet, and
@@ -199,6 +200,7 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	// Each item and opening of a copy the source record inherited names the source record, so the
 	// copy is among them.
+	// The item keeps its document and version pair; only its recipient agent changes.
 	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, lifecycle_tree, claim_token, confirmed_at, carried)
 		select $1::text, 'holder', $2::text, $4::text, standing.claim_token, standing.confirmed_at,
 			jsonb_build_object(
@@ -235,7 +237,7 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, items []NewsItem, at time.Time) error {
 	links := make([]toldCredit, len(items))
 	for i, item := range items {
-		links[i] = toldCredit{Step: item.Step, From: item.From, To: item.To}
+		links[i] = toldCredit{Step: item.Step, Artifact: item.ArtifactID, From: item.From, To: item.To}
 	}
 	encoded, err := json.Marshal(links)
 	if err != nil {
@@ -247,12 +249,12 @@ func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audie
 	return nil
 }
 
-// toldCredit is one credit as the SQL functions design_news_known and design_news_folded read it:
-// the step, the version it counts from (null for none), and the version it tells.
+// toldCredit is a link the SQL fold can count from its earlier version for this step and artifact.
 type toldCredit struct {
-	Step DesignStep `json:"step"`
-	From *int       `json:"from"`
-	To   int        `json:"to"`
+	Step     DesignStep `json:"step"`
+	Artifact string     `json:"artifact"`
+	From     *int       `json:"from"`
+	To       int        `json:"to"`
 }
 
 // SettleOpening settles the gate's opening on the record of agent of issue's audience as the
@@ -289,17 +291,22 @@ func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) er
 	return nil
 }
 
-// FillTold writes each step of versions on the record of agent of issue's audience where the
-// record knows no version of that step, writing the record when there is none, and leaves every
-// step the record knows as it stands: a known version is never lowered or overwritten, and a step
-// versions does not name keeps what the record holds. A holder agent with no record of its own
-// fills the issue's (design_news_recipient). It is how a version the record did not know is
-// resolved into it — the reconcile reads it from Dispatch's review history
-// (dispatch.Client.ApprovedVersionBefore) — so that every later reader of the record names the same
-// pair of versions, where a version read again at each send could name another. Only a read that
+// ToldVersion is the baseline a review history answered for one step's document.
+type ToldVersion struct {
+	Step       DesignStep `json:"step"`
+	ArtifactID string     `json:"artifact"`
+	Version    int        `json:"version"`
+}
+
+// FillTold records a version for each document the row does not know, keyed by step and artifact.
+// A known version of that document is never overwritten, and unmentioned documents keep their
+// versions. A new document does not inherit the former document's version at that step.
+// A holder with no record of its own fills the issue's (design_news_recipient). The reconcile
+// keeps the document it queried in Dispatch's review history (dispatch.Client.ApprovedVersionBefore),
+// even if another document was registered between the read and the fill. Only a read that
 // answered fills: a history that could not be read is recorded as such (DesignHistoryUnread),
 // never as a version. A record already there keeps its owed opening, its session and its ToldAt.
-func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, audience DesignAudience, agent claim.Agent, versions map[DesignStep]int, at time.Time) error {
+func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, audience DesignAudience, agent claim.Agent, versions []ToldVersion, at time.Time) error {
 	if len(versions) == 0 {
 		return nil
 	}
@@ -308,7 +315,9 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue, tree string, 
 		return fmt.Errorf("encode the versions %s's %s %s is taken to have worked from: %w", issue, audience, agent, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, lifecycle_tree, versions, opening_owed, told_at)
-		values ($1, $2, design_news_recipient($1, $2, $3, $6), $6, $4, false, $5)
+		select $1::text, $2::text, design_news_recipient($1, $2, $3, $6), $6::text,
+			coalesce(jsonb_object_agg(design_news_document(step, artifact), version), '{}'::jsonb), false, $5::timestamptz
+		from jsonb_to_recordset($4::jsonb) as fill(step text, artifact text, version int)
 		on conflict (issue, audience, agent, lifecycle_tree) do update set versions = excluded.versions || design_news_told.versions`,
 		issue, string(audience), string(agent), encoded, at, tree); err != nil {
 		return fmt.Errorf("write the versions %s's %s %s is taken to have worked from: %w", issue, audience, agent, err)

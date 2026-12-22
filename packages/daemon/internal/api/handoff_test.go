@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -1124,6 +1125,51 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 	fact, ok := got[0].(intake.HandoffComplete)
 	if !ok || fact.Role != claim.RoleTester || fact.Verdict != "pass" || fact.HandoffRecord != h.writtenRecord(written).ID || fact.Commit != "" {
 		t.Fatalf("handoff fact = %#v", got[0])
+	}
+}
+
+func TestHandoffCompleteUsesTheSavedStepDiscriminatorVerbatim(t *testing.T) {
+	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	const source, receiving = "LEGION-208", "LEGION-209"
+	seedIssueAt(t, h, source, phase.Testing)
+	seedIssueAt(t, h, receiving, phase.Admitted)
+	tester := newLiveClaim(t, h, source, claim.RoleTester)
+	ctx, pool := t.Context(), h.store.Pool()
+	if err := store.TransactScoped(ctx, pool, "move the tester's issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutIssueManager(ctx, tx, source, record.Manager{
+			Tree: receiving, ManagedAway: true, Operation: "bc17d269-fb74-4b35-8400-4c44c1477268",
+		})
+	}); err != nil {
+		t.Fatalf("move the tester's issue: %v", err)
+	}
+	const entry = 7
+	run := seedEntryRun(t, h, source, claim.RoleTester, record.RunEntry{Entry: entry, Task: "test this change"})
+	if got := run.Ref.Starts(); got != 2 {
+		t.Fatalf("the fresh transferred attempt starts = %d, want 2", got)
+	}
+	takeTask(t, h, tester.token, "outbox:701", "test this change", entry, 1)
+
+	// Give the same claimed entry different run coordinates in the fixture. A completion
+	// must use the bytes saved at start, not render the coordinates it reads now.
+	if err := store.TransactScoped(ctx, pool, "change only the fixture's start count", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update step_starts set starts = 88 where issue = $1 and claim = $2 and run = 'open'`, source, tester.token)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("changed %d open tester runs, want one", tag.RowsAffected())
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	completion(t, h.complete(HandoffCompleteRequest{
+		GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 2),
+	}))
+	var attempt string
+	if err := pool.QueryRow(ctx, `select split_part(event_id, ':', 3) from processed_events
+		where source = 'api' and event_id like 'handoff:LEGION-208:%'`).Scan(&attempt); err != nil {
+		t.Fatalf("read the completion's attempt discriminator: %v", err)
+	}
+	if attempt != "step/default/step/3/2" {
+		t.Fatalf("completion attempt discriminator = %q, want the saved %q", attempt, "step/default/step/3/2")
 	}
 }
 

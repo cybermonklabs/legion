@@ -391,24 +391,32 @@ func (seeded versionNewsTold) differences(path versionNewsTold) []string {
 	return differs
 }
 
-// seedToldRow writes issue's row of the told record for audience by hand, holding versions and
-// owing no opening, and answers how it differs from path, the row the daemon's start path writes
-// for the same audience (versionNewsTold.differences), none where it does not. what names the row,
-// for an error.
-func seedToldRow(ctx context.Context, tx pgx.Tx, issue, audience, versions, what string, path versionNewsTold) ([]string, error) {
-	var scoped bool
+// seedToldRow writes the holder row by hand and compares it with the start path. This driver
+// also runs against releases whose ledger does not yet name the governing tree or document.
+func seedToldRow(ctx context.Context, tx pgx.Tx, issue, audience, what string, tree *versionNewsTree, path versionNewsTold) ([]string, error) {
+	var scoped, documents bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from pg_attribute
-		where attrelid = 'design_news_told'::regclass and attname = 'lifecycle_tree' and not attisdropped)`).Scan(&scoped); err != nil {
+		where attrelid = 'design_news_told'::regclass and attname = 'lifecycle_tree' and not attisdropped),
+		to_regprocedure('design_news_document(text,text)') is not null`).Scan(&scoped, &documents); err != nil {
 		return nil, fmt.Errorf("read the design news schema for %s: %w", what, err)
 	}
 	insert := `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
 		values ($1, $2, $3::jsonb, false, now())`
-	if scoped {
+	args := []any{issue, audience, toldVersions(tree)}
+	switch {
+	case documents:
+		insert = `insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
+			select $1::text, $2::text, (select tree from issues where key = $1),
+				jsonb_object_agg(design_news_document(v.key, case when v.key = 'criteria' then $5::text else $4::text end), v.value),
+				false, now()
+			from jsonb_each($3::jsonb) v`
+		args = append(args, tree.spec, tree.verification)
+	case scoped:
 		// The driver seeds new issues, before any takeover can separate their lifecycle and environment.
 		insert = `insert into design_news_told (issue, audience, lifecycle_tree, versions, opening_owed, told_at)
 			values ($1, $2, (select tree from issues where key = $1), $3::jsonb, false, now())`
 	}
-	if _, err := tx.Exec(ctx, insert, issue, audience, versions); err != nil {
+	if _, err := tx.Exec(ctx, insert, args...); err != nil {
 		return nil, fmt.Errorf("seed %s: %w", what, err)
 	}
 	seeded, err := heldTold(ctx, tx, issue, audience)
@@ -431,7 +439,7 @@ func (r *versionNewsLive) seedHolderRow(ctx context.Context, tx pgx.Tx, engine *
 	if err != nil {
 		return "", err
 	}
-	differs, err := seedToldRow(ctx, tx, member.Key, "holder", toldVersions(tree), "the holder row of "+member.Key, path)
+	differs, err := seedToldRow(ctx, tx, member.Key, "holder", "the holder row of "+member.Key, tree, path)
 	if err != nil {
 		return "", err
 	}

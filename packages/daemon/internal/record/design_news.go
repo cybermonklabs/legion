@@ -51,10 +51,9 @@ type DesignTold struct {
 	// known then; the first final credit of that agent names the session its turn ran in. An entry
 	// of the agent in another session starts it fresh (Postgres.BaselineAgentTold).
 	Session string
-	// Versions is the version of each step's document the audience took. A step with no entry is
-	// one the record does not know: a holder of work already in flight when this record began, whose
-	// tree's gate a changes request had closed, or a step whose row was registered after the
-	// baseline. 0 is a step taken while no approved version of its document stood.
+	// Versions is what the audience took of each step's current document in its governing gate.
+	// A missing step means the record has no version of that document. A 0 means the audience
+	// started before any version of that document was approved.
 	Versions map[DesignStep]int
 	// OpeningOwed says the opening sentence of the gate is owed to the audience: the gate opened
 	// while it was owed news, so its news carries the opening in place of the role message.

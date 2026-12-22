@@ -60,12 +60,12 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 			engine := stepsEngine(tc.steps, nil)
 			seedMergingRoot(t, pool)
 			seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
-			seedTold(t, pool, gatedRoot, record.AudienceHolder, tc.took)
-			seedTold(t, pool, gatedRoot, record.AudienceArchitect, tc.took)
 			if len(tc.steps) == 1 {
 				// The spec step stands at a version with its reviewer, and the registration on the
 				// ancestor's approval opens it.
 				seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})
+				seedTold(t, pool, gatedRoot, record.AudienceHolder, tc.took)
+				seedTold(t, pool, gatedRoot, record.AudienceArchitect, tc.took)
 				applyMirrored(t, pool, engine, "register-on-basis", onBasis(approvedBasis(), 6))
 			} else {
 				// The spec step stands open on the ancestor's approval, and the criteria step at a
@@ -74,6 +74,8 @@ func TestAGateOpeningOnAnAncestorsApprovalNamesItAndNoPersonsApprovalOfTheRoot(t
 				basis.RegisteredAt = basisEngineNow
 				seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, basis))
 				seedGate(t, pool, record.DesignGate{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2})
+				seedTold(t, pool, gatedRoot, record.AudienceHolder, tc.took)
+				seedTold(t, pool, gatedRoot, record.AudienceArchitect, tc.took)
 				applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 12}))
 			}
 

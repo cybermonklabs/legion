@@ -269,7 +269,24 @@ func putOutboxGate(t *testing.T, pool *store.Pool, records record.Store, gate re
 func putOutboxTold(t *testing.T, pool *store.Pool, records record.Store, issue string, versions map[record.DesignStep]int) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.RaiseTold(context.Background(), tx, issue, record.AudienceHolder, "", raisedTo(versions), time.Now().UTC())
+		member, err := records.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if member == nil {
+			t.Fatalf("seed what %s took: issue not found", issue)
+		}
+		gates, err := records.GatesOf(ctx, tx, member.LifecycleTree())
+		if err != nil {
+			return err
+		}
+		for step := range versions {
+			if gates[step].ArtifactID == "" {
+				t.Fatalf("seed what %s took: no document for %s", issue, step)
+			}
+		}
+		return records.RaiseTold(ctx, tx, issue, record.AudienceHolder, "",
+			raisedTo(versions, gates[record.DesignStepSpec].ArtifactID, gates[record.DesignStepCriteria].ArtifactID), time.Now().UTC())
 	}); err != nil {
 		t.Fatalf("record what %s's holder took: %v", issue, err)
 	}

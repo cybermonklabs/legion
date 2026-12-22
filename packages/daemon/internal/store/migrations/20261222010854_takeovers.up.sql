@@ -12,7 +12,7 @@
 --       and (payload ? 'lifecycleTree' or (kind = 'workspace_remove' and payload ? 'retiredEpoch'))) then
 --     raise exception 'cannot roll back while a queued stop or removal names its governing tree or retired epoch';
 --   end if;
---   if exists (select 1 from step_starts where handoff_tree_run = -1) then
+--   if exists (select 1 from step_starts where handoff_attempt like 'step/%') then
 --     raise exception 'cannot roll back while a takeover attempt can have a handoff receipt under its saved attempt key';
 --   end if;
 -- end $$;
@@ -37,6 +37,38 @@
 --     raise exception 'cannot roll back design news with a different governing and physical tree';
 --   end if;
 -- end $$;
+-- do $$ begin
+--   if exists (
+--     select 1 from design_news_told told cross join lateral jsonb_each(told.versions) v
+--     where case when left(v.key, 1) = '[' then not exists (
+--       select 1 from design_gates gate where gate.issue = told.lifecycle_tree
+--         and design_news_document(gate.step, gate.artifact_id) = v.key)
+--     else exists (select 1 from design_gates gate where gate.issue = told.lifecycle_tree and gate.step = v.key
+--       and (told.versions -> design_news_document(gate.step, gate.artifact_id)) is distinct from v.value) end
+--   ) or exists (
+--     select 1 from design_news_told told cross join lateral jsonb_array_elements(told.unreached) link
+--     left join design_gates gate on gate.issue = told.lifecycle_tree and gate.step = link->>'step'
+--     where coalesce(link->>'artifact', '') <> coalesce(gate.artifact_id, '')
+--   ) or exists (
+--     select 1 from (
+--       select carried_news as news from pending_task_deliveries where carried_news is not null
+--       union all select carried from design_news_inherited
+--     ) delivery
+--     cross join lateral jsonb_array_elements(coalesce(delivery.news->'items', '[]'::jsonb)) item
+--     cross join lateral design_news_credit_tree(item->>'issue', item->>'audience', item->>'lifecycle_tree',
+--       (item->>'generation')::bigint, (item->>'tree_generation')::bigint) scope(tree)
+--     left join design_gates gate on gate.issue = scope.tree and gate.step = item->>'step'
+--     where scope.tree is not null and (gate.artifact_id is null or coalesce(item->>'artifact', '') <> gate.artifact_id)
+--   ) then
+--     raise exception 'cannot roll back design news whose versions or credits cannot be assigned to the current document of their step';
+--   end if;
+-- end $$;
+-- update design_news_told told set versions = coalesce((
+--   select jsonb_object_agg(case when left(v.key, 1) = '[' then v.key::jsonb->>0 else v.key end, v.value)
+--   from jsonb_each(told.versions) v), '{}'::jsonb),
+--   unreached = coalesce((select jsonb_agg(distinct link - 'artifact')
+--     from jsonb_array_elements(told.unreached) link), '[]'::jsonb)
+-- where told.versions <> '{}'::jsonb or told.unreached <> '[]'::jsonb;
 -- drop function design_news_told_in(text);
 -- drop function design_news_credits(jsonb);
 -- drop function design_news_openings(jsonb);
@@ -44,6 +76,7 @@
 -- drop function design_news_opening_told(text, text, text, integer, bigint, text);
 -- drop function design_news_folded(text, text, text, text, jsonb, timestamptz, text);
 -- drop function design_news_recipient(text, text, text, text);
+-- drop function design_news_document(text, text);
 -- alter table design_news_inherited drop constraint design_news_inherited_told_scope_fkey,
 --   drop constraint design_news_inherited_pkey, drop column lifecycle_tree,
 --   add primary key (issue, audience, agent, claim_token, confirmed_at);
@@ -158,7 +191,7 @@
 -- drop function design_news_scope(text);
 -- alter table issues drop column design_news_moved;
 -- alter table run_retros drop column recipient_root;
--- alter table step_starts drop column handoff_tree_run;
+-- alter table step_starts drop column handoff_attempt;
 -- drop table issue_managers, takeover_acknowledgements;
 -- alter table take_ins alter column parent set not null, drop column kind, drop column revision, drop column acknowledged;
 -- delete from schema_version where version = 20261222010854;
@@ -195,9 +228,9 @@ update run_retros set recipient_root = tree where opened_at is not null or retro
 create index run_retros_recipient_opened on run_retros ((coalesce(recipient_root, tree)), ended_at)
     where opened_at is not null;
 
--- A transferred attempt keeps its original completion key. New attempts that still share
--- its generation use their own saved step identity.
-alter table step_starts add column handoff_tree_run bigint not null default 0 check (handoff_tree_run >= -1);
+-- An ordinary attempt uses the live tree run. At takeover, an existing attempt saves
+-- that run's decimal digits. A fresh transferred attempt saves its own step discriminator.
+alter table step_starts add column handoff_attempt text;
 
 -- Prior releases identify a queued linger suspension only by the writer's reason text.
 update outbox set payload = jsonb_set(payload, '{op}', '"tree_linger_suspend"')
@@ -207,6 +240,8 @@ update outbox set payload = jsonb_set(payload, '{op}', '"tree_linger_suspend"')
 -- A told row belongs to the lifecycle that approved the design. Moving management does not
 -- rewrite the old ledger, and folding a credit already read in another transaction can only
 -- write that credit's own scope, not the issue's current one.
+-- The old step-only versions and links have no evidence of their document. Keep them in place
+-- as history, but never count them as versions of a document registered at that step.
 alter table issues add column design_news_moved boolean not null default false;
 alter table design_news_told add column lifecycle_tree text;
 alter table design_news_inherited add column lifecycle_tree text;
@@ -255,6 +290,15 @@ create function design_news_recipient(told_issue text, told_audience text, told_
     then '' else told_agent end
 $$;
 
+-- The JSON key is an unambiguous pair, distinct from the scalar step keys of unscoped history.
+create function design_news_document(step text, artifact text) returns text
+  language sql immutable strict as $$
+  select jsonb_build_array(step, artifact)::text
+$$;
+
+-- A final link keeps the document of its rendering even if another document now governs
+-- the step. Reuse the reachability fold with (step, artifact) in place of a bare step.
+
 create function design_news_folded(told_issue text, told_audience text, told_agent text, told_session text, links jsonb,
   at timestamptz, told_tree text) returns void language plpgsql as $$
 declare
@@ -270,10 +314,13 @@ begin
     from design_news_told told
     where told.issue = told_issue and told.audience = told_audience and told.agent = recipient and told.lifecycle_tree = told_tree
     for update;
-  known := design_news_known(known, waiting);
+  known := design_news_known(known, (select jsonb_agg(jsonb_build_object(
+    'step', design_news_document(credit->>'step', credit->>'artifact'), 'from', credit->'from', 'to', credit->'to'))
+    from jsonb_array_elements(waiting) credit where nullif(credit->>'artifact', '') is not null));
   update design_news_told set versions = known, told_at = at,
     unreached = coalesce((select jsonb_agg(distinct credit) from jsonb_array_elements(waiting) credit
-      where coalesce((known ->> (credit ->> 'step'))::int < (credit ->> 'to')::int, true)), '[]'::jsonb),
+      where coalesce((known ->> design_news_document(credit->>'step', nullif(credit->>'artifact', '')))::int
+        < (credit->>'to')::int, true)), '[]'::jsonb),
     session = case when own and session = '' then coalesce(told_session, '') else session end
     where issue = told_issue and audience = told_audience and agent = recipient and lifecycle_tree = told_tree;
 end
@@ -309,12 +356,12 @@ $$;
 create function design_news_credits(carried jsonb)
   returns table (issue text, audience text, agent text, link jsonb, lifecycle_tree text) language sql stable as $$
   select item.issue, item.audience, coalesce(item.agent, ''),
-    jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to"), scope.tree
+    jsonb_build_object('step', item.step, 'artifact', item.artifact, 'from', item."from", 'to', item."to"), scope.tree
   from jsonb_to_recordset(coalesce(carried -> 'items', '[]'::jsonb))
-    as item (issue text, audience text, agent text, step text, "from" int, "to" int,
+    as item (issue text, audience text, agent text, step text, artifact text, "from" int, "to" int,
       generation bigint, tree_generation bigint, lifecycle_tree text)
   cross join lateral design_news_credit_tree(item.issue, item.audience, item.lifecycle_tree, item.generation, item.tree_generation) as scope(tree)
-  where scope.tree is not null
+  where scope.tree is not null and nullif(item.artifact, '') is not null
 $$;
 
 create function design_news_openings(carried jsonb)
@@ -337,11 +384,15 @@ create function design_news_told_in(tree text)
       select 1 from issue_managers manager where manager.issue = owner.key and manager.managed_away)
     union all
     select manager.issue from issue_managers manager where manager.tree = $1 and manager.managed_away),
+  gate as (
+    select step, artifact_id, design_news_document(step, artifact_id) as document
+    from design_gates where issue = $1 and step in ('spec', 'criteria')),
   standing as (select carried, mark from design_news_standing()),
   credit as (
     select credited.issue, credited.audience, design_news_recipient(credited.issue, credited.audience, credited.agent, $1) as agent,
       credited.link
     from standing cross join design_news_credits(standing.carried) credited
+    join gate on gate.step = credited.link->>'step' and gate.artifact_id = credited.link->>'artifact'
     where credited.lifecycle_tree = $1),
   cleared as (
     select opened.issue, opened.audience, design_news_recipient(opened.issue, opened.audience, opened.agent, $1) as agent, opened.seq,
@@ -354,7 +405,10 @@ create function design_news_told_in(tree text)
     union
     select credit.issue, credit.audience, credit.agent from credit)
   select pair.issue, pair.audience, pair.agent, coalesce(told.session, ''),
-    design_news_known(coalesce(told.versions, '{}'::jsonb), coalesce(told.unreached, '[]'::jsonb)
+    design_news_known(
+      (select jsonb_object_agg(gate.step, told.versions -> gate.document) from gate where told.versions ? gate.document),
+      coalesce((select jsonb_agg(link) from jsonb_array_elements(told.unreached) link
+        join gate on gate.step = link->>'step' and gate.artifact_id = link->>'artifact'), '[]'::jsonb)
       || coalesce((select jsonb_agg(credit.link) from credit
         where credit.issue = pair.issue and credit.audience = pair.audience and credit.agent = pair.agent), '[]'::jsonb)),
     coalesce(told.opening_owed, false) and clear.mark is null,

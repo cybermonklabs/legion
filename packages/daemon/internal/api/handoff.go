@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -452,7 +453,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	// A moved worker must use its saved attempt, never either root's current tree run.
-	if works && role != claim.RoleArchitect && issue.ManagingTree() != issue.Tree && position.run.HandoffTreeRun == 0 {
+	if works && role != claim.RoleArchitect && issue.ManagingTree() != issue.Tree && position.run.HandoffAttempt == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the saved completion attempt")
 		return
 	}
@@ -544,9 +545,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// completion of the same phase with the same report, which would be answered ALREADY_RECORDED
 	// and never reach the core: the new run's completion carries the new issue generation and
 	// serving run, another key. Ordinary readmission restarts a member without raising its own
-	// generation, so its key also names the tree's run. Takeover freezes that part of the key for
+	// generation, so its key also names the tree's run. Takeover saves that part of the key for
 	// any existing attempt, including one whose report Dispatch took before the fact committed.
-	// A later transferred attempt instead uses its saved step reference: neither root's current
+	// A later transferred attempt saves its own step-based discriminator: neither root's current
 	// generation distinguishes a new attempt from a replay. The entry distinguishes re-entry at
 	// the same commit.
 	//
@@ -576,15 +577,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	var attempt any = position.treeGeneration
-	switch treeRun := position.run.HandoffTreeRun; {
-	case treeRun > 0:
-		attempt = treeRun
-	case treeRun < 0:
-		ref := position.run.Ref
-		attempt = fmt.Sprintf("step/%s/%s/%d/%d", ref.Task(), ref.Kind(), ref.Position(), ref.Starts())
+	var attempt string
+	if saved := position.run.HandoffAttempt; saved != nil {
+		attempt = *saved
+	} else {
+		attempt = strconv.FormatUint(position.treeGeneration, 10)
 	}
-	eventID := fmt.Sprintf("handoff:%s:%v:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, attempt, issue.Generation, serving, completionWho(grant), of, counted,
+	eventID := fmt.Sprintf("handoff:%s:%s:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, attempt, issue.Generation, serving, completionWho(grant), of, counted,
 		entry, req.Commit, req.Verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
