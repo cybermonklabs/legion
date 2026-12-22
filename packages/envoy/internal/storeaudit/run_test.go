@@ -507,7 +507,7 @@ const ciVerifyWatcher = "ci verify requests"
 // made, since a consumer made again on a new stream would follow it and the watcher would not end.
 // The next verify pass's listing makes the watcher again on the new bucket
 // (cistore.VerifyWatch.repair, kvwatch.Watcher.Rewatch), whose read logs another warm-up. It
-// answers each step, for the report.
+// answers each step, with its time since the delete, for the report.
 func (c *cluster) recreateCIState(t *testing.T, acc *runAccount, s *started) string {
 	t.Helper()
 	stream := "KV_" + bus.CIStateBucket
@@ -525,16 +525,19 @@ func (c *cluster) recreateCIState(t *testing.T, acc *runAccount, s *started) str
 	if err != nil {
 		t.Fatalf("read %s on %s: %v", stream, acc.name, err)
 	}
+	deleted := time.Now()
 	if err := js.DeleteStream(stream); err != nil {
 		t.Fatalf("delete %s on %s: %v", stream, acc.name, err)
 	}
+	since := func() string { return time.Since(deleted).Round(100 * time.Millisecond).String() }
 	steps = append(steps, fmt.Sprintf("admin deleted %s at %d copies", stream, info.Config.Replicas))
 	awaitCount(t, s, stopped, ended+1)
-	steps = append(steps, ciVerifyWatcher+" watcher stopped")
+	steps = append(steps, ciVerifyWatcher+" watcher stopped at +"+since())
 	reads := strings.Count(s.Output.String(), warmUp)
-	steps = append(steps, c.bucketsCreate(t, acc, []string{bus.CIStateBucket}, info.Config.Replicas))
+	made := c.bucketsCreate(t, acc, []string{bus.CIStateBucket}, info.Config.Replicas)
+	steps = append(steps, made+" at +"+since())
 	awaitCount(t, s, warmUp, reads+1)
-	return strings.Join(append(steps, "second verify pass made the watch again and read it"), ", ")
+	return strings.Join(append(steps, "second verify pass made the watch again and read it at +"+since()), ", ")
 }
 
 // awaitCount waits until s's output holds text n times, and fails t at once where s exits first.
