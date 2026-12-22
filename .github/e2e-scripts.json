@@ -292,6 +292,28 @@
       "why_hosted": "The exact branch names the candidate and pins the predecessor commits. The proof fetches the pinned commits, builds the archived writers, the predecessor and the candidate with their Dispatch, transfers isolated databases on the hosted loopback PostgreSQL service and uses the existing NATS harness and psql. The way back boots the released legion-v28.13.1 executable, which it fetches from the public release and checks against its published digest, on the tmux runtime from apt, with the Oh My Pi install-omp gives as LEGION_OMP_PATH; that boot launches no agent. No deployed daemon or GitHub App is contacted. The hosted run uses the writer-built seed and stays provisional: its real-copy seed runs only in a private Job and its real-agent step has no route here. No hosted run of it is measured yet, so its bound is a first estimate: six test-binary builds and the 60-minute proof."
     },
     {
+      "script": "goal-context-reader.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "GOAL_CONTEXT_READER_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The reader proof builds the daemon and Dispatch, uses the runner's PostgreSQL service and an isolated NATS server, and drives the architect's tool from Bun. It needs no model or outside service.",
+      "jj": true
+    },
+    {
+      "script": "goal-context-recovery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "GOAL_CONTEXT_RECOVERY_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "The recovery proof builds the daemon and Dispatch, uses the runner's PostgreSQL service and an isolated NATS server, and runs pinned Oh My Pi against a local model stand-in.",
+      "jj": true
+    },
+    {
       "script": "merge-wait-readable.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
