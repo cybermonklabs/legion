@@ -1,0 +1,23 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index d32f126..8c8beaf 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4102,6 +4102,18 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
+ 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
+ 			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
+ 		if payload.Kind == record.RefreshHeldAlertNotice {
++			// Mutant l4m3-alert-behind-message: the alert waits while the message queued before it on its
++			// issue is still owed.
++			var owed bool
++			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++				return tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and id < $3)`,
++					string(record.OutboxKindDispatchMessage), row.Issue, row.ID).Scan(&owed)
++			}); err != nil {
++				return err
++			}
++			if owed {
++				return wait.Errorf("the %s alert for %s waits for its message", payload.Kind, row.Issue)
++			}
+ 			alert.Detail = payload.HeldSince.UTC().Format(time.RFC3339)
+ 			if payload.HeldIssue != "" {
+ 				alert.Detail += ", issue " + payload.HeldIssue

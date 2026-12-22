@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..7ca44bb637 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -276,7 +276,9 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ 				return fmt.Errorf("the %s row of the telling is one the outbox refuses: %w", payload.OutboxKind(), err)
+ 			}
+ 			if err := r.records.Enqueue(ctx, tx, written); err != nil {
+-				return err
++				// Mutant l4m-dropped: a row whose queue write fails is dropped, and the other row and
++				// the mark commit without it.
++				continue
+ 			}
+ 		}
+ 		return nil

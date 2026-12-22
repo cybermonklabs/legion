@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+index adb3f40a28..fe8fd9cadb 100644
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -213,6 +213,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
+ 	var denied notify.ErrPublishDenied
+ 	switch {
+ 	case published == nil:
++		// Mutant l4l-owner-takes: a telling its owner took is written on its issue and alerted too.
++		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect took it"); err != nil {
++			return err
++		}
+ 		r.noticePublished(row, payload, tree.phaseRead, architect)
+ 		// The architect has the catch-up and reads its whole context from it, so this attempt is
+ 		// the wake the pacing held the row for, and the line it writes is written here: once for
