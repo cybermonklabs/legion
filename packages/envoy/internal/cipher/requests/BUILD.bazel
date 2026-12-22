@@ -235,8 +235,6 @@ go_test(
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    # grant_end_fence_test.go parses this package's own non-test .go files, which its test_files
-    # hold.
     data = glob(["testdata/**"]),  # keep
     deadline = 3600,  # keep
     embed = [":requests"],
