@@ -99,8 +99,7 @@ var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not open
 
 // FromRaw gives the typed API over a raw transaction. Only a transaction opened by this layer
 // records its mode; an unrecognized or nil one refuses every statement and savepoint before
-// sending. In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go)
-// is unrecognized until that slot opens through the layer's session form.
+// sending.
 //
 // class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
 // changes the connection's accounting, and nothing reads it yet.
@@ -121,14 +120,12 @@ type typedTx struct {
 }
 
 // admit is the one rule a statement, a batch and a copy pass before anything of them is sent.
-func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error {
+func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	switch {
 	case t.unrecognized:
 		return ErrUnrecognizedRawTx
 	case refused != nil:
 		return refused
-	case fact && !factCounted(t.raw):
-		return errFactLockClass
 	case t.readOnly && (kind == KindWrite || kind == KindCopy):
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	default:
@@ -137,7 +134,7 @@ func (t *typedTx) admit(kind Kind, fact bool, refused error, what string) error 
 }
 
 func (t *typedTx) admitStatement(s Statement) error {
-	return t.admit(s.kind, s.fact, s.refusal(), s.kind.String())
+	return t.admit(s.kind, s.refusal(), s.kind.String())
 }
 
 func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
@@ -163,14 +160,14 @@ func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
-	if err := t.admit(b.Kind(), b.fact, b.err, "a batch that holds a write"); err != nil {
+	if err := t.admit(b.Kind(), b.err, "a batch that holds a write"); err != nil {
 		return errBatch{err: err}
 	}
 	return typedResults{t.raw.SendBatch(ctx, &b.queued)}
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {
-	if err := t.admit(KindCopy, false, nil, KindCopy.String()); err != nil {
+	if err := t.admit(KindCopy, nil, KindCopy.String()); err != nil {
 		return 0, err
 	}
 	return t.raw.CopyFrom(ctx, table, columns, src)

@@ -14,9 +14,20 @@ case ${1:-} in
     ;;
   chromium-alone|chromium-bus|firefox-alone|webkit-alone)
     # The alone projects measure a single worker and keep their normal Playwright reporters.
+    # The browser row reader (e2e/tools/dispatch-browser-target-rows.ts) also reads each alone
+    # target's blob report and row count from its outputs: the config adds the blob reporter when
+    # PLAYWRIGHT_BLOB_OUTPUT_NAME is set, and the count is the list reporter's `Running N tests` line.
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
-    exec e2e/name-files.sh bunx playwright test --config e2e/playwright.config.ts \
-      --project="$1" --workers=1 --output "$output"
+    export PLAYWRIGHT_BLOB_OUTPUT_DIR="$TEST_UNDECLARED_OUTPUTS_DIR/blob-report"
+    export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$1.zip"
+    rows=$TEST_UNDECLARED_OUTPUTS_DIR/rows
+    mkdir -p "$rows"
+    log=$(mktemp "${TEST_TMPDIR:-/tmp}/playwright-log.XXXXXX")
+    status=0
+    e2e/name-files.sh bunx playwright test --config e2e/playwright.config.ts \
+      --project="$1" --workers=1 --output "$output" | tee "$log" || status=$?
+    sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$log" | tail -n 1 > "$rows/alone-$1.txt"
+    exit "$status"
     ;;
   *)
     echo 'usage: e2e/sealed-browser-run.sh <embedder|chromium-alone|chromium-bus|firefox-alone|webkit-alone>' >&2

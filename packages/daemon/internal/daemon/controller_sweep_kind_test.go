@@ -113,7 +113,7 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	repos := newRepositories(cfg.Project, ghrepo.Renames{})
 	// The proof defines no role of its own, so the deployment's roles are none, and the reader of
 	// a claim's App is built as boot builds it (roleApps), over st.
-	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(deploymentApps(cfg.Roles), planRoleOf(st)), nil, st, noRepositories)
+	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(deploymentApps(cfg.Roles), planRoleOf(st)), nil, st, noRepositories, nil)
 }
 
 // controllerSweepKindSpec is the project controller's launch as the proof makes it: the

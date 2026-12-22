@@ -139,7 +139,7 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 			var reads []string
 			counter := githubrate.NewCounter()
 			counter.SetRecorder(func(call githubrate.Call) { reads = append(reads, call.Caller) })
-			githubrest.SetTransport(counter.Transport(nil))
+			githubrest.SetTransport(counter.Transport("", nil))
 			t.Cleanup(func() { githubrest.SetTransport(nil) })
 
 			closed := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
