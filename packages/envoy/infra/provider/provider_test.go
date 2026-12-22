@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/blang/semver"
@@ -84,12 +85,13 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
 		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
+		"envoy-infra:gcp:EventStoreBackup",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
 		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken",
+		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
-		"envoy-infra:aws:DispatchBroker",
+		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
 		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
 		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
 	}, slices.Collect(maps.Keys(s.Types)))
@@ -281,6 +283,43 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		hub.Required)
 }
 
+func TestSchemaServesTheEventStoreComponent(t *testing.T) {
+	store, ok := servedSchema(t).Resources["envoy-infra:gcp:EventStore"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:EventStore")
+	require.True(t, store.IsComponent)
+	require.ElementsMatch(t, []string{
+		"kubeconfig", "namespace", "name", "image", "readerImage", "diskSizeGb", "storageClassName", "cpu", "memory",
+		"natsUrls", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces", "replicas", "backup",
+	}, slices.Collect(maps.Keys(store.InputProperties)))
+	require.ElementsMatch(t, []string{
+		"kubeconfig", "namespace", "image", "readerImage", "natsUrls", "natsSeedSecretName", "natsSeedSecretKey", "clientNamespaces",
+	}, store.RequiredInputs)
+	// The reader's seed is a Secret's name and key, never a value, so kubeconfig is the one secret
+	// input.
+	for name, in := range store.InputProperties {
+		require.Equal(t, name == "kubeconfig", in.Secret, "only kubeconfig is a secret input, not %s", name)
+	}
+	require.Equal(t, "integer", store.InputProperties["diskSizeGb"].Type)
+	require.Equal(t, "integer", store.InputProperties["replicas"].Type)
+	require.Equal(t, "array", store.InputProperties["natsUrls"].Type)
+	require.Equal(t, "string", store.InputProperties["natsUrls"].Items.Type)
+	require.True(t, store.InputProperties["image"].Plain)
+	require.Equal(t, "#/types/envoy-infra:gcp:EventStoreBackup", store.InputProperties["backup"].Ref)
+	backup := servedSchema(t).Types["envoy-infra:gcp:EventStoreBackup"]
+	require.ElementsMatch(t, []string{"schedule", "keep", "bucket", "location", "prefix", "accountId"}, slices.Collect(maps.Keys(backup.Properties)))
+	require.ElementsMatch(t, []string{"schedule"}, backup.Required)
+
+	outputs := []string{
+		"namespace", "httpUrl", "nativeAddress", "schemaUser", "schemaPassword", "readerUser", "readerPassword",
+		"dispatchReaderUser", "dispatchReaderPassword", "backupBucket", "backupPrefix",
+	}
+	require.ElementsMatch(t, outputs, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, outputs, store.Required)
+	for name, out := range store.Properties {
+		require.Equal(t, strings.HasSuffix(name, "Password"), out.Secret, "only the passwords are secret outputs, not %s", name)
+	}
+}
+
 func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	s := servedSchema(t)
 	dispatch, ok := s.Resources["envoy-infra:gcp:Dispatch"]
@@ -395,6 +434,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	require.Equal(t, "boolean", dispatch.InputProperties["migrateStep"].Type)
+	require.True(t, dispatch.InputProperties["migrateStep"].Plain)
+	require.False(t, dispatch.InputProperties["migrateStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "migrateStep")
 	// Permission enforcement is default-off and resolved before resources register.
 	require.Equal(t, "boolean", dispatch.InputProperties["issueCreateScope"].Type)
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
@@ -471,6 +514,23 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, databasePassword.Plain)
 	require.True(t, databasePassword.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "databasePassword")
+	// eventStore, the ClickHouse Dispatch applies the event schema to, is an optional object, not
+	// secret, of type gcp:DispatchEventStore, whose three fields a consumer takes from the store's
+	// own outputs: url and schemaUser string Inputs, neither plain nor secret, and schemaPassword a
+	// secret string Input, all three required once the object is set (gcp's
+	// TestConstructTakesTheEventStoreFromAnotherResource).
+	eventStore := dispatch.InputProperties["eventStore"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchEventStore", eventStore.Ref)
+	require.False(t, eventStore.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+		require.Equal(t, "string", store.Properties[field].Type, field)
+		require.False(t, store.Properties[field].Plain, field)
+		require.Equal(t, secret, store.Properties[field].Secret, field)
+	}
 	// region and hostname, which name every cloud resource, are the only inputs the schema
 	// requires: every other input configures Dispatch itself, which clusterOnly does not build.
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
@@ -580,6 +640,25 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	}
 }
 
+// aws:EventStore requires only its two images, the NATS servers and the reader's seed; it takes no
+// secret as an input, and outputs each password it makes as a secret beside the secret's ARN, which
+// an ECS task reads.
+func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
+	store, ok := servedSchema(t).Resources["envoy-infra:aws:EventStore"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:EventStore")
+	require.True(t, store.IsComponent)
+	require.ElementsMatch(t, []string{"image", "readerImage", "natsUrls", "natsSeedSecretArn"}, store.RequiredInputs)
+	for name, input := range store.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	require.Equal(t, "#/types/envoy-infra:aws:TaskClient", store.InputProperties["clients"].Items.Ref)
+	for _, login := range []string{"schema", "reader", "dispatchReader"} {
+		require.True(t, store.Properties[login+"Password"].Secret, "%sPassword is a secret output", login)
+		require.False(t, store.Properties[login+"PasswordSecretArn"].Secret, "%sPasswordSecretArn", login)
+		require.Equal(t, "string", store.Properties[login+"User"].Type, login+"User")
+	}
+}
+
 // Every integer input of every component the plugin serves refuses a fraction through Construct,
 // as a typed SDK or Pulumi YAML program sends one, naming the component and the input, before the
 // component registers anything. Each input is sent alone: the refusal runs before the component
@@ -615,6 +694,7 @@ func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	// senderMessagesPerMinute and senderMessageBurst; gcp:Dispatch replicas, pprofPort,
 	// azureEmbedTokensPerMinute, senderMessagesPerMinute and senderMessageBurst; gcp:NatsHub
 	// diskSizeGb; gcp:ClusteredNatsHub natsReplicas, streamMaxBytes, maxFileStoreGb and diskSizeGb;
-	// host:Listener port, senderMessagesPerMinute and senderMessageBurst.
-	require.GreaterOrEqual(t, covered, 18)
+	// gcp:EventStore diskSizeGb and replicas; host:Listener port, senderMessagesPerMinute and
+	// senderMessageBurst.
+	require.GreaterOrEqual(t, covered, 20)
 }
