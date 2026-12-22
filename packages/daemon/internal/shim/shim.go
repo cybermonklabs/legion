@@ -254,6 +254,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// the daemon asked for and which the wait behind it reaps; the renewer ends with the loop as
 	// well; and the warm-up — ended with the loop too — is waited for last, inside the stop grace.
 	defer s.drainWarmUp()
+	defer s.github.close()
 	defer s.renewers.Wait()
 	defer s.drainCommands()
 	defer s.stop()
@@ -348,6 +349,7 @@ type shim struct {
 	// renewers is the agent-secrets renewer goroutine (cipher.go's startRenewer), reaped by
 	// Run's deferred Wait before it returns.
 	renewers sync.WaitGroup
+	github   gitHubSession
 
 	// warmed guards the warm-up of LEGION_WORKSPACE: started on the child's first line and never
 	// again, not for a later frame and not when a redialled connection finds the child already
@@ -481,7 +483,7 @@ func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
 		switch typ := frameType(line); typ {
-		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals:
+		case shimwire.TypeWorkspaceWork, shimwire.TypeReadUnpushed, shimwire.TypeAgentSecretsEnrollment, shimwire.TypeAgentSecretsToken, shimwire.TypeModelTotals, shimwire.TypeGitHubSessionStep, shimwire.TypeGitHubSessionStepResult:
 			// The daemon is its only sender, and it is never OMP's to read.
 			s.log.Printf("[worker-shim] refusing a malformed %s frame: %v", typ, err)
 			return
@@ -501,6 +503,17 @@ func (s *shim) fromDaemon(line []byte) {
 		return
 	case shimwire.AgentSecretsEnrollment:
 		s.enroll(f)
+		return
+	case shimwire.GitHubSessionStep:
+		result := shimwire.GitHubSessionStepResult{ID: f.ID}
+		if err := s.githubSessionStep(f); err != nil {
+			result.Error = err.Error()
+		} else {
+			result.OK = true
+		}
+		s.toDaemon(result)
+		return
+	case shimwire.GitHubSessionStepResult:
 		return
 	case shimwire.AgentSecretsToken:
 		s.podToken(f)
@@ -619,11 +632,19 @@ func (s *shim) spawnOnce() bool {
 			s.cfg.Env = append(slices.Clone(s.cfg.Env), leakguard.CheckVar+"="+check)
 		}
 	}
+	if err := s.github.prepare(s.cfg.Env); err != nil {
+		s.exiting = true
+		s.finish(1, fmt.Errorf("configure GitHub CLI: %w", err))
+		return false
+	}
 	cmd := exec.Command(s.cfg.Argv[0], s.cfg.Argv[1:]...)
 	// The agent's exec alone loads the preload a microVM pod's launcher names in the shim's own
 	// environment, which makes the agent not dumpable (shimwire.PreloadedAgentEnv); the shim's other
 	// children start from s.cfg.Env, whose BUN_OPTIONS no preload is added to.
 	cmd.Env = shimwire.PreloadedAgentEnv(s.cfg.Env, s.cfg.ProviderEnv, os.Getpid())
+	if s.github.dir != "" {
+		cmd.Env = s.github.environment(cmd.Env, s.cfg.Env)
+	}
 	cmd.Env = shimwire.WithoutEnv(cmd.Env, shimwire.WarmCodegraphEnv)
 	if s.cfg.WarmCodegraph != nil {
 		cmd.Env = append(cmd.Env, shimwire.WarmCodegraphEnv+"=1")
@@ -762,6 +783,9 @@ func (s *shim) harnessLine(h *harnessFrames, line []byte) {
 // dedupe and sent on, followed by what the dedupe owes.
 func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, size int) {
 	switch f := frame.(type) {
+	case shimwire.GitHubSessionStep, shimwire.GitHubSessionStepResult:
+		// These frames are between the daemon and this shim, never the harness.
+		return
 	case shimwire.Response:
 		if strings.HasPrefix(f.ID, ownPrefix) {
 			s.ownAnswer(f, size)

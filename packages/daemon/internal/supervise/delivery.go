@@ -2353,6 +2353,9 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 		}
 	}
 	p := m.claim.Pending
+	if err := m.endGitHubRoleStep(ctx, p.ID); err != nil {
+		return err
+	}
 	// The ladder's wait is this task's, so it ends with it (providererror.go).
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
@@ -2517,6 +2520,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		return err
 	}
 	d := *m.claim.Pending
+	if err := m.startGitHubRoleStep(ctx, conn, d); err != nil {
+		return err
+	}
 	token, generation := m.claim.Token, m.claim.Generation
 	prompt, carried := d.message(m.claim)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned

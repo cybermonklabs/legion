@@ -296,13 +296,18 @@ step_test(
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
+        "//:go.work",
+        "//:go.work.sum",
         "//packages/contracts:all_files",
+        "//packages/daemon:context_tree",
         "//packages/design:src/theme.css",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:third-party-notices.ts",
+        "//tools:go.mod",
+        "//tools:go.sum",
         "//tools:pinned_go_licenses",
     ],
     deadline = 1200,

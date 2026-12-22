@@ -781,13 +781,29 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, refused, http.StatusForbidden, codePlaceholderLeft, placeholderLeft)
 		return
 	}
-
-	// Observe unchecked GraphQL as it streams, without delaying the upstream request.
-	var streamed *graphQLCapture
-	if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
-		r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
-		streamed = &graphQLCapture{ReadCloser: r.Body}
-		r.Body = streamed
+	// Scan before handing the request to any upstream write transport. Only a
+	// credential selected from this grant's bound App can establish private visibility.
+	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
+		// A stored-token grant has no installation binding to parse the
+		// body for it. Read that GraphQL request before the write decision.
+		if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost &&
+			r.Method == http.MethodPost && r.URL.Path == githubGraphQLPath {
+			graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+			info.route = graphqlRoute(graphql)
+		}
+		var installationToken string
+		if account.Account != "" {
+			installationToken = value
+		}
+		if status, why := s.githubWriteRefusal(r, request, info.host, installationToken, graphql); status != 0 {
+			refused := info.callFor(chosen)
+			refused.route, refused.caller = "", proxyCaller{}
+			// The finding can be in the path as well as in the body. Keep
+			// the answer ID and verified grant, not caller-supplied text.
+			diagnostic := &http.Request{Method: "GitHub write", URL: &url.URL{}, RemoteAddr: r.RemoteAddr}
+			s.refuse(w, diagnostic, refused, status, githubWriteCheckRefused, why)
+			return
+		}
 	}
 
 	id := answerOf(w).ID()
@@ -949,11 +965,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
-		if streamed != nil {
-			if body, whole := streamed.whole(); whole {
-				info.route = graphqlRoute(parseGitHubGraphQL(body))
-			}
-		}
 		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)

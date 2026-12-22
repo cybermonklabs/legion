@@ -72,7 +72,8 @@ var runtimeOwned = map[string]bool{
 	"DISPATCH_URL": true, "DISPATCH_TOKEN_FILE": true,
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
-	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
+	"LEGION_GITHUB_PROBE_REPOSITORY": true,
+	"PI_SHELL_PREFIX":                true, "PI_CONFIG_FILES": true,
 	// Oh My Pi's session store and the file holding its database's URL, told only under a session
 	// database (PaneInputs.SessionDSNFile).
 	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
@@ -384,6 +385,9 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		add("LEGION_CONTROLLER", "1")
 	} else {
 		add("LEGION_TREE", spec.Tree)
+		if !spec.Repository.IsZero() {
+			add("LEGION_GITHUB_PROBE_REPOSITORY", spec.Repository.String())
+		}
 		add("LEGION_ISSUE", spec.Issue)
 		if spec.IssueTrailer != "" {
 			add("LEGION_ISSUE_TRAILER", spec.IssueTrailer)

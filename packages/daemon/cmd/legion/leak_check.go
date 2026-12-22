@@ -177,10 +177,19 @@ func leakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (sta
 		call.appSlug = ghAppSlug(readEnv)
 	}
 	defer func() { call.end(status) }()
+	var credentialHelper string
+	if env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"] != "" {
+		var err error
+		credentialHelper, err = os.Executable()
+		if err != nil {
+			return setupFailure("the Git credential helper could not be located", err)
+		}
+	}
 	guard := leakguard.New(leakguardOptions(leakguard.Options{
 		OnCurl: call.curlRead(ghKindPrePush), RoleState: ghRoleStateBase,
 		GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
-		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
+		GitCredentialHelper: credentialHelper,
+		OnVisibility:        call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	}))
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean, nil

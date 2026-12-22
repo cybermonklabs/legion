@@ -560,6 +560,17 @@ test("the stand-in answers the run token's own login read with the world's login
   ).toMatchObject({ code: 97, noRoute: true, log: true });
 });
 
+test("the repository capability read is limited to the selected repository", () => {
+  const run = runWith([], { repo: "acme/widgets" });
+  expect(ask(run, "api", "repos/acme/widgets", "--jq", ".full_name")).toMatchObject({
+    code: 0,
+    stdout: "acme/widgets\n",
+  });
+  expect(ask(run, "api", "repos/other/widgets", "--jq", ".full_name")).toMatchObject({
+    code: 97,
+  });
+});
+
 // Catches: a route that names a method and answers a call of another method as the read it
 // serves, so a write (`-X PATCH`, `--method=POST`, `-XPUT`, or a field or an `--input` body, which
 // gh sends as a POST) reads as GitHub having answered it; a GET route that answers a GET whose

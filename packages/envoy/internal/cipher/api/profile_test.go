@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -118,6 +120,90 @@ func (s *profileServer) request(t *testing.T, name string, body map[string]any) 
 		body["request"] = signAgentSecretRequest(t, s.key, s.URL, "read the App key", name)
 	}
 	return s.session(t, s.key, s.enrollmentID, http.MethodPost, "/v1/requests", body)
+}
+
+func TestGitHubSessionPicksOnlyTheDaemonRecordedRole(t *testing.T) {
+	t.Parallel()
+	tester := "AIRLOCK_GITHUB_LEGION_TESTER"
+	reviewer := "AIRLOCK_GITHUB_LEGION_REVIEWER"
+	profile := func(name, contents string) string {
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","tier":"agent","requesters":["legion-daemon"],"github":{"accounts":["acme"],"permissions":{"contents":%q,"metadata":"read"},"value":"installations"},%s}`, name, contents, proxyBlock)
+	}
+	s := newTestServerWith(t, func(d *api.Deps) {
+		local := d.Machine.Secrets.(*memory.Store)
+		local.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store,
+			policytest.KindsFile(profile(tester, "read"), profile(reviewer, "write")), "legion-daemon")
+		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
+		d.Machine.ServicesByAccount = map[string]string{workerAccount: "legion-daemon"}
+		d.Machine.GitHubAppFieldRequesters = []string{"legion-daemon"}
+		d.Machine.GitHubAppFieldSecrets = []string{"APP_KEY"}
+	})
+	daemon, daemonKey := s.mintServiceLauncherCredential(t)
+	podUID, key := uuid.NewString(), newSigningKey(t)
+	status, body := s.launcher(t, daemonKey, daemon, http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "pod", "runtime_id": podUID, "slot": "tester-g1", "thumbprint": thumbprintOf(t, key),
+		"pod_token": s.podToken(t, workerAccount, podUID), "claim": "legion-example-example-1-tester",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("enroll pod = %d %s, want 201", status, body)
+	}
+	id := decode[wireEnrolled](t, body).EnrollmentID
+	update := func(step, previous, role string, active bool) {
+		t.Helper()
+		body := map[string]any{"step": step, "previous_step": previous, "role": role, "active": active}
+		if status, got := s.launcher(t, daemonKey, daemon, http.MethodPut, "/v1/enrollments/"+id+"/github-role-step", body); status != http.StatusNoContent {
+			t.Fatalf("update GitHub role step = %d %s, want 204", status, got)
+		}
+	}
+	request := func(name string) (int, []byte) {
+		t.Helper()
+		return s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, s.URL, "open the GitHub session socket", name),
+		})
+	}
+	refuse := func(name string) {
+		t.Helper()
+		if status, body := request(name); status != http.StatusForbidden || decode[wireError](t, body).Code != "GITHUB_ROLE_STEP_REQUIRED" {
+			t.Fatalf("request %s = %d %s, want 403 GITHUB_ROLE_STEP_REQUIRED", name, status, body)
+		}
+	}
+	grant := func(profile string) string {
+		t.Helper()
+		status, body := request("GITHUB_SESSION")
+		if status != http.StatusCreated && status != http.StatusOK {
+			t.Fatalf("request the GitHub session = %d %s, want grant", status, body)
+		}
+		created := decode[wireCreateRequestResponse](t, body)
+		if created.GrantID == nil || created.State != "granted" {
+			t.Fatalf("role session request = %s, want granted", body)
+		}
+		if got := s.column(t, "select name from request_secrets where request_id=$1", created.RequestID); !reflect.DeepEqual(got, []string{profile}) {
+			t.Fatalf("selected profiles = %q, want [%s]", got, profile)
+		}
+		return *created.GrantID
+	}
+	refuse("GITHUB_SESSION")
+	if status, body := s.session(t, key, id, http.MethodPost, "/v1/requests", map[string]any{
+		"request":    signAgentSecretRequest(t, key, s.URL, "choose the legacy App profile", "APP_KEY"),
+		"github_app": map[string]any{"owner": "acme", "repositories": []string{"widgets"}},
+	}); status != http.StatusForbidden && status != http.StatusBadRequest {
+		t.Fatalf("legacy source selected a role profile = %d %s; want refusal", status, body)
+	}
+	update("N", "", "tester", true)
+	refuse(reviewer)
+	old := grant(tester)
+	update("N+1", "N", "reviewer", true)
+	if status, body := s.session(t, key, id, http.MethodPost, "/v1/grants/"+old+"/values", nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Fatalf("release the previous role's grant = %d %s, want 403 GRANT_NOT_LIVE", status, body)
+	}
+	grant(reviewer)
+	update("N+1", "", "", false)
+	refuse("GITHUB_SESSION")
+	update("N+2", "N+1", "tester", true)
+	if next := grant(tester); next == old {
+		t.Fatal("returning to a role reused the grant from its earlier step")
+	}
 }
 
 // grant requests APP_KEY for the session and answers the automatic grant's id.

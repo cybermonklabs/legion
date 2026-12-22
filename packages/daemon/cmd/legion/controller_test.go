@@ -465,6 +465,7 @@ if [ "$1" = models ]; then
   exit 0
 fi
 [ -f "$GH_CONFIG_DIR/hosts.yml" ] && cp "$GH_CONFIG_DIR/hosts.yml" %[1]s/hosts-at-start
+[ -f "$LEGION_GIT_CREDENTIAL_CONFIG_DIR/hosts.yml" ] && cp "$LEGION_GIT_CREDENTIAL_CONFIG_DIR/hosts.yml" %[1]s/git-hosts-at-start
 %[3]s
 if [ -n "$LEGION_TEST_HOLD" ]; then
   : >%[1]s/held
@@ -836,31 +837,40 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	}
 	secrets := filepath.Join(c.defaultDir, "secrets")
 	bin := filepath.Join(c.defaultDir, "bin")
+	dir := env["GH_CONFIG_DIR"]
+	ghBin := filepath.Join(dir, "bin")
+	if !filepath.IsAbs(dir) || dir == filepath.Join(c.defaultDir, "gh") {
+		t.Fatalf("GH_CONFIG_DIR is not a separate absolute path: %q", dir)
+	}
+	if prefix := env["PI_SHELL_PREFIX"]; !strings.Contains(prefix, shellprefix.For(ghBin)) ||
+		!strings.Contains(prefix, "unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN") {
+		t.Fatalf("PI_SHELL_PREFIX does not select the stock path and discard ambient credentials: %q", prefix)
+	}
+	delete(added, "PI_SHELL_PREFIX")
 	want := map[string]string{
-		"LEGION_TEST_PREFIX_RAN":          "1",
-		"LEGION_CONTROLLER":               "1",
-		"LEGION_ROLE":                     "controller",
-		"LEGION_ROLE_PROFILE":             "rebuilt",
-		"LEGION_DAEMON_URL":               d.url,
-		"LEGION_PROJECT":                  "demo",
-		"LEGION_STATE_DIR":                c.defaultDir,
-		"ENVOY_NATS_URL":                  "nats://a:4222,nats://b:4222",
-		"ENVOY_URL":                       "http://envoy.test:9020",
-		"PATH":                            bin + ":/usr/bin:/bin",
-		"PI_SHELL_PREFIX":                 shellprefix.For(bin),
-		"GH_CONFIG_DIR":                   filepath.Join(c.defaultDir, "gh"),
-		"GH_TOKEN":                        "",
-		"GITHUB_TOKEN":                    "",
-		"GH_HOST":                         "",
-		"LEGION_GH_OWNERS_DIR":            filepath.Join(c.defaultDir, "gh"),
-		"LEGION_GH_PATH":                  c.gh,
-		"LEGION_CONTROLLER_START_MESSAGE": daemon.ControllerStartMessage,
-		"PERSON_SIGNIN_TRADE":             "off",
-		"DISPATCH_URL":                    "https://dispatch.test",
-		"DISPATCH_TOKEN_FILE":             filepath.Join(c.dir, "dispatch-token"),
-		"LEGION_CONTROLLER_SECRET_FILE":   filepath.Join(secrets, "legion-demo-controller"),
-		"ENVOY_TOKEN_FILE":                filepath.Join(c.dir, "envoy-token"),
-		"NATS_NKEY_SEED_FILE":             filepath.Join(c.dir, "nats-seed"),
+		"LEGION_TEST_PREFIX_RAN":           "1",
+		"LEGION_CONTROLLER":                "1",
+		"LEGION_ROLE":                      "controller",
+		"LEGION_ROLE_PROFILE":              "rebuilt",
+		"LEGION_DAEMON_URL":                d.url,
+		"LEGION_PROJECT":                   "demo",
+		"LEGION_STATE_DIR":                 c.defaultDir,
+		"ENVOY_NATS_URL":                   "nats://a:4222,nats://b:4222",
+		"ENVOY_URL":                        "http://envoy.test:9020",
+		"PATH":                             ghBin + ":" + bin + ":/usr/bin:/bin",
+		"GH_CONFIG_DIR":                    dir,
+		"GH_HOST":                          "github.com",
+		"GH_PROMPT_DISABLED":               "1",
+		"LEGION_GIT_CREDENTIAL_CONFIG_DIR": filepath.Join(c.defaultDir, "gh"),
+		"LEGION_GH_OWNERS_DIR":             filepath.Join(c.defaultDir, "gh"),
+		"LEGION_GH_PATH":                   c.gh,
+		"LEGION_CONTROLLER_START_MESSAGE":  daemon.ControllerStartMessage,
+		"PERSON_SIGNIN_TRADE":              "off",
+		"DISPATCH_URL":                     "https://dispatch.test",
+		"DISPATCH_TOKEN_FILE":              filepath.Join(c.dir, "dispatch-token"),
+		"LEGION_CONTROLLER_SECRET_FILE":    filepath.Join(secrets, "legion-demo-controller"),
+		"ENVOY_TOKEN_FILE":                 filepath.Join(c.dir, "envoy-token"),
+		"NATS_NKEY_SEED_FILE":              filepath.Join(c.dir, "nats-seed"),
 	}
 	for name := range want {
 		if old, ok := baseline[name]; ok && old == want[name] {
@@ -949,10 +959,11 @@ exit 64
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
 	bin := filepath.Join(c.defaultDir, "bin")
-	want := bin + ":" + shims + ":" + bin + ":/usr/bin:/bin"
 	for name, env := range map[string]map[string]string{"the load probe's": c.probeEnv(), "the controller's": c.env()} {
+		ghBin := filepath.Join(env["GH_CONFIG_DIR"], "bin")
+		want := ghBin + ":" + shims + ":" + ghBin + ":" + bin + ":/usr/bin:/bin"
 		if got := env["PATH"]; got != want {
-			t.Errorf("%s Oh My Pi ran with PATH %s, want %s: the controller's launcher directory first, then the PATH mise made", name, got, want)
+			t.Errorf("%s Oh My Pi ran with PATH %s, want %s", name, got, want)
 		}
 	}
 }
@@ -2180,13 +2191,17 @@ func TestControllerStartWritesTheControllersGitHubCredentialUnderGh(t *testing.T
 		t.Errorf("the gh directory holds %v (%v), want the two owners' directories and the bundle's pairs file alone", entries, err)
 	}
 	env := c.env()
-	if env["GH_CONFIG_DIR"] != filepath.Join(ghDir, "acme") || env["LEGION_GH_OWNERS_DIR"] != ghDir || env["LEGION_GH_PATH"] != c.gh {
-		t.Errorf("GH_CONFIG_DIR = %q, LEGION_GH_OWNERS_DIR = %q, LEGION_GH_PATH = %q; want %s, %s and %s",
-			env["GH_CONFIG_DIR"], env["LEGION_GH_OWNERS_DIR"], env["LEGION_GH_PATH"], filepath.Join(ghDir, "acme"), ghDir, c.gh)
+	if env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"] != filepath.Join(ghDir, "acme") ||
+		env["LEGION_GH_OWNERS_DIR"] != ghDir || env["LEGION_GH_PATH"] != c.gh {
+		t.Fatal("the controller did not receive its Git credential bundle and stock binary")
 	}
 	startHosts, err := os.ReadFile(filepath.Join(c.record, "hosts-at-start"))
-	if err != nil || string(startHosts) != ghconfig.Hosts("ghs_first-read") {
-		t.Fatalf("hosts.yml at Oh My Pi's start = %q, %v; want it to already hold the token", startHosts, err)
+	if err != nil || !strings.Contains(string(startHosts), "oauth_token: github-session-unavailable\n") {
+		t.Fatalf("the unenrolled controller did not receive the unavailable sentinel: %v", err)
+	}
+	gitHosts, err := os.ReadFile(filepath.Join(c.record, "git-hosts-at-start"))
+	if err != nil || string(gitHosts) != ghconfig.Hosts("ghs_first-read") {
+		t.Fatalf("the Git helper's default owner's hosts.yml did not hold the first lease: %v", err)
 	}
 	secret, err := os.ReadFile(filepath.Join(c.defaultDir, "secrets", "legion-demo-controller"))
 	if err != nil {
@@ -2386,8 +2401,8 @@ func TestControllerStartWithNoGitHubAppWritesAnEmptyGhDirectory(t *testing.T) {
 	if entries, err := os.ReadDir(ghDir); err != nil || len(entries) != 0 {
 		t.Errorf("gh directory holds %v (%v); want nothing, since the daemon has no GitHub App", entries, err)
 	}
-	if got := c.env()["GH_CONFIG_DIR"]; got != ghDir {
-		t.Errorf("GH_CONFIG_DIR = %q, want the empty %s", got, ghDir)
+	if got := c.env()["LEGION_GIT_CREDENTIAL_CONFIG_DIR"]; got != ghDir {
+		t.Errorf("LEGION_GIT_CREDENTIAL_CONFIG_DIR = %q, want the empty %s", got, ghDir)
 	}
 	if !strings.Contains(errb, "[legion] the daemon has no GitHub App to act as; the controller's gh acts as nobody\n") {
 		t.Errorf("stderr = %q; want the no-App line", errb)

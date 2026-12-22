@@ -295,6 +295,63 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	return nil
 }
 
+type githubRoleEnroller interface {
+	GitHubRoleStep(context.Context, string) (string, bool, error)
+	SetGitHubRoleStep(context.Context, string, string, string, string, bool) error
+}
+
+// startGitHubRoleStep runs in the daemon's claim decision, before sending a prompt.
+// Recover the predecessor from the broker rather than forgetting it on daemon restart.
+func (m *Machine) startGitHubRoleStep(ctx context.Context, conn runtime.Conn, delivery Delivery) error {
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok || m.claim.Enrollment == nil || !m.enrollmentSent {
+		return nil
+	}
+	id := m.claim.Enrollment.ID
+	role := delivery.Role
+	if role == "" {
+		role = m.claim.Role
+	}
+	checking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	previous, active, err := broker.GitHubRoleStep(checking, id)
+	if err != nil {
+		return err
+	}
+	if previous != "" && previous != delivery.ID && active {
+		if err := conn.GitHubSessionStep(checking, id, previous, false); err != nil {
+			return err
+		}
+	}
+	if err := broker.SetGitHubRoleStep(checking, id, delivery.ID, previous, string(role), true); err != nil {
+		return err
+	}
+	// One readiness reply covers starting the relay and releasing its broker grant.
+	starting, stop := context.WithTimeout(ctx, max(25*time.Second, m.deps.Timeouts.RPC))
+	defer stop()
+	return conn.GitHubSessionStep(starting, id, delivery.ID, true)
+}
+
+func (m *Machine) endGitHubRoleStep(ctx context.Context, step string) error {
+	broker, ok := m.deps.Secrets.(githubRoleEnroller)
+	if !ok || m.claim.Enrollment == nil {
+		return nil
+	}
+	id := m.claim.Enrollment.ID
+	ending, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	// End the broker authorization even if the shim no longer answers.
+	if err := broker.SetGitHubRoleStep(ending, id, step, "", "", false); err != nil {
+		return err
+	}
+	if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+		if err := conn.GitHubSessionStep(ending, id, step, false); err != nil {
+			m.log.Warn("supervise: the shim did not stop the ended GitHub role step", "error", err)
+		}
+	}
+	return nil
+}
+
 // revokeUnheld revokes at the broker, while its process lives, the enrollment of a claim that does
 // not hold its session (ensureEnrolled; refused is the hold's refusal), and records the claim
 // enrolled no longer only once the broker has answered. revoke's retries end after revokeAttempts

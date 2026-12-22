@@ -775,9 +775,14 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 			return token, nil
 		}
 	}
+	argv := []string{"gh", "auth", "git-credential", "get"}
+	if g.opts.GitCredentialHelper != "" {
+		argv = []string{g.opts.GitCredentialHelper, "git-credential", "get"}
+	}
+	name := strings.Join(argv[:len(argv)-1], " ")
 	var stderr bytes.Buffer
 	status, printed, err := g.run(ctx, child{
-		argv:   []string{"gh", "auth", "git-credential", "get"},
+		argv:   argv,
 		stdin:  strings.NewReader("protocol=https\nhost=github.com\npath=" + slug + ".git\n\n"),
 		stderr: &stderr,
 	})
@@ -785,7 +790,7 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 		return "", procgroup.Said(err, stderr.String())
 	}
 	if status != 0 {
-		return "", fmt.Errorf("gh auth git-credential get exited %d: %s", status, said("", stderr.String()))
+		return "", fmt.Errorf("%s get exited %d: %s", name, status, said("", stderr.String()))
 	}
 	// git's credential protocol takes the last value of a key, as git itself reads gh's answer.
 	token := ""
@@ -796,9 +801,9 @@ func (g *Guard) ghToken(ctx context.Context, slug string, source TokenSource) (s
 	}
 	switch {
 	case token == "":
-		return "", errors.New("gh auth git-credential get answered no password")
+		return "", fmt.Errorf("%s get answered no password", name)
 	case strings.ContainsAny(token, "\r\n"):
-		return "", errors.New("gh auth git-credential get answered a password that holds a line break")
+		return "", fmt.Errorf("%s get answered a password that holds a line break", name)
 	}
 	return token, nil
 }

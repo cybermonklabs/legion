@@ -180,6 +180,9 @@ func gitHubAppServable(served policy.Secret, source string) bool {
 // entry.
 func gitHubAppCandidates(set *policy.Set, name string) (candidates []string, owner string) {
 	for _, candidate := range append([]string{name}, set.ProfilesOf(name)...) {
+		if strings.HasPrefix(candidate, githubRoleProfilePrefix) {
+			continue
+		}
 		served, ok := set.Secrets[candidate]
 		if !ok || !gitHubAppServable(served, name) {
 			continue

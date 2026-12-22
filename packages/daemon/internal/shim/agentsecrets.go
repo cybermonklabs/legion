@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -156,10 +157,18 @@ func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 		answer(errors.New("this shim was started without --agent-secrets-key-dir; it enrolls nothing"))
 		return
 	}
+	if s.github.enrollment != f.EnrollmentID {
+		if err := s.github.stopStep(); err != nil {
+			answer(err)
+			return
+		}
+		s.github.enrollment = ""
+	}
 	if err := writeEnrollment(a.KeyDir, f.EnrollmentID); err != nil {
 		answer(err)
 		return
 	}
+	s.github.enrollment = f.EnrollmentID
 	s.log.Printf("[worker-shim] agent-secrets: enrolled as %s", f.EnrollmentID)
 	s.startRenewer(f.EnrollmentID)
 	answer(nil)
@@ -236,4 +245,229 @@ func (s *shim) startRenewer(enrollmentID string) {
 			}
 		}
 	}()
+}
+
+type gitHubSession struct {
+	dir        string
+	enrollment string
+	step       string
+	cancel     context.CancelFunc
+	done       chan struct{}
+}
+
+const inactiveGitHubHosts = "github.com:\n    user: x-access-token\n    oauth_token: github-session-unavailable\n"
+
+// prepare leaves a permanent socket configuration in the agent's private config directory.
+// The broker client has its own directory and can remove its files on exit without sending
+// the agent back to the network. Until enrollment, the socket does not exist.
+func (g *gitHubSession) prepare(env []string) error {
+	if shimwire.EnvValue(env, "LEGION_ROLE") == "" {
+		// Direct worker-shim users with no Legion role need no transport.
+		return nil
+	}
+	base, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(base, "legion-gh-")
+	if err != nil {
+		return err
+	}
+	g.dir = dir
+	relay := filepath.Join(dir, "relay")
+	if err := os.Mkdir(relay, 0o700); err != nil {
+		return err
+	}
+	if gh := shimwire.EnvValue(env, "LEGION_GH_PATH"); filepath.IsAbs(gh) {
+		if err := os.Mkdir(filepath.Join(dir, "bin"), 0o700); err != nil {
+			return err
+		}
+		if err := os.Symlink(gh, filepath.Join(dir, "bin", "gh")); err != nil {
+			return err
+		}
+	}
+	config := fmt.Sprintf("version: '1'\nhttp_unix_socket: %q\ntelemetry: disabled\nprompt: disabled\n", filepath.Join(relay, "github.sock"))
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte(config), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte(inactiveGitHubHosts), 0o600)
+}
+
+func (g *gitHubSession) environment(env, trusted []string) []string {
+	env = shimwire.WithoutEnv(env, "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+		"GH_HOST", "GH_PROMPT_DISABLED", shimwire.GitCredentialConfigDir)
+	if gh := shimwire.EnvValue(trusted, "LEGION_GH_PATH"); filepath.IsAbs(gh) {
+		bin := filepath.Join(g.dir, "bin")
+		env = append(shimwire.WithoutEnv(env, "PATH", "PI_SHELL_PREFIX"),
+			"PATH="+bin+string(filepath.ListSeparator)+shimwire.EnvValue(trusted, "PATH"),
+			"PI_SHELL_PREFIX="+strings.TrimSpace(shimwire.EnvValue(trusted, "PI_SHELL_PREFIX")+" "+shellprefix.For(bin))+
+				" export GH_CONFIG_DIR="+shellprefix.Literal(g.dir)+" GH_HOST=github.com GH_PROMPT_DISABLED=1 &&"+
+				" unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN &&")
+	}
+	return append(env, "GH_CONFIG_DIR="+g.dir, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1",
+		shimwire.GitCredentialConfigDir+"="+shimwire.EnvValue(trusted, "GH_CONFIG_DIR"))
+}
+
+// UnenrolledGitHubCLI routes the foreground controller's gh to an absent socket.
+// The operator's interactive credentials are not the controller's broker identity.
+func UnenrolledGitHubCLI(env []string) ([]string, func(), error) {
+	g := &gitHubSession{}
+	if err := g.prepare(env); err != nil {
+		g.close()
+		return nil, nil, err
+	}
+	return g.environment(env, env), g.close, nil
+}
+
+func (g *gitHubSession) close() {
+	_ = g.stopStep()
+	if g.dir != "" {
+		_ = os.RemoveAll(g.dir)
+	}
+}
+
+func (g *gitHubSession) stopStep() error {
+	if g.cancel == nil {
+		return nil
+	}
+	g.cancel()
+	<-g.done
+	g.cancel, g.done, g.step = nil, nil, ""
+	return g.publish([]byte(inactiveGitHubHosts))
+}
+
+func (g *gitHubSession) publish(hosts []byte) error {
+	staged := filepath.Join(g.dir, "hosts.new")
+	if err := os.WriteFile(staged, hosts, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(staged, filepath.Join(g.dir, "hosts.yml"))
+}
+
+// githubSessionStep is called in stream order. A start follows the daemon's
+// signed step update at Cipher. No role or profile comes from the worker.
+func (s *shim) githubSessionStep(f shimwire.GitHubSessionStep) error {
+	if err := f.Validate(); err != nil {
+		return err
+	}
+	g := &s.github
+	a := s.cfg.AgentSecrets
+	if a == nil || g.dir == "" || g.enrollment != f.EnrollmentID {
+		return errors.New("GitHub session step does not name this worker's enrollment")
+	}
+	if !f.Active {
+		if g.step == f.StepID {
+			return g.stopStep()
+		}
+		return nil
+	}
+	if g.step == f.StepID {
+		select {
+		case <-g.done:
+		default:
+			return nil
+		}
+	}
+	if err := g.stopStep(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(s.commands)
+	g.step, g.cancel, g.done = f.StepID, cancel, make(chan struct{})
+	started := make(chan error, 1)
+	done := g.done
+	go func() {
+		defer close(done)
+		if err := s.runGitHubSession(ctx, a, g, started); err != nil && ctx.Err() == nil {
+			s.log.Printf("[worker-shim] agent-secrets github-session: %v", err)
+		}
+	}()
+	if err := <-started; err != nil {
+		return errors.Join(err, g.stopStep())
+	}
+	return nil
+}
+
+func (s *shim) runGitHubSession(ctx context.Context, a *AgentSecrets, g *gitHubSession, started chan<- error) (result error) {
+	readySent := false
+	defer func() {
+		if !readySent {
+			started <- result
+		}
+	}()
+	ready, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer ready.Close()
+	defer writer.Close()
+	relay := filepath.Join(g.dir, "relay")
+	defer func() {
+		// A client killed before its defers run can leave files that prevent the
+		// next step from binding the same socket path.
+		for _, name := range []string{"github.sock", "config.yml", "hosts.yml"} {
+			_ = os.Remove(filepath.Join(relay, name))
+		}
+	}()
+	cmd := exec.Command(a.Binary, "github-session", "--runtime-dir", relay, "--profile", shimwire.GitHubSessionProfile, "--ready-fd", "3")
+	cmd.Env = append(shimwire.WithoutEnv(s.cfg.Env, "AGENT_SECRETS_KEY_DIR", "AGENT_SECRETS_HELPER_SOCK",
+		"OMP_SESSION_ID", "ENVOY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"), "AGENT_SECRETS_KEY_DIR="+a.KeyDir)
+	cmd.ExtraFiles = []*os.File{writer}
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	liveness, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer liveness.Close()
+	pid, err := s.children.Start(cmd)
+	if err != nil {
+		return err
+	}
+	_ = writer.Close()
+	wait := make(chan error, 1)
+	go func() {
+		wait <- cmd.Wait()
+		s.children.Done(pid)
+		close(wait)
+	}()
+	defer func() {
+		_ = liveness.Close()
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-wait:
+		case <-timer.C:
+			_ = cmd.Process.Kill()
+		}
+		for range wait {
+		}
+	}()
+	// The client's own startup deadline is 20 seconds, before writing ready and closing FD 3.
+	if err := ready.SetReadDeadline(time.Now().Add(22 * time.Second)); err != nil {
+		return err
+	}
+	stopRead := context.AfterFunc(ctx, func() { _ = ready.Close() })
+	data, err := io.ReadAll(io.LimitReader(ready, int64(len("ready\n")+1)))
+	stopRead()
+	if err != nil || string(data) != "ready\n" {
+		return fmt.Errorf("socket did not become ready (read error %v)", err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	hosts, err := os.ReadFile(filepath.Join(relay, "hosts.yml"))
+	if err != nil {
+		return err
+	}
+	if err := g.publish(hosts); err != nil {
+		return err
+	}
+	started <- nil
+	readySent = true
+	defer func() { _ = g.publish([]byte(inactiveGitHubHosts)) }()
+	select {
+	case err := <-wait:
+		return fmt.Errorf("socket stopped: %v", err)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

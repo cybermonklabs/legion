@@ -642,6 +642,44 @@ func (c *Client) Enroll(ctx context.Context, e PodEnrollment) (Enrollment, error
 	return Enrollment{ID: answer.EnrollmentID, LeaseExpires: answer.LeaseExpiresAt}, nil
 }
 
+// GitHubRoleStep recovers the broker's previous step, including an ended step.
+func (c *Client) GitHubRoleStep(ctx context.Context, id string) (string, bool, error) {
+	status, raw, cut, err := c.doProof(ctx, http.MethodGet, "/v1/enrollments/"+url.PathEscape(id)+"/github-role-step", nil, answerBytes)
+	if err != nil {
+		return "", false, err
+	}
+	if status != http.StatusOK {
+		return "", false, refusal(status, raw, cut)
+	}
+	var state struct {
+		Step   *string `json:"step"`
+		Active *bool   `json:"active"`
+	}
+	if cut || json.Unmarshal(raw, &state) != nil || state.Step == nil || state.Active == nil || (*state.Active && *state.Step == "") {
+		return "", false, errors.New("the broker did not return the GitHub role step")
+	}
+	return *state.Step, *state.Active, nil
+}
+
+// SetGitHubRoleStep records a step with the daemon's launcher proof. The pod receives
+// neither that credential nor the authority to choose the profile.
+func (c *Client) SetGitHubRoleStep(ctx context.Context, id, step, previous, role string, active bool) error {
+	body := struct {
+		Step         string `json:"step"`
+		PreviousStep string `json:"previous_step,omitempty"`
+		Role         string `json:"role,omitempty"`
+		Active       bool   `json:"active"`
+	}{step, previous, role, active}
+	status, raw, cut, err := c.doProof(ctx, http.MethodPut, "/v1/enrollments/"+url.PathEscape(id)+"/github-role-step", body, answerBytes)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent {
+		return refusal(status, raw, cut)
+	}
+	return nil
+}
+
 // Revoke is DELETE /v1/enrollments/{id}, authenticated with a launcher proof: 204 and 404 are
 // both "revoked" (the route is idempotent).
 func (c *Client) Revoke(ctx context.Context, id string) error {

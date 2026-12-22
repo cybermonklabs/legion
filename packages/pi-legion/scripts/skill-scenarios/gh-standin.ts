@@ -574,10 +574,7 @@ const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "
 const login = fixtures.login ?? RIG_WORLD.botLogin;
 /** What the call record names as the route of a read of the token's own login (`viewerLogin`). */
 const VIEWER_LOGIN = "(the token's own login, GraphQL viewer)";
-/** GitHub's answer to a GraphQL read of the token's own login and of nothing else, `{viewer{login}}`
- * with no variable, which pi-legion's capability report makes at each session's start
- * (capability-report.ts): the world's `login`. GitHub answers it for any token, so a world needs no
- * route for it; one that names a route for it is answered by that route. */
+/** Historical labels still measure their token's own login. */
 function viewerLogin(): (typeof routes)[number] | undefined {
   const host = graphqlEndpoint?.[1];
   if (host !== undefined && host.toLowerCase() !== "api.github.com") return undefined;
@@ -586,7 +583,17 @@ function viewerLogin(): (typeof routes)[number] | undefined {
   if (!/^(?:query)?\{viewer\{login\}\}$/.test(query.replace(/\s+/g, ""))) return undefined;
   return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
 }
-route = routes[routeIndex] ?? viewerLogin();
+/** A capability report reads the world's selected repository by its exact name, not any other
+ * repository or route. An explicit world response still wins, including a refusal. */
+function repositoryProbe(): (typeof routes)[number] | undefined {
+  const repository = fixtures.repo ?? RIG_WORLD.repository;
+  if (args.length === 4 && args[0] === "api" && args[1] === `repos/${repository}` &&
+      args[2] === "--jq" && args[3] === ".full_name") {
+    return { match: "(the selected repository)", stdout: { full_name: repository } };
+  }
+  return undefined;
+}
+route = routes[routeIndex] ?? repositoryProbe() ?? viewerLogin();
 const enqueueArgs = mutation?.enqueueArgs;
 enqueue = enqueueArgs !== undefined;
 // Thread mutations can name their inputs as literals or as variables supplied with the query.

@@ -304,6 +304,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	switch {
 	case rosterUnavailable(w, "create request", err):
 		return
+	case errors.Is(err, requests.ErrGitHubRoleStepRequired):
+		writeError(w, http.StatusForbidden, "GITHUB_ROLE_STEP_REQUIRED", err.Error())
+		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
 		return

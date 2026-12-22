@@ -28,7 +28,7 @@
     {
       "name": "github",
       "ok": false,
-      "detail": "gh viewer login failed: HTTP 401: Bad credentials (token ghs_***)"
+      "detail": "gh repository read failed: HTTP 401: Bad credentials (token ghs_***)"
     }
   ]
 }

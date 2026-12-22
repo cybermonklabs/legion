@@ -721,12 +721,13 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presented string) (AirlockConnection, error) {
 	var conn AirlockConnection
 	var reason, decidedBy string
-	var live bool
+	var live, roleCurrent bool
 	var enr enrollmentRow
 	var ends grantEnds
 	err := m.Store.Pool.QueryRow(ctx, `select p.grant_id, g.enrollment_id, g.request_id, g.expires_at, r.reason, coalesce(r.decided_by, ''),
 		e.runtime_id, coalesce(e.session_id, ''), coalesce(e.operator, ''),
 		`+grantAndEnrollmentLive("g", "e")+`,
+		`+githubRoleStepMatches+`,
 		e.kind, e.operator, e.subject, e.issuer, e.projects, c.service,
 		g.revoked_at, coalesce(g.revoked_by, ''), e.revoked_at, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at), now()
 		from airlock_placeholders p
@@ -734,9 +735,10 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		join enrollments e on e.id = g.enrollment_id
 		join requests r on r.id = g.request_id
 		left join launcher_credentials c on c.id = e.launcher_credential_id
+		left join github_role_steps gs on gs.enrollment_id = e.id
 		where p.placeholder_sha256 = $1`, placeholder.Hash(presented)).
 		Scan(&conn.GrantID, &conn.EnrollmentID, &conn.RequestID, &conn.Expires, &reason, &decidedBy,
-			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
+			&conn.RuntimeID, &conn.SessionID, &conn.Operator, &live, &roleCurrent, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Projects, &enr.Service,
 			&ends.revokedAt, &ends.revokedBy, &ends.enrollmentRevokedAt, &ends.leaseExpires, &ends.leaseLive, &ends.now)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AirlockConnection{}, ErrGrantNotLive
@@ -746,6 +748,9 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	}
 	if !live {
 		return AirlockConnection{}, endedGrantOf(conn, ends)
+	}
+	if !roleCurrent {
+		return AirlockConnection{}, ErrGrantNotLive
 	}
 	enr.ID = conn.EnrollmentID
 	// The one roster reading this connection rests on: its stale refusal, its refusal of a pod

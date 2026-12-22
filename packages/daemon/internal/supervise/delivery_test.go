@@ -17,6 +17,83 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type observedGitHubStep struct {
+	enrollment, step, previous, role string
+	active                           bool
+	prompts                          int
+}
+
+type githubStepEnroller struct {
+	Enroller
+	calls   chan observedGitHubStep
+	prompts func() []fake.Prompt
+	last    observedGitHubStep
+}
+
+func (e *githubStepEnroller) SetGitHubRoleStep(_ context.Context, enrollment, step, previous, role string, active bool) error {
+	update := observedGitHubStep{enrollment, step, previous, role, active, len(e.prompts())}
+	if active && previous != e.last.step {
+		return fmt.Errorf("previous step = %q, want %q", previous, e.last.step)
+	}
+	e.last = update
+	e.calls <- update
+	return nil
+}
+
+func (e *githubStepEnroller) GitHubRoleStep(context.Context, string) (string, bool, error) {
+	return e.last.step, e.last.active, nil
+}
+
+func TestDaemonRecordsGitHubRoleBeforePromptAndEndsItAtRetirement(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	broker := &githubStepEnroller{Enroller: h.withSecrets(), calls: make(chan observedGitHubStep, 8), prompts: h.prompts}
+	h.deps.Secrets = broker
+	h.start(h.store.load(h.token))
+	h.launch()
+	h.helloWithIdentity()
+	h.register()
+	h.ready()
+	h.must(RequestDeliver{Claim: testToken, Task: "check the change"})
+	first := h.wantPrompts(1)[0].DeliveryID
+	select {
+	case call := <-broker.calls:
+		if call.enrollment != "enr-1" || call.step != first || call.role != "implementer" || !call.active || call.prompts != 0 {
+			t.Fatalf("first role update = %+v, want active assignment before the prompt", call)
+		}
+		h.must(StreamTurnStart{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
+		select {
+		case end := <-broker.calls:
+			if end.enrollment != call.enrollment || end.step != call.step || end.active || end.prompts != 1 {
+				t.Fatalf("end = %+v, want the same inactive step after the prompt", end)
+			}
+		default:
+			t.Fatalf("the daemon did not end the role for delivery %s", first)
+		}
+		h.must(RequestDeliver{Claim: testToken, Role: "reviewer", Task: "review the change"})
+		second := h.wantPrompts(2)[1].DeliveryID
+		select {
+		case next := <-broker.calls:
+			if next.step != second || next.previous != first || next.role != "reviewer" || !next.active || next.prompts != 1 {
+				t.Fatalf("next role update = %+v, want reviewer assigned before second prompt", next)
+			}
+		default:
+			t.Fatal("the daemon did not record the new role")
+		}
+		wantSteps := []fake.GitHubSessionStep{
+			{EnrollmentID: "enr-1", StepID: first, Active: true},
+			{EnrollmentID: "enr-1", StepID: first},
+			{EnrollmentID: "enr-1", StepID: second, Active: true},
+		}
+		if got := h.conn.GitHubSessionSteps(); !slices.Equal(got, wantSteps) {
+			t.Fatalf("socket lifecycle = %+v, want %+v", got, wantSteps)
+		}
+	default:
+		t.Fatalf("the daemon sent delivery %s before authorizing a GitHub role step", first)
+	}
+}
+
 func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

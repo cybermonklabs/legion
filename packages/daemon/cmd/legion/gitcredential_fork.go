@@ -69,11 +69,16 @@ func readForkUpstream(ctx context.Context, call *ghCallRecord, ownersDir string,
 	defer stopHangup()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&forkReadBound))
 	defer cancel()
-	token, err := forkReadToken(ownersDir, call.env["GH_CONFIG_DIR"], repo)
+	configDir := call.env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"]
+	// An older already-running role still supplies the Git default under GH_CONFIG_DIR.
+	if configDir == "" {
+		configDir = call.env["GH_CONFIG_DIR"]
+	}
+	token, err := forkReadToken(ownersDir, configDir, repo)
 	if err != nil {
 		return "", "", err
 	}
-	call.repository, call.owner = repo.String(), ghCallOwner(call.env, call.env["GH_CONFIG_DIR"], "")
+	call.repository, call.owner = repo.String(), ghCallOwner(call.env, configDir, "")
 	response, err := leakguard.New(leakguardOptions(leakguard.Options{OnCurl: call.curlRead(ghKindCredential)})).
 		CurlGet(ctx, "repos/"+repo.String(), token, leakguard.DirectoryToken)
 	if err != nil {

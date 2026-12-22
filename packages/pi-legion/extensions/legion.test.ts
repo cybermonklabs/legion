@@ -287,7 +287,12 @@ const environmentKeys = [
  *  command reads (packages/pi-envoy/README.md, "The `dispatch` command"). They go back with the
  *  keys above and are never deleted with them: the baseline below is "not a Legion pane", and a
  *  process with no `PATH` finds none of the programs these tests run. */
-const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
+const entryEnvironmentKeys = [
+  "PATH",
+  "DISPATCH_HOST",
+  "DISPATCH_SESSION_ID",
+  "LEGION_GITHUB_PROBE_REPOSITORY",
+] as const;
 restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
 
 // The Envoy entry picks its envoy.json when its module loads: a file that holds no section, so
@@ -862,7 +867,7 @@ function fakeCapabilityHost(overrides: Partial<CapabilityHost> = {}): Capability
     kindOf: async () => undefined,
     run: async (command) =>
       command === "gh"
-        ? { code: 0, stdout: "legion-reviewer[bot]\n", stderr: "" }
+        ? { code: 0, stdout: "acme/widgets\n", stderr: "" }
         : { code: 0, stdout: "REPO-43\n", stderr: "" },
     ...overrides,
   };
@@ -1021,6 +1026,7 @@ async function claimPane(options: {
   process.env.LEGION_TREE = tree;
   process.env.LEGION_ISSUE = issue;
   process.env.LEGION_ROLE = options.role;
+  process.env.LEGION_GITHUB_PROBE_REPOSITORY = "acme/widgets";
   process.env.LEGION_WORKSPACE = workspace;
   process.env.LEGION_STATE_DIR = stateDir;
   // An hour, so no pane's deferred role claim ever fires on its own bound: the cases that want

@@ -47,6 +47,7 @@ MODULES = [
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
     "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionReleaseChecksSelectedProfile",
     "TestGitHubSessionRenewsOrStopsAtExpiry",
     "TestGitHubSessionReportsUnreleasedGrantDecisions",
     "TestGitHubSessionRequiresAPrivateRuntimeDirectory",

@@ -245,15 +245,16 @@ func TestASecondPodExchangesTheSlotForItself(t *testing.T) {
 func secondPod(t *testing.T, r *rig) string {
 	t.Helper()
 	second := New(Options{
-		Grants:         r.proxy.grants,
-		GitHubAPIHost:  r.proxy.gitHubAPIHost,
-		CA:             r.authority,
-		Log:            slog.New(r.logs),
-		Dial:           r.dial,
-		Clock:          r.proxy.clock,
-		Resolve:        r.resolve,
-		UpstreamRoots:  r.service.Authority().Pool(),
-		AzureAuthority: r.proxy.azureAuthority,
+		Grants:           r.proxy.grants,
+		GitHubAPIHost:    r.proxy.gitHubAPIHost,
+		GitHubWriteCheck: r.proxy.gitHubWriteCheck,
+		CA:               r.authority,
+		Log:              slog.New(r.logs),
+		Dial:             r.dial,
+		Clock:            r.proxy.clock,
+		Resolve:          r.resolve,
+		UpstreamRoots:    r.service.Authority().Pool(),
+		AzureAuthority:   r.proxy.azureAuthority,
 	})
 	listener, err := testport.ListenLoopback()
 	if err != nil {

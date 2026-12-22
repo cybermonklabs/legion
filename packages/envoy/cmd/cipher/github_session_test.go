@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -13,11 +15,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -100,6 +104,131 @@ func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("unusable release left %d runtime entries: %v", len(files), err)
+	}
+}
+
+func TestGitHubSessionReleaseChecksSelectedProfile(t *testing.T) {
+	const named = "APP_FOR_SESSION"
+	const alias = "GITHUB_SESSION"
+	const role = "AIRLOCK_GITHUB_LEGION_IMPLEMENTER"
+	const target = "example-org/example-repo"
+	const grantID = "11111111-1111-4111-8111-111111111111"
+	const raw = "ghp_fixture_must_not_reach_the_socket"
+	tlsFixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer tlsFixture.Close()
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsFixture.Certificate().Raw}))
+	for _, row := range []struct {
+		test, requested, released, target, fault string
+		ready                                    bool
+	}{
+		{test: "named exact", requested: named, released: named, ready: true},
+		{test: "pilot exact", requested: named, released: named, target: target, ready: true},
+		{test: "alias architect", requested: alias, released: "AIRLOCK_GITHUB_LEGION_ARCHITECT", ready: true},
+		{test: "alias controller", requested: alias, released: "AIRLOCK_GITHUB_LEGION_CONTROLLER", ready: true},
+		{test: "alias implementer", requested: alias, released: role, ready: true},
+		{test: "alias merger", requested: alias, released: "AIRLOCK_GITHUB_LEGION_MERGER", ready: true},
+		{test: "alias planner", requested: alias, released: "AIRLOCK_GITHUB_LEGION_PLANNER", ready: true},
+		{test: "alias reviewer", requested: alias, released: "AIRLOCK_GITHUB_LEGION_REVIEWER", ready: true},
+		{test: "alias tester", requested: alias, released: "AIRLOCK_GITHUB_LEGION_TESTER", ready: true},
+		{test: "alias returned instead of role", requested: alias, released: alias},
+		{test: "arbitrary alias resolution", requested: alias, released: "ANOTHER_APP"},
+		{test: "unlisted role", requested: alias, released: "AIRLOCK_GITHUB_LEGION_AUDITOR"},
+		{test: "named grant returned a role", requested: named, released: role},
+		{test: "targeted alias returned a role", requested: alias, released: role, target: target},
+		{test: "wrong name", requested: named, released: "ANOTHER_APP"},
+		{test: "raw value", requested: named, released: named, fault: "raw value"},
+		{test: "extra name", requested: named, released: named, fault: "extra name"},
+		{test: "unexpected target", requested: named, released: named, fault: "unexpected target"},
+		{test: "raw proxy password", requested: named, released: named, fault: "raw proxy password"},
+		{test: "raw installation token", requested: named, released: named, fault: "raw installation token"},
+		{test: "alias raw value", requested: alias, released: role, fault: "raw value"},
+		{test: "alias raw installation token", requested: alias, released: role, fault: "raw installation token"},
+		{test: "alias extra name", requested: alias, released: role, fault: "extra name"},
+	} {
+		t.Run(row.test, func(t *testing.T) {
+			token := testAirlockPlaceholder
+			if row.fault == "raw installation token" {
+				token = raw
+			}
+			entry := AirlockName{Value: `{"installations":{"example-org":{"token":"` + token + `"}}}`,
+				Slots: map[string]string{"github:example-org": testAirlockPlaceholder}, Hosts: []string{"api.github.com"}}
+			values := GrantValues{Airlock: &AirlockRelease{ProxyURL: tlsFixture.URL, CACertificate: ca,
+				ProxyPassword: testAirlockPlaceholder, Names: map[string]AirlockName{row.released: entry}}}
+			var locations []string
+			if row.target != "" {
+				locations = []string{"https://github.com/" + row.target}
+				entry.Value, entry.Slots = testAirlockPlaceholder, map[string]string{"value": testAirlockPlaceholder}
+				values.Airlock.Names[row.released] = entry
+				values.Locations = locations
+			}
+			switch row.fault {
+			case "raw value":
+				values.Values = map[string]string{row.released: raw}
+			case "extra name":
+				values.Airlock.Names["ANOTHER_APP"] = entry
+			case "unexpected target":
+				values.Locations = []string{"https://github.com/example-org/example-repo"}
+			case "raw proxy password":
+				values.Airlock.ProxyPassword = raw
+			}
+			var requests, releases atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /v1/requests":
+					requests.Add(1)
+					var body createRequestBody
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error("could not decode the grant request")
+						http.Error(w, "bad request", http.StatusBadRequest)
+						return
+					}
+					obj, err := record.VerifyRequestObject(body.Request, "http://"+r.Host, time.Minute, time.Now())
+					if err != nil || len(obj.Details) != 1 || obj.Details[0].Identifier != row.requested || !slices.Equal(obj.Details[0].Locations, locations) {
+						t.Error("grant request did not sign exactly the requested profile and scope")
+						http.Error(w, "wrong request", http.StatusBadRequest)
+						return
+					}
+					writeJSON(w, map[string]any{"request_id": "session-request", "state": "granted", "grant_id": grantID})
+				case "POST /v1/grants/" + grantID + "/values":
+					releases.Add(1)
+					writeJSON(w, values)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer broker.Close()
+			dir := githubSessionTestDir(t)
+			cmd, ready, stop, diagnostics := startGitHubSessionWithTarget(t, broker.URL, newKeyDir(t), dir, row.requested, row.target)
+			defer stop.Close()
+			if row.ready {
+				if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
+					_ = cmd.Wait()
+					t.Fatalf("approved release did not start the socket: %q, %v: %s", line, err, diagnostics)
+				}
+				hosts, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+				if err != nil || !strings.Contains(string(hosts), "oauth_token: github-session-") ||
+					strings.Contains(string(hosts), testAirlockPlaceholder) || strings.Contains(string(hosts), raw) {
+					t.Fatal("the GitHub CLI config did not hold only a local sentinel")
+				}
+				if err := stop.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Wait(); err != nil {
+					t.Fatalf("close the socket's liveness pipe: %v: %s", err, diagnostics)
+				}
+			} else {
+				assertGitHubSessionRefused(t, cmd, ready, 1)
+			}
+			if requests.Load() != 1 || releases.Load() != 1 {
+				t.Fatal("the socket did not request and release exactly one grant")
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("unusable release left %d runtime entries: %v", len(files), err)
+			}
+			if strings.Contains(diagnostics.String(), raw) {
+				t.Fatal("the raw credential reached the diagnostics")
+			}
+		})
 	}
 }
 
@@ -269,6 +398,11 @@ func githubSessionTestDirWithRoom(t *testing.T, longest string) string {
 
 func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
 	t.Helper()
+	return startGitHubSessionWithTarget(t, broker, keyDir, dir, profile, "example-org/example-repo", extraEnv...)
+}
+
+func startGitHubSessionWithTarget(t *testing.T, broker, keyDir, dir, profile, target string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
+	t.Helper()
 	ready, readyWriter, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -277,8 +411,11 @@ func startGitHubSession(t *testing.T, broker, keyDir, dir, profile string, extra
 	t.Cleanup(func() { _ = ready.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, buildAgentSecrets(t), "github-session", "--runtime-dir", dir,
-		"--profile", profile, "--target", "example-org/example-repo", "--ready-fd", "3")
+	args := []string{"github-session", "--runtime-dir", dir, "--profile", profile, "--ready-fd", "3"}
+	if target != "" {
+		args = append(args, "--target", target)
+	}
+	cmd := exec.CommandContext(ctx, buildAgentSecrets(t), args...)
 	cmd.Env = append(cmd.Environ(), "AGENT_SECRETS_URL="+broker, "AGENT_SECRETS_KEY_DIR="+keyDir, "OMP_SESSION_ID=receiver-test-session")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.ExtraFiles = []*os.File{readyWriter}

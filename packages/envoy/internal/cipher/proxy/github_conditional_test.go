@@ -988,7 +988,7 @@ func TestGitHubConditionalStoreConcurrentRevalidation(t *testing.T) {
 }
 
 func TestGitHubConditionalLogOutcomes(t *testing.T) {
-	r := newGitHubConditionalRig(t, Options{})
+	r := newGitHubConditionalRig(t, Options{GitHubWriteCheck: allowFixtureGitHubWrite})
 	client := r.client(workerPlaceholder)
 	for _, row := range []struct {
 		status     int

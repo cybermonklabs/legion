@@ -51,6 +51,8 @@ const (
 	TypeHello2                       = "hello2"
 	TypeAgentSecretsEnrollment       = "agent-secrets-enrollment"
 	TypeAgentSecretsEnrollmentResult = "agent-secrets-enrollment-result"
+	TypeGitHubSessionStep            = "github-session-step"
+	TypeGitHubSessionStepResult      = "github-session-step-result"
 	TypeAgentSecretsToken            = "agent-secrets-token"
 	TypeAgentSecretsTokenResult      = "agent-secrets-token-result"
 	TypeLauncherHello                = "launcher_hello"
@@ -160,6 +162,21 @@ type AgentSecretsEnrollment struct {
 
 // AgentSecretsEnrollmentResult answers AgentSecretsEnrollment.
 type AgentSecretsEnrollmentResult struct {
+	ID    string `json:"id"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// GitHubSessionStep is sent only by the daemon. Start follows a successful signed
+// broker update. End names the same step and waits for its transport to stop.
+type GitHubSessionStep struct {
+	ID           string `json:"id"`
+	EnrollmentID string `json:"enrollmentId"`
+	StepID       string `json:"stepId"`
+	Active       bool   `json:"active"`
+}
+
+type GitHubSessionStepResult struct {
 	ID    string `json:"id"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
@@ -1194,6 +1211,8 @@ func (r Raw) FrameType() string                        { return r.Type }
 func (Hello2) FrameType() string                       { return TypeHello2 }
 func (AgentSecretsEnrollment) FrameType() string       { return TypeAgentSecretsEnrollment }
 func (AgentSecretsEnrollmentResult) FrameType() string { return TypeAgentSecretsEnrollmentResult }
+func (GitHubSessionStep) FrameType() string            { return TypeGitHubSessionStep }
+func (GitHubSessionStepResult) FrameType() string      { return TypeGitHubSessionStepResult }
 func (AgentSecretsToken) FrameType() string            { return TypeAgentSecretsToken }
 func (AgentSecretsTokenResult) FrameType() string      { return TypeAgentSecretsTokenResult }
 func (LauncherHello) FrameType() string                { return TypeLauncherHello }
@@ -1293,6 +1312,16 @@ func (f AgentSecretsEnrollment) MarshalJSON() ([]byte, error) {
 func (f AgentSecretsEnrollmentResult) MarshalJSON() ([]byte, error) {
 	type plain AgentSecretsEnrollmentResult
 	return marshalFrame(TypeAgentSecretsEnrollmentResult, plain(f))
+}
+
+func (f GitHubSessionStep) MarshalJSON() ([]byte, error) {
+	type plain GitHubSessionStep
+	return marshalFrame(TypeGitHubSessionStep, plain(f))
+}
+
+func (f GitHubSessionStepResult) MarshalJSON() ([]byte, error) {
+	type plain GitHubSessionStepResult
+	return marshalFrame(TypeGitHubSessionStepResult, plain(f))
 }
 
 func (f AgentSecretsToken) MarshalJSON() ([]byte, error) {
@@ -1847,6 +1876,13 @@ func (f AgentSecretsEnrollment) Validate() error {
 	return nil
 }
 
+func (f GitHubSessionStep) Validate() error {
+	if f.ID == "" || f.EnrollmentID == "" || f.StepID == "" {
+		return fmt.Errorf("%w: github-session-step needs id, enrollmentId and stepId", ErrMalformedFrame)
+	}
+	return nil
+}
+
 // Validate refuses a token request with no request id: the daemon is its only sender.
 func (f AgentSecretsToken) Validate() error {
 	if f.ID == "" {
@@ -1908,6 +1944,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[AgentSecretsEnrollment](trimmed)
 	case TypeAgentSecretsEnrollmentResult:
 		return decodeInto[AgentSecretsEnrollmentResult](trimmed)
+	case TypeGitHubSessionStep:
+		return decodeInto[GitHubSessionStep](trimmed)
+	case TypeGitHubSessionStepResult:
+		return decodeInto[GitHubSessionStepResult](trimmed)
 	case TypeAgentSecretsToken:
 		return decodeInto[AgentSecretsToken](trimmed)
 	case TypeAgentSecretsTokenResult:

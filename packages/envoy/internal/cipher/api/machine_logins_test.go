@@ -325,6 +325,71 @@ func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 	}
 }
 
+func TestOnlyTheEnrollingDaemonChangesTheGitHubRoleStep(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	daemon, daemonKey := ts.mintServiceLauncherCredential(t)
+	other, otherKey := ts.mintServiceLauncherCredentialAs(t, otherDaemonAccount)
+	podUID, key := uuid.NewString(), newSigningKey(t)
+	const claim = "legion-example-example-1-tester"
+	status, body := ts.launcher(t, daemonKey, daemon, http.MethodPost, "/v1/enrollments", map[string]any{
+		"kind": "pod", "runtime_id": podUID, "slot": "tester-g1", "thumbprint": thumbprintOf(t, key),
+		"pod_token": ts.podToken(t, workerAccount, podUID), "claim": claim,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("enroll the pod = %d %s, want 201", status, body)
+	}
+	id := decode[wireEnrolled](t, body).EnrollmentID
+	path := "/v1/enrollments/" + id + "/github-role-step"
+	start := func(step, previous, role string) map[string]any {
+		return map[string]any{"step": step, "previous_step": previous, "role": role, "active": true}
+	}
+	put := func(body any) {
+		t.Helper()
+		if status, got := ts.launcher(t, daemonKey, daemon, http.MethodPut, path, body); status != http.StatusNoContent {
+			t.Fatalf("update GitHub role step = %d %s, want 204", status, got)
+		}
+	}
+	assertRole := func(want string) {
+		t.Helper()
+		got := ts.column(t, "select role from github_role_steps where enrollment_id=$1 and active", id)
+		if !slices.Equal(got, []string{want}) {
+			t.Fatalf("active role = %q, want [%s]", got, want)
+		}
+	}
+
+	put(start("N", "", "tester"))
+	assertRole("tester")
+	put(start("N+1", "N", "reviewer"))
+	put(map[string]any{"step": "N", "active": false})
+	assertRole("reviewer")
+
+	fake := start("N+2", "N+1", "implementer")
+	if status, body := ts.session(t, key, id, http.MethodPut, path, fake); status != http.StatusUnauthorized && status != http.StatusForbidden {
+		t.Fatalf("session role update = %d %s, want an authentication refusal", status, body)
+	}
+	if status, body := ts.launcher(t, otherKey, other, http.MethodPut, path, fake); status != http.StatusForbidden {
+		t.Fatalf("foreign launcher role update = %d %s, want 403", status, body)
+	}
+	assertRole("reviewer")
+	put(map[string]any{"step": "N+1", "active": false})
+	if got := ts.column(t, "select role from github_role_steps where enrollment_id=$1 and active", id); len(got) != 0 {
+		t.Fatalf("ended step still has an active role: %q", got)
+	}
+	// A daemon restart must recover the predecessor, even after the step ended.
+	status, body = ts.launcher(t, daemonKey, daemon, http.MethodGet, path, nil)
+	step := decode[struct {
+		Step   string `json:"step"`
+		Active bool   `json:"active"`
+	}](t, body)
+	if status != http.StatusOK || step.Step != "N+1" || step.Active {
+		t.Fatalf("read role step = %d %s, want ended N+1", status, body)
+	}
+	if status, body := ts.launcher(t, otherKey, other, http.MethodGet, path, nil); status != http.StatusForbidden {
+		t.Fatalf("foreign launcher read = %d %s, want 403", status, body)
+	}
+}
+
 // TestAPodRenewsCarryingItsCurrentToken: POST /v1/enrollments/{id}/renew on a pod enrollment with
 // a body naming another pod's or account's projected token is 403 POD_IDENTITY_MISMATCH, and with
 // the pod's own token past its expiry 403 POD_TOKEN_EXPIRED. A new pod enrollment renews with no

@@ -260,6 +260,45 @@ func (s *server) deleteEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *server) getGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	if !ok {
+		return
+	}
+	state, err := s.deps.Enroll.GitHubRoleStepState(r.Context(), cred, id)
+	switch {
+	case errors.Is(err, enroll.ErrNotLive), errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
+	case err != nil:
+		writeInternal(w, "read GitHub role step", err)
+	default:
+		writeJSON(w, http.StatusOK, state)
+	}
+}
+
+func (s *server) putGitHubRoleStep(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
+	id, ok := pathUUID(w, r, "id", "ENROLLMENT_ID_INPUT", "enrollment")
+	if !ok {
+		return
+	}
+	var body enroll.GitHubRoleStep
+	if !readJSON(w, r, &body, "INVALID_GITHUB_ROLE_STEP") {
+		return
+	}
+	switch err := s.deps.Enroll.SetGitHubRoleStep(r.Context(), cred, id, body); {
+	case errors.Is(err, enroll.ErrGitHubRoleStepInvalid):
+		writeError(w, http.StatusBadRequest, "INVALID_GITHUB_ROLE_STEP", err.Error())
+	case errors.Is(err, enroll.ErrGitHubRoleStepChanged):
+		writeError(w, http.StatusConflict, "GITHUB_ROLE_STEP_CHANGED", err.Error())
+	case errors.Is(err, enroll.ErrNotLive), errors.Is(err, enroll.ErrNotEnrollingCredential):
+		writeError(w, http.StatusForbidden, "NOT_ENROLLING_CREDENTIAL", "no live claim enrollment for this launcher")
+	case err != nil:
+		writeInternal(w, "update GitHub role step", err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // maxCarriedBodyBytes is POST /v1/enrollments/carried's body cap, in place of maxJSONBodyBytes:
 // the longest list Carried takes, written compactly, with every byte of every id escaped as
 // JSON's longest escape (\u00XX, six bytes), its quotes and commas, and the object around it.

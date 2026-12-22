@@ -296,6 +296,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	// guard reads git through that same script again until its bound: the `jj log` with which the
 	// plugin's handoff_complete reads the head fails, and the completion never leaves the pane.
 	o.paneLegion = local.legion
+	local.gh = filepath.Join(req.RunDir, "bin", "gh")
 	// The daemon trades its machine identity at the run's broker (brokerUrl, rig.sh's
 	// e2e/fake-broker.ts), which the run's Dispatch reads its token back from; the token file the
 	// trade presents is one the fake checks nothing of. The local runtime's panes keep the run's
@@ -306,9 +307,6 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 	buildRuntime := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository, held func() bool) (runtime.Runtime, error) {
-		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
-			return nil, err
-		}
 		local.conns, local.stream = listener, address
 		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 	}

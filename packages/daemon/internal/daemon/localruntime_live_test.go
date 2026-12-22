@@ -118,6 +118,7 @@ type localRuntime struct {
 	stateDir string
 	legion   string
 	omp      string
+	gh       string
 	// claude is the Claude Code launch a spawn on runtime.BackendClaude runs, as the daemon's own
 	// boot resolves one (resolveClaude). A proof that drives no Claude Code pane leaves it zero.
 	// Such a spawn is then refused, as a daemon that resolved no Claude Code launch refuses it.
@@ -488,6 +489,9 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workDir
 	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, spec.Issue), pairs...)
+	if r.gh != "" {
+		cmd.Env = append(cmd.Env, "LEGION_GH_PATH="+r.gh)
+	}
 	if stateHome != "" {
 		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
 	}

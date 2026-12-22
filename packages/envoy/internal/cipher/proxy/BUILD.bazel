@@ -21,6 +21,7 @@ go_library(
         "github_events.go",
         "github_owner.go",
         "github_route.go",
+        "github_write.go",
         "intermediate.go",
         "leftover.go",
         "proxy.go",

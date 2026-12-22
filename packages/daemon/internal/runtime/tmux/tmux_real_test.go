@@ -518,6 +518,10 @@ func (c *stubConn) AgentSecretsEnrollment(context.Context, string) error {
 	return errors.New("the stream stub does not enroll agent secrets")
 }
 
+func (*stubConn) GitHubSessionStep(context.Context, string, string, bool) error {
+	return errors.New("the stream stub does not serve GitHub sessions")
+}
+
 func (c *stubConn) AgentSecretsToken(context.Context) (string, error) {
 	return "", errors.New("the stream stub reads no projected token")
 }
@@ -1080,28 +1084,26 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	env := procEnviron(t, omp)
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                   filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
-		"GH_CONFIG_DIR":          filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
-		"LEGION_GH_OWNERS_DIR":   filepath.Join(secrets, string(spec.Claim)+"-gh"),
-		"LEGION_GH_PATH":         fakeGH,
-		"GH_TOKEN":               "",
-		"GITHUB_TOKEN":           "",
-		"GH_HOST":                "",
-		"PERSON_SIGNIN_TRADE":    "off",
-		"LEGION_TREE":            "LEGION-1",
-		"LEGION_ISSUE":           "LEGION-1",
-		"LEGION_ROLE":            "reviewer",
-		"LEGION_GENERATION":      "1",
-		"LEGION_PROJECT":         r.project,
-		"LEGION_DAEMON_URL":      r.daemon.server.URL,
-		"LEGION_STATE_DIR":       r.stateDir,
-		"LEGION_WORKSPACE":       r.workspace(spec.Issue),
-		"ENVOY_NATS_URL":         "nats://127.0.0.1:4222",
-		"ENVOY_URL":              "http://127.0.0.1:9020",
-		"GIT_TERMINAL_PROMPT":    "0",
-		"LEGION_BOOT_TOKEN_FILE": filepath.Join(secrets, string(spec.Claim)),
-		"ENVOY_TOKEN_FILE":       filepath.Join(secrets, string(spec.Claim)+"-envoy_token"),
-		"NATS_NKEY_SEED_FILE":    filepath.Join(secrets, string(spec.Claim)+"-nats_nkey_seed"),
+		"PATH":                             filepath.Join(env["GH_CONFIG_DIR"], "bin") + ":" + filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
+		"LEGION_GIT_CREDENTIAL_CONFIG_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
+		"LEGION_GH_OWNERS_DIR":             filepath.Join(secrets, string(spec.Claim)+"-gh"),
+		"LEGION_GH_PATH":                   fakeGH,
+		"GH_HOST":                          "github.com",
+		"PERSON_SIGNIN_TRADE":              "off",
+		"LEGION_TREE":                      "LEGION-1",
+		"LEGION_ISSUE":                     "LEGION-1",
+		"LEGION_ROLE":                      "reviewer",
+		"LEGION_GENERATION":                "1",
+		"LEGION_PROJECT":                   r.project,
+		"LEGION_DAEMON_URL":                r.daemon.server.URL,
+		"LEGION_STATE_DIR":                 r.stateDir,
+		"LEGION_WORKSPACE":                 r.workspace(spec.Issue),
+		"ENVOY_NATS_URL":                   "nats://127.0.0.1:4222",
+		"ENVOY_URL":                        "http://127.0.0.1:9020",
+		"GIT_TERMINAL_PROMPT":              "0",
+		"LEGION_BOOT_TOKEN_FILE":           filepath.Join(secrets, string(spec.Claim)),
+		"ENVOY_TOKEN_FILE":                 filepath.Join(secrets, string(spec.Claim)+"-envoy_token"),
+		"NATS_NKEY_SEED_FILE":              filepath.Join(secrets, string(spec.Claim)+"-nats_nkey_seed"),
 	} {
 		if env[name] != want {
 			t.Errorf("OMP's %s = %q, want %q", name, env[name], want)
@@ -1126,20 +1128,23 @@ func TestRealTmuxLifecycle(t *testing.T) {
 			t.Errorf("%s file holds the wrong secret", pointer)
 		}
 	}
-	// The pane's GH_CONFIG_DIR, its default owner's directory of its gh bundle, holds the role's gh
-	// files, which its gh reads the App token from: a 0700 directory of 0600 files, no token in the
-	// environment.
-	if info, err := os.Stat(env["GH_CONFIG_DIR"]); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		t.Errorf("GH_CONFIG_DIR %s: %v, %v; want a 0700 directory", env["GH_CONFIG_DIR"], info, err)
+	// Git retains the role lease; stock gh instead reads its private dead socket.
+	gitDir := env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"]
+	if info, err := os.Stat(gitDir); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("Git credential directory %s: %v, %v; want a 0700 directory", gitDir, info, err)
 	}
-	hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile))
+	hosts, err := os.ReadFile(filepath.Join(gitDir, ghconfig.HostsFile))
 	if err != nil {
-		t.Errorf("the pane's hosts.yml: %v", err)
+		t.Errorf("the Git credential hosts.yml: %v", err)
 	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
-		t.Errorf("the pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
+		t.Errorf("the Git credential hosts.yml does not hold the role's lease: %v", err)
 	}
-	if info, err := os.Stat(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.ConfigFile)); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("the pane's config.yml: %v, %v; want mode 0600", info, err)
+	config := filepath.Join(env["GH_CONFIG_DIR"], ghconfig.ConfigFile)
+	if file, err := os.ReadFile(config); err != nil || !strings.Contains(string(file), "http_unix_socket:") {
+		t.Errorf("the pane's gh configuration lacks a Unix socket: %v", err)
+	}
+	if info, err := os.Stat(config); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("the pane's gh config.yml: %v, %v; want mode 0600", info, err)
 	}
 	if info, err := os.Stat(secrets); err != nil {
 		t.Errorf("secrets directory: %v", err)
@@ -2002,20 +2007,23 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	env := procEnviron(t, descendant(t, pid, "sleep"))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
-		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
-		"GH_CONFIG_DIR":        filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
-		"LEGION_GH_OWNERS_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh"),
-		"LEGION_GH_PATH":       fakeGH,
-		"GH_TOKEN":             "",
-		"GITHUB_TOKEN":         "",
-		"GH_HOST":              "",
-		"CLAUDE_CONFIG_DIR":    ClaudeConfigDir(r.stateDir, spec.Claim),
+		"PATH":                             filepath.Join(env["GH_CONFIG_DIR"], "bin") + ":" + filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),
+		"LEGION_GIT_CREDENTIAL_CONFIG_DIR": filepath.Join(secrets, string(spec.Claim)+"-gh", "acme"),
+		"LEGION_GH_OWNERS_DIR":             filepath.Join(secrets, string(spec.Claim)+"-gh"),
+		"LEGION_GH_PATH":                   fakeGH,
+		"GH_HOST":                          "github.com",
+		"CLAUDE_CONFIG_DIR":                ClaudeConfigDir(r.stateDir, spec.Claim),
 	} {
 		if got, ok := env[name]; !ok || got != want {
 			t.Errorf("Claude Code's %s = %q (set %v), want %q", name, got, ok, want)
 		}
 	}
-	if hosts, err := os.ReadFile(filepath.Join(env["GH_CONFIG_DIR"], ghconfig.HostsFile)); err != nil {
+	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		if _, ok := env[name]; ok {
+			t.Errorf("Claude Code inherited %s", name)
+		}
+	}
+	if hosts, err := os.ReadFile(filepath.Join(env["LEGION_GIT_CREDENTIAL_CONFIG_DIR"], ghconfig.HostsFile)); err != nil {
 		t.Errorf("the Claude Code pane's hosts.yml: %v", err)
 	} else if token, err := ghconfig.TokenFromHosts(hosts); err != nil || token != staticOwnerToken(spec.Role, "acme") {
 		t.Errorf("the Claude Code pane's hosts.yml holds %q (%v), want %q", token, err, staticOwnerToken(spec.Role, "acme"))
@@ -2197,27 +2205,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	realGH := filepath.Join(t.TempDir(), "gh")
-	// The stand-in answers `legion gh`'s reads of a command's help (`[<command>] --help`) with the
-	// real gh's help of that command, gh's own for none, saved beside the wrapper's own tests; the
-	// shared public leak check's own read of a repository's visibility — the one call `legion gh`
-	// hands gh unchecked, and the read the guard makes for every write that names a destination —
-	// with a visibility; and every other run with the routed credential directory. It tells that
-	// read by its argv, `api --hostname github.com repos/<slug> [--include] --jq .visibility`, as
-	// the real gh would have to: `legion gh` runs gh from an allowlist of its caller's environment,
-	// which holds no Legion variable naming the read. It reports `public` because that is the
-	// answer which runs the whole guard over the call — a private or internal destination skips
-	// the in-process rule pass — and because any other word is no visibility GitHub reports, which
-	// refuses the call as a setup failure rather than letting this test read which gh ran.
-	help, err := filepath.Abs(filepath.Join("..", "..", "..", "cmd", "legion", "testdata", "gh-help"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stub := "#!/bin/sh\nfor last; do :; done\n" +
-		"if [ \"$last\" = --help ]; then\n" +
-		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
-		"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n" +
-		"case \" $* \" in\n\\ api\\ --hostname\\ github.com\\ *\\ --jq\\ .visibility\\ )\n  echo public\n  exit 0;;\nesac\n" +
-		"printf 'real gh %s\\n' \"$LEGION_GH_ROUTED_DIR\"\n"
+	stub := "#!/bin/sh\nprintf 'stock gh %s\\n' \"$GH_CONFIG_DIR\"\n"
 	if err := testexec.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2284,6 +2272,9 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
 	launcher := filepath.Join(bin, "legion")
+	ghConfig := env["GH_CONFIG_DIR"]
+	stock := filepath.Join(ghConfig, "bin", "gh")
+	wantPath = filepath.Dir(stock) + ":" + wantPath
 	if env["PATH"] != wantPath {
 		t.Fatalf("OMP's PATH = %q, want %q", env["PATH"], wantPath)
 	}
@@ -2293,11 +2284,7 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	if env[leakguard.CheckVar] != check {
 		t.Fatalf("the pane's %s = %q, want the check the daemon resolved through its pointer file, %q", leakguard.CheckVar, env[leakguard.CheckVar], check)
 	}
-	// The agent's bash tool inherits OMP's environment: resolve and run `legion` and `gh` exactly
-	// there, in a directory that is no clone of another owner's repository, as the agent's
-	// workspace is not (this test's own directory is a clone of sjawhar's). PUBLIC_LEAK_CHECK is
-	// copied with the rest because the guard resolves the shared check from the environment the
-	// `legion gh` this shell starts was handed, and a call that resolves none is refused.
+	// Run both commands from the agent's own environment with a decoy on PATH.
 	shellEnv := make([]string, 0, 6)
 	for _, name := range []string{"PATH", "HOME", "GH_CONFIG_DIR", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH", "PUBLIC_LEAK_CHECK"} {
 		shellEnv = append(shellEnv, name+"="+env[name])
@@ -2305,10 +2292,9 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	out := paneShell(t, "legion and gh in the pane environment", t.TempDir(),
 		"command -v legion; legion version; command -v gh; gh api repos/sjawhar/legion-smoke --jq .full_name; gh pr list", shellEnv)
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	root := runtime.GHConfigDir(r.stateDir, spec.Claim)
-	if len(lines) != 5 || lines[0] != launcher || !strings.HasPrefix(lines[1], "legion ") || lines[2] != filepath.Join(bin, "gh") ||
-		lines[3] != "real gh "+filepath.Join(root, "sjawhar") || lines[4] != "real gh "+filepath.Join(root, "acme") {
-		t.Fatalf("pane legion and gh = %q, want the launcher %s printing the Go daemon's version, then the gh wrapper running the real gh in sjawhar's directory and then acme's", out, launcher)
+	if len(lines) != 5 || lines[0] != launcher || !strings.HasPrefix(lines[1], "legion ") ||
+		lines[2] != stock || lines[3] != "stock gh "+ghConfig || lines[4] != "stock gh "+ghConfig {
+		t.Fatalf("pane legion and gh = %q, want this daemon's legion and stock gh with its own config", out)
 	}
 	if info, err := os.Stat(launcher); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("launcher stat = %v, %v; want mode 0700", info, err)
@@ -2347,6 +2333,9 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	r.daemon.awaitReady(t, spec.BootToken)
 	env := procEnviron(t, descendant(t, panePid(t, loc), "omp"))
 	bin := filepath.Join(r.stateDir, "bin")
+	if env["LEGION_GH_PATH"] != "" {
+		wantPath = filepath.Join(env["GH_CONFIG_DIR"], "bin") + ":" + wantPath
+	}
 	if env["PATH"] != wantPath || env["LEGION_ROLE"] != "architect" {
 		t.Fatalf("OMP's PATH = %q and LEGION_ROLE = %q, want %q and architect", env["PATH"], env["LEGION_ROLE"], wantPath)
 	}

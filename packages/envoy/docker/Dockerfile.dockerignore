@@ -38,6 +38,7 @@ skills/AGENTS.md
 
 # Test fixtures are not compiled into the image's binaries or web assets.
 **/testdata/**
+packages/daemon/**/*_test.go
 
 # Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go

@@ -545,6 +545,32 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsEnrollment, answer.FrameType())
 }
 
+// GitHubSessionStep waits for the worker to publish readiness or to stop the old
+// process. The caller owns the answer bound; the socket write still takes the RPC bound.
+func (c *Conn) GitHubSessionStep(ctx context.Context, enrollmentID, stepID string, active bool) error {
+	id := rand.Text()
+	frame := shimwire.GitHubSessionStep{ID: id, EnrollmentID: enrollmentID, StepID: stepID, Active: active}
+	if err := frame.Validate(); err != nil {
+		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+	}
+	answer, err := c.request(ctx, frame, id, "", 0)
+	if err != nil {
+		return err
+	}
+	switch answer := answer.(type) {
+	case shimwire.GitHubSessionStepResult:
+		if answer.OK {
+			return nil
+		}
+		return c.refusal(shimwire.TypeGitHubSessionStep, answer.Error, "")
+	case shimwire.Response:
+		if !answer.Success {
+			return c.refusal(shimwire.TypeGitHubSessionStep, answer.Error, answer.Code)
+		}
+	}
+	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeGitHubSessionStep, answer.FrameType())
+}
+
 // AgentSecretsToken asks the shim to read its projected token again and returns what it read.
 // Bounded by the RPC timeout: a file read, not a command. A shim built before the request forwards
 // it to OMP, whose unknown-command answer is a refusal like the shim's own.
@@ -869,6 +895,8 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 			}
 		}
 	case shimwire.AgentSecretsEnrollmentResult:
+		c.answerShim(frame.ID, frame)
+	case shimwire.GitHubSessionStepResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.AgentSecretsTokenResult:
 		c.answerShim(frame.ID, frame)

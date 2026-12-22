@@ -115,6 +115,9 @@ type Options struct {
 	// (Guard.unservedOwner), with no credential, and any other error refuses the read, naming it
 	// (Guard.ghReadRefused).
 	GhRead func(slug string, environ []string) (GhReadChild, error)
+	// GitCredentialHelper is the absolute Legion executable used by the pre-push
+	// guard to ask for a Git credential, never the API session's sentinel.
+	GitCredentialHelper string
 	// Clock supplies the time and bounded wait of a rate-limited visibility read. Nil is wall time.
 	Clock Clock
 	// OnVisibility observes the source of a successful visibility answer. A caller uses it for

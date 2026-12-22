@@ -40,6 +40,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // controllerSecretVariable names the controller capability's secret: its file is written under it,
@@ -228,6 +230,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, "LEGION_BOOT_TOKEN")
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
 	delete(env, runtime.RoleIdentitiesVariable)
+	delete(env, "LEGION_GITHUB_PROBE_REPOSITORY")
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
 	if cfg.DispatchTokenBroker {
@@ -237,6 +240,16 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	for _, pair := range controllerEnvironment(cfg, stateDir, runtime.SecretFilePath(stateDir, token), gh) {
 		env[pair[0]] = pair[1]
 	}
+	ghEnv := make([]string, 0, len(env))
+	for name, value := range env {
+		ghEnv = append(ghEnv, name+"="+value)
+	}
+	ghEnv, stopGH, err := shim.UnenrolledGitHubCLI(ghEnv)
+	if err != nil {
+		return 0, fmt.Errorf("configure the controller's GitHub CLI: %w", err)
+	}
+	defer stopGH()
+	env = environmentOf(ghEnv)
 	created, err := makeDirs(controllerDir)
 	if err != nil {
 		return 0, err
@@ -273,7 +286,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	defer stopGitHubRefresh()
 	if defaultOwner != "" {
-		env["GH_CONFIG_DIR"] = ghconfig.Dir(controllerGHDir(stateDir), defaultOwner)
+		env[shimwire.GitCredentialConfigDir] = ghconfig.Dir(controllerGHDir(stateDir), defaultOwner)
 	}
 	composer, err := prompts.New(stateDir)
 	if err != nil {
@@ -471,14 +484,14 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 func controllerRealGH(stateDir string) (string, error) {
 	if gh := os.Getenv("LEGION_GH_PATH"); gh != "" {
 		if !filepath.IsAbs(gh) {
-			return "", fmt.Errorf("LEGION_GH_PATH %q is not an absolute path: the controller's gh wrapper (legion gh) runs it", gh)
+			return "", fmt.Errorf("LEGION_GH_PATH %q is not an absolute path to gh", gh)
 		}
 		info, err := os.Stat(gh)
 		if err != nil {
-			return "", fmt.Errorf("LEGION_GH_PATH %q: %w; the controller's gh wrapper (legion gh) runs it", gh, err)
+			return "", fmt.Errorf("LEGION_GH_PATH %q: %w", gh, err)
 		}
 		if !executableFile(info) {
-			return "", fmt.Errorf("LEGION_GH_PATH %q is not an executable file: the controller's gh wrapper (legion gh) runs it", gh)
+			return "", fmt.Errorf("LEGION_GH_PATH %q is not an executable file", gh)
 		}
 		return gh, nil
 	}
@@ -487,7 +500,7 @@ func controllerRealGH(stateDir string) (string, error) {
 		return "", err
 	}
 	if gh == "" {
-		return "", errors.New("gh is not on PATH: the controller's gh wrapper (legion gh) runs it; install gh or set LEGION_GH_PATH to an absolute executable path")
+		return "", errors.New("gh is not on PATH: install gh or set LEGION_GH_PATH to its absolute executable path")
 	}
 	return gh, nil
 }

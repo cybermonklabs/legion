@@ -378,10 +378,11 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	var r releaseReads
 	var live bool
 	enr := &r.enr
-	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
+	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, (`+grantAndEnrollmentLive("g", "e")+`) and `+githubRoleStepMatches+`,
 		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, e.issuer, c.service, c.host, e.projects
 		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
-		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
+		left join launcher_credentials c on c.id = e.launcher_credential_id
+		left join github_role_steps gs on gs.enrollment_id = e.id where g.id=$1`, grantID).
 		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service, &enr.Host, &enr.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return releaseReads{}, ErrGrantNotLive
@@ -1977,6 +1978,9 @@ func liveGrantsLookup(more string) string {
 	cross join lateral (
 		select r.id, r.record_id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted'
+		and (r.github_role_step is null or exists (
+			select 1 from github_role_steps gs where gs.enrollment_id=$1 and gs.active and gs.step=r.github_role_step
+		))
 		and coalesce(` + requestSessionExpr("$4::text", "r.session_id") + `, '')=$5 and (
 			r.lifetime_seconds is not distinct from $2 or (not $3 and (g.expires_at is null or ($2::int is not null and g.expires_at >= now() + make_interval(secs => $2))))
 		)

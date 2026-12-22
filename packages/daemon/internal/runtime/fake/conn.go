@@ -41,6 +41,11 @@ type Compaction struct {
 	Bound              time.Duration
 }
 
+type GitHubSessionStep struct {
+	EnrollmentID, StepID string
+	Active               bool
+}
+
 // Conn is one agent's connection as a double: it records what was asked of the agent and answers
 // what the test told it to. The zero value is not usable; call NewConn.
 type Conn struct {
@@ -58,6 +63,7 @@ type Conn struct {
 	unpushedReads []runtime.UnpushedRead
 	unpushed      *runtime.UnpushedWork
 	enrollments   []string
+	gitHubSteps   []GitHubSessionStep
 	podToken      string
 	tokenReads    int
 	shutdowns     int
@@ -277,6 +283,21 @@ func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) er
 	c.enrollments = append(c.enrollments, enrollmentID)
 	return c.failures["AgentSecretsEnrollment"]
 }
+
+func (c *Conn) GitHubSessionStep(_ context.Context, enrollmentID, stepID string, active bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gitHubSteps = append(c.gitHubSteps, GitHubSessionStep{EnrollmentID: enrollmentID, StepID: stepID, Active: active})
+	return c.failures["GitHubSessionStep"]
+}
+
+func (c *Conn) GitHubSessionSteps() []GitHubSessionStep {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.gitHubSteps)
+}
+
+func (c *Conn) FailGitHubSessionStep(err error) { c.fail("GitHubSessionStep", err) }
 
 // AgentSecretsToken answers the daemon asking the agent's shim to read its projected token again:
 // the token SetAgentSecretsToken gave it. With none given it fails, so a test that never expected

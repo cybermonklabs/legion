@@ -896,14 +896,15 @@ func main() {
 			// addresses it may dial anyway, the roots it trusts upstream, the two negative
 			// controls, the stand-in token authority for the azure exchange, and the GitHub
 			// API host for the App's JSON Web Token.
-			Resolve:        airlockTestResolver(cfg.AirlockTestResolve),
-			Dial:           proxyTestDial(cfg.ProxyTestDialPorts),
-			UpstreamRoots:  airlockTestUpstreamRoots,
-			DialAllow:      cfg.AirlockTestDialAllow,
-			KeepValues:     cfg.AirlockTestKeepValues,
-			NoKind:         cfg.AirlockTestNoKind,
-			AzureAuthority: cfg.AirlockTestAzureAuthority,
-			GitHubAPIHost:  cfg.AirlockTestGitHubAPIHost,
+			Resolve:          airlockTestResolver(cfg.AirlockTestResolve),
+			Dial:             proxyTestDial(cfg.ProxyTestDialPorts),
+			UpstreamRoots:    airlockTestUpstreamRoots,
+			DialAllow:        cfg.AirlockTestDialAllow,
+			KeepValues:       cfg.AirlockTestKeepValues,
+			NoKind:           cfg.AirlockTestNoKind,
+			AzureAuthority:   cfg.AirlockTestAzureAuthority,
+			GitHubAPIHost:    cfg.AirlockTestGitHubAPIHost,
+			GitHubWriteCheck: githubWriteChecker(),
 		})
 		airlockProxy.Store(proxyServer)
 	}
