@@ -16,7 +16,7 @@ var tool_dispatch_result = dispatchToolEntry{
 			{Name: "check", Kind: ToolFieldString, Description: "The check block's id, or its canonical reference dispatch://KEY/artifact/verification-md#b-<id> when the id is not unique among the issue's Verification document and those of the issues above it. With project, the check's id as the spec files hold it."},
 			{Name: "role", Kind: ToolFieldString, Description: "Do not use it. The command does not send it, and warns that it did not. Dispatch records the role that your session holds on the issue. A later release removes this argument.", Max: new(float64(32))},
 			{Name: "verdict", Kind: ToolFieldEnum, Description: "Whether the check passed. could_not_run goes with project alone: the test did not finish.", Values: []string{"pass", "fail", "could_not_run"}},
-			{Name: "commit", Kind: ToolFieldString, Description: "The commit the check ran at: 40 lowercase hex characters, or 64 for a SHA-256 repository."},
+			{Name: "commit", Kind: ToolFieldString, Description: "The commit the check ran at: 40 lowercase hex characters."},
 			{Name: "surface", Kind: ToolFieldString, Description: "Where a person reaches the change."},
 			{Name: "run", Kind: ToolFieldString, Description: "The command that proved it."},
 			{Name: "observed", Kind: ToolFieldString, Description: "What the command printed."},
