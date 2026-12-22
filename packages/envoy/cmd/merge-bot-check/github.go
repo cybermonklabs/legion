@@ -2,8 +2,10 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,6 +38,45 @@ type apiClient struct {
 	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
 	tokenCommand string
 	tokenRenewAt time.Time
+}
+
+// newRequest makes a GitHub request of method to path, a path under c.github or a whole URL, with
+// body as JSON when it is not nil.
+func (c *apiClient) newRequest(ctx context.Context, method, path string, body any) (*http.Request, error) {
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(b)
+	}
+	u := path
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		u = c.github + path
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, reader)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub request URL is invalid")
+	}
+	if c.githubToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.githubToken)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+// requestFailed is the error of a request that got no answer, named by method and path. A write
+// redirect that the client refused stays errWriteRedirect.
+func requestFailed(method, path string, err error) error {
+	if errors.Is(err, errWriteRedirect) {
+		return fmt.Errorf("GitHub %s %s: %w", method, path, errWriteRedirect)
+	}
+	return fmt.Errorf("GitHub %s %s: request failed", method, path)
 }
 
 func (c *apiClient) get(ctx context.Context, path string, dst any) error {
