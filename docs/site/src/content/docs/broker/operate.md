@@ -856,7 +856,7 @@ session no trade could name, a `legion-daemon:` name, a person's pod's name or t
 machine's own entry fixes `400 SESSION_INVALID`.
 
 A session name belongs, for good, to the machine that first registered it (the table
-`pane_session_registrars`, migration 0068). Another machine's registration of it is refused
+`pane_session_registrars`, migration 0069). Another machine's registration of it is refused
 `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, naming the name and the holder, whether the holder's
 registration is live, lapsed, released or swept, and the broker logs `broker: a pane's session
 registration was refused: another machine holds the session name` at WARN. A write of a lower
