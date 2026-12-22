@@ -2374,17 +2374,18 @@ resolve`) read the file itself, so the fill keys each entry by the commit the ta
 
 The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
 (`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
---frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
-`GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
-that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
---archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
-no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
-script or the tools change. The fetch is an action, not a repository rule, for the reason
-`go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
-holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
-the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
-the releases.
+--frozen-lockfile --ignore-scripts`, every `node_modules` directory but the `.bin` of each entry of
+Bun's store, which Bun writes by a race and no release build reads: `release-install-tar.sh`) and
+its Go modules as a `GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one
+action of a release that reads the network. `dispatch_release_build` then runs
+`build-dispatch-build.sh --commit <pin> --archive <fetched tar> --node-modules <fetched tar>` with
+`GOPROXY=file://<fetched modules>`, with no network, so the remote cache keeps both and a run
+fetches or builds only when the pin, the script or the tools change. The fetch is an action, not a
+repository rule, for the reason `go_module_proxy` is one: a repository is fetched again in every
+output base that analyzes a target holding it (measured: 2.7 GB and 247 s for one release), while an
+action's output is served from the cache. `//packages/envoy/scripts:dispatch_previous_release`,
+`:dispatch_first_rollout_release`, `:dispatch_retry_rollback_release`,
+`:dispatch_rank_first_release` and `:dispatch_base_release` are the releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
