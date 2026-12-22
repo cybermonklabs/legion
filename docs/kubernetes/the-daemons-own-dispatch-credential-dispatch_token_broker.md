@@ -7,7 +7,7 @@ A daemon that configures `dispatch_url` needs the setting: Dispatch takes a step
 So a daemon without `dispatch_token_broker: true` refuses to boot, under `runtime: tmux` as under `runtime: kubernetes`, and `legion config check` and `legion probe-image`, which run the same boot reads (`readBoot`), refuse its file the same way:
 
 ```text
-dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
 ```
 
 The shared bearer `dispatch_token_file` names is never the daemon's own credential.

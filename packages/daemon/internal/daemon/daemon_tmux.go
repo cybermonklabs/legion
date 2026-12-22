@@ -28,8 +28,9 @@ import (
 )
 
 // prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
-// invocation readBoot resolved, the panes' Dispatch bearer (bootReads.paneDispatchToken, never the
-// daemon's traded token) written where every pane reads it, and the provider keys resolved from
+// invocation readBoot resolved, the Dispatch bearer each Claude Code pane presents
+// (bootReads.paneDispatchToken, never the daemon's traded token; each Oh My Pi pane trades a
+// session of its own) written where those panes read it, and the provider keys resolved from
 // secretsd into the files every pane's shim reads. The worker stream is a unix socket under the
 // state directory (decision 2 — no configuration key). The runtime gets a Launcher for each backend
 // readBoot resolved (tmuxReads.launches); the gate and the model-fallback read are Oh My Pi's,

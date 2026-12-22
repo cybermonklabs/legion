@@ -554,19 +554,20 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 }
 
-// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential alone: a pane has
-// no identity to trade, so dispatch_token_file stays beside it as the panes' bearer, and the
-// setting needs no exchange audience. Without dispatch_token_file it is refused, naming the key
-// and why; with it the file loads beside the setting, its path resolved against the configuration's
-// directory, and without dispatch_url the setting is refused as under kubernetes.
-func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
+// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential and each Oh My
+// Pi pane's own session, and dispatch_token_file stays beside it as the bearer each Claude Code
+// pane presents, which the tmux runtime requires beside dispatch_url; the setting needs no
+// exchange audience. Without dispatch_token_file it is refused, naming the key and why; with it
+// the file loads beside the setting, its path resolved against the configuration's directory, and
+// without dispatch_url the setting is refused as under kubernetes.
+func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	withFile := minimalFile + brokerOn
 	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "/var/run/legion/DISPATCH_TOKEN" || cfg.Runtime.Name != "tmux" {
-		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the panes' bearer under tmux",
+		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the Claude Code panes' bearer under tmux",
 			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.Runtime.Name)
 	}
 	withoutFile := strings.Replace(withFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1)
@@ -578,7 +579,7 @@ func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {

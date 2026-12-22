@@ -28,8 +28,9 @@ import (
 // name before it writes anything (readBoot).
 type bootReads struct {
 	project, operatorToken string
-	// paneDispatchToken is the bearer every tmux pane presents to Dispatch, dispatch_token_file's:
-	// never the token the daemon trades for its own session, which is its only Dispatch credential.
+	// paneDispatchToken is the bearer each tmux Claude Code pane presents to Dispatch,
+	// dispatch_token_file's, where each Oh My Pi pane trades a session of its own: never the token
+	// the daemon trades for its own session, which is its only Dispatch credential.
 	paneDispatchToken string
 	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
 	stateToken          string
@@ -53,7 +54,7 @@ type bootReads struct {
 
 // sharedBearerRefusal is readBoot's refusal of a daemon that configures dispatch_url on the shared
 // dispatch_token_file bearer, naming the setting that fixes it.
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
 // and the arm that name it, and the operator's file verbatim. Boot writes one copy per entry
