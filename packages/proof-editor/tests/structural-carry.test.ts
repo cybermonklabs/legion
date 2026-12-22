@@ -71,6 +71,7 @@ import {
   UNIT_TESTS_ITEM,
   writeAsBinding,
 } from "./carry-documents";
+import { typesAs, withRoom } from "./carry-test-room";
 import { pressKey, typeText } from "./marks-editor";
 import { placeCaret } from "./paste";
 import { bytes, readCapture, replay, SYNC_STEP2_CAPTURE } from "./structural-carry-fixture";
@@ -1715,6 +1716,63 @@ describe("a copy deleted in the same frame", () => {
       expect(resultText(page, watch, b)).toBe("B");
     });
   }
+});
+
+describe("a collected copy token stands only for a page letter the frame that brought it deleted", () => {
+  // Alice types y at the end of her copy and deletes it, so the room collects it and Carol's page
+  // reads it as a letter whose content is gone.
+  for (const [delivery, kept] of [
+    ["offline, and gets Alice's writes in her reconnect's answer, as ygo cuts it", true],
+    [
+      "and the room gets it before Alice's writes, in one merged frame, through the room relay",
+      false,
+    ],
+  ] as const) {
+    test(`Carol types x at the end of B ${delivery}; Alice, who never had x, Tabs B, types y after it and deletes it: x is ${kept ? "carried, since no delete set of the answer names it" : "lost, as at main, since the room's frame names it among its deletes"}`, async () => {
+      await withRoom("- A\n- B\n", { carol: true, relay: "room" }, async (room) => {
+        const { alice, carol } = room;
+        if (carol === undefined) throw new Error("the room has no third page");
+        const unit = textblockId(alice.view.state.doc, "B");
+        if (kept) room.disconnect(carol);
+        typesAs(carol.view, unit, 1, "x", "human:carol");
+        caretAt(alice.view, positionIn(alice.view.state.doc, unit));
+        expect(pressKey(alice.view, "Tab").defaultPrevented).toBe(true);
+        typesAs(alice.view, unit, 1, "y", "human:alice");
+        const at = positionIn(alice.view.state.doc, unit, 1);
+        alice.view.dispatch(alice.view.state.tr.delete(at, at + 1));
+        if (kept) {
+          room.sync();
+          await room.settle();
+          room.reconnect(carol);
+        } else {
+          room.send(carol);
+          room.send(alice, true);
+        }
+        await room.settle();
+        for (const doc of [alice.doc, room.bob.doc, carol.doc, room.server]) {
+          expect(textOf(elementById(doc, unit))).toBe(kept ? "Bx" : "B");
+        }
+      });
+    });
+  }
+});
+
+describe("a carried run stands after every copy letter that may copy a member before it", () => {
+  test("in acbba, Bob deletes the second b, puts a break after the first and deletes the last a; Alice, who saw none of it, types b after the second b and Tabs: the page pairs Alice's b with the copy of the b it deleted, and its break goes after every copy letter that may copy a letter before it, so after her b, as in the run with no Tab, and not right after that copy", () => {
+    const list = seed("- A\n- acbba\n");
+    const unit = textblockId(list.doc, "acbba");
+    const breakAt =
+      (offset: number): Change =>
+      (state) =>
+        state.tr.insert(positionIn(state.doc, unit, offset), schema.nodes.hardbreak.create()).doc;
+    const page = new Writer(PAGE, list);
+    const alice = new Writer(ALICE, list);
+    page.write(deleteAt(unit, 3)).write(breakAt(3)).write(deleteAt(unit, 4));
+    const watch = watchCarry(page.doc);
+    alice.write(typing(unit, "b", 4)).write(tab(unit));
+    page.receive(alice.flush());
+    expect(resultText(page, watch, unit)).toBe("acbbba<hardbreak>");
+  });
 });
 
 describe("attributes", () => {

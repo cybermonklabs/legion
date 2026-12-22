@@ -33,6 +33,7 @@ import {
   ALIGNMENT_BOUND,
   alignTokens,
   alignTokensBanded,
+  copyOptions,
   explainLogged,
   inCopy,
   type TargetToken,
@@ -107,7 +108,12 @@ const NONE_ABSENT: ReadonlyMap<number, number> = new Map();
  * `transaction` applies a frame that a join window with no marker held, the SyncStep2 that ended
  * it, or a frame its socket brought after the bound until its marker or SyncStep2, read alone
  * where the page may lack what that frame was built on (`AnswerSeriesReader.suppresses`): the
- * plan carries nothing for an element it deletes.
+ * plan carries nothing for an element it deletes. `frameDeleted` answers, where given, whether
+ * the delete set of the frame `transaction` applies, as the connection read it from the frame,
+ * names an item (`AnswerSeriesReader.frameDeleted`): a token of the copy that came in collected
+ * stands only for a page token it names (`alignTokens`). `transaction.deleteSet` cannot tell
+ * that: Yjs adds to it every child of an element the transaction deletes, so it names a letter
+ * the replacer never had as it names one she deleted with her element.
  */
 export function planCarry(
   transaction: Y.Transaction,
@@ -117,7 +123,8 @@ export function planCarry(
   unwritten: Iterable<ItemRange> = NOTHING_UNWRITTEN,
   parksMore?: () => boolean,
   earlierCopy?: (id: ItemId) => boolean,
-  suppressed = false
+  suppressed = false,
+  frameDeleted?: (id: ItemId) => boolean
 ): CarryPlan | undefined {
   if (transaction.local) return undefined;
   let deletesOwn = false;
@@ -138,7 +145,8 @@ export function planCarry(
     unwrittenItems,
     parksMore,
     earlierCopy,
-    suppressed
+    suppressed,
+    frameDeleted
   ).plan();
 }
 
@@ -191,6 +199,14 @@ interface Evidence {
   readonly clock: number;
 }
 
+/** What a unit's target may hold of its members (`Carry.heldMembers`). */
+interface HeldMembers {
+  /** Each target token's members it may copy, in ascending order, by target index. */
+  readonly options: ReadonlyMap<number, readonly number[]>;
+  /** Each member's place in their order, by id. */
+  readonly placeOf: ReadonlyMap<string, number>;
+}
+
 /** The reading of one transaction. */
 class Carry {
   private readonly reading: Reading;
@@ -216,7 +232,8 @@ class Carry {
     unwritten: ItemRangeSet,
     private readonly parks: (() => boolean) | undefined,
     earlierCopy: ((id: ItemId) => boolean) | undefined,
-    suppressed: boolean
+    suppressed: boolean,
+    private readonly frameDeleted: ((id: ItemId) => boolean) | undefined
   ) {
     this.reading = { transaction, unwritten };
     this.units = new ReplacedUnits(this.reading, own, log, pending, earlierCopy, suppressed);
@@ -303,9 +320,15 @@ class Carry {
       } else if (aligned.length === 0 || targetLength === 0) {
         matches = new Int32Array(aligned.length).fill(-1);
       } else if ((aligned.length + 1) * (targetLength + 1) <= ALIGNMENT_BOUND) {
-        matches = alignTokens(aligned, targetTokens, replacer);
+        matches = alignTokens(aligned, targetTokens, replacer, this.frameDeleted);
       } else {
-        matches = alignTokensBanded(aligned, targetTokens, replacer, ALIGNMENT_BOUND);
+        matches = alignTokensBanded(
+          aligned,
+          targetTokens,
+          replacer,
+          ALIGNMENT_BOUND,
+          this.frameDeleted
+        );
       }
     } catch (error) {
       // Only the platform's refusal to allocate the table or the band takes the fallback.
@@ -408,8 +431,13 @@ class Carry {
    * its sender had collected (`collectedArrived`), or an element `members` cannot read.
    */
   private membersOf(input: AlignmentInput, replacer: number): Member[] | undefined {
+    return this.collectedArrived() ? undefined : this.readMembers(input, replacer);
+  }
+
+  /** The members of `input`'s replaced element as the page reads them, once for the transaction. */
+  private readMembers(input: AlignmentInput, replacer: number): Member[] | undefined {
     const { element } = input;
-    if (element === undefined || this.collectedArrived()) return undefined;
+    if (element === undefined) return undefined;
     if (this.memberReadings.has(element)) return this.memberReadings.get(element);
     const found = members(
       this.reading,
@@ -420,6 +448,46 @@ class Carry {
     );
     this.memberReadings.set(element, found);
     return found;
+  }
+
+  /**
+   * The members of `unit`'s replaced element, or of the cut a paste takes, each by its place in
+   * their order, and the members each target token may copy: a copy token those of `copyOptions`,
+   * and any token the alignment matched with a page token that token's member too, since a target
+   * token that is no copy, such as an item a promotion kept, stands where that token stands. Where a
+   * struct its sender had collected arrived, the members are those the page reads, and a collected
+   * copy token copies only one the frame's own delete set names, or none: so there only where the
+   * frame's bytes tell that. Null where the unit took the fallback, the members are unread, or the
+   * copy and the members pass the alignment's bound.
+   */
+  private heldMembers(unit: AlignedUnit): HeldMembers | null {
+    const { fallback, matches, record, replacer, targetTokens, tokens } = unit;
+    if (
+      fallback !== undefined ||
+      replacer === undefined ||
+      (this.collectedArrived() && this.frameDeleted === undefined)
+    ) {
+      return null;
+    }
+    const found = record === undefined ? this.readMembers(unit, replacer) : record.members;
+    const copied =
+      found === undefined
+        ? undefined
+        : copyOptions(targetTokens, replacer, found, this.frameDeleted);
+    if (found === undefined || copied === undefined) return null;
+    const placeOf = new Map(found.map((member, k): [string, number] => [itemKey(member), k]));
+    const options = new Map<number, number[]>();
+    for (const [at, places] of copied) options.set(at, [...places]);
+    tokens.forEach((token, at) => {
+      const index = matches[at];
+      const member = placeOf.get(itemKey(token));
+      if (index < 0 || member === undefined) return;
+      const places = options.get(index);
+      if (places === undefined) options.set(index, [member]);
+      else if (!places.includes(member)) places.push(member);
+    });
+    for (const places of options.values()) places.sort((a, b) => a - b);
+    return { options, placeOf };
   }
 
   /**
@@ -638,7 +706,13 @@ class Carry {
 
   /**
    * The page's own characters and inline nodes of `unit` above the boundary that the alignment
-   * left unmatched, each run placed after the counterpart of the nearest matched one to its left.
+   * left unmatched, each run placed after every target token that may copy a member before it and
+   * before every target token that may copy a member after it (`heldMembers`), so after the
+   * tokens between those that may copy no member, or at the end of the target where no token may
+   * copy a member after it. Where the unit took the fallback, the members are unread, the
+   * character is no member, a target token may copy it, those two sets of tokens cross, or no
+   * token may copy a member on either side of it, each run goes after the counterpart of the
+   * nearest matched one to its left, as the alignment paired them.
    * A character the page put back where it had deleted a logged one, by its Undo or by typing it
    * again, is not carried where the update holds a spare equal one, in content and in its own
    * marks or the logged one's (`DeletionLog.restoredLook`), that no token matched, no delete takes
@@ -740,6 +814,24 @@ class Carry {
       unlike ??= new UnlikePool(unit);
       return unlike.take(token.key, look, at, lastMatched, anywhere) ? "unlike" : undefined;
     };
+    let held: HeldMembers | null | undefined;
+    const provenOffset = (token: UnitCharacter): number | undefined => {
+      if (held === undefined) held = this.heldMembers(unit);
+      const p = held?.placeOf.get(itemKey(token));
+      if (held === null || p === undefined) return undefined;
+      const { targetLength, targetTokens } = unit;
+      // The last target token that may copy a member before it, and the first that may copy one after.
+      let before = -1;
+      let after = targetTokens.length;
+      for (const [at, places] of held.options) {
+        if (places.includes(p)) return undefined;
+        if (places.length === 0) continue;
+        if (places[0] < p) before = Math.max(before, at);
+        if (places[places.length - 1] > p) after = Math.min(after, at);
+      }
+      if (before >= after || (before < 0 && after === targetTokens.length)) return undefined;
+      return after === targetTokens.length ? targetLength : targetTokens[after].offset;
+    };
     unit.tokens.forEach((token, at) => {
       const index = unit.matches[at];
       if (index >= 0) {
@@ -772,9 +864,10 @@ class Carry {
         }
         return;
       }
+      const place = (absent === undefined ? provenOffset(token) : undefined) ?? anchor;
       let run = runs.at(-1);
-      if (run?.offset !== anchor) {
-        run = { content: [], offset: anchor };
+      if (run?.offset !== place) {
+        run = { content: [], offset: place };
         runs.push(run);
         sources?.push([]);
       }
