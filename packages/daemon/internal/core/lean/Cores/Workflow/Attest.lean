@@ -848,10 +848,32 @@ def gateInputsReady (tasks : List Task) (t : Task) : Bool :=
 def readInputsReady (s : State) (t : Task) : Bool :=
   if waitsAtMergeGate t then gateInputsReady s.tasks t else inputsDone s.tasks t
 
+/-- The current plan still names this input at the attester's recorded step. -/
+def attestationNamed (tasks : List Task) (a : Attestation) : Bool :=
+  let (attester, found) := taskOf tasks a.attester
+  found && (attestedInputs { (default : State) with tasks := tasks, attests := true } attester a.position).contains a.task
+
+theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t.needs = u.needs) :
+    implementationInputs tasks t = implementationInputs tasks u := by
+  unfold implementationInputs needsFuel
+  rw [h]
+
+/-- The found attester with the same resolved inputs names the same task. -/
+theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
+    (hfound : (taskOf tasks a.attester).2 = (taskOf tasks' a.attester).2)
+    (hinputs : attestedInputs { (default : State) with tasks := tasks, attests := true }
+        (taskOf tasks a.attester).1 a.position =
+      attestedInputs { (default : State) with tasks := tasks', attests := true }
+        (taskOf tasks' a.attester).1 a.position) :
+    attestationNamed tasks a = attestationNamed tasks' a := by
+  unfold attestationNamed
+  rw [hfound, hinputs]
+
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
   for a in s.evidence do
-    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id || !attestationDeclared s a then
+    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id ||
+        !attestationDeclared s a || !attestationNamed s.tasks a then
       continue
     let (input, ok) := taskOf s.tasks a.task
     if !ok || input.passedHead != a.sourceHead then
@@ -861,15 +883,14 @@ def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
       return false
   return true
 
-/-- Go's `neededAttestationHeads`, main's `record.StoredPlan.NeededAttestationHeads` (`record/attestations.go:207-224`
-at 22fa0ba1): the heads at which `t`'s implementation inputs passed their attestation by an attester that does not
-read `t`, each under its key `attestation:<input>:<attester>:<position>`, in key order: the inputs whose heads
-`containsAttestationHeads` asks `t`'s join to hold. -/
+/-- The heads at which `t`'s implementation inputs passed attestation by a step that still attests the input in the
+current plan and does not read `t`. The keys are `attestation:<input>:<attester>:<position>`, in key order. -/
 def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
   let inputs := implementationInputs s.tasks t
   let mut heads : List Input := []
   for a in s.evidence do
-    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id || !attestationDeclared s a then
+    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id ||
+        !attestationDeclared s a || !attestationNamed s.tasks a then
       continue
     let (input, ok) := taskOf s.tasks a.task
     if !ok || input.passedHead != a.sourceHead then
@@ -912,8 +933,8 @@ def lackingInputs (s : State) (t : Task) : List Input :=
   (readInputs s t).1.filter fun «in» => headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head
 
 /-- Go's `readLacksInput`: `t` implements, its needs are done, a read of its own current head stands for the inputs it
-needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or the head at
-which an input was attested by an attester that does not read `t` (`containsAttestationHeads`). The head cannot
+needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or a head
+required by a test or review step of the current plan (`containsAttestationHeads`). The head cannot
 change, so no read of it says otherwise: the settle returns `t` to its last implementation step (`returnLacking`,
 `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570; main's
 `workflow/attestation.go:216-229` at 22fa0ba1). -/
@@ -976,7 +997,8 @@ def finishPass (st : Stepping) : Stepping := Id.run do
     if !implements t || !stepsPassed t then
       continue
     for a in round.evidence do
-      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationDeclared round a then
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+          attestationNamed round.tasks a && attestationDeclared round a then
         st := tellInputHead st t.id t.passedHead "passed" a.readHead
   let mut i := 0
   for t in round.tasks do

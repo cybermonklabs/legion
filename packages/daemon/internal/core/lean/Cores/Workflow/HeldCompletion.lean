@@ -591,6 +591,16 @@ example :
     Valid noPull { implementer with rating := 4, reason := "fit" } := by
   decide +kernel
 
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1000000 in
+example :
+    (let out := step noPull (NewReport 200 { implementer with rating := 4, reason := "fit" })
+     let row := rowAt out.1.rows "a" 2 Implementer
+     out.2.all (fun f => f.kind != EffectRefuse) &&
+       out.1.tasks.map (·.«at») == [2] &&
+       row.commit == "h2" && row.completed == 200 && row.rating == 0 && row.reason == "") = true := by
+  decide +kernel
+
 /-- `a`'s own pull request #42, open at `head`. -/
 def openAt (head : String) : PullRequest :=
   { (default : PullRequest) with

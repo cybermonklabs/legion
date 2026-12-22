@@ -228,8 +228,12 @@ func (r *tasksRig) landAndReport(merger *stepClaimant, step taskStep) landedTask
 		return taken
 	})
 	status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged task " + step.task, Commit: head})
-	if status != http.StatusOK {
-		r.t.Fatalf("the merger's completion of task %s = %d %s, want 200", step.task, status, body)
+	// The close of the last merge waits for no merger (R22), so where the issue closed first, the
+	// merger's completion of the run its task's merge owes is answered as already recorded.
+	closedFirst := status == http.StatusConflict && strings.Contains(body, `"HANDOFF_ALREADY_RECORDED"`) &&
+		r.d.state().Issues[r.key].Phase == phase.Done
+	if status != http.StatusOK && !closedFirst {
+		r.t.Fatalf("the merger's completion of task %s = %d %s, want 200, or 409 HANDOFF_ALREADY_RECORDED after the close", step.task, status, body)
 	}
 	merger.endTurn()
 	return landedTaskMerge{sha, at}
