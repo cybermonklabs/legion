@@ -1896,7 +1896,7 @@ open(path, "w").write(
 PYEOF
 run_check "$root"
 check "a call: check step is accepted" "$(is "$status" 0)"
-check "  and is read as a build, not waved through" "$(contains "$out" "2 image build(s)")"
+check "  and is read as a build, not waved through" "$(contains "$out" "2 workflow image build(s)")"
 
 root=$(fixture build-action-call-check-uncovered)
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
@@ -2080,7 +2080,7 @@ runs:
         file: docker/Dockerfile"
 run_check "$root"
 check "a build-push-action inside a composite is READ as the build" "$(is "$status" 0)"
-check "  and counts as one" "$(contains "$out" '(1 image build(s))')"
+check "  and counts as one" "$(contains "$out" '(1 workflow image build(s))')"
 
 root=$(fixture local-action-container)
 local_action "$root" "name: Local
@@ -2182,7 +2182,7 @@ root=$(fixture base-checkout-action)
 base_action "$root" base ./base/.github/actions/builder
 run_check "$root"
 check "a uses under the job's checkout at base is read as this tree's action" "$(is "$status" 0)"
-check "  and its build counts" "$(contains "$out" '(1 image build(s))')"
+check "  and its build counts" "$(contains "$out" '(1 workflow image build(s))')"
 check "  and its image inputs are checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs')"
 drop_path "$root" "packages/app/**"
 run_check "$root"

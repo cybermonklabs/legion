@@ -288,9 +288,9 @@ change() {
   git -C "$clone" commit -q -m "$subject"
 }
 
-# The deploy key push-tag pushes with. The script under test writes it under
-# TMPDIR; each case gives it a fresh one and checks it is left empty.
-ssh-keygen -q -t ed25519 -N '' -C release-push-test -f "$work/deploy"
+# The synthetic push uses a local Git URL. The remote hook checks the key file's mode and
+# bytes, not SSH authentication, so the supplied bytes need not be an SSH key.
+deploy_key='release-push test data; not an SSH key'
 
 # The origin's pre-receive hook lists what lies under TMPDIR while the push runs. With
 # PUSH_NEED_KEY, which deploy_run sets, it exits 1 when no owner-only key file is there, as GitHub
@@ -301,6 +301,10 @@ record_hook() {
 #!/usr/bin/env bash
 find "$TMPDIR" -type f -printf '%m %f\n' | sort > "$PUSH_SEEN"
 [ -z "${PUSH_NEED_KEY:-}" ] || grep -qx '600 key' "$PUSH_SEEN" || exit 1
+if [ -n "${PUSH_NEED_KEY:-}" ]; then
+  key=$(find "$TMPDIR" -type f -name key)
+  [ -n "$key" ] && [ "$(<"$key")" = "$PUSH_NEED_KEY" ] || exit 1
+fi
 [ -z "${PUSH_REJECT:-}" ]
 HOOK
   chmod +x "$1/hooks/pre-receive"
@@ -318,8 +322,8 @@ deploy_run() {
   rm -rf "$dir/tmp" && mkdir "$dir/tmp"
   : > "$dir/seen"
   set +e
-  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY=1 \
-    GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" GIT_CONFIG_COUNT=1 \
+  out=$(cd "$clone" && env TMPDIR="$dir/tmp" PUSH_SEEN="$dir/seen" PUSH_NEED_KEY="$deploy_key" \
+    GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$deploy_key" GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.$dir/origin.git.insteadOf" GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" \
     "${vars[@]}" "$release_push" "$@" 2>&1)
   rc=$?
