@@ -219,3 +219,74 @@ func TestFailedRemovalSurvivesANoopTimedWrite(t *testing.T) {
 		})
 	}
 }
+
+func TestAZeroHoldTimeWritesNoStanding(t *testing.T) {
+	_, st := memberKindTimeStore(t)
+	dispatch := projectaccesstest.NewServer(t, nil, nil)
+	r := keepingClientOf(dispatch, st)
+	at := r.clock.read().Add(-time.Minute)
+	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%q,"held":true,"as_of":"0001-01-01T00:00:00Z"}`, keptAda, at.Format(time.RFC3339Nano)))
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "while the hold time is zero")
+	if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the zero-hold-time answer"); !got.Equal(at) {
+		t.Errorf("kind time = %v; want %v", got, at)
+	}
+	if row, found, err := st.PersonStanding(t.Context(), keptAda); err != nil || found {
+		t.Fatalf("zero hold time wrote person_standing: %+v (found %t), %v; want no row", row, found, err)
+	}
+}
+
+func TestEqualTimesKeepTheFirstAnswerAcrossRestart(t *testing.T) {
+	url, st := memberKindTimeStore(t)
+	dispatch := projectaccesstest.NewServer(t, nil, nil)
+	first := keepingClientOf(dispatch, st)
+	kindAt := first.clock.read().Add(-time.Minute)
+	holdAt := kindAt.Add(time.Second)
+	reply := func(kind string, held bool) {
+		dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":%q,"member_kind_as_of":%q,"held":%t,"as_of":%q}`,
+			keptAda, kind, kindAt.Format(time.RFC3339Nano), held, holdAt.Format(time.RFC3339Nano)))
+	}
+	reply(projectaccess.MemberRestricted, true)
+	first.kindOf(t, keptAda, projectaccess.MemberRestricted, "on the first answer")
+	checkStandingTime(t, st, true, holdAt)
+
+	reply(projectaccess.MemberFull, false)
+	first.clock.advance(projectaccess.CacheTTL)
+	first.kindOf(t, keptAda, projectaccess.MemberFull, "on the conflicting live answer at equal times")
+	dispatch.SetDown(true)
+
+	reopened := openStore(t, url)
+	restarted := keepingClientOf(dispatch, reopened)
+	hold, found, err := restarted.client.KeptHold(t.Context(), keptAda)
+	if err != nil || !found || !hold.Held || !hold.AsOf.Equal(holdAt) || hold.Unkept != nil {
+		t.Errorf("KeptHold after restart = %+v (found %t), %v; want the first hold at %s", hold, found, err, holdAt)
+	}
+	kind, found, err := reopened.KeptMemberKind(t.Context(), keptAda)
+	if err != nil || !found || kind.Kind != projectaccess.MemberRestricted || !kind.AsOf.Equal(kindAt) {
+		t.Errorf("person_member_kind after restart = %+v (found %t), %v; want restricted at %s", kind, found, err, kindAt)
+	}
+	restarted.refused(t, keptAda, "after restart and the conflicting equal-time write")
+}
+
+func TestAnUnwrittenDemotionUsesTheMemberKindTime(t *testing.T) {
+	_, st := memberKindTimeStore(t)
+	dispatch := projectaccesstest.NewServer(t, nil, nil)
+	r := keepingClientOf(dispatch, st)
+	t1 := r.clock.read().Add(-time.Minute)
+	t0, t2, t3 := t1.Add(-time.Second), t1.Add(time.Second), t1.Add(2*time.Second)
+	reply := func(kind string, kindAt, holdAt time.Time) {
+		dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":%q,"member_kind_as_of":%q,"held":false,"as_of":%q}`,
+			keptAda, kind, kindAt.Format(time.RFC3339Nano), holdAt.Format(time.RFC3339Nano)))
+	}
+	reply(projectaccess.MemberFull, t1, t2)
+	r.kindOf(t, keptAda, projectaccess.MemberFull, "before demotion")
+	t.Cleanup(refuseKeeps(t, st))
+	reply(projectaccess.MemberRestricted, t3, t0)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "on the demotion whose write fails")
+	if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the failed demotion write"); !got.Equal(t1) {
+		t.Fatalf("kept full time = %v; want %v", got, t1)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.refused(t, keptAda, "during the outage after the unwritten demotion")
+}
