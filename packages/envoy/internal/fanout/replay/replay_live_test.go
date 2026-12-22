@@ -169,6 +169,44 @@ func TestARestartWhoseStateReadDecidesNothingAgreesWithTheRestartTrace(t *testin
 	}
 }
 
+// latePassAnswer is how long a test holds the answer to a restarted routed owner's pass record:
+// past what the replay takes from the end of a restart to the hold of the restore after it, its
+// snapshots and its comparison.
+const latePassAnswer = 3 * time.Second
+
+// A restarted routed owner passes at its run's first turn, a pass the model's restart does not
+// take, and a hold that cuts a write of a pass in flight stops the owner. With that pass's record
+// answered late, the restore the model takes right after the restart still meets no pass in
+// flight, as the model's restore meets none, and the owner recovers in place: the router arm
+// agrees with each trace of restartRestoreDirectKeptRow whose restore follows its restart.
+func TestARoutedRestartWhoseFirstPassIsAnsweredLateAgreesWithTheRestoreAfterIt(t *testing.T) {
+	rigs := newRigs(t, durableOf("router"))
+	replayed := 0
+	for _, trace := range traces(t, "restartRestoreDirectKeptRow") {
+		states := traceStates(t, trace)
+		i := slices.IndexFunc(states, func(st modelState) bool { return st.action == "restartOwner" })
+		if i < 0 || i+1 == len(states) || states[i+1].action != "restore" {
+			continue
+		}
+		restarted := states[i].fanout.ownerTerm
+		var late *testnats.LostAnswers
+		replayStates(t, "router", trace.Name, states, rigs.take(t), func(term int, proxy *testnats.Proxy) {
+			if term == restarted {
+				late = proxy.SlowAnswers(native.AuthorityPassSubject, `"control_stream_id"`, 1, latePassAnswer)
+			}
+		})
+		select {
+		case <-late.Lost():
+		default:
+			t.Fatalf("%s: the proxy held no answer to the pass record of model term %d's first turn", trace.Name, restarted)
+		}
+		replayed++
+	}
+	if replayed == 0 {
+		t.Fatal("no trace of restartRestoreDirectKeptRow takes its restore right after its restart")
+	}
+}
+
 // Each trace owns its connections and clocks, and a rig no other trace holds while it runs. Go's
 // -parallel bounds generation and replays together, so the arm's test starts at most that many
 // rigs; neither a slow freshness epoch nor a cluster start orders another trace.

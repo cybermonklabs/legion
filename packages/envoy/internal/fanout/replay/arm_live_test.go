@@ -825,6 +825,22 @@ func (a *routerArm) advance(term int, d time.Duration) {
 	a.awaitTurn(term)
 }
 
+// firstTurn gives term's owner, just started, the first turn of its run, a retry interval after
+// its start as production's run takes it, and returns once that turn has ended, retrying, on
+// term's clock, the waits of store's retries (scan.DefaultRetryEvery) its pass makes. That turn
+// passes, a pass no step of the model takes, and a hold that cut a write of it would stop the
+// owner where the model's next step meets no pass in flight. A question (resumedThrough) brings a
+// turn too, but the owner answers it before the turn, so the step that asked would end with the
+// pass in flight.
+func (a *routerArm) firstTurn(term int) {
+	a.awaitTurn(term)
+	a.clocks[term].Advance(retryEvery)
+	_ = retrying(a.clocks[term], []time.Duration{scan.DefaultRetryEvery}, func() error {
+		a.awaitTurn(term)
+		return nil
+	})
+}
+
 // awaitTurn waits until term's running owner has armed its next turn, a retry interval from its
 // clock's present, or has stopped. An owner whose pass is in flight is inside its turn, which arms
 // no next one until the pass ends, so the wait is none.
@@ -854,11 +870,11 @@ func (a *routerArm) awaitTurn(term int) {
 // step would also commit and acknowledge past it. So the arm asks the owner its position
 // (resumedThrough) and sends it the router's re-route itself (reroute). The question is a route,
 // after which the owner's run takes a turn the model does not. After a restart that turn stores no
-// pass: restartOwner's question gave the owner its first turn, at which it passed; each later move
-// of its clock past its pass interval comes with a turn of its own (advance, startPass); and the
-// question moves no clock. A takeover's owner gets no such re-route: the deposed owner may still
-// run beside it and answer partition 0's routes, so the question could reach either; the router
-// routes it what it missed at the router's next step that concerns the partition.
+// pass: restartOwner gave the owner its first turn, at which it passed, before its question; each
+// later move of its clock past its pass interval comes with a turn of its own (advance, startPass);
+// and the question moves no clock. A takeover's owner gets no such re-route: the deposed owner may
+// still run beside it and answer partition 0's routes, so the question could reach either; the
+// router routes it what it missed at the router's next step that concerns the partition.
 func (a *routerArm) copyThrough(term int, seq uint64) error {
 	for a.routed < seq {
 		if err := a.routeNext(); err != nil {

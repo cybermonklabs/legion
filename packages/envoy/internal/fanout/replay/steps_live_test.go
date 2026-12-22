@@ -142,7 +142,9 @@ func (r *replay) takeover(before, after modelState) error {
 // the new term's holder acquire in every step, whose recovery starts it again from the checkpoint;
 // the arm's term must rise by exactly one. The forced restart after a restore stopped the owner
 // replaces the stopped process the same way (reactivate). Either activation takes the writer's
-// lead over, and may repair it (addRepair).
+// lead over, and may repair it (addRepair). On the router arm, the restarted owner's run takes its
+// first turn, at which it passes, and ends it before the arm asks the owner its position
+// (firstTurn).
 func (r *replay) restartOwner(before, after modelState) error {
 	n := after.fanout.ownerTerm
 	old := 0
@@ -172,6 +174,9 @@ func (r *replay) restartOwner(before, after modelState) error {
 	}
 	if now := r.arm.armTerm(n); now != prev+1 {
 		return fmt.Errorf("the restarted owner of model term %d took the arm's term %d after its term %d of model term %d, want exactly one above it", n, now, prev, old)
+	}
+	if ra, ok := r.arm.(*routerArm); ok {
+		ra.firstTurn(n)
 	}
 	through, err := r.arm.resumedThrough(n)
 	if err != nil {
