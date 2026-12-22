@@ -114,7 +114,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	}
 	var proved []provedCheck
 	for _, check := range head.checks {
-		if validCICheck(check, len(check.Results) > 0) {
+		if validCICheck(check) {
 			proved = append(proved, provedCheck{check: check, name: docs.CheckAttributesOfBlock(check).CICheck})
 		}
 	}
@@ -187,8 +187,21 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	record := cistore.MergeStates(states...)
 	answers := make(map[string]checkStateCI, len(proved))
 	for _, p := range proved {
+		fallback := hasCIAbsenceAt(&p.check, head.repo, head.sha)
 		var run *ciRun
 		if check, held := record.Checks[contracts.CheckNameKey(p.name)]; held {
+			if fallback {
+				id, _ := strconv.ParseInt(check.AppID, 10, 64)
+				actions, known := actionsCheckApp(id, "")
+				switch {
+				case !known:
+					answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
+						"The listener's CI record does not identify the App that posted the named run.", words)}
+					continue
+				case !actions:
+					continue
+				}
+			}
 			run = &ciRun{id: int64(check.CheckRunID), name: p.name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
 			observed, _ := time.Parse(time.RFC3339, check.ObservedAt)
 			if run.status == ciRunCompleted {
@@ -202,11 +215,14 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 			// The newest run of ci-ok's from before the end decides where the record keeps one
 			// beside its own run (cistore's Check.BeforeCIOKEnd), as it does on the results route
 			// (ciRunReplaces).
-			if before := check.BeforeCIOKEnd; before.CheckRunID > 0 && ciOKProvesNothing(run) {
+			if before := check.BeforeCIOKEnd; before.CheckRunID > 0 && ciOKProvesNothing("", run) {
 				completed, _ := time.Parse(time.RFC3339, before.ObservedAt)
 				run = &ciRun{id: int64(before.CheckRunID), name: p.name, status: ciRunCompleted, conclusion: before.Conclusion,
 					htmlURL: before.URL, startedAt: recordedStart(before.StartedAt, completed), completedAt: completed}
 			}
+		}
+		if run == nil && ciAllowsFallback(ciCaseAbsent, fallback) {
+			continue
 		}
 		ci, result := ciAnswerOf(p.check, p.name, at, run, false, words)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {

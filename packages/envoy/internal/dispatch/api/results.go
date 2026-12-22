@@ -80,7 +80,8 @@ type indexedCheck struct {
 // resolution the locks contradict is thrown away whole and made again, never patched in place.
 type checkResolution struct {
 	indexedCheck
-	Attributes docs.CheckAttributes
+	Attributes   docs.CheckAttributes
+	ciAbsentRepo string
 }
 
 // resolvedCheck is one `check` block a result names, as a resolve found it: where it lives, and
@@ -415,9 +416,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
-	// so no GitHub read is spent on it.
-	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
+	check.checkResolution, err = s.resolveCIResult(r.Context(), check, input.Commit)
+	if err != nil {
 		return refused(err)
 	}
 
@@ -468,9 +468,14 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// read that did not answer, where no repository was shown to hold the commit, refuses the
 	// record for now rather than storing it under a repository no read showed to hold it
 	// (refuseUnknownCommit, results_linked.go).
-	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
-	if err != nil {
-		return refused(err)
+	var linkedCommitRepo *string
+	if check.ciAbsentRepo != "" {
+		linkedCommitRepo = &check.ciAbsentRepo
+	} else {
+		linkedCommitRepo, err = s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
+		if err != nil {
+			return refused(err)
+		}
 	}
 
 	// The project keys the line drops issue keys by are read before the transaction too, so a
@@ -583,7 +588,10 @@ func (s *server) recordResultWithFreshWords(
 			if err != nil {
 				return checkResolution{}, err
 			}
-			return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
+			return s.resolveCIResult(ctx, resolvedCheck{
+				checkBlockRef:   check.checkBlockRef,
+				checkResolution: checkResolution{indexedCheck: locked, Attributes: attributes},
+			}, input.Commit)
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			written, found, err := s.recordResultUnderOwnerLocks(
@@ -638,10 +646,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if indexed != resolved.indexedCheck {
 		return recordedCheckResult{}, indexed, errStaleResolution
 	}
-	// Asked again under the locks: a document write can have given the block a ci_check since the
-	// resolve, and a result recorded since takes the block back from CI. Both are read in this
-	// transaction, so whichever of a racing result and a racing ci_check commits, every reader
-	// reads the block as one kind of check.
+	// The locked version is the same one the GitHub absence proof was made for.
 	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -672,6 +677,9 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
+	if resolved.ciAbsentRepo != "" {
+		linkedCommitRepo = &resolved.ciAbsentRepo
+	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -679,7 +687,8 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
 		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
-		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
+		CIAbsentRepo: resolved.ciAbsentRepo,
+		Failed:       input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
 	}
@@ -1043,31 +1052,32 @@ func (s *server) checkBlockAttributes(ctx context.Context, artifactID, blockID s
 	return attributes, nil
 }
 
-// validCICheck reports whether check, a block the results read loaded with its results, is one
-// CI proves: it carries ci_check and keeps the five rules of such a check, the four of
-// docs.CICheckRule and that no result is recorded against it, which holdsRecordedResult answers
-// from the rows the read loaded. Only such a check is CI's to the results routes; any other is
-// an ordinary check, whatever its ci_check says.
-func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool {
+func validCICheck(check displaymodel.CheckBlock) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
-	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
+	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !hasOrdinaryResult(check.Results)
 }
 
-// refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
-// CHECK_PROVED_BY_CI, naming the block and the check run that answers for it. Whether a result
-// is recorded against the block is read through q, the pool before the transaction opens and the
-// transaction itself under the locks, and only for a check that would otherwise be CI's.
-func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
+func isCIResultCheck(ctx context.Context, q queryer, check resolvedCheck) (bool, error) {
 	if !docs.CarriesCICheck(check.Attributes) {
-		return nil
+		return false, nil
 	}
 	rule, err := docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes)
-	if err != nil || rule != "" {
+	return rule == "" && err == nil, err
+}
+
+func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
+	if check.ciAbsentRepo != "" {
+		return nil
+	}
+	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err
 	}
+	return ciResultRefusal(check.BlockID, check.Attributes.CICheck)
+}
+
+func ciResultRefusal(block, job string) error {
 	return errorf(apicode.CheckProvedByCI,
-		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one",
-		check.BlockID, check.Attributes.CICheck)
+		"check %s is proved by CI run %q: dispatch results reads its result from that run, and no role records one", block, job)
 }
 
 // checkBlocksIn is every `check` block of one document, in document order, with its attributes

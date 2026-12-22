@@ -1764,7 +1764,7 @@ func checkStart(c Check) time.Time {
 // that can prove a check: one that began before contracts.CIOKEvidenceEnd (checkStart,
 // contracts.CIOKRunProves).
 func provesCIOK(name string, c Check) bool {
-	return contracts.NamesCIOK(name) && contracts.CIOKRunProves(checkStart(c))
+	return contracts.NamesCIOK("", name) && contracts.CIOKRunProves(checkStart(c))
 }
 
 // beforeCIOKEndRun is c, the record's run of the check named name (the record's key of it), as a
@@ -1784,7 +1784,7 @@ func beforeCIOKEndRun(name string, c Check) CIOKRun {
 // (provesCIOK), in progress or completed, or of a name that is not ci-ok's, keeps none: its own
 // run decides, as the results route takes the newest run of ci-ok's that began before the end.
 func foldBeforeCIOKEnd(name string, own *Check, c Check) {
-	if !contracts.NamesCIOK(name) || provesCIOK(name, *own) {
+	if !contracts.NamesCIOK("", name) || provesCIOK(name, *own) {
 		own.BeforeCIOKEnd = CIOKRun{}
 		return
 	}
@@ -2062,7 +2062,7 @@ func MergeStates(states ...State) State {
 	// each copy's own run and its BeforeCIOKEnd alike (foldBeforeCIOKEnd), so a pull request that
 	// holds only a later run at the commit hides no earlier run another holds there, in any order.
 	for name, check := range merged.Checks {
-		if !contracts.NamesCIOK(name) {
+		if !contracts.NamesCIOK("", name) {
 			continue
 		}
 		check.BeforeCIOKEnd = CIOKRun{}

@@ -109,6 +109,8 @@ type CheckResult struct {
 	// where it is set, and names it in CommitStands.Repo where it decided an other_commit or
 	// unknown answer. It is no part of the wire shape.
 	CommitRepo *string `json:"-"`
+	// CIAbsentRepo pins the verified job absence to this repository and CommitSHA.
+	CIAbsentRepo string `json:"-"`
 	// CheckSubject and CheckProgram snapshot the resolved block for deploy event recipients.
 	// They are stored facts, not recorder input or fields on a result's wire shape.
 	CheckSubject string `json:"-"`

@@ -814,6 +814,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
 // unknown for pass_and_fail naming the newest of each, whichever subject's run derived it.
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
+	if proved && hasCIAbsenceAt(&check, subject.repo, subject.head) {
+		check.Results = slices.Clone(check.Results)
+		suppressCIAbsence(check.Results, subject.repo, subject.head)
+	}
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
 	conflicted := passAndFailCommits(met)
@@ -1095,7 +1099,7 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 func (p checkStatesPlacement) checksAt(repo string, checks []displaymodel.CheckBlock) []displaymodel.CheckBlock {
 	at := make([]displaymodel.CheckBlock, 0, len(checks))
 	for _, check := range checks {
-		if validCICheck(check, len(check.Results) > 0) {
+		if validCICheck(check) {
 			scope := docs.CheckAttributesOfBlock(check).CIRepo
 			if parsed, ok := refs.ParseExternalRepo(scope); ok {
 				scope = parsed

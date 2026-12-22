@@ -26,10 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// results_ci.go answers a check CI proves (validCICheck) on the read of an issue's results. No
-// role records a result for such a check (refuseCheckProvedByCI), and nothing is stored for it
-// either. A check that is not yet due reads no CI. Each other check uses every open head in
-// scope, or if none is open, the final head of the pull request in scope that merged last.
+// The job named in ci_check decides at each head where it runs. A recorded result for a job
+// shown absent at a head is not CI evidence there and does not change the rule at any other head.
+// A due check uses every open head in scope, or the final head of the last merge in scope.
 // The comparison supplies the scope when the document names branches and the read names no
 // commit. Otherwise issueCIHeads uses the issue's attributed pull requests. A check that names
 // the repository its CI runs in (`ci_repo`) takes its heads from the issue's pull requests in
@@ -169,7 +168,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	var proved []provedCI
 	for index := range checks {
-		if validCICheck(checks[index], len(checks[index].Results) > 0) {
+		if validCICheck(checks[index]) {
 			attributes := docs.CheckAttributesOfBlock(checks[index])
 			proved = append(proved, provedCI{check: &checks[index], name: attributes.CICheck, repo: attributes.CIRepo, scope: ciRepoScopeOf(attributes.CIRepo)})
 		}
@@ -208,6 +207,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var heads []delivery.NewestHead
 	headIndex := make(map[ciHeadKey]int)
 	names := make(map[string]struct{})
+	var fallbackHeads map[ciHeadKey]bool
 	active := slices.DeleteFunc(proved, func(p provedCI) bool { return p.reason == model.ReasonNotYetDue })
 	if len(active) == 0 {
 		return nil, 0, nil
@@ -219,6 +219,12 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			if _, held := headIndex[key]; !held {
 				headIndex[key] = len(heads)
 				heads = append(heads, head)
+			}
+			if snapshot == nil && hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) {
+				if fallbackHeads == nil {
+					fallbackHeads = make(map[ciHeadKey]bool)
+				}
+				fallbackHeads[key] = true
 			}
 		}
 	}
@@ -233,7 +239,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	case snapshot != nil:
 		reads = ciSnapshotReads(heads, reader.at, *snapshot, names)
 	case len(heads) > 0:
-		reads = s.readCIHeads(ctx, heads, names)
+		reads = s.readCIHeads(ctx, heads, names, fallbackHeads)
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(active))
 	for _, p := range active {
@@ -259,21 +265,39 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			read := reads[headIndex[key]]
+			run := read.runs[p.name]
+			fallback := hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA)
+			unknownApp := false
+			if fallback && !read.snapshot && read.err == nil {
+				var present bool
+				run, present = read.actionsRuns[p.name]
+				unknownApp = present && run == nil
+			}
 			switch detail, unread := read.unread[p.name]; {
 			case read.skipped:
 				continue
 			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 					ciUnreadDetail(head, read.err), words)
+			case unknownApp:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+					"GitHub did not identify the App that posted the named run.", words)
+			case fallback && read.snapshot && run != nil:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided,
+					"The merge window's snapshot does not identify the App that posted the named run.", words)
+			case ciAllowsFallback(ciCaseAbsent, fallback) && run == nil && (!unread || (read.snapshot && !slices.Contains(snapshot.checks.Statuses, p.name))):
 				continue
 			case unread:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, detail, words)
-				continue
+			default:
+				answer, result := ciAnswerOf(*p.check, p.name, head, run, false, words)
+				atHead[key] = answer
+				if result != nil {
+					p.check.Results = append(p.check.Results, *result)
+				}
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
-			atHead[key] = answer
-			if result != nil {
-				p.check.Results = append(p.check.Results, *result)
+			if fallback {
+				suppressCIAbsence(p.check.Results, head.Repo, head.HeadSHA)
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
@@ -481,16 +505,19 @@ func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []deliver
 // the gate never reads it; unread holds, by run name, each run the snapshot cannot answer, with
 // the detail that says why.
 type ciHeadRead struct {
-	runs    map[string]*ciRun
-	err     error
-	skipped bool
-	unread  map[string]string
+	runs map[string]*ciRun
+	// A nil value for a present name means the listing named a run but did not identify its App.
+	actionsRuns map[string]*ciRun
+	err         error
+	skipped     bool
+	unread      map[string]string
+	snapshot    bool
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
 // time, all under one ciReadDeadline: a head whose read did not end by then answers its error,
 // and every other head keeps its own answer. Each answer is at the index of its head.
-func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
+func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, fallbackHeads map[ciHeadKey]bool) []ciHeadRead {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	reads := make([]ciHeadRead, len(heads))
@@ -498,8 +525,7 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, n
 	group.SetLimit(ciHeadReadConcurrency)
 	for index, head := range heads {
 		group.Go(func() error {
-			runs, err := s.readCIRuns(groupCtx, head, names)
-			reads[index] = ciHeadRead{runs: runs, err: err}
+			reads[index] = s.readCIRuns(groupCtx, head, names, fallbackHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)])
 			return nil
 		})
 	}
@@ -553,7 +579,7 @@ func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshot
 // result derived from one has the id ci-run:0 (ciAnswerOf): derivedAtAnotherHead compares it with
 // its answer's Result and pass_stands names it, and the gate's answer reads neither.
 func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
-	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
+	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}, snapshot: true}
 	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
 	for name := range names {
 		switch {
@@ -647,26 +673,29 @@ func ciRepoScopeOf(repo string) string {
 // token GitHub would not mint, an HTTP error, a rate limit and the deadline are each the error,
 // worded as GitHub answered it. The token never reaches it: it is sent in a header, and no answer
 // names it.
-func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
+func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}, fallback bool) ciHeadRead {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
-		return nil, fmt.Errorf("the pull request row's %w", err)
+		return ciHeadRead{err: fmt.Errorf("the pull request row's %w", err)}
 	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
-	runs, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
+	read := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names, fallback)
+	if read.err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		read.err = fmt.Errorf("no answer within %s: %w", ciReadDeadline, read.err)
 	}
-	return runs, err
+	return read
 }
 
-func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
+func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}, fallback bool) ciHeadRead {
 	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return nil, fmt.Errorf("mint an installation token: %w", err)
+		return ciHeadRead{err: fmt.Errorf("mint an installation token: %w", err)}
 	}
-	newest := make(map[string]*ciRun)
+	read := ciHeadRead{runs: make(map[string]*ciRun)}
+	if fallback {
+		read.actionsRuns = make(map[string]*ciRun)
+	}
 	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
 		for i := range runs {
 			run := &runs[i]
@@ -674,18 +703,34 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 			if _, wanted := names[name]; !wanted {
 				continue
 			}
-			if ciRunReplaces(name, run.GetID(), run.GetStartedAt().Time, newest[name]) {
-				newest[name] = ciRunOf(run)
+			wins := ciRunReplaces(name, run.GetID(), run.GetStartedAt().Time, read.runs[name])
+			actionsWins := false
+			if fallback {
+				app := run.GetApp()
+				actions, known := actionsCheckApp(app.GetID(), app.GetSlug())
+				var held bool
+				_, held = read.actionsRuns[name]
+				if !known && !held {
+					read.actionsRuns[name] = nil
+				}
+				actionsWins = actions && ciRunReplaces(name, run.GetID(), run.GetStartedAt().Time, read.actionsRuns[name])
+			}
+			if wins || actionsWins {
+				observed := ciRunOf(run)
+				if wins {
+					read.runs[name] = observed
+				}
+				if actionsWins {
+					read.actionsRuns[name] = observed
+				}
 			}
 		}
 	})
 	if errors.Is(err, githubapp.PageLimitError(ciCheckRunPages)) {
-		return nil, fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
+		err = fmt.Errorf("the check runs did not end within %d pages", ciCheckRunPages)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return newest, nil
+	read.err = err
+	return read
 }
 
 // ciRunReplaces reports whether the run of id named name that started at started takes the place of
@@ -701,7 +746,7 @@ func ciRunReplaces(name string, id int64, started time.Time, held *ciRun) bool {
 	if held == nil {
 		return true
 	}
-	if proves, heldProves := !ciOKRunProvesNothing(name, started), !ciOKProvesNothing(held); proves != heldProves {
+	if proves, heldProves := !ciOKRunProvesNothing("", name, started), !ciOKProvesNothing("", held); proves != heldProves {
 		return proves
 	}
 	return id > held.id
@@ -799,8 +844,12 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	case run == nil:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
 			fmt.Sprintf("No CI run named %s is on %s.", name, at), words), nil
-	case ciOKProvesNothing(run):
-		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, ciOKProvesNothingDetail(run, at), words), nil
+	case ciOKProvesNothing(head.Repo, run):
+		detail := fmt.Sprintf("CI run %s at %s can pass without testing this check.", run.name, at)
+		if run.name != "ci" {
+			detail = ciOKProvesNothingDetail(run, at)
+		}
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent, detail, words), nil
 	case run.status != ciRunCompleted:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseNotCompleted,
 			fmt.Sprintf("CI run %s is %s at %s, and has not concluded.", run.name, run.status, at), words), nil
@@ -842,18 +891,12 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	return answer, &result
 }
 
-// ciOKProvesNothing reports whether run is a run of ci-ok's that proves no check
-// (ciOKRunProvesNothing).
-func ciOKProvesNothing(run *ciRun) bool {
-	return ciOKRunProvesNothing(run.name, run.startedAt)
+func ciOKProvesNothing(repo string, run *ciRun) bool {
+	return ciOKRunProvesNothing(repo, run.name, run.startedAt)
 }
 
-// ciOKRunProvesNothing reports whether a run named name that started at started (zero where the
-// read holds no start) is a run of ci-ok's (contracts.NamesCIOK) that proves no check: one that
-// started at or after contracts.CIOKEvidenceEnd, and one with no start, which nothing shows started
-// before it (contracts.CIOKRunProves).
-func ciOKRunProvesNothing(name string, started time.Time) bool {
-	return contracts.NamesCIOK(name) && !contracts.CIOKRunProves(started)
+func ciOKRunProvesNothing(repo, name string, started time.Time) bool {
+	return contracts.NamesCIOK(repo, name) && (name == "ci" || !contracts.CIOKRunProves(started))
 }
 
 // ciOKProvesNothingDetail is the detail of a run of ci-ok's at at that proves nothing

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch accepts a test result for a check with a named GitHub Actions job if that job is absent from the workflows for the tested pull request head.
+  A queued job or a job that has not started still owns its result.
+  The record applies only to its repository and commit, and cannot override a failing run.
+  On cybermonklabs/legion, the whole-suite `ci` job proves no individual check and cannot be selected as `ci_check`.

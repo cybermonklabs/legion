@@ -119,6 +119,7 @@ go_library(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
@@ -137,11 +138,11 @@ go_library(
 # declares.
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-# The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
-# the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone:
-# api_test skips it, and a group part whose group holds it leaves it out of its -test.run.
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+# These tests invoke dispatch with the Bun dependencies declared by api_dispatch_cli_test.
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
+]
 
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
 # each search statement reads with and without its access tests. While another database on the

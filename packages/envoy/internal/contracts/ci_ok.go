@@ -10,12 +10,11 @@ import (
 // bot requires).
 const ciOKCheck = "ci-ok"
 
-// NamesCIOK reports whether name, a check run's name or a `ci_check` trimmed as the rules read it,
-// names the ci-ok job's check run: `ci-ok`, or `ci-ok (<why>)`, the name the job posts a verdict
-// under where its run tested nothing or is a dispatch, such as `ci-ok (dispatch)`. ci-ok proves no
-// one check: it judges every job of its run, and its run can test nothing at all.
-func NamesCIOK(name string) bool {
-	return name == ciOKCheck || strings.HasPrefix(name, ciOKCheck+" (")
+// NamesCIOK recognizes aggregate jobs that can pass without testing a named check.
+// A reader of historical ci-ok runs alone supplies no repository.
+func NamesCIOK(repo, name string) bool {
+	return name == ciOKCheck || strings.HasPrefix(name, ciOKCheck+" (") ||
+		(name == "ci" && strings.EqualFold(repo, "cybermonklabs/legion"))
 }
 
 // CIOKEvidenceEnd is the instant from which a ci-ok check run (NamesCIOK) proves no check: a

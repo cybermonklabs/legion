@@ -86,7 +86,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
 			"with and its subjects, and Dispatch reads no check run of another repository for it, so a part open " +
-			"in another repository does not hold it back. ci is the read " +
+			"in another repository does not hold it back. " +
+			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
+			"it has no ci member at that head, and a later run takes precedence. The whole-suite ci job in " +
+			"cybermonklabs/legion proves no individual check. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. A run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText +

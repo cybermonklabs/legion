@@ -37,10 +37,12 @@ const (
 // results read decides what its runs prove.
 const ciCheckRuleCIOK = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
 
+const ciCheckRuleLegionCI = `ci_check names the job that runs the check, never cybermonklabs/legion's "ci", which can pass without testing it`
+
 // introducesCIOK reports whether check names ci-ok in `ci_check` where held, the `ci_check` the
 // version before the write held on the same block ("" for none), was not that name.
 func introducesCIOK(check CheckAttributes, held string) bool {
-	return contracts.NamesCIOK(check.CICheck) && check.CICheck != held
+	return contracts.NamesCIOK("", check.CICheck) && check.CICheck != held
 }
 
 // ci_repo scopes an ordinary or CI-derived check to one GitHub repository.
@@ -117,8 +119,8 @@ func carriesCIRepo(check CheckAttributes) bool {
 // CICheckRule is the first of the four attribute rules check breaks, read as a check carrying
 // `ci_check` (CarriesCICheck), and "" when it breaks none: its `ci_check` names a run that can
 // prove a check (contracts.SelfDependentCheck), it carries no run, its `when` is before_merge, and
-// it names its negative control. The fifth rule, that no result is recorded against it, is read
-// from the database (CICheckRuleIn).
+// it names its negative control. The database holds whether an ordinary result already owns
+// the check (CICheckRuleIn).
 func CICheckRule(check CheckAttributes) string {
 	switch {
 	case contracts.SelfDependentCheck(check.CICheck):
@@ -150,7 +152,7 @@ func ciRepoRule(check CheckAttributes) string {
 
 // CICheckRuleIn is the first of the five rules check, the check block blockID of the document
 // artifactID, breaks, read as a check carrying `ci_check` (CarriesCICheck), and "" when it breaks
-// none: the four of CICheckRule, then that no result is recorded against it, read through q
+// none: the four of CICheckRule, then that no ordinary result is recorded against it, read through q
 // (the pool, or the transaction of the write that asks) only when the other four leave that to
 // decide (ciCheckRecorded). Settlement's repair of what a browser leaves (reconcileCICheckBlocks)
 // and the refusal of a result against a check CI proves come here; a document write's refusal
@@ -167,13 +169,12 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 	return ciCheckRuleRecorded, nil
 }
 
-// ciCheckRecorded reports whether a result is recorded against the check block blockID of the
-// document artifactID, read through q: the fifth rule of a check CI proves, the one the database
-// holds.
+// Only an ordinary result prevents a block from becoming CI's. A fallback result leaves CI
+// authoritative at every head to which the fallback was not bound.
 func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
 	var recorded bool
 	if err := q.QueryRow(ctx, `
-		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2)
+		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2 and ci_absent_repo = '')
 	`, artifactID, blockID).Scan(&recorded); err != nil {
 		return false, fmt.Errorf("read whether check %s of document %s holds a result: %w", blockID, artifactID, err)
 	}
@@ -323,6 +324,9 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 			if rule == "" && introducesCIOK(block.check, block.held) {
 				rule = ciCheckRuleCIOK
 			}
+			if rule == "" && block.check.CICheck == "ci" && contracts.NamesCIOK(ciCheckRepo(block.check.CIRepo), "ci") {
+				rule = ciCheckRuleLegionCI
+			}
 			if rule != "" {
 				return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: block.check.CICheck, Rule: rule}
 			}
@@ -334,16 +338,30 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 	return nil
 }
 
-// refuseCICheckBlocks refuses a write to artifactID whose introduced check blocks
-// (introducedCIChecks) hold one carrying `ci_check` with a recorded result, the fifth rule of a
-// check CI proves, naming the first such block in document order (ErrInvalidCICheck). A block
-// carrying `ci_repo` alone is no check CI proves, so this reads nothing for it. The other rules
-// were held already, before every check that reads the database (refuseCICheckText). Whether a
-// result is recorded is read in the write's transaction.
+// refuseCICheckBlocks checks the rules that need the document's repository or result rows.
+// A fallback result must never make settlement remove ci_check from an existing block.
 func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error {
+	var repository string
+	repositoryRead := false
 	for _, block := range introduced {
 		if !CarriesCICheck(block.check) {
 			continue
+		}
+		if block.check.CICheck == "ci" && block.check.CIRepo == "" {
+			if !repositoryRead {
+				address, err := addressOfDocument(ctx, tx, artifactID)
+				if err != nil {
+					return err
+				}
+				repository, err = ciCheckDocumentRepo(ctx, tx, address.IssueKey, address.Project)
+				if err != nil {
+					return err
+				}
+				repositoryRead = true
+			}
+			if contracts.NamesCIOK(repository, "ci") {
+				return &ErrInvalidCICheck{BlockID: block.blockID, Attribute: "ci_check", Value: "ci", Rule: ciCheckRuleLegionCI}
+			}
 		}
 		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID)
 		if err != nil {
@@ -354,6 +372,26 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 		}
 	}
 	return nil
+}
+
+func ciCheckRepo(repo string) string {
+	parsed, _ := refs.ParseExternalRepo(repo)
+	return parsed
+}
+
+func ciCheckDocumentRepo(ctx context.Context, tx pgx.Tx, issue, project string) (string, error) {
+	var repo *string
+	var err error
+	switch {
+	case issue != "":
+		repo, err = refs.IssueRepository(ctx, tx, issue)
+	case project != "":
+		err = tx.QueryRow(ctx, `select default_repo from projects where key = $1`, project).Scan(&repo)
+	}
+	if err != nil || repo == nil {
+		return "", err
+	}
+	return ciCheckRepo(*repo), nil
 }
 
 // reconcileCICheckBlocks repairs invalid CI derivation and repository applicability independently.
@@ -379,6 +417,8 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 ) error {
 	var held map[string]CheckAttributes
 	heldRead, heldReadable := false, false
+	var repository string
+	repositoryRead := false
 	for _, node := range checkBlockNodes(tree) {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
@@ -388,7 +428,27 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check); err != nil {
 				return err
 			}
-			if rule == "" && contracts.NamesCIOK(check.CICheck) {
+			if rule == "" && check.CICheck == "ci" {
+				scope := ciCheckRepo(check.CIRepo)
+				if check.CIRepo == "" {
+					if !repositoryRead {
+						issue := ""
+						if owner.IssueKey != nil {
+							issue = *owner.IssueKey
+						}
+						repository, err = ciCheckDocumentRepo(ctx, tx, issue, owner.Project)
+						if err != nil {
+							return err
+						}
+						repositoryRead = true
+					}
+					scope = repository
+				}
+				if contracts.NamesCIOK(scope, "ci") {
+					rule = ciCheckRuleLegionCI
+				}
+			}
+			if rule == "" && contracts.NamesCIOK("", check.CICheck) {
 				if !heldRead {
 					if held, heldReadable, err = ciOKBaseline(ctx, tx, artifactID); err != nil {
 						return err
