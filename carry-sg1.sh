@@ -5,12 +5,12 @@ set -uo pipefail
 F=$1
 H=71a77e899a1aeb083ad6ba5059460e8a11233df0
 X=6d7797f354cbf4f071de89fb2c825e3333840d7e
-R2=2d9a0c32d8fccbf66fbe08a35cce9a5b293ad106
+R2=${R2:?the fixed sg1c2 rehearsal commit}
 R1=68e824a2453abdbd205205bdef52ea73ec2e21cf
 REPO=/legion/workspaces/cybermonklabs/legion/infra-7125
 d=$(mktemp -d "$TMPDIR/infra-7125-sg1final.XXXXXX")
 echo "SCRATCH=$d"
-git -C $REPO show --remerge-diff --format= --name-only $R1 | sort -u | grep . > $d/touched.txt
+{ git -C $REPO show --remerge-diff --format= --name-only $R1; printf '%s\n' packages/envoy/internal/cipher/requests/project_repositories_test.go packages/envoy/cmd/cipher/github_session_stock_test.go; } | sort -u | grep . > $d/touched.txt
 git -C $REPO worktree add --detach -q $d/tree $H
 cd $d/tree
 git -c user.name=x -c user.email=x@example.invalid merge --no-ff --no-commit $F > $d/merge.out 2>&1
