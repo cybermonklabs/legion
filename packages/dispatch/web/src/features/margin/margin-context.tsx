@@ -263,8 +263,6 @@ interface MarginContextValue {
    *  the compose or renewing an automatic arrival. */
   grantComposeFocus(artifact: string): void;
   hoverItemForMark(markId: string | null): void;
-  hoveredItemId: string | undefined;
-  hoveredMarkId: string | undefined;
   markPlacements: ReadonlyMap<string, MarkPlacement>;
   /** Whether the registered document has reported its layout: it says so by publishing
    *  placements, and the answer resets whenever a document registers or unregisters, or the
@@ -310,8 +308,6 @@ const MarginContext = createContext<MarginContextValue>({
   focusRequest: undefined,
   grantComposeFocus: unavailableMargin,
   hoverItemForMark: unavailableMargin,
-  hoveredItemId: undefined,
-  hoveredMarkId: undefined,
   markPlacements: new Map(),
   placementsReported: false,
   registerDocument: unavailableMargin,
@@ -328,8 +324,14 @@ const MarginContext = createContext<MarginContextValue>({
   withdrawPlacements: unavailableMargin,
 });
 
+// Hover changes the margin's highlights, not the editor's document or placements.
+const MarginHover = createContext<{
+  hoveredItemId: string | undefined;
+  hoveredMarkId: string | undefined;
+}>({ hoveredItemId: undefined, hoveredMarkId: undefined });
+
 /** Where a composer registers the draft it holds, apart from the margin's own value: the margin's
- *  changes with every hover, selection and placement report, while this never does. Every
+ *  changes with selection and placement reports, while this never does. Every
  *  `MentionComposer` on the page registers - the conversation tab's and `AgentMessageComposer`'s
  *  among them, which read nothing else of the margin - so reading it from the margin's value
  *  would re-render each of them on margin state none of them shows. */
@@ -854,8 +856,6 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       focusRequest,
       grantComposeFocus,
       hoverItemForMark,
-      hoveredItemId,
-      hoveredMarkId,
       markPlacements,
       placementsReported,
       registerDocument,
@@ -886,8 +886,6 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       focusRequest,
       grantComposeFocus,
       hoverItemForMark,
-      hoveredItemId,
-      hoveredMarkId,
       markPlacements,
       placementsReported,
       publishBlockPlacements,
@@ -902,11 +900,14 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       withdrawPlacements,
     ]
   );
+  const hover = useMemo(() => ({ hoveredItemId, hoveredMarkId }), [hoveredItemId, hoveredMarkId]);
 
   return (
     <ComposerRegistry.Provider value={registerComposer}>
       <PlacementReports.Provider value={listenToReports}>
-        <MarginContext.Provider value={value}>{children}</MarginContext.Provider>
+        <MarginContext.Provider value={value}>
+          <MarginHover.Provider value={hover}>{children}</MarginHover.Provider>
+        </MarginContext.Provider>
       </PlacementReports.Provider>
     </ComposerRegistry.Provider>
   );
@@ -914,6 +915,13 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
 
 export function useMargin(): MarginContextValue {
   return useContext(MarginContext);
+}
+
+export function useMarginHover(): {
+  hoveredItemId: string | undefined;
+  hoveredMarkId: string | undefined;
+} {
+  return useContext(MarginHover);
 }
 
 /** Takes the composer that holds the draft of a held send, for as long as it is mounted, and
