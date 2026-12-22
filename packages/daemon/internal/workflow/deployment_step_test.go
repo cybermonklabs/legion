@@ -1320,6 +1320,79 @@ func TestAStepThatWaitedForItsAgentWhoseRoleTheDeploymentLostRefusesItsStart(t *
 	}
 }
 
+// The workflow core's resend of the entry a step stands on, to a worker whose completion is of an
+// entry behind it (owe_entry, SendOwedEntryOfStep), sends nothing to a step whose role the
+// deployment no longer defines: its start is handed to the core, which refuses it (handLostStart).
+// The checker of `implementer checker` stands on its second entry at step 2, under a deployment
+// that defines it; the daemon then runs without the checker, and the checker completes its first
+// entry: the completion is refused as stale, no checker start is queued, task a runs at step 2, the
+// issue is not held, the refusal is recorded once and the controller is told once. The control,
+// under a deployment that keeps the checker, queues the resend of the second entry.
+//
+// The fault it catches is the resend without its hand-off (SendOwedEntryOfStep without
+// handLostStart, agents-b-red-tip-lost-owe-entry.patch), which sends a lost role its entry.
+func TestTheCoresResendOfAnEntryToALostRoleIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{true, false} {
+		name := "the role is kept"
+		if lost {
+			name = "the role is lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			defined := deploymentEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
+			if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and position = 2", root.Key); err != nil {
+				t.Fatalf("store the type of checker: %v", err)
+			}
+			move(t, pool, defined, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			stepReports(t, pool, defined, root.Key, claim.RoleImplementer, "built", "impl-1")
+			first := roleEntryOf(t, pool, defined, root.Key, "checker").Entry.Entry
+			move(t, pool, defined, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+			stepReports(t, pool, defined, root.Key, claim.RoleImplementer, "rebased", "impl-2")
+			assertWalksAt(t, pool, defined, root.Key, phase.Step, stepPlace(2))
+			if second := roleEntryOf(t, pool, defined, root.Key, "checker").Entry.Entry; second <= first {
+				t.Fatalf("the checker stands on entry %d after the re-entry, want one above %d", second, first)
+			}
+			checkers := len(roleStartsOf(t, pool, root.Key, deploymentChecker))
+
+			engine := defined
+			if lost {
+				engine = lostChecker()
+			}
+			result := complete(t, pool, engine, "checker-stale", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker",
+				Claim: wakeTokenOf(t, root.Key, "checker"), Summary: "checked", Commit: stepHead, Verdict: "pass", Entry: first})
+			if refusalCode(result) != "HANDOFF_STALE_ENTRY" {
+				t.Fatalf("the checker's completion of entry %d = %+v, want HANDOFF_STALE_ENTRY", first, result.Refusal)
+			}
+			starts := roleStartsOf(t, pool, root.Key, deploymentChecker)
+			if !lost {
+				if len(starts) != checkers+1 {
+					t.Fatalf("the stale completion queued %d checker starts, want the one resend of the entry the step stands on", len(starts)-checkers)
+				}
+				return
+			}
+			if len(starts) != checkers {
+				t.Fatalf("the stale completion queued the checker starts %+v, want none: the deployment no longer defines the checker", starts[checkers:])
+			}
+			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+				t.Fatalf("task a after the refused resend = %s at %+v, want it running at step 2", task.State, task.Place)
+			}
+			if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held || issue.Hold != nil {
+				t.Fatalf("%s stands in %s with hold %+v, want it not held: a lost role holds nothing", root.Key, issue.Phase, issue.Hold)
+			}
+			if errors := startErrorsOf(t, pool, root.Key); !slices.Equal(errors, []string{checkerRefused}) {
+				t.Fatalf("the start errors of %s = %q, want the one refusal %q", root.Key, errors, checkerRefused)
+			}
+			if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 1 || notices[0].Reason != checkerRefused {
+				t.Fatalf("the controller notices of %s = %+v, want exactly one, of the refusal", root.Key, notices)
+			}
+		})
+	}
+}
+
 // An engine whose configuration sets no deployment holds Legion's own roles (New), and both
 // readers of the deployment that write a step's type read them there: the project's default steps
 // (defaultRows, through planSteps) and an owner's plan `implementer tester` (writeVersion, through
