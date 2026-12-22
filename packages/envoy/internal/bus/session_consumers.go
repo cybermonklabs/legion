@@ -242,8 +242,8 @@ type SessionConsumers struct {
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.
 	logger *slog.Logger
-	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded, drainBegun and beforeNextPull.
+	// pendingMu guards pending, createFault, updateFault, deleteAnswerFault, deleteSendFault,
+	// infoFault, recordFault, flushEnded, drainBegun and beforeNextPull.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -252,6 +252,9 @@ type SessionConsumers struct {
 	// createFault, when not nil, runs before each consumer create is sent, and an error it returns
 	// fails the create unsent. It is nil outside tests (SetCreateFault).
 	createFault func(consumer string) error
+	// updateFault, when not nil, runs before each consumer update is sent, and an error it returns
+	// fails the update unsent. It is nil outside tests (SetUpdateFault).
+	updateFault func(consumer string) error
 	// deleteAnswerFault, when not nil, runs after each consumer delete the server answered, and an
 	// error it returns replaces that answer, as a request whose answer was lost after the server
 	// applied it returns one. deleteSendFault, when not nil, runs before each consumer delete is
@@ -400,6 +403,16 @@ func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.createFault = fault
+}
+
+// SetUpdateFault makes every consumer update call fault(consumer name) first and fail, unsent,
+// with the error it returns; nil removes it. It is a seam for tests, which deny a filter repair's
+// update as a hub's grant denies it (ErrConsumerNotGranted around ErrPublishDenied,
+// consumerRequest); nothing else sets it.
+func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.updateFault = fault
 }
 
 // ForceReconnect has nats.go reconnect the connection in place, as it does when the server drops
@@ -1617,6 +1630,14 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
 	if err != nil {
 		return false, err
+	}
+	s.pendingMu.Lock()
+	fault := s.updateFault
+	s.pendingMu.Unlock()
+	if fault != nil {
+		if err := fault(name); err != nil {
+			return false, err
+		}
 	}
 	if _, err := s.upsert(ctx, name, next, "update"); err != nil {
 		return false, err
