@@ -21,7 +21,38 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
+
+func TestIntakeRowsAreTopologyRows(t *testing.T) {
+	var canonical []topology.Store
+	for _, row := range topology.Declared() {
+		switch row.Name() {
+		case "ENVOY_INTAKE_DELIVERIES", "OBJ_envoy_intake_bodies":
+			canonical = append(canonical, row)
+		}
+	}
+	require.Len(t, canonical, 2)
+	for _, copies := range []int{1, 3} {
+		got := stores.Declared(copies)
+		require.Len(t, got, 2)
+		stream := *canonical[0].Stream
+		stream.Replicas = copies
+		durables := make([]natsgo.ConsumerConfig, 0, len(canonical[0].Consumers))
+		for _, row := range canonical[0].Consumers {
+			durable := row.Config
+			durable.Replicas = copies
+			durables = append(durables, durable)
+		}
+		require.Len(t, durables, 2)
+		object := *canonical[1].Object
+		object.Replicas = copies
+		require.Equal(t, []stores.Store{
+			{Name: "ENVOY_INTAKE_DELIVERIES", Stream: &stream, Consumers: durables},
+			{Name: "envoy_intake_bodies", Object: &object},
+		}, got)
+	}
+}
 
 // used names the receiver's stores and required route durables.
 var used = map[stores.Program][]string{

@@ -60,8 +60,9 @@ type basisSeedRow struct {
 	// ancestor is the ancestor's issue as Dispatch shows it, at work where nil.
 	ancestor *dispatch.Issue
 	// generation, replaced and failIssue make the seed's read one the workflow drops or one that
-	// fails after the approval read: a seed of another generation, a seed of a registration the
-	// step's wait was replaced since, and a failed read of the ancestor's issue.
+	// fails after the approval read: the root moved to generation while the read was on the wire,
+	// the step's wait replaced by a later registration while it was, and a failed read of the
+	// ancestor's issue.
 	generation uint64
 	replaced   bool
 	failIssue  bool
@@ -97,12 +98,29 @@ func runBasisSeedRow(t *testing.T, row basisSeedRow) []string {
 		client.failing, client.failure = basisSeedAncestor, errors.New("Dispatch is restarting")
 	}
 	rig.runner.dispatch = client
-	registered := basis.RegisteredAt
-	if row.replaced {
-		registered = registered.Add(-time.Minute)
+	// The seed is of the wait that stands when it runs, since the executor reads nothing for a seed
+	// no step waits on (workflow.PendingBasisSeedWaits). A row whose read the workflow drops moves
+	// the root's generation, or replaces the step's registration, at the approval read, after that
+	// check and before the fact applies.
+	seed := testPendingBasisSeed(row.waits, 1, basis.RegisteredAt)
+	var staled error
+	if row.generation > 0 || row.replaced {
+		client.onApproval = func() {
+			client.onApproval = nil
+			if row.generation > 0 {
+				_, staled = rig.pool.Exec(context.Background(), `update issues set generation = $2 where key = $1`, basisSeedRoot, int64(row.generation))
+			}
+			if row.replaced {
+				later := basis
+				later.RegisteredAt = later.RegisteredAt.Add(time.Minute)
+				putOutboxGate(t, rig.pool, rig.records, record.PendOnBasis(record.DesignGate{Issue: basisSeedRoot, ArtifactID: basisSeedRootDoc, LatestVersion: 4}, later, "ask-100"))
+			}
+		}
 	}
-	seed := testPendingBasisSeed(row.waits, max(row.generation, 1), registered)
 	err := rig.runner.execute(context.Background(), mustOutboxRow(t, basisSeedRoot, seed, time.Now()))
+	if staled != nil {
+		t.Fatalf("move %s to generation %d while the seed's read was on the wire: %v", basisSeedRoot, row.generation, staled)
+	}
 	switch {
 	case row.fails && err == nil:
 		t.Fatalf("the seed's run = no error, want the run failed and retried, applying nothing")
