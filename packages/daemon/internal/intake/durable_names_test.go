@@ -734,7 +734,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 		// floor, then removes the fixed one. The sentinel alone is not a conversion.
 		physical, start := consumernames.FreshName(name), info.AckFloor.Stream+1
 		config := info.Config
-		config.Durable = physical
+		config.Name, config.Durable = physical, physical
 		config.Metadata = map[string]string{consumernames.LogicalMetadataKey: name}
 		config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = jetstream.DeliverByStartSequencePolicy, start, nil
 		if _, err := stream.CreateConsumer(ctx, config); err != nil {
