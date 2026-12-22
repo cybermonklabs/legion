@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { awaitReader } from "../hooks/detached-reader"
+import { answersReaderRequest, awaitReader } from "../hooks/detached-reader"
 
 const makeScratch = temporaryDirectories("claude-envoy-detached-reader-")
 const stateBefore = process.env["DISPATCH_STATE_DIR"]
@@ -16,10 +16,7 @@ afterEach(() => {
 function waited(start: () => Promise<number | undefined>, waitMs: number) {
   process.env["DISPATCH_STATE_DIR"] = join(makeScratch("state"), "state")
   return awaitReader({
-    entry: "session-hook.ts",
-    session: "s-1",
-    cwd: "/",
-    host: "claude",
+    ...answersReaderRequest("session-hook.ts", "s-1", "/", "claude"),
     leaveTree: true,
     dispatchUrl: "http://127.0.0.1:9",
     since: Date.now(),

@@ -108,22 +108,18 @@
 // so it must not pay for this bundle's zod and Dispatch client. `open-asks` records it too, from
 // the same `session_title` field, so a session starts under its name before its first prompt.
 
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { appendFileSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
-import {
-  type ActiveDispatchConfig,
-  dispatchUrl as configuredDispatchUrl,
-  dispatchSettings,
-} from "@legion/envoy-client/dispatch-config"
+import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
-import { offWithError, readEnvoyConfig } from "@legion/envoy-client/envoy-config"
+import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   hasFinalCommandOutcome,
@@ -150,7 +146,6 @@ import {
   staleAskThresholdSeconds,
   writeStaleAskLedger,
 } from "@legion/envoy-client/stale-asks"
-import { cachedGoalContext } from "@legion/pi-shared/goal-context"
 import {
   exportJjSessionAttribution,
   paneAttributionOptions,
@@ -158,7 +153,6 @@ import {
 } from "@legion/pi-shared/jj-attribution"
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import { readClaudeGoal } from "../src/claude-goal"
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { launchedArchitectIssue } from "../src/legion-pane"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -168,22 +162,20 @@ import { readTakenMessages } from "../src/taken-messages"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
+  ANSWERS_REFRESH,
+  answersReaderRequest,
   awaitReader,
   DEVICE_LOGIN_READ,
-  GOAL_READER_LOCK,
-  GOAL_READER_OUTCOME,
   leavesReadToReader,
   type OpenAsksRead,
   openAsksFromReader,
-  READER_LOCK,
-  READER_OUTCOME,
   READER_POLL_MS,
   type ReaderOutcome,
   readOpenAsks,
-  takeReaderLock,
+  runReader,
 } from "./detached-reader"
-import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
-import { goalPromptMarker } from "./goal-prompt"
+import { endOnceWritten } from "./end-once-written"
+import { addGoalContext, GOAL_REFRESH, refreshGoalContext } from "./goal-hook"
 import { parseHookArguments } from "./hook-arguments"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
@@ -211,9 +203,6 @@ const DispatchFirstInput = z.object({
 })
 // session_id first, as the schema always had it, so a ZodError lists its issues in the same order.
 const AnswersInput = z.object({ session_id: z.string().min(1), ...DispatchFirstInput.shape })
-const GoalInput = AnswersInput.extend({
-  hook_event_name: z.enum(["SessionStart", "UserPromptSubmit"]),
-})
 
 /** When the answers hook prints, in ms after its process started: the per-request deadline, with
  *  bun's start-up and Dispatch's resolution inside it, so the session waits no longer on it than a
@@ -471,91 +460,6 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
-const GOAL_HOOK_BUDGET_MS = 18_000
-
-async function readHookGoal(
-  session: string,
-  cwd: string | undefined,
-  issue: string | undefined,
-): Promise<{ readonly text: string; readonly stale: boolean } | undefined> {
-  const directory = claudeProjectDirectory(
-    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
-    cwd ?? process.cwd(),
-  )
-  const file = sessionConfigFile(HOST, process.env)
-  const deadline = performance.timeOrigin + GOAL_HOOK_BUDGET_MS
-  const { dispatch } = await sessionDispatchSettings(file, process.env, {
-    cwd: directory,
-    commands: "kept",
-    session,
-  })
-  if (dispatch.enabled && !leavesReadToReader(dispatch)) {
-    return readClaudeGoal(dispatch, session, HOOKS_USER_AGENT, issue)
-  }
-  // The reader, not a cancellable hook, may refresh the device login.
-  const url = dispatch.enabled
-    ? dispatch.url
-    : dispatch.error === null
-      ? undefined
-      : await sessionDispatchUrl(file, process.env, { cwd: directory })
-  if (url === undefined) return undefined
-  const waited = await awaitReader({
-    entry: Bun.main,
-    session,
-    cwd: directory,
-    host: HOST,
-    leaveTree: dispatch.enabled,
-    dispatchUrl: url,
-    since: performance.timeOrigin,
-    by: deadline - performance.timeOrigin,
-    what: "the Dispatch goal context read",
-    goalDeadline: deadline,
-  })
-  const failure = "reason" in waited ? waited.reason : (waited.outcome.reason ?? undefined)
-  if (failure === undefined && "outcome" in waited && waited.outcome.text !== null) {
-    return { text: waited.outcome.text, stale: waited.outcome.goal_stale ?? false }
-  }
-  if (failure === undefined) return undefined
-  const context = cachedGoalContext({
-    server: url,
-    sessionId: session,
-    ...(issue === undefined ? {} : { issue }),
-    failure,
-  })
-  if (context === undefined) warnOnStderr(failure)
-  return context
-}
-
-async function addGoalContext(text: string): Promise<void> {
-  if (HOST !== "claude") return
-  try {
-    const parsed = GoalInput.safeParse(JSON.parse(text))
-    if (!parsed.success) return
-    const { session_id: session, cwd, hook_event_name: event } = parsed.data
-    const issue = await launchedArchitectIssue(process.env, session)
-    if (event === "UserPromptSubmit" && issue === undefined) return
-    const context = await readHookGoal(session, cwd, issue)
-    if (issue !== undefined) {
-      const marker = goalPromptMarker(session)
-      if (context?.stale === false) {
-        rmSync(marker, { force: true })
-      } else if (event === "SessionStart") {
-        mkdirSync(dirname(marker), { recursive: true, mode: 0o700 })
-        writeFileSync(marker, "", { mode: 0o600 })
-      }
-    }
-    if (context !== undefined) {
-      process.stdout.write(
-        JSON.stringify({
-          hookSpecificOutput: { hookEventName: event, additionalContext: context.text },
-        }),
-      )
-    }
-  } catch (error) {
-    warnOnStderr(`Dispatch goal context was not added — ${messageFor(error)}`)
-  }
-}
-
 /** An `envoy:` line on stderr: what a hook says of a variable it refused. */
 function warnOnStderr(text: string): void {
   process.stderr.write(`envoy: ${text}\n`)
@@ -700,10 +604,7 @@ async function refreshedAnswers(
   by: number,
 ): Promise<Refreshed> {
   const waited = await awaitReader({
-    entry: Bun.main,
-    session,
-    cwd,
-    host: HOST,
+    ...answersReaderRequest(Bun.main, session, cwd, HOST),
     leaveTree: left.deviceLogin,
     dispatchUrl: left.url,
     since: startedAt,
@@ -887,111 +788,48 @@ async function readerOpenAsks(
  *  `answers-refresh.json` for the hooks waiting on it. A second reader for the session exits at
  *  once. Nothing reads its output. Every path ends through `endOnceWritten`, a failed write of the
  *  outcome included, since its trade may still hold the device-login lock. */
-async function refreshSessionContext(
-  session: string,
-  cwd: string,
-  goalDeadline?: number,
-): Promise<void> {
-  const goal = goalDeadline !== undefined
-  if (goal && HOST !== "claude") return
-  // A SIGTERM while the trade holds the device-login lock is put off until the lock is let go,
-  // which `endOnceWritten` then exits on: neither host is known to send one, but the login is
-  // what a kill there would spend.
-  process.on("SIGTERM", () => {
-    if (!holdsDeviceLoginLock()) process.exit(143)
-  })
-  try {
-    const directory = sessionDirectory(process.env, session)
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
-    const lock = join(directory, goal ? GOAL_READER_LOCK : READER_LOCK)
-    if (takeReaderLock(lock)) {
-      try {
-        const file = sessionConfigFile(HOST, process.env)
-        if (goalDeadline !== undefined) {
-          if (file.path === null) return
-          const config = await readEnvoyConfig(file.path, process.env, { cwd })
-          const dispatch = await dispatchSettings(process.env, config, { session })
-          const issue = await launchedArchitectIssue(process.env, session)
-          const started = performance.timeOrigin + performance.now()
-          const remaining = Math.floor(goalDeadline - started)
-          const reason =
-            remaining <= 0
-              ? "the Dispatch goal context read reached its deadline"
-              : dispatch.enabled
-                ? undefined
-                : (dispatch.error ?? undefined)
-          const context =
-            remaining > 0 && dispatch.enabled
-              ? await readClaudeGoal(
-                  dispatch,
-                  session,
-                  HOOKS_USER_AGENT,
-                  issue,
-                  AbortSignal.timeout(remaining),
-                )
-              : undefined
-          const outcome: ReaderOutcome = {
-            finished_at: Date.now(),
-            goal_started_at: started,
-            dispatch_url: dispatch.enabled
-              ? dispatch.url
-              : ((await configuredDispatchUrl(process.env, config)) ?? null),
-            text: context?.text ?? null,
-            goal_stale: context?.stale,
-            reason,
-          }
-          writeAtomically(join(directory, GOAL_READER_OUTCOME), JSON.stringify(outcome))
-          return
-        }
-        // The URL this reader targets, resolved as the hook resolves the one it compares with and
-        // before any command runs: when envoy.json moved on since the hook started this reader,
-        // no hook carries what it read, and when the token command fails, the hook for the same
-        // URL carries this reader's failure line naming why.
-        const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
-        const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
-        const [read, openAsksRead] = await Promise.all([
-          readSessionAnswers({
-            session,
-            dispatch,
-            env: process.env,
-            userAgent: HOOKS_USER_AGENT,
-            deadlineMs: REFRESH_READ_MS,
-            includeSnapshot: true,
-          }),
-          dispatch.enabled && leavesReadToReader(dispatch)
-            ? readerOpenAsks(dispatch, session)
-            : null,
-        ])
-        const outcome: ReaderOutcome = {
-          finished_at: Date.now(),
-          dispatch_url: dispatchUrl,
-          text: read.text ?? null,
-          notice: read.notice ?? null,
-          snapshot: read.snapshot ?? null,
-          reason: read.reason ?? null,
-          open_asks: openAsksRead,
-        }
-        writeAtomically(join(directory, READER_OUTCOME), JSON.stringify(outcome))
-      } finally {
-        rmSync(lock, { force: true })
-      }
+function refreshAnswers(session: string, cwd: string): Promise<void> {
+  return runReader(ANSWERS_REFRESH, session, async (): Promise<ReaderOutcome> => {
+    const file = sessionConfigFile(HOST, process.env)
+    // Resolve the target before running a command so a failure still names the URL it targeted.
+    const dispatchUrl = (await sessionDispatchUrl(file, process.env, { cwd })) ?? null
+    const { dispatch } = await sessionDispatchSettings(file, process.env, { cwd, session })
+    const [read, openAsksRead] = await Promise.all([
+      readSessionAnswers({
+        session,
+        dispatch,
+        env: process.env,
+        userAgent: HOOKS_USER_AGENT,
+        deadlineMs: REFRESH_READ_MS,
+        includeSnapshot: true,
+      }),
+      dispatch.enabled && leavesReadToReader(dispatch) ? readerOpenAsks(dispatch, session) : null,
+    ])
+    return {
+      finished_at: Date.now(),
+      dispatch_url: dispatchUrl,
+      text: read.text ?? null,
+      notice: read.notice ?? null,
+      snapshot: read.snapshot ?? null,
+      reason: read.reason ?? null,
+      open_asks: openAsksRead,
     }
-  } catch (error) {
-    process.stderr.write(`envoy: ${mode}: ${messageFor(error)}\n`)
-  } finally {
-    await endOnceWritten()
-  }
+  })
 }
 
-if (mode === "answers-refresh" || mode === "goal-refresh") {
+if (mode === ANSWERS_REFRESH || mode === GOAL_REFRESH) {
   const [session, cwd, limit] = modeArguments
   if (session === undefined || cwd === undefined) {
     throw new Error(`session-hook: ${mode} takes a session id and a directory`)
   }
-  const deadline = mode === "goal-refresh" ? Number(limit) : undefined
-  if (deadline !== undefined && !Number.isFinite(deadline))
-    throw new Error("session-hook: goal-refresh requires an absolute deadline")
-  await refreshSessionContext(session, cwd, deadline)
+  if (mode === GOAL_REFRESH) {
+    const deadline = Number(limit)
+    if (!Number.isFinite(deadline))
+      throw new Error("session-hook: goal-refresh requires an absolute deadline")
+    if (HOST === "claude") await refreshGoalContext(session, cwd, deadline, HOOKS_USER_AGENT)
+  } else {
+    await refreshAnswers(session, cwd)
+  }
 } else {
   if (
     mode !== "open-asks" &&
@@ -1010,8 +848,9 @@ if (mode === "answers-refresh" || mode === "goal-refresh") {
     await dispatchFirst(JSON.parse(text))
   } else {
     if (mode === "stop-open-asks") await stopOpenAsks(text)
-    else if (mode === "goal-context") await addGoalContext(text)
-    else await openAsks(JSON.parse(text))
+    else if (mode === "goal-context") {
+      if (HOST === "claude") await addGoalContext(text, HOOKS_USER_AGENT)
+    } else await openAsks(JSON.parse(text))
     // A broker trade of another identity may still be pending once their output is out, and the
     // exit cuts it: only a device-login trade must not be cut, and the reader makes those.
     await endOnceWritten()

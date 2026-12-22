@@ -14,7 +14,10 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
-- The Dispatch goal context (`src/goal-context.ts`): each host reads the session's goals with its own credential. A failed read can use that session's last successful snapshot and says when Dispatch answered it. Oh My Pi adds one request-local copy after a compaction, restart or wake; Claude Code reads it in a separate `SessionStart` hook and on a wake card.
+
+- The Dispatch goal context (`src/goal-context.ts`): each host reads the session's goals with its own credential.
+  A failed read can use that session's last successful snapshot and says when Dispatch answered it.
+  Oh My Pi adds one request-local copy after a compaction, restart or wake; Claude Code reads it in a separate `SessionStart` hook and on a wake card.
 
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 

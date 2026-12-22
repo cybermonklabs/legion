@@ -13,25 +13,23 @@
 // the hook's tree, group or session. A reader for a `!` command alone trades nothing that a kill
 // could cut, and is started directly.
 
-import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { OpenAsksResponse } from "@legion/contracts"
 import { urlForText } from "@legion/contracts/log-text"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
+import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   isSessionAnswersSnapshot,
   type SessionAnswersSnapshot,
 } from "@legion/envoy-client/session-answers"
 import { z } from "zod"
+import { endOnceWritten, holdsDeviceLoginLock } from "./end-once-written"
 
-export const READER_LOCK = "answers-refresh.lock"
-export const READER_OUTCOME = "answers-refresh.json"
-export const GOAL_READER_LOCK = "goal-refresh.lock"
-export const GOAL_READER_OUTCOME = "goal-refresh.json"
+export const ANSWERS_REFRESH = "answers-refresh"
 export const READER_POLL_MS = 20
 /** The age past which a reader lock is no reader's, whatever pid it holds: past a reader's longest
  *  read, a 10 s token command and a 10 s read after bun's start-up. A reader lets go of it before
@@ -54,13 +52,17 @@ const OpenAsksOutcome = z.union([
   z.object({ failure: z.string(), started_at: z.number() }),
 ])
 
-export const ReaderOutcome = z.object({
+export const ReaderStamp = z.object({
   /** When the reader finished (epoch ms): a hook takes only an outcome from after it started. */
   finished_at: z.number(),
   /** The Dispatch URL the reader targeted, as `sessionDispatchUrl` resolves it, the URL the hook
    *  compares with, whether or not the token command then failed; null when envoy.json names none.
    *  A hook takes only an outcome read for the URL envoy.json names to it. */
   dispatch_url: z.string().nullable(),
+})
+type ReaderStamp = z.infer<typeof ReaderStamp>
+
+export const ReaderOutcome = ReaderStamp.extend({
   text: z.string().nullable(),
   // Owner-only output of this bundle. Keep the structured source, never filter rendered words.
   // Both keys are absent from an outcome a reader that kept the list's words alone wrote
@@ -75,8 +77,6 @@ export const ReaderOutcome = z.object({
    *  when the read began (epoch ms). A hook takes only open asks whose read began after it
    *  started: an older snapshot could name an ask a person has since answered. */
   open_asks: OpenAsksOutcome.nullable().optional(),
-  goal_started_at: z.number().optional(),
-  goal_stale: z.boolean().optional(),
 })
 export type ReaderOutcome = z.infer<typeof ReaderOutcome>
 
@@ -101,7 +101,7 @@ export function readerLockHeld(lock: string): boolean {
   }
 }
 
-export function takeReaderLock(lock: string): boolean {
+function takeReaderLock(lock: string): boolean {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       writeFileSync(lock, String(process.pid), { flag: "wx", mode: 0o600 })
@@ -115,15 +115,60 @@ export function takeReaderLock(lock: string): boolean {
   return false
 }
 
-function readerOutcome(file: string, since: number): ReaderOutcome | undefined {
+function readerOutcome<Outcome extends ReaderStamp>(
+  file: string,
+  since: number,
+  schema: z.ZodType<Outcome>,
+): Outcome | undefined {
   let value: unknown
   try {
     value = JSON.parse(readFileSync(file, "utf8"))
   } catch {
     return undefined
   }
-  const outcome = ReaderOutcome.safeParse(value)
+  const outcome = schema.safeParse(value)
   return outcome.success && outcome.data.finished_at >= since ? outcome.data : undefined
+}
+
+export function readerFiles(session: string, name: string) {
+  const directory = sessionDirectory(process.env, session)
+  return { directory, lock: join(directory, `${name}.lock`), file: join(directory, `${name}.json`) }
+}
+
+export async function runReader(
+  name: string,
+  session: string,
+  read: () => Promise<ReaderStamp | undefined>,
+): Promise<void> {
+  // A signal must not cut a device-login trade before it can save the rotated token.
+  process.on("SIGTERM", () => {
+    if (!holdsDeviceLoginLock()) process.exit(143)
+  })
+  try {
+    const { directory, lock, file } = readerFiles(session, name)
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    if (!takeReaderLock(lock)) return
+    try {
+      const outcome = await read()
+      if (outcome !== undefined) writeAtomically(file, JSON.stringify(outcome))
+    } finally {
+      rmSync(lock, { force: true })
+    }
+  } catch (error) {
+    process.stderr.write(`envoy: ${name}: ${messageFor(error)}\n`)
+  } finally {
+    await endOnceWritten()
+  }
+}
+
+export function answersReaderRequest(entry: string, session: string, cwd: string, host: string) {
+  const { lock, file } = readerFiles(session, ANSWERS_REFRESH)
+  return {
+    command: [entry, ANSWERS_REFRESH, session, cwd, "--host", host],
+    lock,
+    file,
+    schema: ReaderOutcome,
+  }
 }
 
 /** What the one-line starter runs: the reader, in a session of its own with no stdio, its pid on
@@ -132,27 +177,13 @@ function readerOutcome(file: string, since: number): ReaderOutcome | undefined {
 const START_DETACHED =
   'const reader = Bun.spawn(process.argv.slice(1), { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true }); reader.unref(); await Bun.write(Bun.stdout, String(reader.pid))'
 
-/** Starts the session's reader, running `entry` (this bundle, `session-hook.js`), and answers its
- *  pid, or undefined where none was named. With `leaveTree`, through the starter, once that has
- *  exited; otherwise directly, as a child of this process in a session of its own. */
-export async function startReader(
-  entry: string,
-  session: string,
-  cwd: string,
-  host: string,
+/** Starts the reader command. With `leaveTree`, the starter reports its detached child's PID;
+ *  otherwise the child is started directly in a session of its own. */
+async function startReader(
+  command: readonly string[],
   leaveTree: boolean,
-  goalDeadline?: number,
 ): Promise<number | undefined> {
-  const reader = [
-    process.execPath,
-    entry,
-    goalDeadline === undefined ? "answers-refresh" : "goal-refresh",
-    session,
-    cwd,
-    ...(goalDeadline === undefined ? [] : [String(goalDeadline)]),
-    "--host",
-    host,
-  ]
+  const reader = [process.execPath, ...command]
   if (!leaveTree) {
     const child = Bun.spawn(reader, {
       stdin: "ignore",
@@ -197,53 +228,41 @@ export function leavesReadToReader(dispatch: ActiveDispatchConfig): boolean {
  * `by`; `pause` arms each look after the first, `started` hears of the reader this hook started,
  * and `start` starts it.
  */
-export async function awaitReader(options: {
-  readonly entry: string
-  readonly session: string
-  readonly cwd: string
-  readonly host: string
+export async function awaitReader<Outcome extends ReaderStamp>(options: {
+  readonly command: readonly string[]
+  readonly lock: string
+  readonly file: string
+  readonly schema: z.ZodType<Outcome>
   readonly leaveTree: boolean
   readonly dispatchUrl: string
   readonly since: number
   readonly by: number
   readonly what: string
-  readonly goalDeadline?: number
-  readonly accepts?: ((outcome: ReaderOutcome) => boolean) | undefined
+  readonly accepts?: (outcome: Outcome) => boolean
   readonly pause?: ((now: number) => number) | undefined
   readonly started?: ((pid: number) => void) | undefined
   readonly start?: typeof startReader | undefined
-}): Promise<{ readonly outcome: ReaderOutcome } | { readonly reason: string }> {
+}): Promise<{ readonly outcome: Outcome } | { readonly reason: string }> {
   const start = options.start ?? startReader
   try {
-    const directory = sessionDirectory(process.env, options.session)
-    const goal = options.goalDeadline !== undefined
-    const lock = join(directory, goal ? GOAL_READER_LOCK : READER_LOCK)
-    const file = join(directory, goal ? GOAL_READER_OUTCOME : READER_OUTCOME)
     let ownStarted = false
     for (;;) {
       // A reader is started before the first look, so that an outcome this hook does not take, one
       // read for another Dispatch URL among them, still leaves a read of the URL named now.
-      if (!ownStarted && !readerLockHeld(lock)) {
+      if (!ownStarted && !readerLockHeld(options.lock)) {
         ownStarted = true
         // The starter's own start-up counts in `by`, so it delays no hook's line past its bound; a
         // starter still running then starts the reader all the same, for the next hook.
         const pid = await Promise.race([
-          start(
-            options.entry,
-            options.session,
-            options.cwd,
-            options.host,
-            options.leaveTree,
-            options.goalDeadline,
-          ),
+          start(options.command, options.leaveTree),
           Bun.sleep(Math.max(0, options.by - performance.now())).then(() => null),
         ])
         if (pid === undefined)
           return { reason: "the process that reads in this hook's place did not start" }
         if (pid !== null) options.started?.(pid)
       }
-      const outcome = readerOutcome(file, options.since)
-      if (outcome !== undefined && (!goal || (outcome.goal_started_at ?? 0) >= options.since)) {
+      const outcome = readerOutcome(options.file, options.since, options.schema)
+      if (outcome !== undefined && (options.accepts?.(outcome) ?? true)) {
         if (outcome.dispatch_url !== options.dispatchUrl) {
           // The reason reaches the session's context, so it names the URL only where it is a
           // plain http(s) URL, and by a fixed phrase otherwise (`urlForText`).
@@ -253,7 +272,7 @@ export async function awaitReader(options: {
               : urlForText(outcome.dispatch_url, "another Dispatch URL")
           return { reason: `the refresher read ${read}, not the Dispatch envoy.json names now` }
         }
-        if (options.accepts?.(outcome) ?? true) return { outcome }
+        return { outcome }
       }
       // One reading of the clock both decides that the deadline has come and arms the next look.
       const now = performance.now()
@@ -309,12 +328,15 @@ export async function openAsksFromReader(options: {
 }): Promise<OpenAsksRead> {
   const since = Date.now()
   const waited = await awaitReader({
-    ...options,
+    ...answersReaderRequest(options.entry, options.session, options.cwd, options.host),
+    dispatchUrl: options.dispatchUrl,
+    start: options.start,
     leaveTree: true,
     since,
     by: performance.now() + options.waitMs,
     what: DEVICE_LOGIN_READ,
     accepts: (outcome) =>
+      outcome.dispatch_url !== options.dispatchUrl ||
       outcome.open_asks === undefined ||
       outcome.open_asks === null ||
       outcome.open_asks.started_at >= since,

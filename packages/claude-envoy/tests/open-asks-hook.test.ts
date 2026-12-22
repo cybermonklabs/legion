@@ -18,7 +18,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
-import { READER_OUTCOME } from "../hooks/detached-reader"
+import { ANSWERS_REFRESH } from "../hooks/detached-reader"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
   JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
@@ -406,7 +406,7 @@ test("the open-asks hook takes no open asks a reader read before the hook starte
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const planted = Date.now()
     await writeFile(
-      join(directory, READER_OUTCOME),
+      join(directory, `${ANSWERS_REFRESH}.json`),
       JSON.stringify({
         finished_at: planted + 60_000,
         dispatch_url: dispatchUrl,

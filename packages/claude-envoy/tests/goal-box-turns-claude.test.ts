@@ -84,10 +84,9 @@ test("the pinned Claude architect reads the launch issue and does not turn a goa
 
 function nativeWakeUuid(session: string, wake: string): string {
   const urlNamespace = Buffer.from("6ba7b8119dad11d180b400c04fd430c8", "hex")
-  const wireWakeId = `goal.wake:${JSON.stringify([session, wake])}`
   const bytes = createHash("sha1")
     .update(urlNamespace)
-    .update(`legion:dispatch:goal.wake:${session}:${wireWakeId}`)
+    .update(`legion:dispatch:goal.wake:${session}:${wake}`)
     .digest()
     .subarray(0, 16)
   bytes.writeUInt8((bytes.readUInt8(6) & 0x0f) | 0x50, 6)

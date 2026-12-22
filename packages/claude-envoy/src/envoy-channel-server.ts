@@ -1319,9 +1319,9 @@ export function createChannelDelivery(input: {
           write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
         const goal = shown.goalDelivery
         const wakeId =
-          input.readGoalContext === undefined
-            ? undefined
-            : goalWakeIdentity(shown, recipient)?.event_id
+          input.readGoalContext !== undefined && goal?.type === "goal.wake"
+            ? goal.wake_id
+            : undefined
         let content = shown.content
         if (goal !== undefined) {
           const issue = input.architectIssue?.(recipient)

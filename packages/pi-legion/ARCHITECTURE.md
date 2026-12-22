@@ -26,6 +26,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
+
 - An architect's claim identifies the issue whose Dispatch goal belongs in its model context.
   The plugin reads it without entering native goal mode, so a continuation cannot start an idle turn.
 

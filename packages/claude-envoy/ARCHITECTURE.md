@@ -24,11 +24,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
-- Goal wake detection uses the verified Dispatch event and its recipient's relay subject. The
-  channel appends goal context before it chooses the terminal mod or bridge.
-  A terminal replay checks for the wake's receipt in a Claude-persisted plugin prompt, even if
-  the mod and channel did not save their delivery records. The bridge instead uses the accepted
-  input's native UUID. A wake that Claude did not take remains eligible for delivery.
+- Goal wake detection uses the verified Dispatch event and its recipient's relay subject.
+  The channel appends goal context before it chooses the terminal mod or bridge.
+  Native delivery uses Dispatch's `wake_id`, not the relay ledger's generated key.
+  The mod stores wake receipts apart from ordinary event receipts so an equal ID cannot suppress a wake.
+  A terminal replay checks for the wake's receipt in a Claude-persisted plugin prompt, even if the mod and channel did not save their delivery records.
+  The bridge instead uses the accepted input's native UUID.
+  A wake that Claude did not take remains eligible for delivery.
 
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
@@ -39,8 +41,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The remedy is a private local `XDG_RUNTIME_DIR` (mode 0700), the first base the socket is looked for in.
   In Legion this would hit an issue-pod role set to `claude` once the pods' Claude Code pin reaches 2.1.339: its socket goes under its `CLAUDE_CONFIG_DIR` on the issue volume, which is 9p under gVisor (`claudeConfigDir` in `packages/daemon/internal/runtime/sandbox/manifest.go`).
 
-- No hook process trades this machine's device login: one detached reader per session does (`hooks/detached-reader.ts`), started so that it is no process of the hook's tree, group or session, and it exits only once the login's lock is let go.
-  A host ends a hook at its timeout or on a cancel, and a trade may be refreshing the login, which spends its refresh token: an end before the new one is saved ends the login at the next refresh made more than five minutes later.
+- Hook processes leave device-login trades to detached readers (`hooks/detached-reader.ts`).
+  Each session has separate readers and result files for goal context and answers; the answers reader also reads open asks.
+  A reader starts outside the hook's process tree and exits only once the login's lock is let go.
+  A host ends a hook at its timeout or on a cancel, and a trade may be refreshing the login, which spends its refresh token:
+  an end before the new one is saved ends the login at the next refresh made more than five minutes later.
 
 ## Decisions
 

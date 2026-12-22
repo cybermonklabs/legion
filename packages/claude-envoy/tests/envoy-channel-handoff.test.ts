@@ -630,6 +630,56 @@ test("closing the old relay aborts a pending goal read and lets the new session 
   }
 })
 
+test("the native card keeps Dispatch's wake ID while the relay deduplicates a new envelope", async () => {
+  const recipient = "ses_goal"
+  const subject = `notifications.agent.${recipient}`
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const channel = await startChannelSession(
+    sessionOptions(new SessionIdentity(recipient, "/tmp"), scratchState(), {
+      connection: nats,
+      notifier,
+      readGoalContext: async () => undefined,
+    }),
+  )
+  try {
+    const payload = JSON.stringify({
+      actor: { kind: "system", id: "dispatch" },
+      issue_key: "GOAL-42",
+      type: "goal.wake",
+      payload: {
+        issue: "GOAL-42",
+        goal_id: "goal",
+        item_id: "item",
+        wake_id: "dispatch-wake",
+        revision: 1,
+        reason: "check_due",
+      },
+    })
+    for (const seq of [1, 2]) {
+      const reply = `_INBOX.wake-${seq}`
+      nats.emitRelay(recipient, {
+        subject,
+        seq,
+        reply,
+        raw: JSON.stringify({
+          source: "dispatch",
+          event_id: `envoy-${seq}`,
+          topic: subject,
+          payload,
+        }),
+      })
+      await waitFor(
+        async () => nats.repliesOn(reply).includes("done"),
+        `wake envelope ${seq} settles`,
+      )
+    }
+    expect(notifier.notifications).toMatchObject([{ eventId: "envoy-1", wakeId: "dispatch-wake" }])
+  } finally {
+    await channel.shutdown()
+  }
+})
+
 test.each([true, false])(
   "a direct lifecycle event does not prompt a Claude architect (%p)",
   async (architect) => {

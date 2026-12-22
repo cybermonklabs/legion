@@ -15,7 +15,7 @@ import {
 import { TRADE_ATTEMPT_VARIABLE } from "@legion/cipher-client/token-client"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { READER_LOCK, READER_OUTCOME } from "../hooks/detached-reader"
+import { ANSWERS_REFRESH } from "../hooks/detached-reader"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 /**
@@ -87,7 +87,9 @@ export async function readerDone(state: string, session: string): Promise<void> 
   const directory = join(state, "sessions", session)
   await until(
     "the reader's outcome written and its lock let go",
-    () => existsSync(join(directory, READER_OUTCOME)) && !existsSync(join(directory, READER_LOCK)),
+    () =>
+      existsSync(join(directory, `${ANSWERS_REFRESH}.json`)) &&
+      !existsSync(join(directory, `${ANSWERS_REFRESH}.lock`)),
   )
 }
 
@@ -208,7 +210,7 @@ export async function hostKillsWaitingHook(options: {
       stderr: "ignore",
       detached: true,
     })
-    const lock = join(state, "sessions", options.session, READER_LOCK)
+    const lock = join(state, "sessions", options.session, `${ANSWERS_REFRESH}.lock`)
     const reader = await until(`the reader's lock while ${options.name} still waits`, () => {
       if (procStat(run.pid)?.running !== true) {
         throw new Error(`${options.name} ended before the reader held the session's lock`)

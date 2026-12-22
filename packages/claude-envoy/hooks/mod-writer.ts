@@ -73,9 +73,9 @@ const TURN_START_MS = 2_000
  */
 const CARD_RECORD_MAX = 256
 
-/** What every key of that record starts with, so the eviction pass reads this plugin's own keys
- *  and leaves anything else it may store alone. */
+/** Only these records count toward this plugin's eviction limit. */
 const CARD_KEY_PREFIX = "message:"
+const WAKE_KEY_PREFIX = "goal-wake:"
 
 /**
  * What the writer calls on the session: the two writes a message can be, and this plugin's own
@@ -213,30 +213,25 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let committed: { readonly token: string; readonly stop: Promise<ModWithdrawal> } | undefined
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
-  /** The write running for each Envoy event id, so a copy of that event which arrives while the
-   *  first is still running waits for it and then finds what it recorded (`writeOnce`). */
+  /** A retry waits for the write of its record before checking the store. */
   const writing = new Map<string, Promise<void>>()
 
-  /** The key `$.store` holds one Envoy event's write under: this session's id with the event
-   *  id. A `/clear` moves the id, and the conversation it moves to is one the card is not in,
-   *  so its key is a key of its own. */
-  const recordKey = (eventId: string): string =>
-    `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
+  // Both IDs are opaque. A wake can share an ID with an ordinary Envoy event.
+  const recordKey = (eventId: string, goalWake?: true): string =>
+    `${goalWake ? WAKE_KEY_PREFIX : CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
 
-  /** Record what `eventId`'s message was written as, and drop the oldest records past
+  /** Record what was written and drop the oldest records past
    *  `CARD_RECORD_MAX`. `keys()` answers in insertion order, so the oldest are the first of
    *  them (the issue's store spike). A store that refuses the write leaves no record and the
    *  message stands: a later copy of that event would then be written a second time, which is
    *  the one case this rule misses and the one the crash case already covers
    *  (`docs/site/src/content/docs/dispatch/envoy.md`). */
-  const remember = async (
-    engine: WriterHost,
-    eventId: string,
-    write: RecordedWrite,
-  ): Promise<void> => {
+  const remember = async (engine: WriterHost, key: string, write: RecordedWrite): Promise<void> => {
     try {
-      await engine.storeSet(recordKey(eventId), write)
-      const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
+      await engine.storeSet(key, write)
+      const keys = (await engine.storeKeys()).filter(
+        (entry) => entry.startsWith(CARD_KEY_PREFIX) || entry.startsWith(WAKE_KEY_PREFIX),
+      )
       for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
         await engine.storeDelete(old)
       }
@@ -495,21 +490,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     args: ModCallArguments["session.message"],
   ): Promise<ModCallResults["session.message"]> => {
     const settle = Promise.withResolvers<ModCallResults["session.message"]>()
-    const behind = writing.get(eventId)
+    const key = recordKey(eventId, args.goalWake)
+    const behind = writing.get(key)
     const run = (behind === undefined ? Promise.resolve() : behind.catch(() => undefined)).then(
       async () => {
         let written: ModCallResults["session.message"]
         try {
-          const recorded = recordedWrite(
-            await engine.storeGet(recordKey(eventId)).catch(() => undefined),
-          )
+          const recorded = recordedWrite(await engine.storeGet(key).catch(() => undefined))
           // A store that refuses the read answers nothing, so the message is written again:
           // at-least-once is this path's rule, and a message lost is the failure that matters.
           written = recorded ?? (await writeMessage(engine, args))
           if (recorded === undefined && written.deny === undefined) {
             // The write is the record: a prompt the engine took is recorded with no row of its
             // own, which is what keeps the resend from writing it again.
-            await remember(engine, eventId, written)
+            await remember(engine, key, written)
           }
         } catch (error) {
           settle.reject(error)
@@ -518,9 +512,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         settle.resolve(written)
       },
     )
-    writing.set(eventId, run)
+    writing.set(key, run)
     void run.finally(() => {
-      if (writing.get(eventId) === run) writing.delete(eventId)
+      if (writing.get(key) === run) writing.delete(key)
     })
     return settle.promise
   }
@@ -629,6 +623,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     notePending: () => noting?.promise,
     pointerPending: () => pointing,
-    rememberPrompt: (engine, eventId) => remember(engine, eventId, { as: "prompt" }),
+    rememberPrompt: (engine, eventId) => remember(engine, recordKey(eventId), { as: "prompt" }),
   }
 }

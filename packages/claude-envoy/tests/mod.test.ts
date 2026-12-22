@@ -2203,6 +2203,14 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
 
 test("a logical goal wake during a running turn submits one separate prompt across envelope retries", async () => {
   const { engine, server, turnStart } = started()
+  const ordinary = "Ordinary card with the same opaque ID"
+  expect(
+    await server.request("session.message", {
+      content: [{ type: "text", text: ordinary }],
+      message: { kind: "card", text: ordinary },
+      eventId: "wake-1",
+    }),
+  ).toEqual({ as: "prompt" })
   const before = submits.length
   await turnStart(engine, { text: "go", turnId: "busy-before-wake" }, async (e) => ({
     turnId: e.turnId,
@@ -2212,7 +2220,7 @@ test("a logical goal wake during a running turn submits one separate prompt acro
     content,
     message: { kind: "card" as const, text: content[0]?.text ?? "" },
     goalWake: true as const,
-    eventId: 'goal.wake:["session-a","wake-1"]',
+    eventId: "wake-1",
   }
   expect(await server.request("session.message", args)).toEqual({ as: "prompt" })
   expect(await server.request("session.message", args)).toEqual({ as: "prompt" })

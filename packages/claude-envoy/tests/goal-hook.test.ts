@@ -8,7 +8,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
-import { awaitReader, GOAL_READER_LOCK, GOAL_READER_OUTCOME } from "../hooks/detached-reader"
+import { awaitReader, readerFiles } from "../hooks/detached-reader"
+import { GOAL_REFRESH, goalReaderRequest } from "../hooks/goal-hook"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("claude-goal-hook")
@@ -112,7 +113,10 @@ test("only a Claude SessionStart reads and returns the current goal", async () =
     })
     expect(JSON.parse(fromReader)).toEqual(expected)
     expect(paths).toEqual(routes)
-    const lock = join(sessionDirectory({ DISPATCH_STATE_DIR: root }, session), GOAL_READER_LOCK)
+    const lock = join(
+      sessionDirectory({ DISPATCH_STATE_DIR: root }, session),
+      `${GOAL_REFRESH}.lock`,
+    )
     await writeFile(lock, String(process.pid))
     const fallback = await hook(root, server.url.origin, ["goal-context"], "SessionStart", {
       DISPATCH_TOKEN: "",
@@ -129,34 +133,23 @@ test("a newer Claude hook rejects a detached result whose goal read began earlie
   const root = scratch()
   const restore = captureEnvironment(["DISPATCH_STATE_DIR"])
   process.env["DISPATCH_STATE_DIR"] = root
-  const directory = sessionDirectory(process.env, session)
-  const lock = join(directory, GOAL_READER_LOCK)
-  const file = join(directory, GOAL_READER_OUTCOME)
-  const url = "http://dispatch.test"
-  const since = Date.now()
+  const request = goalReaderRequest(session, root, "http://dispatch.test", false)
+  const { lock, file } = request
   try {
-    await mkdir(directory, { recursive: true })
+    await mkdir(readerFiles(session, GOAL_REFRESH).directory, { recursive: true })
     await writeFile(lock, String(process.pid))
     await writeFile(
       file,
       JSON.stringify({
         goal_started_at: 0,
         finished_at: Date.now(),
-        dispatch_url: url,
+        dispatch_url: request.dispatchUrl,
         text: "older read",
       }),
     )
     const result = await awaitReader({
-      entry,
-      session,
-      cwd: root,
-      host: "claude",
-      leaveTree: false,
-      dispatchUrl: url,
-      since,
+      ...request,
       by: performance.now() + 5000,
-      goalDeadline: since + 5000,
-      what: "the goal reader",
       pause: () => {
         rmSync(lock, { force: true })
         return 0
@@ -167,7 +160,7 @@ test("a newer Claude hook rejects a detached result whose goal read began earlie
           JSON.stringify({
             goal_started_at: Date.now(),
             finished_at: Date.now(),
-            dispatch_url: url,
+            dispatch_url: request.dispatchUrl,
             text: "new read",
           }),
         )
