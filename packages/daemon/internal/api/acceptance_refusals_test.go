@@ -271,3 +271,28 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		})
 	}
 }
+
+func TestCloseRootAnswersAChecksRefusalWith409(t *testing.T) {
+	const issue = "LEGION-208"
+	const message = "Check c-tests has not passed."
+	h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)
+	before := readIssue(t, h, issue)
+	if before == nil {
+		t.Fatal("close fixture has no issue record")
+	}
+	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHECKS_NOT_PASSING", Message: message}
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+
+	answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+		"grantId": architect.grant(t), "issue": issue, "reason": "moot",
+	}, nil)
+	refusedSaying(t, answer, http.StatusConflict, "CLOSE_CHECKS_NOT_PASSING",
+		"Dispatch refused the done write of LEGION-208's close_root: "+message+
+			" Nothing was written or recorded; record each check's pass, or change the issue's Verification document, then make the close_root again")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none applied", got)
+	}
+	if after := readIssue(t, h, issue); after == nil || after.Phase != before.Phase || after.Status != before.Status {
+		t.Fatalf("issue after refusal = %+v, want phase %s and status %s unchanged", after, before.Phase, before.Status)
+	}
+}
