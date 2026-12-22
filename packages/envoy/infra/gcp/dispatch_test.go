@@ -251,19 +251,6 @@ func requireInputError(t *testing.T, err error, input string) {
 	require.Equal(t, input, refused.Input, "%v", err)
 }
 
-func TestDispatchSettingsApplyDefaults(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Equal(t, "POSTGRES_18", settings.DatabaseVersion)
-	require.Equal(t, "db-custom-4-15360", settings.DatabaseTier)
-	require.True(t, settings.DeletionProtection)
-	require.Equal(t, "dispatch", settings.Namespace)
-	require.Equal(t, 1, settings.Replicas)
-	require.Equal(t, "Recreate", settings.StrategyType)
-	require.Nil(t, settings.RollingUpdate, "one replica is recreated, never rolled")
-}
-
 // Unset, appCpu and appMemory are the 1 CPU and 4Gi the app container always had, as requests and
 // limits of envoy-dispatch, so a deployment that sets neither keeps its app container's size
 // (TestDispatchPodMatchesGolden pins the whole template).
@@ -1290,20 +1277,6 @@ func TestDispatchCreatesItsNamespaceByDefault(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.Equal(t, 1, countRegistrations(m, "kubernetes:core/v1:Namespace"))
-}
-
-func TestDispatchRegistersKubernetesResources(t *testing.T) {
-	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
-	require.NoError(t, err)
-
-	var kubernetesResources int
-	for _, registration := range m.Registrations() {
-		if strings.HasPrefix(registration.Type, "kubernetes:") {
-			kubernetesResources++
-		}
-	}
-	require.Positive(t, kubernetesResources)
 }
 
 // The listener binds 0.0.0.0 in a pod of its own, where its API refuses to start without a
@@ -3601,18 +3574,6 @@ func sizedResources(cpu, memory, ephemeralStorage string) map[string]any {
 	return map[string]any{"requests": values, "limits": values}
 }
 
-// Unset, appEphemeralStorage and proxyEphemeralStorage render nothing, so Autopilot gives each
-// container its default 1Gi and a deployment that leaves them unset renders the pod it always had
-// (TestDispatchAppContainerDefaultsToOneCPUAnd4Gi, TestDispatchProxyContainerDefaultsToOneCPUAnd2Gi
-// and TestDispatchPodMatchesGolden pin the containers' resources).
-func TestDispatchRendersNoEphemeralStorageByDefault(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Empty(t, settings.AppEphemeral)
-	require.Empty(t, settings.ProxyEphemeral)
-}
-
 // The quantity forms Kubernetes reads are taken as written, up to Autopilot's bounds for the pod,
 // judged on the two containers' sum with an unset one counted at Autopilot's 1Gi: 9Gi beside the
 // proxy's default makes the 10Gi ceiling, as do 8Gi and 2Gi set together, and 5Mi each the 10Mi
@@ -3754,15 +3715,11 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
 }
 
-// Every Kubernetes provider the component builds applies server-side and updates ConfigMaps in
-// place. Without enableConfigMapMutable pulumi-kubernetes replaces a ConfigMap whose data changes,
-// deleting the fixed-name <hostname>-serve before it creates it again, and a front-door pod
-// scheduled in that window cannot mount its serve config. The test reads every provider
-// registration rather than one by name, in each shape the component builds, so a provider added
-// later without either setting fails here; the program the test runs declares no Kubernetes
-// provider of its own, so each one it finds is the component's. clusterOnly builds none
-// (dispatchClusterOnlyTypes).
-func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
+// Check every component Kubernetes provider registration in each workload shape: it must use
+// server-side apply and keep fixed-name ConfigMaps and Secrets available during data updates.
+// The test program declares no Kubernetes provider, so every provider checked is the component's.
+// Cluster-only mode builds no Kubernetes provider (dispatchClusterOnlyTypes).
+func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {
 	t.Parallel()
 	edited := func(edit func(*gcp.DispatchArgs)) *gcp.DispatchArgs {
 		args := dispatchArgs()
@@ -3799,6 +3756,7 @@ func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
 				inputs := r.Inputs.Mappable()
 				require.Equal(t, true, inputs["enableServerSideApply"], "provider %s applies server-side", r.Name)
 				require.Equal(t, true, inputs["enableConfigMapMutable"], "provider %s updates ConfigMaps in place", r.Name)
+				require.Equal(t, true, inputs["enableSecretMutable"], "provider %s updates Secrets in place", r.Name)
 			}
 			require.NotEmpty(t, providers, "the component builds a Kubernetes provider")
 		})

@@ -68,7 +68,7 @@ type seedRun struct {
 	// it carries issue_task_progress_rules (20261209152803), read the same way: one with the table
 	// records each primary document's count with the server's own writer, which stamps it with the
 	// version it read and this build's rule (docs.TaskProgressRule), so the server's reconciliation
-	// counts no seeded issue again (docs.RecordTaskProgressMarkdown), and one without it with the
+	// counts no seeded issue again (docs.RecordTaskProgress), and one without it with the
 	// statement of the releases before it, which writes the three count columns alone, at the
 	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
