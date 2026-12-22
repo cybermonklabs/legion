@@ -1209,8 +1209,10 @@ func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 // ids with their signed names, in $G, where the default render places them.
 func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 	// Not parallel: natscallout answers a decision within its fixed 1.5 s decideBudget and refuses
-	// it past that, so both held decisions are released by 1.4 s, and the census read between,
-	// with Options.Wait 40 ms, runs while no other test loads the machine.
+	// it past that, so both held decisions are released by 1.4 s, and the census reads between,
+	// each with Options.Wait 40 ms, run while no other test loads the machine. A server that misses
+	// one such wait on a loaded machine makes a read partial, which says nothing of the held
+	// connections, so a partial read is tried again while both are still held.
 	held := newSession(t, "ses_held")
 	inFlight := make(chan string, 2)
 	release := make(chan struct{})
@@ -1265,7 +1267,14 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 	began := time.Now()
 	testwait.Receive(t, "the other held decision", inFlight)
 
-	during, err := natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Wait: 40 * time.Millisecond})
+	var during natscensus.Census
+	var err error
+	for {
+		during, err = natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Wait: 40 * time.Millisecond})
+		if !errors.Is(err, natscensus.ErrPartial) || time.Since(began) > time.Second {
+			break
+		}
+	}
 	require.NoError(t, err)
 	authenticating := map[string]natscensus.Connection{
 		"listener": one(t, during, "n-2", "authenticating-listener"),
