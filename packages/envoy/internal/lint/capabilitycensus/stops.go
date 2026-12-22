@@ -216,6 +216,15 @@ type Census struct {
 	// pass of cmd/dispatch, which holds the server's whole program, reports a type that the list
 	// misses and one it names that is no such type there.
 	Implementers map[string][]string
+	// RequestScoped are the types of the module whose values only the run that makes one holds (a
+	// request, a background pass, a startup step), by the census's name ("docs.Ledger"), each with
+	// why: where every value is made, and that none is kept past its run. A function a setter's
+	// parameter stores into a field of such a type runs only on the walks that run the call that
+	// hands it over (run.callees, walk.storedFor); a store into any other value, a field of another
+	// type or a package-level variable, is entered at every call through it, on every walk. Every
+	// package's pass reports a place a value of such a type can outlive its run (scopedEscapes), and
+	// an entry that names no type of its package.
+	RequestScoped map[string]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none.
@@ -483,6 +492,7 @@ var Stops = Census{
 	},
 	Seams:          testSeams,
 	BatchCallbacks: batchCallbacks,
+	RequestScoped:  requestScoped,
 	NotFoundReads:  notFoundReads,
 	Mappings:       mappings,
 	CarryHelpers:   carryHelpers,
@@ -683,6 +693,16 @@ var batchCallbacks = map[string]string{
 	"store.cutStatement.fn": "bindBatch copies it from the queued query of the batch that SendBatch sends under a cut, so cutBatchResults.Close " +
 		"runs the callbacks that batch's own queue calls stored (pgx.QueuedQuery.Fn: store.Queued.Exec's and Query's literals, store.QueueExec's) " +
 		"and no other batch's",
+}
+
+// requestScoped are the types whose values only the run that makes one holds
+// (Census.RequestScoped).
+var requestScoped = map[string]string{
+	"docs.Ledger": "every Ledger is made for one transaction (queueWrites, Service.Join and joinAtOnce in ledger.go, and the own-transaction " +
+		"writers of service.go and settlement.go) and committed or discarded with it; the two types that hold one, settlement and " +
+		"blockWriteReads, are request-scoped too",
+	"docs.settlement":      "Service.settleRoomWithin makes one for each settlement it runs (settlement.go) and drops it when that settlement ends",
+	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
 }
 
 // undeletedTables are the tables no statement of the module deletes a row of, with the stops and

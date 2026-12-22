@@ -193,10 +193,12 @@ type call struct {
 }
 
 // passedAt is a call of a function whose parameter holds a func value read elsewhere, by the
-// function whose body makes the call, and the functions it passes there.
+// function whose body makes the call, and the functions it passes there; scoped marks a parameter
+// stored only into fields of types Census.RequestScoped names (requestScoped).
 type passedAt struct {
 	caller *node
 	fns    []*node
+	scoped bool
 }
 
 // made is one refusal a function's own body makes: its codes, or the index of the function's
@@ -362,19 +364,23 @@ type reader struct {
 	// implementers is Census.Implementers, and implementersMet each entry a call a walk met names;
 	// callbacks is Census.Callbacks; storedNames each variable's or field's key as the census names
 	// it (storedName); batchCallbacks is Census.BatchCallbacks, and batchMet each entry a call of
-	// the program runs through (storedFuncs).
-	seams           map[string]string
-	seamsMet        map[string]bool
-	seamStored      map[string]bool
-	seamSetters     map[string]map[*node]bool
-	mainWired       map[string]string
-	mainMet         map[string]bool
-	implementers    map[string][]string
-	implementersMet map[string]bool
-	callbacks       map[string]Callback
-	storedNames     map[string]string
-	batchCallbacks  map[string]string
-	batchMet        map[string]bool
+	// the program runs through (storedFuncs); requestScopedTypes is Census.RequestScoped, and
+	// paramStores each variable or field key a parameter of the program is stored into, read once
+	// (requestScoped).
+	seams              map[string]string
+	seamsMet           map[string]bool
+	seamStored         map[string]bool
+	seamSetters        map[string]map[*node]bool
+	mainWired          map[string]string
+	mainMet            map[string]bool
+	implementers       map[string][]string
+	implementersMet    map[string]bool
+	callbacks          map[string]Callback
+	storedNames        map[string]string
+	batchCallbacks     map[string]string
+	batchMet           map[string]bool
+	requestScopedTypes map[string]string
+	paramStores        map[paramKey][]string
 	// mappingReads is each 4xx mapping readMappings reads of an error declared outside the module,
 	// and mappingUnread each branch it reads that maps by a test it cannot read (mappings.go).
 	mappingReads  []mappingRead
@@ -404,7 +410,7 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
 		seams: table.Seams, seamsMet: map[string]bool{}, seamStored: map[string]bool{}, seamSetters: map[string]map[*node]bool{},
 		mainWired: table.DepsFields, mainMet: map[string]bool{}, storedNames: map[string]string{},
-		batchCallbacks: table.BatchCallbacks, batchMet: map[string]bool{},
+		batchCallbacks: table.BatchCallbacks, batchMet: map[string]bool{}, requestScopedTypes: table.RequestScoped,
 		implementers: table.Implementers, implementersMet: map[string]bool{}, callbacks: table.Callbacks,
 		notFoundReads: table.NotFoundReads, noRowsRead: map[*node]bool{}, noRowsHeld: map[string]bool{},
 	}

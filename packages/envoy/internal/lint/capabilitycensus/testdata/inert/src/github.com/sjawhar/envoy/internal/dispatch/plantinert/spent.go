@@ -62,8 +62,8 @@ func initNamed(step func()) bool {
 	return true
 }
 
-// RunNamed runs namedStep and openStep where each is set, and namedHook, which holds a function by
-// its name.
+// RunNamed runs namedStep and openStep where each is set, namedHook, which holds a function by its
+// name, and stepHook through three values no function, variable or field names at the call.
 func RunNamed() {
 	if namedStep != nil {
 		namedStep()
@@ -72,11 +72,25 @@ func RunNamed() {
 		openStep()
 	}
 	namedHook()
+	tieredSteps[0]["closed"]()
+	anyStep.(func())()
+	(*hookPointer())()
 }
 
 var namedHook = stepHook
 
 func stepHook() { _ = Bounded(context.Background()) }
+
+// tieredSteps, anyStep and hookPointer hold stepHook as an element of an element, as the value a
+// type assertion answers and behind the pointer a call answers. The summary keeps each call through
+// them, so the census reads it and reports what it cannot follow.
+var tieredSteps = []map[string]func(){{"closed": stepHook}}
+
+var anyStep any = stepHook
+
+var pointedHook = stepHook
+
+func hookPointer() *func() { return &pointedHook }
 
 // openSteps is a map fillOpen writes each value of a map it is handed into, a store the census
 // cannot follow, so the element the initializer passes initOpen is unread.

@@ -188,11 +188,13 @@ type call struct {
 	passedAt []int
 	// handed is each variable or field of a function type the call is passed, and handedAt the
 	// argument that passes each; field the struct field a method call selects its receiver from.
-	// runsResult marks a call through the func value a call or a conversion gives (f(x)(y)).
-	handed     []*types.Var
-	handedAt   []int
-	field      *types.Var
-	runsResult bool
+	// throughValue marks a call through a func value no function, variable or field names: the
+	// value a call or a conversion gives (f(x)(y)), an element of an element, what a type
+	// assertion answers, or what a pointer holds where the pointer is no one variable.
+	handed       []*types.Var
+	handedAt     []int
+	field        *types.Var
+	throughValue bool
 	// ranges is, for a range statement's call of the func value it ranges over (RangeCall), the
 	// statement; nil for any other call.
 	ranges *ast.RangeStmt
@@ -468,7 +470,6 @@ func (b *builder) collectCalls(n *node) {
 				return false
 			case *ast.CallExpr:
 				c := &call{expr: x, flags: flags, first: -1}
-				_, c.runsResult = ast.Unparen(x.Fun).(*ast.CallExpr)
 				b.resolveCall(n, c)
 				n.calls = append(n.calls, c)
 				if b.callsExit(x) {
@@ -480,7 +481,6 @@ func (b *builder) collectCalls(n *node) {
 			case *ast.RangeStmt:
 				if made := RangeCall(b.pass.TypesInfo, x); made != nil {
 					c := &call{expr: made, flags: flags, first: -1, ranges: x}
-					_, c.runsResult = ast.Unparen(made.Fun).(*ast.CallExpr)
 					b.resolveCall(n, c)
 					n.calls = append(n.calls, c)
 				}
@@ -549,6 +549,10 @@ func (b *builder) resolveCall(n *node, c *call) {
 		c.names = b.targetOf(object).through(operand)
 	case *types.Var:
 		c.variable = object.Origin()
+	case nil:
+		if value, ok := info.Types[c.expr.Fun]; ok && value.IsValue() && c.names == (target{}) {
+			c.throughValue = true
+		}
 	}
 	for at, argument := range c.expr.Args {
 		for _, passed := range b.functionValue(argument) {
@@ -988,11 +992,11 @@ func bodyLive(c *call) bool {
 }
 
 // callLive is whether c can run something a rule reads: an interface method, a variable or
-// field it runs or is handed, the func value a call gives, a function or a passed function that
-// holds an effect or such a call, or a method whose hooks run functions of the module
-// (hookErrors).
+// field it runs or is handed, a func value no function, variable or field names, a function or a
+// passed function that holds an effect or such a call, or a method whose hooks run functions of
+// the module (hookErrors).
 func (b *builder) callLive(c *call) bool {
-	return c.variable != nil || c.runsResult || len(c.handed) > 0 || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive) ||
+	return c.variable != nil || c.throughValue || len(c.handed) > 0 || b.targetLive(c.names) || slices.ContainsFunc(c.passed, b.targetLive) ||
 		hooked(b.pass.TypesInfo, c.expr)
 }
 
