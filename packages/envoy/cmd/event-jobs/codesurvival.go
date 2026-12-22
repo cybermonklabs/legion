@@ -362,6 +362,12 @@ func (j *codeSurvivalJob) checkStore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the store's columns: %w", err)
 	}
+	return missingColumns(found, tables, writtenRows, readOnlyColumns)
+}
+
+// missingColumns answers an error naming each of tables that found lacks, each column of a row
+// of written that its table lacks, and each column of readOnly that its table lacks.
+func missingColumns(found map[string][]string, tables []string, written map[string]any, readOnly map[string][]string) error {
 	var missing []error
 	for _, table := range tables {
 		columns, ok := found[table]
@@ -369,14 +375,14 @@ func (j *codeSurvivalJob) checkStore(ctx context.Context) error {
 			missing = append(missing, fmt.Errorf("the store has no events.%s that the job's login may use", table))
 			continue
 		}
-		if row, written := writtenRows[table]; written {
+		if row, isWritten := written[table]; isWritten {
 			for _, column := range jsonColumns(row) {
 				if !slices.Contains(columns, column) {
 					missing = append(missing, fmt.Errorf("events.%s has no column %s, which the job writes", table, column))
 				}
 			}
 		}
-		for _, column := range readOnlyColumns[table] {
+		for _, column := range readOnly[table] {
 			if !slices.Contains(columns, column) {
 				missing = append(missing, fmt.Errorf("events.%s has no column %s, which the job reads", table, column))
 			}
@@ -911,6 +917,11 @@ func (j *codeSurvivalJob) firstParentChain(ctx context.Context, dir, tip string)
 	if err != nil {
 		return nil, err
 	}
+	return parseFirstParentChain(out)
+}
+
+// parseFirstParentChain reads git log's "%H %ct" lines of a first-parent chain, oldest first.
+func parseFirstParentChain(out []byte) ([]codesurvival.Commit, error) {
 	var chain []codesurvival.Commit
 	for line := range strings.Lines(string(out)) {
 		sha, seconds, ok := strings.Cut(strings.TrimSpace(line), " ")

@@ -39,6 +39,9 @@ func TestASecondDaemonDuringAReleaseLeavesItUnended(t *testing.T) {
 		t.Fatalf("open the live daemon's store: %v", err)
 	}
 	t.Cleanup(st.Close)
+	// The release takes the project barrier, which refuses a pool that names no project, so the
+	// store names the live daemon's, as the daemon's own open does.
+	st.Pool().UseProject(cfg.Project)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

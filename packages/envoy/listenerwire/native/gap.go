@@ -1,9 +1,40 @@
 package native
 
 import (
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 )
+
+// GapLossRecordKey is the record key of the report of a context_unknown marker: SHA-256 over
+// GapLossRecordKeyTag and the marker's loss identity, its Envoy-Gap-Loss, as the identity's 32
+// bytes in one length-prefixed field, in lowercase hex. Every mailbox's copy of one loss, and a
+// marker a rebuild stores again, carry that identity, so the host keeps one record of the loss. It
+// refuses a loss identity that is not 64 lowercase hexadecimal characters. The challenge form,
+// GapChallengeRecordKey, has a tag of its own, so no challenge's key equals a loss's.
+func GapLossRecordKey(loss string) (string, error) {
+	if !ValidGapLossHeader(loss) {
+		return "", errors.New("native: a loss identity is not 64 lowercase hex characters")
+	}
+	identity, _ := hex.DecodeString(loss)
+	w := newDigestWriter(GapLossRecordKeyTag)
+	w.raw(identity)
+	return w.hexSum()
+}
+
+// GapChallengeRecordKey is the record key of a challenge's report: textDigest of
+// GapChallengeRecordKeyTag over the binding's canonical encoding (EncodeContextBinding), at
+// included. A library decodes the challenge strictly and keys its report by the decoded binding,
+// never by the bytes as they arrived, so one challenge gives one key in either language whatever
+// order its fields came in. It refuses a binding EncodeContextBinding refuses.
+func GapChallengeRecordKey(b ContextBinding) (string, error) {
+	raw, err := EncodeContextBinding(b)
+	if err != nil {
+		return "", err
+	}
+	return textDigest(GapChallengeRecordKeyTag, string(raw))
+}
 
 // GapDigest is the scalar gap digest of a role gap: SHA-256 over GapDigestTag, the role mailbox
 // subject, the current mailbox stream identity and the covered message's current-history sequence

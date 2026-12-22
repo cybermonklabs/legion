@@ -213,7 +213,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// one for a new file.
 	client := func(stdin string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(program, append(append([]string{"--no-spawn", "--no-pretty"}, watchmanPaths(root, root, sock)...), args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), program, append(append([]string{"--no-spawn", "--no-pretty"}, watchmanPaths(root, root, sock)...), args...)...)
 		cmd.Env, cmd.Dir, cmd.Stdin = fixtureenv.Isolated(gitHome), root, strings.NewReader(stdin)
 		output, err := cmd.Output()
 		if err != nil {
@@ -228,7 +228,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// A role's jj: told the socket, it reads a planted edit through watchman, whose clock it keeps.
 	jj := func(sockAt string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command("jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)
+		cmd := exec.CommandContext(testwait.Context(t), "jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)
 		cmd.Env, cmd.Dir = append(f.run.Env, WatchmanSockVariable+"="+sockAt), f.ws
 		output, err := cmd.CombinedOutput()
 		if err != nil {
