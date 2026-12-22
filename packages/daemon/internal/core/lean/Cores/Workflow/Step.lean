@@ -918,9 +918,9 @@ def signedOff (s : State) (t : Task) : Bool :=
     (rowAt s.rows t.id t.«at» step.role).completed != 0
 
 /-- The report the sign-off of `t`'s acceptance hands on: the report of the step before it, the step the owner
-accepted, read as `lastReport` reads a step's report; none where the acceptance is `t`'s first step, as on the line of
-a task that implements nothing whose one step is the owner's acceptance (Go's `acceptedReport`,
-`core/workflow/settle.go`). -/
+accepted, read as `lastReport` reads a step's report, the record that holds it included; none where the acceptance is
+`t`'s first step, as on the line of a task that implements nothing whose one step is the owner's acceptance (Go's
+`acceptedReport`, `core/workflow/settle.go`). -/
 def acceptedReport (s : State) (t : Task) : Handoff :=
   let place := t.«at» - 1
   let (step, before) := stepAt t place
@@ -930,7 +930,7 @@ def acceptedReport (s : State) (t : Task) : Handoff :=
     let (word, writer) := handoffOf step.phase
     let word := if writer != step.role then "" else word
     { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-      verdict := row.verdict, summary := row.summary, body := row.report }
+      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- Go's `settleSignOffs` (`core/workflow/settle.go`), the owner's sign-off pass (INFRA-6532 S4). Where the tree does not
 linger and no hold on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`), in task order, moves
