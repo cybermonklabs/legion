@@ -111,13 +111,14 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 // (newClusteredHubTailnetHosts), and with a session listener that listener
 // (newClusteredHubListener).
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
-	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
-	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a hub pod
-	// scheduled in that window fails to mount its configuration.
+	// Without mutable ConfigMaps and Secrets, a data change deletes the object before
+	// recreating it. Pods starting in that gap cannot mount the chart's configuration or
+	// read the tailnet auth key.
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
 		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
+		EnableSecretMutable:    pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
 		return err

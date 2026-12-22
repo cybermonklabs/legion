@@ -983,13 +983,11 @@ What each part is for:
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
-  An issue of `default` runs the project's `default_steps`.
-  Legion takes from its owner only a version that changes nothing but the text of its running
-  task `default`.
-  Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its
-  owner are answered `409 PLAN_NOT_TAKEN`.
-  A plan its owner gave before is passed over at its first step and told in a `plan-not-taken`
-  notice.
+  An issue of `default` normally runs the project's `default_steps`.
+  Its owner can edit only the text of a running task; other `register_plan` calls and `stop_task`
+  are answered `409 PLAN_NOT_TAKEN`.
+  The first step passes over an earlier plan without implementation work. If that would drop
+  unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
@@ -1415,6 +1413,14 @@ What each part is for:
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+- **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
+  `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
+  trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the
+  barrier exclusive. Under `serial`, every write holds the barrier exclusive and the daemon applies
+  one write of the project at a time. Until the daemon scopes its writes to their trees, every
+  write holds the barrier exclusive under either value, so `tree` behaves as `serial`. Once it
+  does, `serial` is the way back from `tree` without a rollback of the image: set it and restart
+  the daemon.
 - **`worker_wakes_per_minute`** (8) and **`worker_wake_burst`** (1) pace the wakes the daemon
   causes: the role processes it starts, and the tasks and notices it queues to wake a session that
   already runs. Each wake has its session read its whole context again, which the provider charges

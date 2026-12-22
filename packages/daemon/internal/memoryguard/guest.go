@@ -1042,7 +1042,7 @@ func (g *Guest) writeOwed(now time.Time) {
 // writeProcesses writes one processes line (guestProcessesLine) of trigger, for the hour that
 // starts at window, from a read made now: the cgroup's usage and limit first, then every process
 // the pod shows, each by its status (sizeAll), which the line names and sums as the
-// guard's processes line does (processesFieldsOf). Each read is made as its line is written, so no
+// guard's processes line does (processesLineOf). Each read is made as its line is written, so no
 // read is left out and left_out is 0. A watch that reads no /proc (watching) reads no process, and
 // a list of /proc that fails here gives none, as the guard's scan does; the watch's next look of
 // /proc turns its processes off where that list fails too.
@@ -1055,9 +1055,8 @@ func (g *Guest) writeProcesses(trigger string, window, now time.Time) {
 			ps, unread = g.sizeAll(t)
 		}
 	}
-	f := processesFieldsOf(ps)
-	g.logf(guestProcessesLine, trigger, stamp(window), stamp(now), reading, limit,
-		f.named, f.restCount, f.restBytes, unread, 0, f.noRole, f.roles, f.list)
+	head := fmt.Sprintf(guestProcessesLine, trigger, stamp(window), stamp(now), reading, limit)
+	g.logf("%s", processesLineOf(head, ps, unread, 0))
 }
 
 // sizeAll is every process of t as the watch's processes line counts it, with the classifier's
@@ -1084,7 +1083,8 @@ func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 			unread++
 			continue
 		}
-		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p)})
+		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p),
+			cpuTicks: p.cpuTicks, cpuRead: p.cpuRead})
 	}
 	unread += t.unlistedUnread()
 	rankScanned(ps)
