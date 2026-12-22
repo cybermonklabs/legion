@@ -81,7 +81,7 @@ esac
 . "$root/scripts/e2e/lib/repository-head.sh"
 # lib/role-profile-controls.sh holds the change of each control whose driver is built from a
 # scratch copy of the checkout (control_mutation) and that driver's build (build_control_driver),
-# which scripts/e2e/README.md's bundle recipe runs too.
+# which scripts/e2e/docs/role-profile-tmux.md's bundle recipe runs too.
 # shellcheck source-path=SCRIPTDIR source=lib/role-profile-controls.sh
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh

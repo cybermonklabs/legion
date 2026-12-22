@@ -879,11 +879,48 @@ func TestCommitPullsAndCommitOnBranchReadThroughTheApp(t *testing.T) {
 			t.Fatalf("CommitOnBranch(%s) = %v, want %v", sha, got, want)
 		}
 	}
-	if branch, err := client.DefaultBranch(ctx, token, "acme", "widgets"); err != nil || branch != "main" {
-		t.Fatalf("DefaultBranch = %q, %v; want main", branch, err)
+	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil ||
+		repository != (githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets"}) {
+		t.Fatalf("Repository = %+v, %v; want main, acme/widgets and no fork", repository, err)
 	}
 	if _, err := client.CommitOnBranch(ctx, token, "acme", "hidden", "main", "6666666666666666666666666666666666666666"); !errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 		t.Fatalf("CommitOnBranch on an unreadable repository = %v, want ErrRepositoryUnreadable", err)
+	}
+}
+
+// A pull request GitHub names for a commit is of another repository than the one read where its
+// base repository's name differs from it, compared without case as GitHub compares names, or
+// where GitHub names no base repository: Dispatch hears no event of that pull request under the
+// repository read, so a results read keeps the short spans for such an answer.
+func TestReadCommitPullsTellsAPullRequestOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const sha = "6666666666666666666666666666666666666666"
+	pull := func(base string) string {
+		return fmt.Sprintf(`{"number":3,"title":"the work","body":"","html_url":"https://github.com/acme/widgets/pull/3",
+			"state":"open","merged":false,"updated_at":"2026-12-18T07:15:08Z",
+			"head":{"ref":"topic","sha":"7777777777777777777777777777777777777777","repo":null},"base":%s}`, base)
+	}
+	for _, row := range []struct {
+		name, answer string
+		other        bool
+	}{
+		{"a base named in another case", "[" + pull(`{"ref":"main","repo":{"full_name":"Acme/Widgets"}}`) + "]", false},
+		{"a base of another repository", "[" + pull(`{"ref":"main","repo":{"full_name":"upstream/widgets"}}`) + "]", true},
+		{"no base repository", "[" + pull(`{"ref":"main"}`) + "]", true},
+		{"no pull request", "[]", false},
+	} {
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, row.answer)
+		})
+		pulls, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), nil, "acme/widgets", sha, time.Now())
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if pulls.OtherBase != row.other {
+			t.Fatalf("OtherBase of an answer with %s = %v, want %v", row.name, pulls.OtherBase, row.other)
+		}
 	}
 }
 

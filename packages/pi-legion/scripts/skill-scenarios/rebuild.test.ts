@@ -2665,6 +2665,7 @@ async function stageCatchUp(
       subtree_done: beneath.filter((each) => statusOf(each) === "done").length,
       subtree_total: beneath.length,
       active_at: planningStart,
+      blockers: [],
       external_links: [],
     };
   };

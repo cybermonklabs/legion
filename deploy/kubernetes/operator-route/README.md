@@ -3,7 +3,7 @@
 Legion carries no provider or route knowledge. It names a model only where `legion.yaml` or an
 issue's plan names one: `models`, `roles.<name>.model` or a role block's `model`. Everything a
 Legion pod needs to reach a model is the operator's, delivered through `runtime.kubernetes.pod` and
-`provider_keys` (`docs/kubernetes.md`, "Operator configuration"). This directory is an example of it:
+`provider_keys` (`docs/kubernetes/operator-configuration.md`, "Operator configuration"). This directory is an example of it:
 [`pod.yml`](pod.yml) is the pieces an operator supplies, in the shape the daemon loads, and
 [`models.yml`](models.yml) and [`overlay.yml`](overlay.yml) are the two files its ConfigMap holds,
 on the model names every other agent uses. The Go live harnesses run on all three.
@@ -84,7 +84,7 @@ operator mount, and an issue pod made before that mount has drifted: a role's ov
 that drains, so the pod opens no update round for it and no launch replaces it, its roles keep
 running in it on the overlays it holds, and the role stays on its old model until the pod's idle
 release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it,
-at the restart where the controller runs and otherwise at its next launch (`docs/kubernetes.md`,
+at the restart where the controller runs and otherwise at its next launch (`docs/kubernetes/operator-configuration.md`,
 `role_config_files` and "Rolling it out").
 A role of `roles` names its model as `docs/deployment.md` says ("Roles the deployment defines").
 Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and
@@ -110,7 +110,7 @@ with 404, so on the gateway route run one `omp -p --model @<role> "Reply ok."` t
 An older model can leave all three once no role, no plan and no fallback chain names it.
 A resumed session does not need it, since each launch names its model with `--model`.
 The pinned Oh My Pi restores a session's saved model only for a launch that names none
-(`docs/kubernetes.md`).
+(`docs/kubernetes/selecting-the-store.md`).
 
 `apply.sh` writes with a server-side apply under its own field manager,
 `legion-operator-route-apply`, and forces conflicts. When another tool wrote the ConfigMap before

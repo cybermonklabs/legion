@@ -63,7 +63,7 @@ body: |-
   `awaiting_children`, an open child being one `record.ChildOpen` reads as open, a child filed in
   the backlog or triage and never released among them, and where such a parent's worker is in the
   middle of its phase it retires that worker's task and sends that worker a `phase_ended` message
-  in the middle of its turn. `docs/kubernetes.md` gives a read that lists those parents before the
+  in the middle of its turn. `docs/rollbacks/20261114064234_design_gate_basis.md` gives a read that lists those parents before the
   deploy, as the first step of the section "Rolling back the release that holds a parent's start
   while a child of it is open", and says there how to roll the release back.
 custom:

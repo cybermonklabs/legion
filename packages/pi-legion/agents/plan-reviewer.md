@@ -5,7 +5,7 @@ description: |
   capable engineer can execute the plan as written, and that the plan serves the goal and every
   requirement. Only a blocker with evidence rejects.
 # @review is the deployment's `review` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes.md, "Operator configuration").
+# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
 model: ["@review"]
 # bash lets the agent check a claim about live state. Its text holds it to commands that read,
 # because Oh My Pi has no command limit for one agent.
@@ -54,4 +54,11 @@ When your caller asks for the architecture review alone, review items 9 and 10. 
 - **Read, never write.** Other roles work in the same workspace, and the author owns the plan. Your file tools only read. Run only commands that read. When you are not sure that a command only reads, do not run it.
 - **jj only with `--ignore-working-copy`,** because each other jj command records the working copy.
 - **Code through the `codegraph` command.** Query it first when you explore code or trace an impact. Before your first query, run `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. While it prints the path, make no codegraph call: read the source. Where its index is absent, stale or no help, search the source and read it. Never build or sync the index.
+- **CI read once.**
+  If your assignment needs CI status, read the assigned head's checks once.
+  Report running checks as running.
+  Do not wait for or poll CI.
+  Never run `gh run watch` or `gh pr checks --watch`.
+  Do not loop or `sleep` around a CI read.
+  Your caller waits for CI on Envoy events.
 - **Nothing through Dispatch or Envoy:** no issue, comment, ask, message, suggestion or document edit. Your answer to your caller is your whole output.

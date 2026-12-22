@@ -578,7 +578,18 @@ jobs:
             exit 1
           fi
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          docker buildx imagetools inspect "$IMAGE@$digest"
+          # A registry can answer "not found" for a manifest it has just written, so the read
+          # waits that out: six reads, with waits of 1, 2, 4, 8 and 16 seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            if docker buildx imagetools inspect "$IMAGE@$digest"; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::buildx could not read $IMAGE@$digest, the index this step pushed (its words are above)"
+              exit 1
+            fi
+            echo "$IMAGE@$digest is not readable yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
 
   merge_window_index:
     needs: [merge_window_push, targets]
@@ -1213,11 +1224,20 @@ jobs:
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-listener.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION")
-          if [ "$tagged" != "$DIGEST" ]; then
-            echo "::error::$IMAGE:$VERSION names $tagged, not $DIGEST, the index image_index pushed and attest attested"
-            exit 1
-          fi
+          # A registry can answer "not found", or the digest a tag named before, for a moment after
+          # it wrote the tag, so the read waits that out: six reads, with waits of 1, 2, 4, 8 and 16
+          # seconds between them.
+          for wait in 1 2 4 8 16 0; do
+            tagged=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$VERSION") || tagged=''
+            if [ "$tagged" = "$DIGEST" ]; then
+              break
+            elif [ "$wait" = 0 ]; then
+              echo "::error::$IMAGE:$VERSION names ${tagged:-nothing buildx could read (its words are above)}, not $DIGEST, the index image_index pushed and attest attested"
+              exit 1
+            fi
+            echo "$IMAGE:$VERSION names ${tagged:-nothing buildx could read} yet; reading it again in ${wait}s"
+            sleep "$wait"
+          done
           echo "$IMAGE:$VERSION names $DIGEST"
       # Asks ci.yaml for its release route at this release's tag, with the release before it as
       # the previous build of the two-build tests. Last, so a failure leaves the release whole.

@@ -1412,8 +1412,9 @@ func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home strin
 }
 
 // workspaceReadHome is the options of the read's home's own filesystem: room for the repository
-// and workspace configuration jj generates there and its state, which the covers' 1 MiB filesystem
-// would not hold, and no one but the read's own user.
+// and workspace configuration jj generates there and its state, and for the revision-set file of
+// each command of the read that takes one (readWith), which the covers' 1 MiB filesystem would not
+// hold, and no one but the read's own user.
 const workspaceReadHome = "size=64m,mode=0700"
 
 // nestedReadStarter starts each jj of the launcher's workspace read in the role's own unprivileged

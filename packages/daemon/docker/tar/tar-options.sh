@@ -198,7 +198,7 @@ t -xf root.tar -C owned --no-same-owner || fail "tar -xf --no-same-owner exited 
 [ "$(stat -c %u:%g owned/a.txt)" = "$(id -u):$(id -g)" ] || fail "the extracted file is owned by $(stat -c %u:%g owned/a.txt), not by $(id -u):$(id -g)"
 pass "the extracted files are the caller's, though the archive says 0/0"
 
-# --exclude, and --ignore-case with it: docs/kubernetes.md (the workspace copy,
+# --exclude, and --ignore-case with it: docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md (the workspace copy,
 # `tar --hard-dereference --ignore-case --exclude=.git --exclude=.jj --exclude=./.codegraph`),
 # packages/envoy/scripts/airlock-check.sh (`--exclude=./out`).
 option '--exclude'
@@ -228,7 +228,7 @@ t -tf lit.tar > lit.list || fail "tar -tf lit.tar exited $?"
 grep -Eqx '\./calls|\./a\*' lit.list && fail "lit.tar holds an excluded name: $(tr '\n' ' ' < lit.list)"
 pass "./calls and the file named a* are absent, and ./sub/calls and ./ab stay (without --anchored, sub/calls drops ./sub/calls)"
 
-# --hard-dereference: docs/kubernetes.md, packages/pi-legion/scripts/skill-scenarios/rig.sh.
+# --hard-dereference: docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, packages/pi-legion/scripts/skill-scenarios/rig.sh.
 option '--hard-dereference'
 mkdir hard hout
 printf 'linked\n' > hard/a

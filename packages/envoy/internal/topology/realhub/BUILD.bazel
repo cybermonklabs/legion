@@ -19,27 +19,42 @@ go_test(
     srcs = [
         "commands_test.go",
         "fixture_test.go",
+        "intake_test.go",
     ],
     args = [
         "-nats-server=$(rootpath :nats_server)",
         "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
+        "-envoy-intake-receiver=$(rootpath //packages/envoy/cmd/intake-receiver)",
         "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
         "-test.v",
     ],  # keep
     data = [
         ":nats_server",
+        "//packages/envoy/cmd/intake-receiver",
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 600,  # keep
     # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
-    # Admission timing is measured alone (exclusive), with no other test target running beside it.
-    tags = ["exclusive"],  # keep
+    # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],  # keep
     # The test runs Linux release binaries of nats-server, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

@@ -71,7 +71,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
 		// The server's own transport, so no other test's server closes its connections
-		// (docs/testing.md, "A request on http.DefaultTransport beside other tests' servers").
+		// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on http.DefaultTransport beside other tests' servers").
 		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))

@@ -554,7 +554,7 @@ func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // stopServing stops the loopback server of a fake whose handler reads each request and fails the
-// test on what it cannot read, as a cleanup at the end of its test (docs/testing.md, "A fake HTTP
+// test on what it cannot read, as a cleanup at the end of its test (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP
 // server whose client gives up on requests").
 //
 // httptest.Server.Close alone closes each connection that is new or idle: the idle ones through
