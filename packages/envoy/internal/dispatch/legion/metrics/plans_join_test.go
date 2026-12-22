@@ -25,7 +25,7 @@ func TestTheReadOfAPlanTakesAJoinedStepWordAsItsSteps(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	generation, source := int64(1), workflowstore.PlanSourceDefault
-	if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: uuid.NewString(), Issue: "INFRA-2", Generation: &generation,
+	if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{ID: uuid.NewString(), Issue: "INFRA-2", Generation: &generation,
 		Source: &source, Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer+tester", "acceptance:owner"}}}},
 		model.Actor{Kind: "session", ID: "legion-daemon:INFRA"}, after(0)); err != nil {
 		t.Fatalf("write the plan of INFRA-2: %v", err)

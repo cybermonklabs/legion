@@ -148,12 +148,18 @@ func wantHold(t *testing.T, line map[string]any, background map[claim.Role][]str
 	}
 	want := make(map[string][]string, len(background))
 	for role, kinds := range background {
-		want[string(role)] = kinds
+		want[holdName(t, role)] = kinds
 	}
 	if got := backgroundOf(line); !maps.EqualFunc(got, want, slices.Equal[[]string]) {
 		t.Errorf("the line's background = %v, want %v: %+v", got, want, line)
 	}
-	wantField(t, line, "unreported", unreported...)
+	wantUnreported := make([]string, len(unreported))
+	for i, role := range unreported {
+		wantUnreported[i] = holdName(t, role)
+	}
+	if got := unreportedOf(line); !slices.Equal(got, wantUnreported) {
+		t.Errorf("the line's unreported = %v, want %v: %+v", got, wantUnreported, line)
+	}
 }
 
 // holdLinesNaming is every line of the sweep's log whose background or unreported field names
@@ -162,9 +168,9 @@ func wantHold(t *testing.T, line map[string]any, background map[claim.Role][]str
 func holdLinesNaming(t *testing.T, rig *podUpdateRig, role claim.Role) []map[string]any {
 	t.Helper()
 	var naming []map[string]any
-	for _, line := range loggedLines(t, rig.logs.String(), string(role)) {
-		_, background := backgroundOf(line)[string(role)]
-		if background || slices.Contains(unreportedOf(line), string(role)) {
+	for _, line := range loggedLines(t, rig.logs.String(), holdName(t, role)) {
+		_, background := backgroundOf(line)[holdName(t, role)]
+		if background || slices.Contains(unreportedOf(line), holdName(t, role)) {
 			naming = append(naming, line)
 		}
 	}
