@@ -168,3 +168,16 @@ func TestAnAuxiliaryFailureCannotReturnAnInputThePlanNoLongerNames(t *testing.T)
 		t.Fatalf("the removed attester still changed B or recorded evidence: b=%+v evidence=%+v", got, next.Evidence)
 	}
 }
+
+func TestAStoredAttestationFromARemovedTargetDoesNotHoldTheMerge(t *testing.T) {
+	t.Parallel()
+	s := auxiliaryGateState()
+	i, _ := taskIndex(s.Tasks, "t")
+	s.Tasks[i].AttestationTargets = nil
+	s.Evidence = []Attestation{{Task: "b", Attester: "t", Position: 1, Entry: 7,
+		SourceHead: "hb", ReadHead: "ht", Verdict: VerdictPass}}
+	s, effects := Step(s, NewSettle(200))
+	if got := taskIn(t, s, "n"); got.At != 2 || got.Wait != "" {
+		t.Fatalf("N still waits for evidence the plan no longer declares: %+v (effects %v)", got, kindsOf(effects))
+	}
+}
