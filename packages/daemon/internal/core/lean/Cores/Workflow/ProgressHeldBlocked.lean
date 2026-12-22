@@ -46,7 +46,7 @@ structure Base (x : State) : Prop where
   unheld : ∀ u ∈ x.tasks, u.agentHeldByChildren = false
 
 theorem base_of_inv {x : State} (hI : Inv x) : Base x := by
-  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hr, hc, hu, -⟩, -, -⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨hb, hr, hc, hu, -⟩, -, -⟩ := hI
   exact ⟨hN, hk, hb, hr, hc, fun v hv => (hu v hv).2.2.2⟩
 
 /-- The held start at index `m` of `s`, where it is of the generation, the core's, valid, and its task runs, has a
@@ -391,7 +391,7 @@ theorem bInv_zero (hI : Inv x) (b : Stepping × Nat)
     (hb : ∃ e, b.1.s = { x with agentWaiters := x.agentWaiters.filter (keepW x), lastEffect := e }) (h2 : b.2 = 0) :
     BInv x b.1.s.agentWaiters.length 0 b := by
   obtain ⟨e, he⟩ := hb
-  obtain ⟨⟨⟨hN, -, -⟩, -, -, -, -, hep, -⟩, ⟨-, -, -, -, -, hw⟩, -, ⟨-, hocc⟩⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, -, -, -, -, hep, -⟩, ⟨-, -, -, -, hw⟩, -, ⟨-, hocc⟩⟩ := hI
   have hT : b.1.s.tasks = x.tasks := by rw [he]
   have hR : b.1.s.runningAgents = x.runningAgents := by rw [he]
   refine ⟨by rw [h2]; omega, by rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, by rw [hT],

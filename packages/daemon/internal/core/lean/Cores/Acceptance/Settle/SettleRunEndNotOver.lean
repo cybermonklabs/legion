@@ -179,8 +179,7 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
   rw [show R = releaseVerifying { s := s0, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  have hK := hA.kept
-  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle (Or.inl rfl)
+  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.idle rfl
   subst hA0
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hB hC hD hfin

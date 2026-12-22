@@ -349,8 +349,8 @@ theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/
 theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) : OldMovesBody st A := by
   obtain ⟨h1, h2, h3, h4, m, hm, hall, hr⟩ := h
-  exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl =>
-    ⟨fun j hj => oldRule_of ((hr ha hl).1 j hj), oldChain_of (hr ha hl).2⟩⟩
+  exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha =>
+    ⟨fun j hj => oldRule_of ((hr ha).1 j hj), oldChain_of (hr ha).2⟩⟩
 
 /-- Every output of `AttestationsSettled` is an output of it before the restatement. -/
 theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A) : OldSettled st A :=

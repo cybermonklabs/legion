@@ -35,7 +35,7 @@ theorem refutes :
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
   rw [show R = releaseVerifying { s := settleState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  have hA0 := hA.2.1 (Or.inl rfl)
+  have hA0 := hA.2.1 rfl
   subst hA0
   have hE : (runEnds settleState [] none).1.any (fun e => e.kind == EffectEndStep) = true := by decide +kernel
   have hF : (settle settleState 300).2.any (fun e => e.kind == EffectEndStep) = false := by decide +kernel
