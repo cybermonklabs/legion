@@ -1837,6 +1837,16 @@
       "test": "TestLean_failedInput_get_put"
     },
     {
+      "name": "Workflow.forward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_forward_get_put"
+    },
+    {
+      "name": "Workflow.readForward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_readForward_get_put"
+    },
+    {
       "name": "Workflow.open_once",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_open_once"
@@ -7815,6 +7825,11 @@
       "name": "Workflow.Progress.Close.Cx.factKeepsProgress_false",
       "module": "Cores.Workflow.ProgressCloseCx",
       "test": "TestLean_Progress_Close_Cx_factKeepsProgress_false"
+    },
+    {
+      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_taken",
+      "module": "Cores.Workflow.ProgressCloseCx",
+      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_taken"
     },
     {
       "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused",
