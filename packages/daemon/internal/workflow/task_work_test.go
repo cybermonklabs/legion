@@ -371,7 +371,7 @@ func TestAFirstPlanThatLeavesOutTheDefaultTaskOfAnEarlierRunIsRefused(t *testing
 			}
 			apply := applyFacts(t, pool, engine)
 			id := planID(root.Key, gen, 1)
-			version := ownersPlan(t, root.Key, gen, 1, keyed(t, "y", "", []string{"implementer:y"}))
+			version := ownersPlan(t, root.Key, gen, 1, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))
 			if !tc.earlier || tc.merged {
 				mustTake(t, "the owner's first plan", apply(id, version))
 				return
@@ -402,6 +402,6 @@ func TestAVersionThatReplacesAPlanOfOneTaskHoldingAnEarlierRunsPullRequestIsRefu
 	apply := applyFacts(t, pool, engine)
 	id := planID(root.Key, next, 2)
 	before := planStandingOf(t, pool, engine, root.Key, next)
-	assertPlanRefusal(t, pool, engine, root.Key, next, id, apply(id, laterVersion(t, root.Key, next, 2, keyed(t, "y", "", []string{"implementer:y"}))),
+	assertPlanRefusal(t, pool, engine, root.Key, next, id, apply(id, laterVersion(t, root.Key, next, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))),
 		intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved("x", []string{"pull request #42"})}), before)
 }

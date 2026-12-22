@@ -101,7 +101,7 @@ func stalePendingPlan(t *testing.T, anotherGiver bool) {
 	child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "plan before the first run", apply("pending-v1",
-		ownersPlan(t, child.Key, 0, 1, keyed(t, "z", "", []string{"implementer:z"}))))
+		ownersPlan(t, child.Key, 0, 1, keyed(t, "z", "", []string{"implementer:z", "tester:z"}))))
 	mustTake(t, "plan that the first run uses", apply("selected-v2",
 		ownersPlan(t, child.Key, child.Generation, 2, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
 	branch := claim.IssueBranch(child.Key)
@@ -111,7 +111,7 @@ func stalePendingPlan(t *testing.T, anotherGiver bool) {
 	execSQL(t, pool, `update issues set issue_state = 'done', phase = 'done', status = 'backlog' where key = $1`, child.Key)
 	before := planStandingOf(t, pool, engine, child.Key, 0).plan
 
-	remove := ownersPlan(t, child.Key, 0, 3, keyed(t, "z", "", []string{"implementer:z"}))
+	remove := ownersPlan(t, child.Key, 0, 3, keyed(t, "z", "", []string{"implementer:z", "tester:z"}))
 	if anotherGiver {
 		engine.cfg.Clock = func() time.Time { return stepClock.Add(time.Hour) }
 		remove.Plan.Version = 1

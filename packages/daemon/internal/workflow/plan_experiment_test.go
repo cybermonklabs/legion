@@ -210,7 +210,7 @@ func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
 				planTask{id: "unused", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
 			// The binary used during a rollback accepted and ran an owner plan in this group.
 			seedTasks(t, pool, issue.Key, issue.Generation,
-				planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+				planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskWaiting})
 			branch := claim.IssueBranch(issue.Key)
 			seedTaskBranch(t, pool, issue.Key, "b", branch)
 			seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
@@ -240,7 +240,7 @@ func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
 			}) {
 				t.Fatal("the owner was not told why Legion did not take the default steps")
 			}
-			text := laterVersion(t, issue.Key, next, 2, keyed(t, "b", "Keep the same steps and update their task text.", []string{"implementer:b"}))
+			text := laterVersion(t, issue.Key, next, 2, keyed(t, "b", "Keep the same steps and update their task text.", []string{"implementer:b", "tester:b"}))
 			mustTake(t, "a text-only edit to the retained plan", applyFacts(t, pool, engine)("retained-text", text))
 			if after := planStandingOf(t, pool, engine, issue.Key, next).plan.Version; after.Source != record.PlanSourceOwner {
 				t.Fatalf("the text-only edit changed the plan's source to %q, want owner", after.Source)
