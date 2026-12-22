@@ -367,6 +367,11 @@ type Store interface {
 	// one read of every merge of a run's tasks (workflow's mergesOfRun). PutPullRequest refuses its
 	// records, naming the read.
 	MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
+	// RankedMergePullRequestRows is MergePullRequestRow of each task of issue that has a merge, in
+	// one read of the rows and none of the runs: each task of its plan at its generation that merges
+	// by itself, in task id order, and the one task of a run with no plan rows, each task's row as
+	// MergePullRequestRow ranks it. PutPullRequest refuses its records, naming the read.
+	RankedMergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of task of issue, where task
 	// has a merge (MergePullRequest's rule), as the run of that task's place names it at the issue's
 	// generation, open or ended (PullRequestRowOfLatestRun), and MergePullRequestRow's where that

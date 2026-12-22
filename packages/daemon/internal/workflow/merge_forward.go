@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1077,8 +1076,8 @@ func pushedMerge(s TaskScope, runs []record.Run, at phase.Phase, worker claim.Ro
 // record.MergeForwardWorker, which picks the worker they tell, and clearMergeForward, which drops the ask
 // they are about, since it restates their states for a row already queued. It is exported for that
 // executor. The pull request is its row alone (record.Store.PullRequestRowByNumber; for a row that
-// names no number, TaskPullRequestRows' row whose ask names msg's head, else the merge selections
-// from MergePullRequestRows): the executor names its repository and writes nothing of it.
+// names no number, TaskPullRequestRows' row whose ask names msg's head, else MergePullRequestRow):
+// the executor names its repository and writes nothing of it.
 func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, msg record.MergeForwardMessage) (*record.Issue, *record.PullRequest, string, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1118,10 +1117,9 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 // messagePullRequest is the pull request of issue the merge-forward message msg is about, as
 // MergeForwardAt judges it: the issue's row of the repository and number msg names
 // (mergeForwardNamedPullRequest), none where that row is another issue's; for a message that
-// names no number, the row of the task whose ask is of msg's head, else the unique merge selection
-// matching msg's head and any named repository. If no selection matches, the row of the issue's
-// one task that merges is the fallback, none where several do. Each is the pull request's row alone
-// (record.Store.PullRequestRowByNumber, TaskPullRequestRows and MergePullRequestRows).
+// names no number, the row of the task whose ask is of msg's head, else the row of the issue's one
+// task that merges, none where several do. Each is the pull request's row alone
+// (record.Store.PullRequestRowByNumber, TaskPullRequestRows and MergeRunPullRequestRow).
 func messagePullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, msg record.MergeForwardMessage) (*record.PullRequest, error) {
 	if msg.PullRequest > 0 {
 		return mergeForwardNamedPullRequest(ctx, tx, store.PullRequestRowByNumber, issue, msg)
@@ -1134,31 +1132,7 @@ func messagePullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issu
 	if at >= 0 {
 		return &prs[at], nil
 	}
-	merges, err := store.MergePullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
-	}
-	var matched *record.PullRequest
-	for i := range merges {
-		pr := &merges[i]
-		if msg.Head == pr.HeadSHA && (msg.Repo == "" || strings.EqualFold(pr.Repo, msg.Repo)) {
-			if matched != nil {
-				return nil, nil
-			}
-			matched = pr
-		}
-	}
-	if matched != nil || len(merges) != 1 {
-		return matched, nil
-	}
-	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	if stored == nil || len(stored.MergingTasks()) == 1 {
-		return &merges[0], nil
-	}
-	return nil, nil
+	return store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 }
 
 // mergeForwardNamedPullRequest is the pull request a merge-forward message msg of issue names: the
