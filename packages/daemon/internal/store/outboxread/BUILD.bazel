@@ -19,3 +19,24 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
+
+# keep: this binary links record's real decoder, not outboxread_test's separate fixture.
+go_test(
+    name = "outbox_fence_test",
+    srcs = ["outbox_fence_test.go"],
+    gotags = ["outbox_fence_integration"],
+    services = ["postgres"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/pods",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/treelock",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -508,6 +509,9 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(owedStartsSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
@@ -560,6 +564,9 @@ func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, statu
 // DropEndedCorePoints deletes the core_point rows of project that core asked for obligation, that
 // no lane has leased and that this build can read (outboxread.LockReadable).
 func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	const points = `kind = $1 and project = $2 and lease_until is null
 		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`
 	args := []any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode}
