@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch accepts verified test reports and shows the deciding run and tests in the Verification tab and issue page.
+time: 2026-12-22T18:07:49.34826759Z
+custom:
+    Issue: pr12258

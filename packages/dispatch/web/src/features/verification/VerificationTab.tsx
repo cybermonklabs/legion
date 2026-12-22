@@ -1,9 +1,12 @@
 import {
+  TEST_REPORT_HISTORY_WORDS,
+  TEST_REPORT_NO_BINDINGS_WORDS,
   derivedResult,
   mergedPullRequestsWords,
   passFromWords,
   subjectPlace,
   subjectStateWords,
+  testReportObservationWords,
   testReportRunWords,
   testReportTestWords,
 } from "@legion/contracts/check-results-words";
@@ -432,7 +435,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           <Fact label="CI tests" testId="verification-check-report-tests">
             <ul>
               {report.tests.map((test) => (
-                <li key={test.test_id}>{testReportTestWords(test)}</li>
+                <li key={`${test.test_id}:${test.revision}`}>{testReportTestWords(test)}</li>
               ))}
             </ul>
           </Fact>
@@ -447,6 +450,30 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
       </dl>
       <BlockReferences reference={check.ref} />
       {report?.reason ? <p className={`text-sm ${textMutedOnSurface}`}>{report.reason}</p> : null}
+      {report?.history?.length ? (
+        <details
+          className={`text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}
+          open={stands === "unknown" || report.history.some((entry) => entry.attempt_conflict)}
+        >
+          <summary className="cursor-pointer font-medium">{TEST_REPORT_HISTORY_WORDS}</summary>
+          <ul className="mt-1 space-y-1 pl-4">
+            {report.history.map((entry) => (
+              <li key={entry.report_id}>
+                {testReportObservationWords(entry)}
+                {entry.tests.length === 0 ? (
+                  <p className="pl-4">{TEST_REPORT_NO_BINDINGS_WORDS}</p>
+                ) : (
+                  <ul className="pl-4">
+                    {entry.tests.map((test) => (
+                      <li key={`${test.test_id}:${test.revision}`}>{testReportTestWords(test)}</li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <CheckResults check={check} results={results} />
     </li>
   );

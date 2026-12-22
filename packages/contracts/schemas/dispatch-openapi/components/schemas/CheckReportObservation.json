@@ -6,6 +6,10 @@
     "attempt_conflict": {
       "type": "boolean"
     },
+    "report_id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "run_attempt": {
       "type": "integer"
     },
@@ -21,6 +25,17 @@
       ],
       "type": "string"
     },
+    "state": {
+      "enum": [
+        "pass",
+        "fail",
+        "unknown",
+        "not_run",
+        "stale",
+        "none"
+      ],
+      "type": "string"
+    },
     "tests": {
       "items": {
         "$ref": "#/components/schemas/CheckReportTest"
@@ -32,9 +47,11 @@
     }
   },
   "required": [
+    "report_id",
     "run_id",
     "run_attempt",
     "run_kind",
+    "state",
     "tests",
     "applicable",
     "attempt_conflict"

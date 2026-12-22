@@ -966,6 +966,65 @@ test("a test report that cannot decide a check shows the server's reason", async
   expect(card.textContent).not.toContain("CI run 0");
 });
 
+test("a test report conflict shows both payloads when one report omits the check", async () => {
+  const reason = "Different reports were received for the same run attempt.";
+  const tests = [
+    { test_id: "//widgets:unit", outcome: "pass", revision: 18, freshness: "fresh" },
+  ] satisfies NonNullable<CheckBlock["report"]>["tests"];
+  const { getIssueResults, view } = renderTab(verification, [
+    check("c-conflict", [], {
+      pass_stands: { answer: "unknown", reason: "pass_and_fail" },
+      report: {
+        run_id: 720,
+        run_attempt: 2,
+        run_kind: "pull_request",
+        tests,
+        reason,
+        history: [
+          {
+            report_id: 702,
+            run_id: 720,
+            run_attempt: 2,
+            run_kind: "pull_request",
+            state: "none",
+            tests: [],
+            attempt_conflict: true,
+            applicable: false,
+          },
+          {
+            report_id: 701,
+            run_id: 720,
+            run_attempt: 2,
+            run_kind: "pull_request",
+            state: "pass",
+            tests,
+            attempt_conflict: true,
+            applicable: true,
+          },
+        ],
+      },
+    }),
+  ]);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+  };
+
+  const card = await screen.findByTestId("verification-check");
+  expect(card.getAttribute("data-pass-stands")).toBe("unknown");
+  expect(card.textContent).toContain(reason);
+  const history = within(card).getByText("CI test report history").closest("details");
+  expect(history?.hasAttribute("open")).toBe(true);
+  expect(history?.textContent).toContain(
+    "Report 702: CI run 720 attempt 2 (pull request) — conflicting payload"
+  );
+  expect(history?.textContent).toContain("No test in this report declares this check.");
+  expect(history?.textContent).toContain(
+    "Report 701: CI run 720 attempt 2 (pull request) — tests: pass; conflicting payload"
+  );
+  expect(history?.textContent).toContain("//widgets:unit: pass (revision 18, fresh)");
+});
+
 test("an issue with no Verification document shows the command that makes one", () => {
   const { getIssueResults, view } = renderTab(undefined, []);
   restore = () => {

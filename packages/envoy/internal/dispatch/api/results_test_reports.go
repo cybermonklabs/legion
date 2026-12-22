@@ -133,7 +133,8 @@ func (e testReportEvidence) report() *model.CheckReport {
 			continue
 		}
 		report.History = append(report.History, model.CheckReportObservation{
-			RunID: observation.RunID, RunAttempt: observation.RunAttempt, RunKind: observation.RunKind,
+			ReportID: observation.ReportID, RunID: observation.RunID, RunAttempt: observation.RunAttempt,
+			RunKind: observation.RunKind, State: observation.State,
 			Tests: testReportTests(observation.Tests), Applicable: observation.Applicable, AttemptConflict: observation.AttemptConflict,
 		})
 	}

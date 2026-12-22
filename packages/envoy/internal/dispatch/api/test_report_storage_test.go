@@ -145,6 +145,30 @@ func TestAReportMarksTheScopedBranchWhenTwoPullRequestsShareAHead(t *testing.T) 
 	requireReportEvents(t, r, []string{fmt.Sprintf("ACME-1:%d:%s:100:1:pull_request", accepted.ReportID, testReportCommit)})
 }
 
+func TestAConflictShowsBothStoredPayloads(t *testing.T) {
+	t.Parallel()
+	r, marks := testReportStorageRig(t, 1)
+	testReportVerification(t, r, "ACME-1", marksVerification)
+	marks.head(t, "acme/widgets", 70, testReportCommit, "open", "ACME-1")
+	run := storageFixture("pull_request")
+	withTest := requireTestReport(t, r, run, reportTest("one", "ACME-1", "k1"))
+	withoutTest := requireTestReport(t, r, run)
+	check := checkOf(t, readResults(t, r.handler, "ACME-1"), "k1")
+	if check.Report == nil || check.PassStands.Answer != "unknown" || len(check.Report.History) != 2 {
+		t.Fatalf("conflicting attempts did not explain the unknown result: %+v, history %+v", check.PassStands, check.Report)
+	}
+	got := make(map[int64]int)
+	for _, record := range check.Report.History {
+		if !record.AttemptConflict || record.RunID != run.RunID || record.RunAttempt != run.RunAttempt {
+			t.Fatalf("wrong conflicting payload identity: %+v", record)
+		}
+		got[record.ReportID] = len(record.Tests)
+	}
+	if n, ok := got[withoutTest.ReportID]; !ok || n != 0 || got[withTest.ReportID] != 1 {
+		t.Fatalf("history %v, want report %d with one test and report %d with no bindings", got, withTest.ReportID, withoutTest.ReportID)
+	}
+}
+
 func TestAnIdenticalRetransmissionPreservesItsBindingReceipt(t *testing.T) {
 	t.Parallel()
 	r, _ := testReportStorageRig(t, 1)

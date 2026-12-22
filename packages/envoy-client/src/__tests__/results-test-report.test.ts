@@ -63,3 +63,53 @@ test("results prints the server's reason when no CI report counts", () => {
   expect(lines.some((line) => line.includes("CI run 0"))).toBe(false);
   expect(lines).not.toContain("  No result is recorded for this check.");
 });
+
+test("results names both conflicting payloads when one report omits the check", () => {
+  const reason = "Different reports were received for the same run attempt.";
+  const tests = [
+    { test_id: "//widgets:unit", outcome: "pass", revision: 18, freshness: "fresh" },
+  ] satisfies NonNullable<CheckBlock["report"]>["tests"];
+  const lines = render({
+    ...check,
+    pass_stands: { answer: "unknown", reason: "pass_and_fail" },
+    report: {
+      run_id: 720,
+      run_attempt: 2,
+      run_kind: "pull_request",
+      tests,
+      reason,
+      history: [
+        {
+          report_id: 702,
+          run_id: 720,
+          run_attempt: 2,
+          run_kind: "pull_request",
+          state: "none",
+          tests: [],
+          attempt_conflict: true,
+          applicable: false,
+        },
+        {
+          report_id: 701,
+          run_id: 720,
+          run_attempt: 2,
+          run_kind: "pull_request",
+          state: "pass",
+          tests,
+          attempt_conflict: true,
+          applicable: true,
+        },
+      ],
+    },
+  });
+  expect(lines).toContain(`  ${reason}`);
+  expect(lines).toContain("  CI test report history:");
+  expect(lines).toContain(
+    "    Report 702: CI run 720 attempt 2 (pull request) — conflicting payload"
+  );
+  expect(lines).toContain("      No test in this report declares this check.");
+  expect(lines).toContain(
+    "    Report 701: CI run 720 attempt 2 (pull request) — tests: pass; conflicting payload"
+  );
+  expect(lines).toContain("      //widgets:unit: pass (revision 18, fresh)");
+});

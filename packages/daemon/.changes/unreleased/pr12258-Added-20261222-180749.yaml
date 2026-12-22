@@ -1,0 +1,5 @@
+kind: Added
+body: The daemon rereads an issue’s checks when Dispatch records changed test evidence.
+time: 2026-12-22T18:07:49.154187329Z
+custom:
+    Issue: pr12258

@@ -1887,9 +1887,11 @@ type CheckReportTest struct {
 }
 
 type CheckReportObservation struct {
+	ReportID        int64             `json:"report_id"`
 	RunID           int64             `json:"run_id"`
 	RunAttempt      int               `json:"run_attempt"`
 	RunKind         string            `json:"run_kind" enum:"pull_request,group,main"`
+	State           string            `json:"state" enum:"pass,fail,unknown,not_run,stale,none"`
 	Tests           []CheckReportTest `json:"tests"`
 	Applicable      bool              `json:"applicable"`
 	AttemptConflict bool              `json:"attempt_conflict"`

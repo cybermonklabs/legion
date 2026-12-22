@@ -14,6 +14,11 @@ import type {
 // tab and the issue page each decide whether that run derived a result.
 
 type TestReport = NonNullable<CheckBlock["report"]>;
+type TestReportRun = Pick<TestReport, "run_id" | "run_attempt" | "run_kind">;
+type TestReportObservation = NonNullable<TestReport["history"]>[number];
+
+export const TEST_REPORT_HISTORY_WORDS = "CI test report history";
+export const TEST_REPORT_NO_BINDINGS_WORDS = "No test in this report declares this check.";
 
 const REPORT_RUN_KIND_WORDS: Readonly<Record<string, string>> = {
   group: "merge group",
@@ -21,10 +26,24 @@ const REPORT_RUN_KIND_WORDS: Readonly<Record<string, string>> = {
   pull_request: "pull request",
 };
 
-export function testReportRunWords(report: TestReport): string | undefined {
-  if (report.run_id === 0) return undefined;
+function reportRunWords(report: TestReportRun): string {
   const kind = REPORT_RUN_KIND_WORDS[report.run_kind] ?? report.run_kind;
   return `CI run ${report.run_id} attempt ${report.run_attempt} (${kind})`;
+}
+
+export function testReportRunWords(report: TestReport): string | undefined {
+  return report.run_id === 0 ? undefined : reportRunWords(report);
+}
+
+export function testReportObservationWords(observation: TestReportObservation): string {
+  const labels = [];
+  if (observation.tests.length > 0) {
+    labels.push(`tests: ${observation.state.replaceAll("_", " ")}`);
+    if (observation.applicable === false) labels.push("not applicable");
+  }
+  if (observation.attempt_conflict) labels.push("conflicting payload");
+  const details = labels.length === 0 ? "" : ` — ${labels.join("; ")}`;
+  return `Report ${observation.report_id}: ${reportRunWords(observation)}${details}`;
 }
 
 export function testReportTestWords(test: TestReport["tests"][number]): string {

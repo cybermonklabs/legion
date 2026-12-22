@@ -15,7 +15,13 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
-import { testReportRunWords, testReportTestWords } from "@legion/contracts/check-results-words";
+import {
+  TEST_REPORT_HISTORY_WORDS,
+  TEST_REPORT_NO_BINDINGS_WORDS,
+  testReportObservationWords,
+  testReportRunWords,
+  testReportTestWords,
+} from "@legion/contracts/check-results-words";
 import { actorText } from "../actor-text";
 import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
@@ -472,6 +478,14 @@ function reportLines(report: CheckBlock["report"]): string[] {
   const lines = run === undefined ? [] : [`  ${run}`];
   for (const test of report.tests) lines.push(`    ${testReportTestWords(test)}`);
   if (report.reason !== "") lines.push(`  ${report.reason}`);
+  if (report.history?.length) {
+    lines.push(`  ${TEST_REPORT_HISTORY_WORDS}:`);
+    for (const observation of report.history) {
+      lines.push(`    ${testReportObservationWords(observation)}`);
+      if (observation.tests.length === 0) lines.push(`      ${TEST_REPORT_NO_BINDINGS_WORDS}`);
+      for (const test of observation.tests) lines.push(`      ${testReportTestWords(test)}`);
+    }
+  }
   return lines;
 }
 
