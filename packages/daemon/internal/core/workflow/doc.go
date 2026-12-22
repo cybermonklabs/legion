@@ -425,10 +425,9 @@
 // holds a core-owned wait (Episode above 0) of that task, place and Generation that is still
 // valid, nothing changes: a start found busy again opens no second wait, and its one start
 // obligation stays open under its kind, subject and episode. Otherwise, where the step's agent is
-// free (the busy rule of a move's entry, under the agent the start runs as: the line's names, but
-// the ClaimAgent of the task's own occupant of RunningAgents at its place where one holds one), and
-// Owed already holds a task of that task, place, role and claim, nothing changes: that owe is the
-// live start; where it is free and none is owed, the start is owed at once as a freed agent's wait
+// free, the task's wait ends. The busy rule reads the line's agent, or the ClaimAgent of the task's
+// own occupant in RunningAgents at its place. A start already owed for that task, place, role and
+// claim stays owed without a new effect. Otherwise the core owes the start as a freed agent's wait
 // owes it (owe_task with FromAgentWait). Where the agent is busy, each task Owed still holds at that
 // place and role is mooted as entry superseded, the task leaves RunningAgents, and the start waits
 // for its agent as a move's busy entry waits (await_agent with its open, the task's Wait "agent",
