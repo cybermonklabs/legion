@@ -179,13 +179,14 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	return r
 }
 
-// exchangeUntilGiveUp gives a wall-clock rig the shared test give-up span for each exchange.
+// exchangeUntilGiveUp gives a wall-clock rig the shared test give-up span for each exchange, at
+// most the hour Server.ExchangeBound takes, which a run with no deadline (-timeout 0) would pass.
 // Counted from each handler's start, it ends after the rig's client calls, so a client held
 // between connect and write does not lose its call. A fake-clock rig keeps the five-second
 // default, whose deadlines only a move of the fake can end (registerWaits).
 func exchangeUntilGiveUp(t *testing.T, srv *Server) {
 	if srv.Clock == nil {
-		srv.ExchangeBound = testwait.UntilGiveUp(t)
+		srv.ExchangeBound = min(testwait.UntilGiveUp(t), time.Hour)
 	}
 }
 
@@ -331,25 +332,29 @@ func TestUndrainTakesSessionsAgain(t *testing.T) {
 	}
 }
 
-// TestRegisterRefusesAWaitOutOfRange: a register's wait_seconds takes 0 to 9223368436, the
-// longest span that with an hour to spare for the client's and the helper's own allowances is
-// still a time.Duration. One outside it is answered BAD_REQUEST naming wait_seconds and the
-// range, and registers nothing: 2^62 s wraps to a span of exactly 0, which an unchecked helper
-// takes as no wait, registering the caller.
+// TestRegisterRefusesAWaitOutOfRange: a register's wait_seconds takes 0 to MaxWaitSeconds. One
+// outside it is answered BAD_REQUEST naming wait_seconds and the range, and registers nothing:
+// 2^62 s wraps to a span of exactly 0, which an unchecked helper takes as no wait, registering
+// the caller. A register with the longest wait in range registers the caller.
 func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
 	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
-	for _, wait := range []int{1 << 62, 9223368437, -1} {
-		resp := r.call(t, Request{Op: "register", WaitSeconds: wait})
-		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, "0 to 9223368436") {
-			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range 0 to 9223368436", wait, resp)
+	longest := MaxWaitSeconds
+	inRange := "0 to " + strconv.FormatInt(longest, 10)
+	for _, wait := range []int64{1 << 62, longest + 1, -1} {
+		resp := r.call(t, Request{Op: "register", WaitSeconds: int(wait)})
+		if resp.OK || resp.Code != CodeBadRequest || !strings.Contains(resp.Error, "wait_seconds") || !strings.Contains(resp.Error, inRange) {
+			t.Errorf("register with wait_seconds %d = %+v; want BAD_REQUEST naming wait_seconds and the range %s", wait, resp, inRange)
 		}
 	}
+	if resp := r.call(t, Request{Op: "register", WaitSeconds: int(longest)}); !resp.OK {
+		t.Errorf("register with wait_seconds %d = %+v; want the caller registered", longest, resp)
+	}
 	r.callerPID.Store(0)
-	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 0 {
-		t.Fatalf("a register with its wait out of range registered a session: %+v", s.Sessions)
+	if s := r.call(t, Request{Op: "sessions"}); len(s.Sessions) != 1 {
+		t.Fatalf("sessions after registers with their waits out of range and one in range: %+v; want the one session", s.Sessions)
 	}
 }
 
