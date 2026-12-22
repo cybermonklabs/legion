@@ -19,8 +19,13 @@ built_image_loader(
 
 loader_contract()
 
+# //:bazel_pins is among the targets because build_test takes no data, and every test target holds
+# the pins.
 build_test(
     name = "loader_contract_test",
     size = "small",
-    targets = [":probe_built_load"],
+    targets = [
+        ":probe_built_load",
+        "//:bazel_pins",
+    ],
 )
