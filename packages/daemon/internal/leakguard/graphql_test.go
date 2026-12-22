@@ -89,7 +89,11 @@ func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 			[]string{"one\n  two\n\nthree"},
 		},
 		{"a block string's first line keeps its indentation", "\"\"\"  one\n    two\n    three\"\"\"", []string{"  one\ntwo\nthree"}},
-		{"a block string's line terminators", "\"\"\"\r\n  one\r  two\r\n\"\"\"", []string{"one\ntwo"}},
+		{"a block string splits only on LF", "\"\"\"\r\n  one\r  two\r\n\"\"\"", []string{"one\r  two\r"}},
+		{"a block string keeps an internal CRLF", "\"\"\"alpha\r\nbeta\"\"\"", []string{"alpha\r\nbeta"}},
+		{"a block string keeps CR after de-indenting", "\"\"\"\r\n  alpha\r\n\"\"\"", []string{"alpha\r"}},
+		{"a block string keeps tab indentation", "\"\"\"alpha\n\tbeta\"\"\"", []string{"alpha\n\tbeta"}},
+		{"a single-line block keeps tabs without a leading space", "\"\"\"\t\"\"\"", []string{"\t"}},
 		{"a block string of blank lines", "\"\"\"\n   \n\t\n\"\"\"", []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

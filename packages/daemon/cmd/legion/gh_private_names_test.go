@@ -512,13 +512,16 @@ regex = '''^zebracorn[-]fixture$'''
 [[rules]]
 id = "test-block-literal"
 regex = '''^one\\"""two\\$'''
+[[rules]]
+id = "test-block-whitespace"
+regex = '''^(?:indented-fixture\r|alpha(?:\r\n|\n\t)beta)$'''
 `)
 	const protectedID = "R_kgDOLegion"
 	const read = `query { repository(owner:"cybermonklabs",name:"legion"){nameWithOwner} }`
 	const intro = `query { repository(owner:"cybermonklabs",name:"legion"){nameWithOwner}`
 	const duplicateMutation = `mutation M($id:ID!,$title:String!){createIssue(input:{repositoryId:$id,title:$title}){issue{id}}}`
 	const blockMutation = `mutation { createIssue(input:{repositoryId:"` + protectedID +
-		`",labelIds:["""example\"""""],title:"""` + "\r\n  " + fakePrivateName + "\r\n" + `"""}){issue{id}} }`
+		`",labelIds:["""example\"""""],title:"""` + "\r\n  indented-fixture\r\n" + `"""}){issue{id}} }`
 	const fragmentWithBlock = `fragment F on Repository { issues(labels: ["""a`
 	const mutationAfterFragment = `""""""y"]) { totalCount } }
 mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + fakePrivateName + `"}) { issue { repository { ...F } } } }
@@ -552,6 +555,12 @@ mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + 
 			"#\r"+commentMutation) + `}`, "cannot read the GraphQL request", false},
 		{"block value preserves backslashes", `{"query":` + graphQLQueryJSON(t,
 			`mutation { createIssue(input:{repositoryId:"`+protectedID+`",title:"""one\"""two\"""}){issue{id}} }`) +
+			`}`, "private-name rules match", true},
+		{"block value keeps CRLF", `{"query":` + graphQLQueryJSON(t,
+			`mutation { createIssue(input:{repositoryId:"`+protectedID+`",title:"""alpha`+"\r\n"+`beta"""}){issue{id}} }`) +
+			`}`, "private-name rules match", true},
+		{"block value keeps tab indentation", `{"query":` + graphQLQueryJSON(t,
+			`mutation { createIssue(input:{repositoryId:"`+protectedID+`",title:"""alpha`+"\n\t"+`beta"""}){issue{id}} }`) +
 			`}`, "private-name rules match", true},
 		{"comment with ignored text after CR", `{"query":` + graphQLQueryJSON(t, "# comment\r \t,\ufeff\n"+read) + `}`, "", false},
 		{"CRLF comment read", `{"query":` + graphQLQueryJSON(t, "# comment\r\n"+read) + `}`, "", false},
