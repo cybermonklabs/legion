@@ -120,7 +120,7 @@ def attestCodeAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (
   else if namedCode (attestedInputs s t place) row r ≠ "" then namedCode (attestedInputs s t place) row r
   else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t place) row r ∧
       row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
-  else if r.role = Reviewer ∧ Fails row r ∧ onMain t = true then ""
+  else if (r.role = Reviewer ∨ place ≠ t.«at») ∧ Fails row r ∧ onMain t = true then ""
   else if late = false ∧ AllOnMain s (Names (attestedInputs s t place) row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t place = [] ∧ (stepAt t place).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
@@ -494,13 +494,13 @@ theorem attestationOfAt_code (s : State) (t : Task) (row : Row) (entry : Run) (r
       row.decision.state = DecisionApproved
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
-  have hMain : (r.role == Reviewer &&
+  have hMain : ((r.role == Reviewer || place != t.«at») &&
       (r.verdict == VerdictFail ||
         r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested)) &&
-      onMain t) = true ↔ (r.role = Reviewer ∧ Fails row r ∧ onMain t = true) := by
+      onMain t) = true ↔ ((r.role = Reviewer ∨ place ≠ t.«at») ∧ Fails row r ∧ onMain t = true) := by
     rw [Bool.and_eq_true, Bool.and_eq_true, fails_iff]
-    simp only [beq_iff_eq, and_assoc]
-  by_cases hmain : r.role = Reviewer ∧ Fails row r ∧ onMain t = true
+    simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, and_assoc]
+  by_cases hmain : (r.role = Reviewer ∨ place ≠ t.«at») ∧ Fails row r ∧ onMain t = true
   · rw [ite_t (hMain.mpr hmain), ite_t hmain]
   rw [ite_f (fun h => hmain (hMain.mp h)), ite_f hmain]
   have hnames : failed = Names (attestedInputs s t place) row r := report_names heq (fails_iff row r) hc0

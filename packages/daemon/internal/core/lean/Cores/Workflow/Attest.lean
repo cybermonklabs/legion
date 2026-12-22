@@ -38,6 +38,8 @@ def ToldInputHead : String := "attestation-input-told"
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
+/-- A request for changes did not identify which input failed (`core/workflow/attest.go:113–116`). -/
+def ToldFailureClarification : String := "attestation-failure-clarification"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -311,8 +313,8 @@ def ownOnMainWords (task : String) : String :=
 /-- The words told the reviewer of `task` where a review of the pull request `pull` at `head` requested changes and every
 task the review fails, `failed`, is on main by its own pull request (LEGION 2026-12-17 22:48Z, (i)(b) and (iii)). -/
 def failureOnMainWords (pull head task : String) (failed : List String) : String :=
-  s!"A review of {pull} at head {head} requested changes in task {task}'s step, and every task that step fails, {fmtStrings failed}, is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " ++
-    "Approve the pull request, then pass this step, and tell the architect what fails on main."
+  s!"Your review of {pull} at head {head} recorded a failure in task {task}'s step. For tasks {fmtStrings failed}, the failure is main's. " ++
+    "Nothing was sent back. Tell the architect what failed on main."
 
 /-- The words told the reviewer of `task` where a review of the linked pull request `pull` at `head` requested changes and
 `task`'s own pull request holds no decision of the round, so the request names no task (LEGION 2026-12-17 22:48Z, (iv)). -/

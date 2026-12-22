@@ -105,6 +105,7 @@ func TestLean_SignOffRest_settleAttestations_of(t *testing.T) {
 
 var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAttestPass",
 	"Workflow.ProgressReport.settle_preserves",
+	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_grows_of",
 	"Workflow.ProgressReport.settleAttestations_keeps",
@@ -113,6 +114,10 @@ var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Wo
 
 func TestLean_ProgressReport_settle_preserves(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_preserves")
+}
+
+func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
 }
 
 func TestLean_ProgressReport_settleAttestations_keeps_of(t *testing.T) {

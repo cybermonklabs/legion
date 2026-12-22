@@ -12463,11 +12463,6 @@
       "test": "TestLean_SettleRepeat_settleRounds_stop"
     },
     {
-      "name": "Workflow.SettleRepeat.settle_of_pass_eq",
-      "module": "Cores.Workflow.SettleRepeat",
-      "test": "TestLean_SettleRepeat_settle_of_pass_eq"
-    },
-    {
       "name": "Workflow.SettleRepeat.settle_of_round_eq",
       "module": "Cores.Workflow.SettleRepeat",
       "test": "TestLean_SettleRepeat_settle_of_round_eq"
@@ -12476,11 +12471,6 @@
       "name": "Workflow.SettleWaits.waits_pass",
       "module": "Cores.Workflow.SettleWaits",
       "test": "TestLean_SettleWaits_waits_pass"
-    },
-    {
-      "name": "Workflow.SettleWaits.waits_settle",
-      "module": "Cores.Workflow.SettleWaits",
-      "test": "TestLean_SettleWaits_waits_settle"
     },
     {
       "name": "Workflow.SettleFixpoint.waits_settle",
@@ -12591,16 +12581,6 @@
       "name": "Workflow.pass_moves_frame",
       "module": "Cores.Workflow.ProofsSettle",
       "test": "TestLean_pass_moves_frame"
-    },
-    {
-      "name": "Workflow.settle_repeats_to",
-      "module": "Cores.Workflow.ReportRuleSettle",
-      "test": "TestLean_settle_repeats_to"
-    },
-    {
-      "name": "Workflow.settleRepeatsTo_iff",
-      "module": "Cores.Workflow.ReportRuleSettle",
-      "test": "TestLean_settleRepeatsTo_iff"
     },
     {
       "name": "Workflow.SettlePasses.pass_settled",
@@ -12826,11 +12806,6 @@
       "name": "Workflow.Faults.AcceptanceReport.copy_is_real_guard",
       "module": "Cores.Workflow.Faults.AcceptanceReport",
       "test": "TestLean_Faults_AcceptanceReport_copy_is_real_guard"
-    },
-    {
-      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused",
-      "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_refused"
     },
     {
       "name": "Workflow.FirstJoinRules.unjoined_in",

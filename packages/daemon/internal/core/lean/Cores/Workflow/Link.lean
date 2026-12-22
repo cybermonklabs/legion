@@ -62,7 +62,7 @@ def readAnswerBytes (kind : UInt32) (b : ByteArray) : Option ByteArray := do
   guard bs.isEmpty
   pure (encode (Progress.answeredTask s t inputs digest compared))
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindReadForward`. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindReadForward`, in Go codec order. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -109,8 +109,10 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 40 => marked AgentOccupant b
   | 41 => marked AgentWaiter b
   | 42 => marked AgentWaitIdentity b
-  | 43 => marked Forward b
-  | 44 => marked ReadForward b
+  | 43 => marked Approval b
+  | 44 => marked Review b
+  | 45 => marked Forward b
+  | 46 => marked ReadForward b
   | _ => none
 
 end Workflow.Link

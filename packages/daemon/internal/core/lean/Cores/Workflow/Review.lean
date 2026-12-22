@@ -457,6 +457,9 @@ def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   else d.told
 
 def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
+  let pr := st.s.pullRequest
+  if r.other == 0 && by_ != byAnswer && reviewedConflictingHead row pr && owedMergeForward st.s pr Reviewing then
+    return st
   let mut st := st
   let mut row := row
   let mut d := row.decision
