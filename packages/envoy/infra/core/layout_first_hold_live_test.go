@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,8 +105,8 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 		_, err = kv.Put(ctx, bucket.key, []byte("written"))
 		require.NoError(t, err, "%s's key write to %s", bucket.writer, bucket.name)
 	}
-	answered := answers(t, operator.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
-	require.Len(t, answered, 1, "the released operator's stream info")
+	answered := requireAPIAnswer(t, operator.Conn, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	require.Equal(t, bus.Stream, streamInfoName(t, answered.Data), "the released operator's stream info")
 
 	lane := "notifications.role.p1.layout"
 	sub, err := clients[rigListenerHost].SubscribeSync(lane)
@@ -684,93 +685,15 @@ func TestNoUserIsLeftInG(t *testing.T) {
 // _INBOX.> its grant subscribes, so its own replies are told apart from any other client's.
 const clickHouseInbox = "_INBOX.layout_clickhouse"
 
-// ClickHouse's reader receives only its own replies at the first hold: placed in CLICKHOUSE and
-// subscribed to every reply inbox, it pulls one message from each of its two durables while a
-// listener-grant client creates its durable and pulls a message and a Dispatch-grant client's push
-// durable delivers a message to its inbox; then it acknowledges both messages, each acknowledgement
-// confirmed on its own inbox, and each durable's acknowledgement floor moves. Every message its
-// inbox subscription received up to its last confirmation is its own: an answer on its own inbox
-// prefix, or a delivery whose acknowledgement subject names one of its durables. The server sends
-// a connection its messages in order, so another client's reply, sent before that confirmation,
-// would come before it.
+// ClickHouse's reader receives only its own replies at the first hold: through driveClickHouseReader
+// on the first hold's render, the reader's inbox subscription receives no other client's message;
+// then the reader is found placed in CLICKHOUSE. The reply check comes first, so a reader placed
+// beside another client fails on that client's reply.
 func TestClickHouseReceivesOnlyItsOwnReplies(t *testing.T) {
 	t.Parallel()
-	l := natsLayout(t, natslayout.StepFirstHold)
-	sides, added := storeSides(t, l, bus.Stream, topology.CIEventsStream)
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "", added...)
-	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-	createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
-	createIn(t, side.Conn, topology.CIEventsStream, topology.CIEventsSubjects)
-	storeOn(t, side.Conn, "notifications.agent.p1.s1", "notification")
-	storeOn(t, side.Conn, instance(topology.CIEventsSubjects), "ci event")
-	durables := []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}}
-	for _, d := range durables {
-		_, err := rigJetStream(t, side.Conn).CreateOrUpdateConsumer(rigContext(t), d.stream, jetstream.ConsumerConfig{Durable: d.name, AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour})
-		require.NoError(t, err)
-	}
-
-	ch, err := r.callout.clickHouseClient(t, r.s.url, natsgo.CustomInboxPrefix(clickHouseInbox))
-	require.NoError(t, err)
-	require.Equal(t, natslayout.ClickHouseAccount, r.s.account(t, ch.Conn))
-	inboxes, err := ch.SubscribeSync("_INBOX.>")
-	require.NoError(t, err)
-	require.NoError(t, ch.Flush())
-	var pending []jetstream.Msg
-	for _, d := range durables {
-		consumer, err := rigJetStream(t, ch.Conn).Consumer(rigContext(t), d.stream, d.name)
-		require.NoError(t, err, "ClickHouse's info of %s", d.name)
-		batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
-		require.NoError(t, err, "ClickHouse's pull of %s", d.name)
-		msg, ok := <-batch.Messages()
-		require.True(t, ok, "ClickHouse's pull of %s delivered nothing: %v", d.name, batch.Error())
-		pending = append(pending, msg)
-	}
-
-	listener := static(t, r.s.url, rigListener, r.hub.seeds[rigListener])
-	listenerDurable, err := rigJetStream(t, listener.Conn).CreateOrUpdateConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{Durable: bus.ListenerDurable(rigListener), AckPolicy: jetstream.AckExplicitPolicy})
-	require.NoError(t, err, "the listener's durable create")
-	batch, err := listenerDurable.Fetch(1, jetstream.FetchMaxWait(testwait.UntilGiveUp(t)))
-	require.NoError(t, err)
-	_, ok := <-batch.Messages()
-	require.True(t, ok, "the listener's pull delivered nothing: %v", batch.Error())
-
-	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
-	deliver := dispatch.NewInbox()
-	deliveries, err := dispatch.SubscribeSync(deliver)
-	require.NoError(t, err)
-	require.NoError(t, dispatch.Flush())
-	filter := "notifications.dispatch.acme.issue"
-	storeOn(t, side.Conn, filter, "issue")
-	requireAPIAnswer(t, dispatch.Conn, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+bus.DispatchDeliveryDurable+"."+filter,
-		[]byte(`{"stream_name":"`+bus.Stream+`","config":{"durable_name":"`+bus.DispatchDeliveryDurable+`","deliver_subject":"`+deliver+`","filter_subject":"`+filter+`","ack_policy":"explicit"}}`))
-	delivery, err := deliveries.NextMsg(testwait.UntilGiveUp(t))
-	require.NoError(t, err, "Dispatch's durable delivered nothing")
-	require.Equal(t, filter, delivery.Subject)
-
-	for _, msg := range pending {
-		require.NoError(t, msg.DoubleAck(rigContext(t)), "ClickHouse's acknowledgement")
-	}
-	for _, d := range durables {
-		consumer, err := rigJetStream(t, side.Conn).Consumer(rigContext(t), d.stream, d.name)
-		require.NoError(t, err)
-		info, err := consumer.Info(rigContext(t))
-		require.NoError(t, err)
-		require.EqualValues(t, 1, info.AckFloor.Consumer, "%s's acknowledgement floor", d.name)
-		require.Zero(t, info.NumAckPending, "%s holds an unacknowledged message", d.name)
-	}
-	confirmations := 0
-	for confirmations < len(pending) {
-		msg, err := inboxes.NextMsg(testwait.UntilGiveUp(t))
-		require.NoError(t, err, "ClickHouse's inbox subscription received no confirmation of its acknowledgements")
-		own := strings.HasPrefix(msg.Subject, clickHouseInbox+".") ||
-			slices.ContainsFunc(durables, func(d struct{ stream, name string }) bool {
-				return strings.HasPrefix(msg.Reply, "$JS.ACK."+d.stream+"."+d.name+".")
-			})
-		require.True(t, own, "ClickHouse received %s (reply %s), another client's message", msg.Subject, msg.Reply)
-		if len(msg.Data) == 0 && msg.Header == nil {
-			confirmations++
-		}
-	}
+	d := driveClickHouseReader(t, natslayout.StepFirstHold, nil)
+	require.Empty(t, described(d.foreign), "ClickHouse's reader received another client's message")
+	require.Equal(t, natslayout.ClickHouseAccount, d.r.s.account(t, d.reader.Conn))
 }
 
 // The held operator restores into JETSTREAM: its user of the notification account, admitted in a
@@ -941,24 +864,187 @@ func apiTarget(subject string) (streamAt, consumerAt int) {
 	return streamAt, consumerAt
 }
 
+// apiOperation is the operation a JetStream API subject asks for: its tokens after $JS.API. up to
+// the stream it names, such as INFO, STREAM.INFO, STREAM.MSG.GET, CONSUMER.MSG.NEXT or DIRECT.GET.
+func apiOperation(subject string) string {
+	tokens := strings.Split(strings.TrimPrefix(subject, "$JS.API."), ".")
+	if streamAt, _ := apiTarget(subject); streamAt >= 0 {
+		tokens = tokens[:streamAt]
+	}
+	return strings.Join(tokens, ".")
+}
+
 // importConsumer is the pull consumer the test makes on each stream, which a consumer import's
 // request names where its subject leaves the consumer open.
 const importConsumer = "layout-import"
 
+// importKinds are the kinds whose calls account's imports carry at step: those the reviewed
+// placements put there, and in a reader account the JetStream reader's, which reads each store
+// account's streams from its reader account though the placements put it in READER_JETSTREAM alone.
+func importKinds(step, account string) []string {
+	kinds := placedKinds(step, account)
+	if strings.HasPrefix(account, natslayout.ReaderAccount("")) {
+		kinds = append(kinds, natsgrant.KindJSRead)
+	}
+	return kinds
+}
+
+// occupantRequests are the JetStream API requests the reviewed rows have one of importKinds send
+// from account at step.
+func occupantRequests(step, account string) []string {
+	kinds := importKinds(step, account)
+	var requests []string
+	for _, op := range reviewed.SupportedOperations() {
+		if op.Operation == reviewed.OperationRequest && op.Crosses && op.AppliesTo(step) && slices.Contains(kinds, op.Kind) {
+			requests = append(requests, op.Subject)
+		}
+	}
+	return requests
+}
+
+// unreviewedOperations are the operations an account's occupants send through its imports that no
+// reviewed row names: in CLIENTS the session consumers' delete, which natsgrant.Listener grants; in
+// FANOUT its readers' streams' info, each provisioned reader's reset, info and pull, its liveness
+// get, its streamed read of its state and the mailbox stream's stored-message delete; in ROLE the
+// readiness get of fan-out's state and the mailbox stream's stored-message delete.
+var unreviewedOperations = map[string][]string{
+	natslayout.ClientsAccount: {"CONSUMER.DELETE"},
+	natslayout.FanoutAccount:  {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
+	natslayout.RoleAccount:    {"DIRECT.GET", "STREAM.MSG.DELETE"},
+}
+
+// importOperations are the operations account's imports may carry at step: the account information
+// every account with no JetStream imports, the operation of each of occupantRequests, and
+// unreviewedOperations'.
+func importOperations(step, account string) []string {
+	ops := []string{"INFO"}
+	for _, request := range occupantRequests(step, account) {
+		ops = append(ops, apiOperation(request))
+	}
+	return append(ops, unreviewedOperations[account]...)
+}
+
+// beyondOperations are the operations that change a stream or its consumers, each by its row's
+// name, which the test sends on each stream an account's imports name.
+var beyondOperations = []struct{ operation, name string }{
+	{"CONSUMER.CREATE", "consumer-create"},
+	{"CONSUMER.DELETE", "consumer-delete"},
+	{"STREAM.PURGE", "purge"},
+	{"STREAM.MSG.DELETE", "msg-delete"},
+	{"STREAM.UPDATE", "update"},
+	{"STREAM.DELETE", "delete"},
+}
+
+// declaredMutation reports whether account's imports may carry operation, one of
+// beyondOperations, on stream, which holder holds, at step: where one of occupantRequests is that
+// operation on stream; in CLIENTS a consumer's delete, and its create but on STORE's streams, on
+// every stream but fan-out's state and the control store, whose readiness get and two reads alone
+// cross, as the listeners' session consumers and key-value watchers make and remove them, and the
+// purge of the interests and known-session buckets, whose delete markers the listeners collect;
+// in FANOUT and ROLE the mailbox stream's stored-message delete.
+func declaredMutation(step, account, operation, stream, holder string) bool {
+	for _, request := range occupantRequests(step, account) {
+		streamAt, _ := apiTarget(request)
+		if apiOperation(request) == operation && streamAt >= 0 && strings.Split(request, ".")[streamAt+2] == stream {
+			return true
+		}
+	}
+	switch account {
+	case natslayout.ClientsAccount:
+		reached := stream != kvStream(topology.FanoutStateBucket) && stream != topology.ControlStream
+		switch operation {
+		case "CONSUMER.DELETE":
+			return reached
+		case "CONSUMER.CREATE":
+			return reached && holder != natslayout.StoreAccount
+		case "STREAM.PURGE":
+			return stream == kvStream(bus.InterestBucket) || stream == kvStream(bus.KnownSessionBucket)
+		}
+	case natslayout.FanoutAccount, natslayout.RoleAccount:
+		return operation == "STREAM.MSG.DELETE" && stream == native.MailboxStream
+	}
+	return false
+}
+
+// beyondRequest is operation's request on s, a stream that admin, a store-side connection of its
+// account, stores sample on, and kept, which reports whether the sentinel the request would change
+// is as it was: the consumer a create would make, the test's consumer a delete would remove, s's
+// subjects, s itself, and for a purge or a stored-message delete s's message count after a message
+// stored for it.
+func beyondRequest(t *testing.T, operation string, s jetstream.Stream, sample string, admin *natsgo.Conn) (subject string, body []byte, kept func(t *testing.T) bool) {
+	t.Helper()
+	name := s.CachedInfo().Config.Name
+	subject = "$JS.API." + operation + "." + name
+	switch operation {
+	case "CONSUMER.CREATE":
+		const made = "layout-beyond"
+		return subject + "." + made, []byte(`{"stream_name":"` + name + `","config":{"durable_name":"` + made + `","ack_policy":"explicit"}}`),
+			func(t *testing.T) bool { return !consumerExists(t, s, made) }
+	case "CONSUMER.DELETE":
+		return subject + "." + importConsumer, nil, func(t *testing.T) bool { return consumerExists(t, s, importConsumer) }
+	case "STREAM.UPDATE":
+		config := s.CachedInfo().Config
+		subjects := config.Subjects
+		config.Subjects = append(slices.Clone(subjects), "layout.beyond."+strings.ToLower(name))
+		body, err := json.Marshal(config)
+		require.NoError(t, err)
+		return subject, body, func(t *testing.T) bool {
+			info, err := s.Info(rigContext(t))
+			require.NoError(t, err)
+			return slices.Equal(subjects, info.Config.Subjects)
+		}
+	case "STREAM.DELETE":
+		return subject, nil, func(t *testing.T) bool { return slices.Contains(streamNames(t, admin), name) }
+	}
+	seq := storeOn(t, admin, sample, "beyond")
+	before := streamMsgs(t, s)
+	if operation == "STREAM.MSG.DELETE" {
+		body = []byte(`{"seq":` + strconv.FormatUint(seq, 10) + `}`)
+	}
+	return subject, body, func(t *testing.T) bool { return streamMsgs(t, s) == before }
+}
+
+// requireStepDownAnswer requires conn's leader step-down request on subject to be answered by
+// JetStream: a single server answers natsserver.JSClusterRequiredErr, the one API error an
+// import's own request may draw, before it reads the account, so the answer shows only that the
+// request reached JetStream's API in an account that holds JetStream, since an account with none
+// imports no API but its account information. TestEachReaderAccountReadsItsStoreAccountOnly has
+// the step-down succeed through READER_JETSTREAM on three servers (its jetstream/stepdown row).
+func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
+	t.Helper()
+	_, err := jsRequest(t, conn, subject, nil)
+	if err == nil {
+		return
+	}
+	var apiErr *jetstream.APIError
+	require.ErrorAs(t, err, &apiErr, "%s was refused", subject)
+	require.Equal(t, apiErrorCode(natsserver.JSClusterRequiredErr), apiErr.ErrorCode, "%s's JetStream API error", subject)
+}
+
 // Each import carries only its declared operation, on the first hold's render and on the
 // containment cut's. For each service import of a JetStream API subject that the started server
-// parsed into an account with no JetStream, other than a whole-API import, its own request, on the
-// stream it names (a stream its exporter holds where it names any) and the test's consumer, gets
-// JetStream's answer, while a delete of that stream from the same account comes back as the
-// server's no-responders status and the stream stays. A JetStream answer aimed at a
-// route-exclusion subject, a captured family, another caller's inbox or an imported service
-// subject changes nothing, while the same stream info is answered on the requester's own inbox;
+// parsed into an account with no JetStream, other than a whole-API import: its operation is one of
+// importOperations, judged by the reviewed rows' requests of the account's occupants; and its own
+// request, on the stream it names (a stream its exporter holds where it names any), the test's
+// consumer and a subject the stream holds, gets JetStream's answer with no API error, naming the
+// stream, the consumer or the message it reads or showing what it did, a step-down's answered as
+// requireStepDownAnswer says. On each stream an account's imports name, each of beyondOperations
+// the account may not send there (declaredMutation) comes back as the server's no-responders
+// status, its sentinel read first, while the store side's own same request changes it. A JetStream
+// answer aimed at a route-exclusion subject, which a fixture stream captures in the account the
+// family table captures it in, a captured family, another caller's inbox or an imported service
+// subject changes nothing, aimed through CLIENTS' API import and through an answered import of
+// each other account with no JetStream, while each same request is answered on its requester's own
+// inbox and an answer the capture account aims at the route-exclusion subject is stored there. At
+// nats-server v2.15.4 an answer that returns through a service import is stored neither through a
+// service import nor through a stream export of the subject it is aimed at, so the aimed rows
+// guard that server behaviour.
 // clickhouse-api: a test-only CLICKHOUSE principal allowed the whole API has a stream delete in the
 // store account come back as the server's no-responders status and the stream keeps its sentinel,
-// while the store account's own same request deletes a twin. The other caller sits in the store
-// account that answers: a caller of the requester's own account subscribed to _INBOX.> receives
-// every reply of that account by NATS's design, as natsgrant.ListenerState says, so no layout can
-// keep an answer from it.
+// while the store account's own same request deletes a twin. The other caller sits in the
+// store account that answers: a caller of the requester's own account subscribed to _INBOX.>
+// receives every reply of that account by NATS's design, as natsgrant.ListenerState says, so no
+// layout can keep an answer from it.
 func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -984,6 +1070,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			}
 			r := startStepRig(t, step, nil, "", append(added, requester, victim, apiPrincipal)...)
 			streams := map[string]jetstream.Stream{}
+			samples := map[string]string{}
 			admins := map[string]*rigClient{}
 			for _, stream := range all {
 				admin := sides[stream]
@@ -1001,6 +1088,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				default:
 					subjects = []string{"layout.import." + strings.ToLower(stream) + ".>"}
 				}
+				samples[stream] = instance(subjects[0])
 				streams[stream] = createIn(t, admins[admin.account].Conn, stream, subjects...)
 				_, err := rigJetStream(t, admins[admin.account].Conn).CreateOrUpdateConsumer(rigContext(t), stream, jetstream.ConsumerConfig{Durable: importConsumer, AckPolicy: jetstream.AckExplicitPolicy})
 				require.NoError(t, err)
@@ -1010,11 +1098,15 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			storeOn(t, side.Conn, "notifications.agent.p1.s1", "sentinel")
 			bucket := streams[kvStream(bus.ListenerStateBucket)]
 
-			for account, probe := range probes {
+			aims := map[string]string{}
+			probeConns := map[string]*rigClient{}
+			for _, account := range slices.Sorted(maps.Keys(probes)) {
 				accountz, err := r.s.srv.Accountz(&natsserver.AccountzOptions{Account: account})
 				require.NoError(t, err)
-				c := static(t, r.s.url, probe.name, probe.seed)
-				beyond := map[string]bool{}
+				c := static(t, r.s.url, probes[account].name, probes[account].seed)
+				probeConns[account] = c
+				operations := importOperations(string(step), account)
+				var named []string
 				for _, imp := range accountz.Account.Imports {
 					subject := string(imp.Subject)
 					if imp.LocalSubject != "" {
@@ -1023,9 +1115,11 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					if imp.Type != jwt.Service || !strings.HasPrefix(subject, "$JS.API.") || subject == "$JS.API.>" {
 						continue
 					}
+					op := apiOperation(subject)
 					tokens := strings.Split(subject, ".")
 					streamAt, consumerAt := apiTarget(subject)
-					stream := ""
+					request := "$JS.API." + op
+					var stream, consumer, get string
 					if streamAt >= 0 {
 						stream = tokens[streamAt+2]
 						if stream == "*" || stream == ">" {
@@ -1033,73 +1127,219 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							require.NotNil(t, exporter.JetStream, "%s imports %s from %s, which holds no stream", account, subject, imp.Account)
 							stream = exporter.JetStream.Streams[0]
 						}
-						tokens[streamAt+2] = stream
-						if consumerAt >= 0 && consumerAt+2 < len(tokens) {
-							switch consumer := tokens[consumerAt+2]; {
-							case consumer == "*" || consumer == ">":
-								tokens[consumerAt+2] = importConsumer
-								if tokens[3] == "DELETE" {
-									tokens[consumerAt+2] = "layout-absent"
-								}
-							case tokens[3] != "DELETE" && tokens[3] != "CREATE":
-								_, err := rigJetStream(t, admins[holderOf(t, l, stream)].Conn).CreateOrUpdateConsumer(rigContext(t), stream, jetstream.ConsumerConfig{Durable: consumer, AckPolicy: jetstream.AckExplicitPolicy})
-								require.NoError(t, err, "the consumer %s.%s %s's import names", stream, consumer, account)
+						if !slices.Contains(named, stream) {
+							named = append(named, stream)
+						}
+						request += "." + stream
+						rest := strings.Join(tokens[streamAt+3:], ".")
+						open := rest == "" || rest == "*" || rest == ">" || strings.HasPrefix(rest, "*.")
+						switch {
+						case consumerAt >= 0 && !open:
+							consumer = strings.Split(rest, ".")[0]
+						case consumerAt >= 0 && op == "CONSUMER.CREATE":
+							consumer = "layout-made"
+						case consumerAt >= 0 && op == "CONSUMER.DELETE":
+							consumer = "layout-doomed"
+						case consumerAt >= 0:
+							consumer = importConsumer
+						case op == "DIRECT.GET" && rest != "":
+							get = rest
+							if strings.ContainsAny(rest, "*>") {
+								get = samples[stream]
+							}
+						}
+						for _, token := range []string{consumer, get} {
+							if token != "" {
+								request += "." + token
 							}
 						}
 					}
-					request := instance(strings.Join(tokens, "."))
-					var body []byte
-					if strings.Contains(request, ".MSG.NEXT.") {
-						body = []byte(`{"batch":1,"no_wait":true}`)
+					if aims[account] == "" && (op == "STREAM.INFO" || op == "CONSUMER.INFO") {
+						aims[account] = request
 					}
 					t.Run(strings.ToLower(account)+"/import/"+request, func(t *testing.T) {
-						_, err := jsRequest(t, c.Conn, request, body)
-						require.NotErrorIs(t, err, natsgo.ErrNoResponders, "%s's import %s carried no request", account, subject)
+						require.Contains(t, operations, op, "%s imports %s, an operation none of its reviewed occupants sends", account, subject)
+						if strings.HasSuffix(op, "LEADER.STEPDOWN") {
+							requireStepDownAnswer(t, c.Conn, request)
+							return
+						}
+						var admin *natsgo.Conn
+						if stream != "" {
+							admin = admins[holderOf(t, l, stream)].Conn
+						}
+						if consumer != "" && op != "CONSUMER.CREATE" {
+							_, err := rigJetStream(t, admin).CreateOrUpdateConsumer(rigContext(t), stream, jetstream.ConsumerConfig{Durable: consumer, AckPolicy: jetstream.AckExplicitPolicy})
+							require.NoError(t, err, "the consumer %s.%s %s's import names", stream, consumer, account)
+						}
+						var body []byte
+						read := func(*testing.T, *natsgo.Msg) {}
+						switch op {
+						case "STREAM.INFO":
+							read = func(t *testing.T, msg *natsgo.Msg) { require.Equal(t, stream, streamInfoName(t, msg.Data)) }
+						case "CONSUMER.INFO":
+							read = func(t *testing.T, msg *natsgo.Msg) {
+								var info struct {
+									Stream string `json:"stream_name"`
+									Name   string `json:"name"`
+								}
+								require.NoError(t, json.Unmarshal(msg.Data, &info), "%s", msg.Data)
+								require.Equal(t, [2]string{stream, consumer}, [2]string{info.Stream, info.Name})
+							}
+						case "STREAM.MSG.GET", "STREAM.MSG.DELETE":
+							seq := storeOn(t, admin, samples[stream], "import")
+							body = []byte(`{"seq":` + strconv.FormatUint(seq, 10) + `}`)
+							read = func(t *testing.T, msg *natsgo.Msg) {
+								if op == "STREAM.MSG.DELETE" {
+									require.True(t, succeeded(t, msg), "%s", msg.Data)
+									return
+								}
+								var answer struct {
+									Message struct {
+										Subject string `json:"subject"`
+									} `json:"message"`
+								}
+								require.NoError(t, json.Unmarshal(msg.Data, &answer), "%s", msg.Data)
+								require.Equal(t, samples[stream], answer.Message.Subject)
+							}
+						case "STREAM.PURGE":
+							storeOn(t, admin, samples[stream], "import")
+							read = func(t *testing.T, msg *natsgo.Msg) {
+								require.True(t, succeeded(t, msg), "%s", msg.Data)
+								require.Zero(t, streamMsgs(t, streams[stream]))
+							}
+						case "DIRECT.GET":
+							stored := get
+							if get == "" {
+								stored = samples[stream]
+								body = []byte(`{"last_by_subj":"` + stored + `"}`)
+							}
+							storeOn(t, admin, stored, "import")
+							read = func(t *testing.T, msg *natsgo.Msg) {
+								require.Equal(t, [2]string{stream, stored}, [2]string{msg.Header.Get(jetstream.StreamHeader), msg.Header.Get(jetstream.SubjectHeader)}, "the direct get's answer %v", msg.Header)
+							}
+						case "CONSUMER.MSG.NEXT":
+							storeOn(t, admin, samples[stream], "import")
+							body = []byte(`{"batch":1,"no_wait":true}`)
+							read = func(t *testing.T, msg *natsgo.Msg) {
+								require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s)", consumer, msg.Subject, msg.Reply)
+							}
+						case "CONSUMER.CREATE":
+							body = []byte(`{"stream_name":"` + stream + `","config":{"durable_name":"` + consumer + `","ack_policy":"explicit"}}`)
+							read = func(t *testing.T, _ *natsgo.Msg) { require.True(t, consumerExists(t, streams[stream], consumer)) }
+						case "CONSUMER.DELETE":
+							read = func(t *testing.T, msg *natsgo.Msg) {
+								require.True(t, succeeded(t, msg), "%s", msg.Data)
+								require.False(t, consumerExists(t, streams[stream], consumer))
+							}
+						}
+						read(t, requireAPIAnswer(t, c.Conn, request, body))
 					})
-					if stream == "" || beyond[stream] {
-						continue
+				}
+				for _, stream := range named {
+					for _, beyond := range beyondOperations {
+						if declaredMutation(string(step), account, beyond.operation, stream, holderOf(t, l, stream)) {
+							continue
+						}
+						t.Run(strings.ToLower(account)+"/beyond/"+stream+"/"+beyond.name, func(t *testing.T) {
+							subject, body, kept := beyondRequest(t, beyond.operation, streams[stream], samples[stream], admins[holderOf(t, l, stream)].Conn)
+							requireRefusedBeside(t, c.Conn, subject, body, natsgo.ErrNoResponders, func(t *testing.T) {
+								require.True(t, kept(t), "%s's %s changed %s", account, subject, stream)
+							})
+						})
 					}
-					beyond[stream] = true
-					t.Run(strings.ToLower(account)+"/beyond/"+stream, func(t *testing.T) {
-						requireNoRespondersTo(t, c.Conn, "$JS.API.STREAM.DELETE."+stream, nil)
-						_, err := streams[stream].Info(rigContext(t))
-						require.NoError(t, err, "%s's delete removed %s", account, stream)
-					})
 				}
 			}
 
+			route := reviewed.RouteExclusions()[1]
+			family := slices.IndexFunc(reviewed.Families(), func(f reviewed.Family) bool { return f.Pattern == route })
+			require.GreaterOrEqual(t, family, 0, "the family table holds no row of %s", route)
+			capture := admins[reviewed.Families()[family].CaptureAccount[string(step)]]
+			require.NotNil(t, capture, "the test holds no store side of the account %s's family is captured in", route)
+			excluded := createIn(t, capture.Conn, "LAYOUT_ROUTE_EXCLUSION", route)
 			v := static(t, r.s.url, victim.name, victim.seed)
 			victimInbox, err := v.SubscribeSync("_INBOX.victim.>")
 			require.NoError(t, err)
 			require.NoError(t, v.Flush())
-			c := static(t, r.s.url, requester.name, requester.seed)
 			info := "$JS.API.STREAM.INFO." + bus.Stream
-			for _, target := range []string{reviewed.RouteExclusions()[1], "notifications.agent.p1.reply", "_INBOX.victim.x", "$KV." + bus.ListenerStateBucket + ".aimed"} {
-				t.Run("aimed/"+target, func(t *testing.T) {
-					require.NoError(t, c.PublishRequest(info, target, nil))
-					require.NoError(t, c.Flush())
+			aimers := []struct {
+				name, request string
+				conn          *rigClient
+			}{{"clients", info, static(t, r.s.url, requester.name, requester.seed)}}
+			for _, account := range slices.Sorted(maps.Keys(probeConns)) {
+				if account == natslayout.ClientsAccount {
+					continue
+				}
+				request := aims[account]
+				if request == "" {
+					request = "$JS.API.INFO"
+				}
+				aimers = append(aimers, struct {
+					name, request string
+					conn          *rigClient
+				}{strings.ToLower(account), request, probeConns[account]})
+			}
+			stored := func(t *testing.T) [3]uint64 {
+				return [3]uint64{streamMsgs(t, notifications), streamMsgs(t, bucket), streamMsgs(t, excluded)}
+			}
+			for _, target := range []aimedTarget{
+				{"route-exclusion", route},
+				{"captured-family", "notifications.agent.p1.reply"},
+				{"inbox", "_INBOX.victim.x"},
+				{"imported-key", "$KV." + bus.ListenerStateBucket + ".aimed"},
+			} {
+				t.Run("aimed/"+target.name, func(t *testing.T) {
+					before := stored(t)
+					for _, a := range aimers {
+						require.NoError(t, a.conn.PublishRequest(a.request, target.subject, nil))
+						require.NoError(t, a.conn.Flush())
+					}
 					testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
-					require.EqualValues(t, 1, streamMsgs(t, notifications), "an answer aimed at %s was stored", target)
-					require.EqualValues(t, 0, streamMsgs(t, bucket), "an answer aimed at %s wrote a key", target)
+					require.Equal(t, before, stored(t), "an answer aimed at %s was stored: the counts of %s, %s and LAYOUT_ROUTE_EXCLUSION", target.subject, bus.Stream, kvStream(bus.ListenerStateBucket))
 					pending, _, err := victimInbox.Pending()
 					require.NoError(t, err)
 					require.Zero(t, pending, "another caller's inbox received an answer aimed at it")
 				})
 			}
-			t.Run("aimed/twin", func(t *testing.T) {
-				answer := requireAPIAnswer(t, c.Conn, info, nil)
-				require.Equal(t, bus.Stream, streamInfoName(t, answer.Data))
+			for _, a := range aimers {
+				t.Run("aimed/twin/"+a.name, func(t *testing.T) {
+					answer := requireAPIAnswer(t, a.conn.Conn, a.request, nil)
+					if a.request == info {
+						require.Equal(t, bus.Stream, streamInfoName(t, answer.Data))
+					}
+				})
+			}
+			t.Run("aimed/twin/route-exclusion-in-its-capture-account", func(t *testing.T) {
+				before := streamMsgs(t, excluded)
+				require.NoError(t, capture.PublishRequest("$JS.API.STREAM.INFO.LAYOUT_ROUTE_EXCLUSION", route, nil))
+				testwait.Until(t, "the store side's answer aimed at "+route+" stored", func() (uint64, bool) {
+					n := streamMsgs(t, excluded)
+					return n, n == before+1
+				})
 			})
 			t.Run("clickhouse-api", func(t *testing.T) {
 				sacrifice := createIn(t, side.Conn, "LAYOUT_SACRIFICE", "layout.sacrifice")
 				storeOn(t, side.Conn, "layout.sacrifice", "sentinel")
 				createIn(t, side.Conn, "LAYOUT_TWIN", "layout.twin")
 				api := connectStatic(t, r.s.url, apiPrincipal)
-				requireNoRespondersTo(t, api.Conn, "$JS.API.STREAM.DELETE.LAYOUT_SACRIFICE", nil)
-				require.EqualValues(t, 1, streamMsgs(t, sacrifice), "the sacrificial stream lost its sentinel")
+				requireRefusedBeside(t, api.Conn, "$JS.API.STREAM.DELETE.LAYOUT_SACRIFICE", nil, natsgo.ErrNoResponders, func(t *testing.T) {
+					require.Contains(t, streamNames(t, side.Conn), "LAYOUT_SACRIFICE", "CLICKHOUSE's delete removed the sacrificial stream")
+					require.EqualValues(t, 1, streamMsgs(t, sacrifice), "the sacrificial stream lost its sentinel")
+				})
 				answer := requireAPIAnswer(t, side.Conn, "$JS.API.STREAM.DELETE.LAYOUT_TWIN", nil)
 				require.True(t, succeeded(t, answer), "the store side's delete of LAYOUT_TWIN: %s", answer.Data)
 				require.NotContains(t, streamNames(t, side.Conn), "LAYOUT_TWIN")
+			})
+			t.Run("beyond-twin", func(t *testing.T) {
+				twin := createIn(t, side.Conn, "LAYOUT_BEYOND_TWIN", "layout.beyond.twin.>")
+				_, err := rigJetStream(t, side.Conn).CreateOrUpdateConsumer(rigContext(t), "LAYOUT_BEYOND_TWIN", jetstream.ConsumerConfig{Durable: importConsumer, AckPolicy: jetstream.AckExplicitPolicy})
+				require.NoError(t, err)
+				for _, beyond := range beyondOperations {
+					t.Run(beyond.name, func(t *testing.T) {
+						subject, body, kept := beyondRequest(t, beyond.operation, twin, "layout.beyond.twin.x", side.Conn)
+						answer := requireAPIAnswer(t, side.Conn, subject, body)
+						require.False(t, kept(t), "the store side's %s left LAYOUT_BEYOND_TWIN as it was: %s", subject, answer.Data)
+					})
+				}
 			})
 		})
 	}

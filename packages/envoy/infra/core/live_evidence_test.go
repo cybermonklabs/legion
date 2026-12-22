@@ -127,6 +127,17 @@ func requireNoRespondersTo(t *testing.T, conn *natsgo.Conn, subject string, body
 	require.ErrorIs(t, err, natsgo.ErrNoResponders, "%s was answered: %v", subject, msg)
 }
 
+// requireRefusedBeside sends conn's request on subject with body, runs sentinel, which requires
+// what the request would have changed to be as it was, and only then requires the server's refusal
+// refusal: natsgo.ErrNoResponders, or natsgo.ErrPermissionViolation for a refused publish. A
+// request that acted fails the sentinel's assertion, not the refusal's.
+func requireRefusedBeside(t *testing.T, conn *natsgo.Conn, subject string, body []byte, refusal error, sentinel func(t *testing.T)) {
+	t.Helper()
+	msg, err := jsRequest(t, conn, subject, body)
+	sentinel(t)
+	require.ErrorIs(t, err, refusal, "%s was not refused: %v", subject, msg)
+}
+
 // requireAPIError requires conn's request on subject with body to be answered by JetStream's API
 // error id, such as natsserver.JSNotEnabledForAccountErr.
 func requireAPIError(t *testing.T, conn *natsgo.Conn, subject string, body []byte, id natsserver.ErrorIdentifier) {
