@@ -22,11 +22,13 @@ bun run docs:dev     # generate the reference pages, then serve with live reload
 bun run docs:build   # generate the reference pages, then build into docs/site/dist/
 ```
 
-`bazel test //docs/site:typecheck` checks the site's types.
-Run `bun run lint` in this directory to check the site's formatting and lint rules.
-After the build, `.github/scripts/check-private-names.sh docs/site/dist` (from the repository
-root) fails on any built page, caption or file name that names the private deployment repository
-or the company, and on any built page or caption whose text names a private internal host.
+Run `bazel test --config=ci --nozip_undeclared_test_outputs //docs/site:build` to build the site and take screenshots against a fresh PostgreSQL server.
+Bazel supplies PostgreSQL, Chromium and Bun.
+Find the rendered site in `docs/site/build/test.outputs/dist` under the directory printed by `bazel info --config=ci bazel-testlogs`.
+The same test outputs contain screenshots, capture timings and logs.
+
+Run `bazel test //docs/site:typecheck` to check the site's types.
+Run `bun run lint` in this directory to check formatting and lint rules.
 
 ## Links between pages
 

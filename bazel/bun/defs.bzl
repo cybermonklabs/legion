@@ -419,6 +419,7 @@ def bun_script_test(
         deadline = None,
         overlay = None,
         tools = [],
+        git_index = False,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -441,13 +442,14 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
+      git_index: index the declared source files in the copy for a script that runs git ls-files.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, store_in_copy = store_in_copy, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, store_in_copy = store_in_copy, git_index = git_index, **kwargs)
 
 # The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
 # Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc

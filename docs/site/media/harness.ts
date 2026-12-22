@@ -15,7 +15,7 @@ import {
 import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
-const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
+const WEB_DIST = process.env.DISPATCH_E2E_WEB_DIST ?? join(REPO, "packages/dispatch/web/dist");
 /** Scratch output (server logs, raw recordings, narration cache); gitignored. */
 export const WORK = join(import.meta.dir, ".work");
 
@@ -76,7 +76,7 @@ async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
  *  unset, the OS chooses, so a docs run and an e2e run share a machine without a port of their
  *  own. */
 export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
-  if (!existsSync(WEB_DIST)) {
+  if (!existsSync(join(WEB_DIST, "index.html"))) {
     throw new Error(
       `${WEB_DIST} is missing: build the dashboard first (cd packages/dispatch && bun run build:web).`
     );
