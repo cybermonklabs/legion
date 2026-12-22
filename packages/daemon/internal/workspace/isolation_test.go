@@ -946,7 +946,7 @@ func TestTheRunnerRefusesAWorkspaceWhoseRepoIsNotARegularFile(t *testing.T) {
 // naming the bound, rather than read whole: a tree agent can write the file, and the runner reads
 // it before each jj command, under whatever its caller holds (the tmux daemon's store lock among
 // them). The file is gitdirLimit bytes, one more than the bound readGitdir answers, and the read's
-// answer is waited for with no span of its own (testwait.Receive).
+// answer is waited for with testwait.Receive.
 func TestWorkspaceRepositoryRefusesAPointerLargerThanAnyPath(t *testing.T) {
 	t.Parallel()
 	jjDir := filepath.Join(t.TempDir(), ".jj")
