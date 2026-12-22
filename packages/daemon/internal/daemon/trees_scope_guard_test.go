@@ -136,6 +136,8 @@ func representative(fact intake.Fact, issue, repo string, number int, branch, he
 		set("Status", "in_progress")
 		set("HandedOver", true)
 		set("Seq", int64(2))
+	case intake.DispatchCheckState:
+		set("Seq", int64(2))
 	case intake.DispatchAskClosed:
 		set("State", "answered")
 	case intake.WaitDeclared:
@@ -202,6 +204,7 @@ func TestNoTreeScopedFactTypeFallsBack(t *testing.T) {
 	}
 	pool := isolatedOutboxPool(t)
 	w := guardRuntime(t, pool)
+	seedTreesCoreProjects(t, pool, "CAPTURE")
 	seedLiveTree(t, pool, tree)
 	seedTickMirror(t, pool, tree, "in_progress", 1)
 	head := strings.Repeat("a", 40)

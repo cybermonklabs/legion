@@ -141,6 +141,7 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 	pool := isolatedOutboxPool(t)
 	rootProject := projectOf(v.root)
 	signing, registering := secondPool(t, pool, "LEGION"), secondPool(t, pool, rootProject)
+	seedTreesCoreProjects(t, pool, "LEGION", rootProject)
 	seedRestingAncestor(t, pool, restingAncestor)
 	openTree(t, signing, "LEGION", restingAncestor)
 	records := record.NewStore()
@@ -170,7 +171,15 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 		Serves: []string{"dispatch://LEGION-1/spec#b-r1@v3"}, Reason: v.root + " delivers r1 of LEGION-1.", Session: "session-architect"}
 	registration := intake.GateRegistered{Issue: v.root, ArtifactID: "artifact-" + strings.ToLower(v.root), Version: 1, DispatchVersion: 1,
 		Since: record.EventMark{Seq: 5}, Basis: &basis, ViewOf: restingAncestor}
-	signOff := intake.SignOff{Issue: restingAncestor, By: architectTopicToken(t, restingAncestor), Generation: 1}
+	var entry record.StepEntry
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		entry, err = openStepNow(ctx, tx, records, restingAncestor)
+		return err
+	}); err != nil {
+		t.Fatalf("read the sign-off's current entry: %v", err)
+	}
+	signOff := intake.SignOff{Issue: restingAncestor, By: architectTopicToken(t, restingAncestor), Generation: 1, Entry: entry}
 
 	held := newTreesHold()
 	t.Cleanup(held.let)
@@ -238,16 +247,32 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 			t.Fatalf("design gates of %s after its refused registration = %d, %v; want none", v.root, gates, err)
 		}
 	}
-	// Each fact ran under exactly the scopes its run names: in the first run both shared; in the
-	// second the sign-off exclusive; in the third the registration shared and then, after its
-	// planted write's fence, exclusive. A fact that fell back for any other reason would not test
-	// the run it names, so the run fails on it.
+	// Every first attempt uses the intended mode. When registration goes first, the sign-off
+	// learns of the new dependency only after its first take. It must roll back and hold the
+	// new root's tree (or its project's exclusive barrier) before reading that root's phase.
 	want = map[string]string{"registration": "trees", "sign-off": "trees"}
 	if v.signOffExclusive {
 		want["sign-off"] = "exclusive"
 	}
+	if registrationFirst {
+		want["sign-off"] += " exclusive"
+	}
 	if v.registrationFallsBack {
 		want["registration"] = "trees exclusive"
+	}
+	var wantFallbacks []string
+	if v.registrationFallsBack {
+		wantFallbacks = append(wantFallbacks, "intake.GateRegistered (fence)")
+	}
+	if registrationFirst {
+		reason := "needs exclusive"
+		if v.signOffExclusive {
+			reason = "fence"
+		}
+		wantFallbacks = append(wantFallbacks, "intake.SignOff ("+reason+")")
+	}
+	if got := fallbacks(); !slices.Equal(got, wantFallbacks) {
+		t.Errorf("fall backs = %v, want %v", got, wantFallbacks)
 	}
 	for name, kinds := range want {
 		var took []string

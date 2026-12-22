@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -113,6 +114,7 @@ func newTreesRig(t *testing.T, n int, at phase.Phase) *treesRig {
 	// The fixture's writes are the rig daemon's project's, as that daemon's pool names it, so the
 	// cross-project fence refuses none of them (LGT04) and no fixture write counts as a fallback.
 	st.Pool().UseProject(cfg.Project)
+	seedTreesCoreProjects(t, pool, cfg.Project)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -687,4 +689,13 @@ func (r *treesRig) heldPID(root string) int32 {
 		return pid != 0
 	})
 	return pid
+}
+
+// seedTreesCoreProjects keeps the one-time exclusive bootstrap out of a test of a fact's scope.
+func seedTreesCoreProjects(t *testing.T, pool *store.Pool, projects ...string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into core_obligation_tables (core, project, state)
+		select $1, p, '{"Table":{}}' from unnest($2::text[]) p on conflict do nothing`, workflowcore.Name, projects); err != nil {
+		t.Fatalf("seed the workflow core for %v: %v", projects, err)
+	}
 }

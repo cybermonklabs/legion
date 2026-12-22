@@ -119,6 +119,7 @@ func TestAnIssueBranchPushMovesItsBasedPullRequestUnderTheSharedScope(t *testing
 	// Not parallel: UseHooks applies to the process.
 	pool := migratedPool(t)
 	seedBasePushTree(t, pool)
+	seedInitializedWorkflowCore(t, pool, "LEGION")
 	const branch = "legion/LEGION-208"
 	if _, err := pool.Exec(t.Context(), `update pull_requests set base = $1 where issue = 'LEGION-209'`, branch); err != nil {
 		t.Fatal(err)

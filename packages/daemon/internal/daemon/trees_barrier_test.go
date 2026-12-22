@@ -81,7 +81,20 @@ func TestTheExclusiveBarrierBlocksAnUnrelatedTree(t *testing.T) {
 	adopted := adoptOutside(r, "adoption")
 	adoption.await(t, "the adoption")
 	checks := r.publishChecks(c, 1)
-	waiter := r.waitOn("ShareLock", "the settlement of "+c.key)
+	var waiter int32
+	testwait.Until(t, "the unrelated settlement to wait on the barrier or commit", func() (map[int32]string, bool) {
+		waiters := r.barrierWaiters()
+		for pid, mode := range waiters {
+			if mode == "ShareLock" {
+				waiter = pid
+				return waiters, true
+			}
+		}
+		return waiters, r.applied("github", checks)
+	})
+	if waiter == 0 {
+		t.Fatalf("the settlement of %s committed while the adoption held the barrier", c.key)
+	}
 	if keys := r.treeKeysOf(waiter); len(keys) != 0 {
 		t.Fatalf("the waiting fact holds tree keys %v, want none while it waits on the barrier", keys)
 	}

@@ -184,8 +184,8 @@ func typeScope(fact Fact) treelock.Scope {
 		// open class), so it takes no tree.
 		return treelock.None()
 	case CatchUpApplied, MergeRead:
-		// Its own transaction runs admission's promotion pass (admit's passFact), which reads the
-		// whole project.
+		// Catch-up runs a promotion pass in its own transaction. A merge read promotes in its
+		// transaction when it writes a placement. Both can read the whole project's admission state.
 		return treelock.Exclusive()
 	case Handover, ReparentRead:
 		// A move between trees (spec R2's cross-tree operations).

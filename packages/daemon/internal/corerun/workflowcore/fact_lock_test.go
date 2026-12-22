@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -29,8 +30,8 @@ import (
 // gateCheckingEngine checks the locks on a different connection while the real carrier runs.
 type gateCheckingEngine struct {
 	workflowcore.Engine
-	pool  *pgxpool.Pool
-	seen  atomic.Int32
+	pool *pgxpool.Pool
+	seen atomic.Int32
 }
 
 func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
@@ -60,14 +61,29 @@ func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue strin
 
 const otherLockIssue = "LEGION-209"
 
-func seedOtherLockTree(r *rig) {
+func seedLockTree(r *rig, key string) {
 	r.t.Helper()
-	recordtest.Seed(r.t, r.pool, record.Issue{Key: otherLockIssue, Tree: otherLockIssue, Project: rigProject,
-		Title: "other root", Phase: phase.Planning, Generation: 7, Status: "in_progress", Rank: "U"}, phase.Planning)
+	recordtest.Seed(r.t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: key, Project: rigProject, Title: key, Phase: phase.Planning, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
+}
+
+func seedOtherRestingRoot(r *rig, ancestor string) {
+	r.t.Helper()
+	seedLockTree(r, otherLockIssue)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		// This root rests on a different ancestor, not on the report's issue.
-		return record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: otherLockIssue, ArtifactID: "other-spec",
-			LatestVersion: 1, EverOpened: true, RestsOn: []string{"LEGION-210"}})
+		records := record.NewStore()
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: otherLockIssue, Step: record.DesignStepSpec, ArtifactID: "other-spec",
+			LatestVersion: 1, EverOpened: true, RestsOn: []string{ancestor}}); err != nil {
+			return err
+		}
+		roots, err := record.RestingRoots(ctx, tx, records, ancestor)
+		if err != nil {
+			return err
+		}
+		if len(roots) != 1 || roots[0].Key != otherLockIssue {
+			return fmt.Errorf("seeded resting roots on %s = %+v, want only %s", ancestor, roots, otherLockIssue)
+		}
+		return nil
 	})
 }
 
@@ -94,7 +110,9 @@ func TestADirectComposedApplyHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T
 	t.Parallel()
 	r, report := planned(t)
 	seedComposition(r)
-	seedOtherLockTree(r)
+	const otherAncestor = "LEGION-210"
+	seedLockTree(r, otherAncestor)
+	seedOtherRestingRoot(r, otherAncestor)
 	runner, flow := lockCheckingRunner(r)
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
@@ -104,6 +122,38 @@ func TestADirectComposedApplyHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T
 	}
 	if starts := r.starts(); len(starts) != 1 || starts[0].Obligation == nil {
 		t.Fatalf("starts = %+v, want the implementer's start carrying the owed obligation", starts)
+	}
+}
+
+func TestApplyInRefusesAnUnheldRestingRootOnTheSubject(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	seedComposition(r)
+	seedOtherRestingRoot(r, issueKey)
+	runner := r.runner()
+	event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
+
+	abort := errors.New("roll back without retrying the shared apply")
+	var refusal error
+	if err := store.TransactScoped(t.Context(), r.facts, "test an uncovered resting root", treelock.ForIssues(issueKey), func(ctx context.Context, tx pgx.Tx) error {
+		_, refusal = runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+		return abort
+	}); !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) || !strings.Contains(refusal.Error(), "load the state:") {
+		t.Fatalf("apply holding only %s, with %s resting on it = %v (outer: %v); want a scope refusal while loading the state",
+			issueKey, otherLockIssue, refusal, err)
+	}
+
+	if err := store.TransactScoped(t.Context(), r.facts, "test a covered resting root", treelock.ForIssues(issueKey, otherLockIssue), func(ctx context.Context, tx pgx.Tx) error {
+		result, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+		if err != nil {
+			return fmt.Errorf("apply holding both trees, without an exclusive retry: %v", err)
+		}
+		if !result.Spent || result.Repeat {
+			return fmt.Errorf("apply holding both trees = %+v, want the first application of the report", result)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -128,7 +178,7 @@ func TestAComposedPointHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T) {
 func TestApplyInRefusesAnUnheldTreeBeforeLockingComposition(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	seedOtherLockTree(r)
+	seedLockTree(r, otherLockIssue)
 	seedComposition(r)
 	runner := r.runner()
 	event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
@@ -148,10 +198,13 @@ func TestApplyInRefusesAnUnheldTreeBeforeLockingComposition(t *testing.T) {
 	}
 	if err := store.TransactScoped(t.Context(), r.facts, "test a covered subject's apply", treelock.ForIssues(issueKey), func(ctx context.Context, tx pgx.Tx) error {
 		result, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
-		if err == nil && (!result.Spent || result.Repeat) {
+		if err != nil {
+			return fmt.Errorf("apply under the subject's tree, without an exclusive retry: %v", err)
+		}
+		if !result.Spent || result.Repeat {
 			return fmt.Errorf("the covered apply answered %+v, want the first application of the report", result)
 		}
-		return err
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

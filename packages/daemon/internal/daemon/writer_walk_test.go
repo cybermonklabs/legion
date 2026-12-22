@@ -226,7 +226,6 @@ var wantLockSites = []string{
 	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.ForIssues(subject))",
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.ForIssues(p.Issue))",
 	"internal/corerun/apply.go Runner.lock treelock.RequireIssues(treelock.RequireIssues)",
-	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
 	"internal/corerun/workflowcore/composed.go composedCore.carryTable treelock.RequireIssues(treelock.RequireIssues)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",

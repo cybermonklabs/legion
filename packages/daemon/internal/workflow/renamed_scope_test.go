@@ -32,6 +32,7 @@ func TestARenamedRepositorysPullRequestFactTakesItsTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			openTree(t, pool)
+			seedInitializedWorkflowCore(t, pool, "LEGION")
 			parent := "LEGION-208"
 			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
 				Repo: tc.recorded, GitHubRepo: tc.recorded, DefaultBranch: "main", Phase: phase.Implementing,
