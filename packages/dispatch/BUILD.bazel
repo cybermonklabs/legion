@@ -1735,6 +1735,15 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "browser_target_rows_reader",
+    srcs = [
+        "e2e/leg-rows.ts",
+        "e2e/tools/dispatch-browser-target-rows.ts",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 

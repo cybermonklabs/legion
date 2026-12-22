@@ -126,6 +126,7 @@ printf '# comment\nbuild:ci --lockfile_mode=error\n' > "$root/.bazelrc"
 reader=
 if [ -n "${CI_LEG_TEST_BAZEL_CACHE:-}" ]; then
   reader="$script_dir/../../$CI_LEG_TEST_BAZEL_CACHE"
+  [[ $CI_LEG_TEST_BAZEL_CACHE != /* ]] || reader=$CI_LEG_TEST_BAZEL_CACHE
   [ -x "$reader" ] || { echo "ci-leg.test.sh: CI_LEG_TEST_BAZEL_CACHE names no program: $reader" >&2; exit 1; }
   echo "bazel-cache verdict: the real reader, $CI_LEG_TEST_BAZEL_CACHE"
 else
@@ -266,10 +267,33 @@ case "$command" in
     esac
     ;;
   test)
-    bep=
+    bep= patterns= uncached=false
     for argument in "$@"; do
-      case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
+      case "$argument" in
+        --build_event_json_file=*) bep=${argument#*=} ;;
+        --target_pattern_file=*) patterns=${argument#*=} ;;
+        --nocache_test_results) uncached=true ;;
+      esac
     done
+    if [ -n "${STUB_BROWSER_RECOVERY:-}" ]; then
+      selected=$(< "$patterns")
+      printf '%s %s\n' "$uncached" "${selected//$'\n'/ }" >> "$RUNNER_TEMP/test-invocations"
+      case "$uncached:$selected" in
+        "false:""$(< "$RUNNER_TEMP/ci-targets/parts/test-browser-1.txt")")
+          cp -- "$STUB_ORDINARY_BEP" "$bep"
+          exit "${STUB_ORDINARY_EXIT:-0}"
+          ;;
+        true://packages/dispatch:e2e_firefox_alone)
+          # A subsequent Bazel command need not keep other targets' local files.
+          rm -rf "$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_webkit_alone" \
+            "$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_chromium_alone"
+          cp -R -- "$STUB_BROWSER_RECOVERY/firefox/." "$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_firefox_alone/"
+          cp -- "$STUB_BROWSER_RECOVERY/retry.json" "$bep"
+          exit 0
+          ;;
+        *) echo "unexpected browser test invocation: $uncached:$selected" >&2; exit 2 ;;
+      esac
+    fi
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
       "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
@@ -348,6 +372,15 @@ case "$command" in
         case "$1" in
           verdict)
             [ -z "${STUB_READER:-}" ] || exec "$STUB_READER" "$@"
+            if [ -n "${STUB_BROWSER_RECOVERY:-}" ]; then
+              jq -s '
+                [.[] | select(.id.testResult) | {label: .id.testResult.label, complete: true,
+                  outcome: (if .testResult.status == "PASSED" then "PASS" else "FAIL" end), reasons: []}]
+                | {targets: ., complete: true, reasons: [],
+                   outcome: (if any(.[]; .outcome == "FAIL") then "FAIL" else "PASS" end)}
+              ' "${!#}"
+              exit
+            fi
             uuid=$(jq -r 'select(.started) | .started.uuid' "${!#}")
             jq --argjson work "${STUB_TEST_WORK_JSON:-null}" '.test_work = $work' "$STUB_VERDICTS/$uuid.json"
             ;;
@@ -496,6 +529,7 @@ new_case() {
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
     STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
     CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS
+  unset STUB_BROWSER_RECOVERY
   # No case runs the real planted kill (sudo systemd-run): a case that reads the counts names its own.
   export CI_LEG_OOM_CONTROL=:
   event=pull_request
@@ -548,6 +582,160 @@ manifest_sha() {
   sum=$(sha256sum < "$temp/ci-targets/selection.json")
   echo "${sum%% *}"
 }
+
+browser_label() { printf '//packages/dispatch:e2e_%s_alone' "$1"; }
+
+# browser_events <project> <status> <local|remote|executed>: target events from one Bazel test.
+browser_events() {
+  local project=$1
+  jq -nc --arg label "$(browser_label "$project")" --arg status "$2" --arg cache "$3" \
+    --arg log "file://$temp/testlogs/packages/dispatch/e2e_${project}_alone/test.log" '
+    {label: $label, configuration: {id: "browser-config"}} as $target
+    | ($target + {run: 1, shard: 1, attempt: 1}) as $attempt
+    | {id: {targetConfigured: {label: $label}}, children: [{targetCompleted: $target}],
+       configured: {targetKind: "sh_test rule", testSize: "MEDIUM"}},
+      {id: {targetCompleted: $target}, children: [{testResult: $attempt}, {testSummary: $target}],
+       completed: {success: true}},
+      {id: {testResult: $attempt}, testResult: {status: $status, testAttemptDurationMillis: "1000",
+       cachedLocally: ($cache == "local"), executionInfo: {cachedRemotely: ($cache == "remote")},
+       testActionOutput: [{name: "test.log", uri: $log}]}},
+      {id: {testSummary: $target}, testSummary: {overallStatus: $status, totalRunCount: 1,
+      runCount: 1, shardCount: 1, attemptCount: 1, totalNumCached: (if $cache == "executed" then 0 else 1 end)}}'
+}
+
+browser_outputs() {
+  local dir=$1 project=$2
+  mkdir -p "$dir/test.outputs/"{blob-report,rows}
+  printf 'fixture report\n' > "$dir/test.outputs/blob-report/report-alone-$project-alone.zip"
+  printf '3\n' > "$dir/test.outputs/rows/alone-$project-alone.txt"
+}
+
+browser_cache_leg() {
+  local sibling=$1 missing=${2:-both} projects=(firefox webkit) project labels expected_status=0
+  if [ "$sibling" = failed ]; then
+    projects+=(chromium)
+    expected_status=1
+  fi
+  labels=$(printf '//packages/dispatch:e2e_%s_alone\n' "${projects[@]}" | jq -R . | jq -s .)
+  select_leg test-browser 1 "$labels"
+  printf '%s\n' "${projects[@]}" | jq -Rn '
+    {targets: [inputs | {label: ("//packages/dispatch:e2e_" + . + "_alone"), project: (. + "-alone")}]}
+  ' > "$temp/ci-targets/browser-expected.json"
+  local logs="$temp/testlogs/packages/dispatch"
+  for project in "${projects[@]}"; do
+    mkdir -p "$logs/e2e_${project}_alone"
+    printf 'original %s log\n' "$project" > "$logs/e2e_${project}_alone/test.log"
+  done
+  browser_outputs "$logs/e2e_webkit_alone" webkit
+  if [ "$missing" != both ]; then
+    local firefox="$logs/e2e_firefox_alone"
+    browser_outputs "$firefox" firefox
+    case "$missing" in
+      count) rm "$firefox/test.outputs/rows/alone-firefox-alone.txt" ;;
+      blob) rm "$firefox/test.outputs/blob-report/report-alone-firefox-alone.zip" ;;
+      neither) ;;
+    esac
+  fi
+  browser_outputs "$temp/firefox" firefox
+  printf 'rerun firefox log\n' > "$temp/firefox/test.log"
+  {
+    echo '{"id":{"started":{}},"started":{"uuid":"first-browser-run","command":"test"}}'
+    browser_events firefox PASSED remote
+    browser_events webkit PASSED local
+    if [ "$sibling" = failed ]; then
+      browser_events chromium FAILED executed
+      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":3,"name":"TESTS_FAILED"}}}'
+    else
+      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+    fi
+    echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+  } > "$temp/first.json"
+  {
+    echo '{"id":{"started":{}},"started":{"uuid":"retry-browser-run","command":"test"}}'
+    browser_events firefox PASSED executed
+    echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+    echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+  } > "$temp/retry.json"
+  export STUB_BROWSER_RECOVERY="$temp" STUB_ORDINARY_BEP="$temp/first.json" STUB_ORDINARY_EXIT=0
+  if [ "$sibling" = failed ]; then export STUB_ORDINARY_EXIT=3; fi
+  export BROWSER_IMAGE=browser-image BROWSER_CONTAINER_OPTIONS=''
+  leg service test-browser 1
+  check "the browser service step succeeds" "$(is "$status" 0)"
+  leg ordinary test-browser 1
+  printf '%s\n' "$out" "$err"
+  check "the ordinary step leaves evidence for the verdict" "$(is "$status" 0)"
+  leg evidence test-browser 1 ordinary
+  check "the browser leg keeps its evidence" "$(is "$status" 0)"
+  leg verdict test-browser 1
+  printf '%s\n' "$out" "$err"
+  check "the leg verdict exits $expected_status" "$(is "$status" "$expected_status")"
+  if [ "$sibling" = failed ]; then
+    check "the verdict still names the failing sibling" "$(contains "$err" "$(browser_label chromium): FAIL")"
+  fi
+}
+
+if [ "${1:-}" = --browser-cache-artifacts ]; then
+  new_case "browser cache recovery artifacts"
+  browser_cache_leg passed
+  mkdir -p "$2/ci-targets" "$2/bazel-bep-test-browser-1"
+  cp -R "$temp/ci-targets/." "$2/ci-targets/"
+  cp -R "$temp/leg/." "$2/bazel-bep-test-browser-1/"
+  summary "browser cache recovery artifact producer"
+  exit 0
+fi
+
+for sibling in passed failed; do
+  new_case "recover an incomplete cached browser pass; sibling $sibling"
+  browser_cache_leg "$sibling"
+  invocation=$(< "$temp/test-invocations")
+  check "only the incomplete cached target reruns, in one invocation without test cache" \
+    "$(is "$(printf '%s\n' "$invocation" | sed -n '2,$p')" "true $(browser_label firefox)")"
+  ordinary="$temp/leg/ordinary"
+  records=$(jq -rs 'map([.id.label, .status, .execution] | join(" ")) | sort | .[]' "$ordinary/test-results.jsonl")
+  expected="$(browser_label firefox) PASSED executed"$'\n'"$(browser_label webkit) PASSED reused-local"
+  if [ "$sibling" = failed ]; then
+    expected="$(browser_label chromium) FAILED executed"$'\n'"$expected"
+  fi
+  check "results file has one final result per target, including its original siblings" "$(is "$records" "$expected")"
+  for kind in testResult testSummary targetCompleted; do
+    labels=$(jq -rs --arg kind "$kind" 'map(.id[$kind].label // empty) | sort | .[]' "$ordinary/bep.json")
+    check "the merged build events have exactly one $kind per requested target" \
+      "$(is "$labels" "$(LC_ALL=C sort "$temp/ci-targets/parts/test-browser-1.txt")")"
+  done
+  for entry in 'firefox rerun' 'webkit original'; do
+    read -r project origin <<< "$entry"
+    log="$ordinary/testlogs/packages/dispatch/e2e_${project}_alone/test.log"
+    check "the $project evidence retains the $origin log" "$(is "$(cat "$log")" "$origin $project log")"
+  done
+  if [ "$sibling" = failed ]; then
+    check "the failed sibling's log survives" \
+      "$(is "$(cat "$ordinary/testlogs/packages/dispatch/e2e_chromium_alone/test.log")" 'original chromium log')"
+  fi
+  if [ "$sibling" = passed ]; then
+    mkdir "$temp/records"
+    cp -R "$temp/leg" "$temp/records/bazel-bep-test-browser-1"
+    status=0
+    out=$(bun "$script_dir/../../packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts" \
+      --expected "$temp/ci-targets/browser-expected.json" --records "$temp/records" 2>&1) || status=$?
+    printf '%s\n' "$out"
+    check "the real browser reader accepts the artifacts of a passing leg" "$(is "$status" 0)"
+  fi
+done
+
+for missing in blob count neither; do
+  new_case "browser cache has one missing file ($missing), or both files (neither)"
+  browser_cache_leg passed "$missing"
+  invocations=$(< "$temp/test-invocations")
+  expected=''
+  if [ "$missing" != neither ]; then expected="true $(browser_label firefox)"; fi
+  check "the second invocation exists only if a file is missing" \
+    "$(is "$(printf '%s\n' "$invocations" | sed -n '2,$p')" "$expected")"
+done
+
+if [ "${1:-}" = --browser-cache-tests ]; then
+  summary "ci-leg.sh browser cache recovery"
+  exit 0
+fi
 
 # ------------------------------------------------------------------------------- the empty part
 
