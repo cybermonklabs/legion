@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -227,8 +229,10 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 				want: Push{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: "head-captured", Pusher: "author", Sender: "author"}},
 			// A deletion names no head, and the branch may be the base of another pull request, so
 			// it is the base push every other branch's deletion is.
-			{name: "the deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": record.NoCommit}),
-				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: record.NoCommit}},
+			{name: "the deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": strings.Repeat("0", 40)}),
+				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: strings.Repeat("0", 40)}},
+			{name: "a SHA-256 repository's deletion of the linked pull request's head branch", file: "push.json", fields: onBranch(linkedHead, map[string]string{"after": strings.Repeat("0", 64)}),
+				want: BasePush{Repo: "acme/deploy", Branch: linkedHead, Before: "before-captured", After: strings.Repeat("0", 64)}},
 			{name: "a push of a branch no link heads", file: "push.json", fields: onBranch("main", nil),
 				want: BasePush{Repo: "acme/deploy", Branch: "main", Before: "before-captured", After: "head-captured"}},
 			{name: "a fork's pull request on legion/ACME-5768", file: "pr-opened.json", fields: map[string]string{"repo": "acme/widgets",
@@ -440,7 +444,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		// A hang guard, not the subject, as in TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction:
 		// the row counts the fact lock's statements exactly, so no delivery may fall due again.
 		spec.AckWait = testwait.Remaining(t)
-		consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(counted), spec)
+		consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(counted), spec)
 		if err != nil {
 			t.Fatalf("OpenConsumers: %v", err)
 		}

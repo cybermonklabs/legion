@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -48,9 +49,9 @@ import (
 // live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
 // bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
-// boot's wait for GitHub's answer to a read of every row (startRead), which the test binary's
-// deadline bounds, since the start read reads the rows one after another and that wait grows with
-// the rows of the boot.
+// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
+// since the start read reads the rows one after another and that wait grows with the rows of the
+// boot.
 const bootedReplayWait = 60 * time.Second
 
 // replayNumbers numbers the pull requests of every row of this process: the hooks are keyed by the
@@ -191,8 +192,8 @@ func (b *replayBoot) rewriteIssues(value any) {
 // replayRowSpec is what a row is seeded as: its name, the phase its issue stands in, whether its
 // issue's reviewer completed its round (a person's approval then decides it), whether its
 // implementer's claim is a launch the boot relaunches (the handoff route's), whether its facts take
-// no fact lock (intake.TestHooks.Unserialized), the branch of its pull request ("" for the issue's
-// own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
+// no project barrier (testpg.TransactUnserialized), the branch of its pull request ("" for the
+// issue's own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
 // and the facts spell.
 type replayRowSpec struct {
 	name         string
@@ -343,7 +344,7 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)
 	}
-	st, err := store.Open(ctx, b.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, b.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -365,8 +366,12 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}
 	b.board.show(key, status)
 	b.board.sequence(key, rank, 1)
-	restore := intake.UseTestHooksFor(number, intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
-		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact, Unserialized: spec.unserialized})
+	hooks := intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
+		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact}
+	if spec.unserialized {
+		hooks.Transact = testpg.TransactUnserialized
+	}
+	restore := intake.UseTestHooksFor(number, hooks)
 	t.Cleanup(restore)
 	b.mu.Lock()
 	b.rows = append(b.rows, r)
@@ -1537,7 +1542,9 @@ func (r *replayRow) connectImplementer() {
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
-		session = "ses_impl_" + randomSuffix(t)[:6]
+		// One booted daemon serves every row and refuses a session another of its claims recorded
+		// (claim.SessionHeldRefusal), so each row's implementer takes a session named for its issue.
+		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
 		OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: "agent-" + r.key, PluginContract: api.DaemonAPIVersion()}, false)

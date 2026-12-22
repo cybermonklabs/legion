@@ -76,7 +76,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 				phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
 				message: hold.MessageOf(podUpdateIssue, record.PullRequest{Repo: podUpdateRepo}, reviews), attributes: []any{"row", row.ID},
 				claimEnded: "ended", delivered: "delivered", reviews: reviews}
-			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
+			if err := rig.lane.deliverHeld(rig.ctx, row, held, rig.lane.supervisedClaim(token)); err != nil {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
 			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.message || delivered[0].topic != rig.roleTopic(reviewer) {
@@ -236,7 +236,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			live := liveClaim(1, token, sup.deps.PluginContract)
 			live.Token, live.Project, live.Tree, live.Issue, live.Role = token, "legion", "LEGION-208", "LEGION-208", role
 			live.State, live.ReviewLaunchHead, live.ReviewLaunchGeneration = supervise.StateIdle, "sha-2", live.Generation
-			if _, _, err := sup.Create(t.Context(), live, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), live, ""); err != nil {
 				t.Fatal(err)
 			}
 			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -246,14 +246,14 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),
 				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
-			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+			if err := runner.deliverHeld(t.Context(), row, held, runner.supervisedClaim(token)); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
 			}
 			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 				t.Fatalf("published %d times (%+v) into an incompatible pod, want none", attempts, delivered)
 			}
 			pods.pods = madePods(atReviewCommits("new-pod"))
-			if err := runner.deliverHeld(t.Context(), row, held); err != nil {
+			if err := runner.deliverHeld(t.Context(), row, held, runner.supervisedClaim(token)); err != nil {
 				t.Fatalf("%s's message after replacement = %v", role, err)
 			}
 			if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
@@ -264,7 +264,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 }
 
 // A held row ends its own hold when it ends undelivered, here because its claim has retired
-// (deliverHeld, releaseReviewHold), and the claim's machine's hold of its pending task stands.
+// (heldClaim, releaseReviewHold), and the claim's machine's hold of its pending task stands.
 //
 // The fault it guards: an end that dropped every hold of the claim, or none, left the walk dating
 // and naming the claim's wait from a delivery no longer held, or dropped the date of one still held.
@@ -277,7 +277,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	retired := liveClaim(1, token, sup.deps.PluginContract)
 	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
 	retired.State = supervise.StateRetired
-	if _, _, err := sup.Create(t.Context(), retired, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired, ""); err != nil {
 		t.Fatal(err)
 	}
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -294,8 +294,8 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	held := heldMessage{issue: record.Issue{Key: retired.Issue, Tree: retired.Tree, Repo: "acme/widgets", Phase: phase.Step},
 		token: token, role: "critic", what: "the held landed message", message: "go on at sha-2",
 		attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: true}
-	if err := runner.deliverHeld(t.Context(), row, held); err != nil {
-		t.Fatalf("the row of a retired claim = %v, want it ended undelivered", err)
+	if _, verdict, err := runner.validateHeldMessage(t.Context(), row, held); err != nil || verdict.Drop == "" {
+		t.Fatalf("the row of a retired claim = %v with verdict %+v, want it ended undelivered", err, verdict)
 	}
 	pods.mu.Lock()
 	holds := maps.Clone(pods.waiting[retired.Issue].holds)
@@ -403,7 +403,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	live := liveClaim(1, numbered, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = numbered, "legion", key, key, "critic", supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create critic-2's claim: %v", err)
 	}
@@ -502,10 +502,10 @@ func TestADeliveryWhoseRoleStoppedReviewingEndsItsHold(t *testing.T) {
 
 // A conflict notice the workflow no longer owes, and a merge-forward message it no longer
 // delivers, each end their own row's review hold when the outbox finishes them undelivered
-// (conflictRoleMessage, mergeForwardMessage, releaseReviewHold), and the claim's machine's hold of
-// its pending task stands. Each row was held while the critic's pod lacked its recorded review
-// commits; then the workflow stopped owing it (the notice names another generation of the issue;
-// the record holds no pull request for the merge forward).
+// (validateConflictNotice, validateMergeForwardMessage, releaseReviewHold), and the claim's
+// machine's hold of its pending task stands. Each row was held while the critic's pod lacked its
+// recorded review commits; then the workflow stopped owing it (the notice names another generation
+// of the issue; the record holds no pull request for the merge forward).
 //
 // The fault it guards: a finished row that did not release left its hold dating and naming the
 // critic's wait in the pod-update walk after nothing of it was held any more.

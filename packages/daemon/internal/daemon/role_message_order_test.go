@@ -26,7 +26,7 @@ func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *st
 	ctx := context.Background()
 	runner, sup, pool := hookRunner(t, publisher)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 		t.Fatalf("create the working implementer: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 
 // A conflict notice is not ordered with the other role messages to its role: an older conflict
 // notice still in the outbox holds no newer CI message back, and an older CI message still in the
-// outbox holds no newer conflict notice back, which runs its own rules (conflictRoleMessage) and
+// outbox holds no newer conflict notice back, which runs its own rules (validateConflictNotice) and
 // here finishes as one the workflow no longer owes.
 func TestOutboxConflictNoticesAreNotOrderedWithTheOtherRoleMessages(t *testing.T) {
 	t.Parallel()

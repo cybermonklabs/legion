@@ -122,7 +122,7 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	ctx := context.Background()
 	row := queueReviewerStart(t, pool, reviewerFirstMessage(t, 1))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}
 	row := mustOutboxRow(t, issue.Key, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: reviewWaitBase, Landed: reviewWaitHead, Base: "main", Phase: phase.Reviewing, PullRequest: 86}, time.Now())
 	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the early reviewer message", message: message, claimEnded: "ended", delivered: "delivered"}
-	if err := runner.deliverHeld(ctx, row, held); !errors.Is(err, wait.ErrWaiting) {
+	if err := runner.deliverHeld(ctx, row, held, runner.supervisedClaim(token)); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("delivery before launch = %v, want wait", err)
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
@@ -236,7 +236,7 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 	}
 	machine.Wait()
 	publisher.holdBy(func() string { return "ses-reviewer" })
-	if err := runner.deliverHeld(ctx, row, held); err != nil {
+	if err := runner.deliverHeld(ctx, row, held, runner.supervisedClaim(token)); err != nil {
 		t.Fatalf("delivery after launch: %v", err)
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != message || delivered[0].holder != "ses-reviewer" {
@@ -443,7 +443,7 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -469,7 +469,7 @@ func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 	reviewerWaitRig(t, sup, pool)
 	nextChangeWithoutPullRequest(t, pool, phase.Implementing)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Generation: 4, ServingGeneration: 1, State: supervise.StateFailed, FailureCause: supervise.CauseLaunchRefused,
 		Failure:  "launch failures ran out: the commits " + string(token) + " reviews: no pull request is recorded for LEGION-208",
 		FailedAt: time.Now().UTC(), Session: "ses-reviewer", SessionFile: t.TempDir() + "/session.jsonl"}, "")

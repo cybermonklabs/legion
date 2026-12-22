@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -294,7 +295,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, claims...)
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -518,7 +519,7 @@ func (r *podUpdateRig) worker() context.Context {
 // sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -2066,7 +2067,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Helper()
 	r.sup.stop()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store again: %v", err)
 	}
@@ -3011,8 +3012,7 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	}()
 
 	// The read is the answer of a call the test started: a read that waited on the decision would
-	// give none, and the wait gives up by name at the test binary's deadline (testwait.Receive),
-	// letting the held Resume go first.
+	// give none, and testwait.Receive gives up by name, letting the held Resume go first.
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
 	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)

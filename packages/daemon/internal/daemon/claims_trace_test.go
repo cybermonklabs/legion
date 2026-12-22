@@ -15,7 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // claimsTrace records statements, their arguments and the calling methods.
@@ -35,8 +37,8 @@ type tracedStatement struct {
 	PID uint32
 	// Begin is the begin statement of the transaction the statement was sent in, the last begin
 	// sent on its connection before it (a begin is its own), and empty where the connection was
-	// in no transaction. pgx sends a transaction's begin as a statement of its own
-	// (pgx.Conn.BeginTx), so the tracer sees it.
+	// in no transaction. A read-only transaction's begin is a statement of its own; a write's is
+	// the first statement of its opening batch, which the tracer records statement by statement.
 	Begin string
 	// Callers are the daemon's function frames at the moment pgx was called.
 	Callers []string
@@ -45,27 +47,52 @@ type tracedStatement struct {
 func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pid := conn.PgConn().PID()
-	if c.begun == nil {
-		c.begun = map[uint32]string{}
-	}
-	// The connection's status is the server's as it answered the last statement: idle, it is in
-	// no transaction, whatever begin it sent before.
-	if conn.PgConn().TxStatus() == 'I' {
-		delete(c.begun, pid)
-	}
-	if data.SQL == "begin" || strings.HasPrefix(data.SQL, "begin ") {
-		c.begun[pid] = data.SQL
-	}
 	var callers []string
 	if claimsRelation.MatchString(data.SQL) {
 		callers = claimsCallers()
 	}
-	c.sent = append(c.sent, tracedStatement{SQL: data.SQL, Args: slices.Clone(data.Args), PID: pid, Begin: c.begun[pid], Callers: callers})
+	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', callers)
 	return ctx
 }
 
 func (*claimsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TraceBatchStart records each statement of a batch, a write's opening batch among them, whose
+// first statement is the transaction's begin, as one statement sent.
+func (c *claimsTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idle := conn.PgConn().TxStatus() == 'I'
+	for i, query := range data.Batch.QueuedQueries {
+		var callers []string
+		if claimsRelation.MatchString(query.SQL) {
+			callers = claimsCallers()
+		}
+		c.record(conn, query.SQL, query.Arguments, idle && i == 0, callers)
+	}
+	return ctx
+}
+
+func (*claimsTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*claimsTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// record appends one statement sent on conn; the caller holds c.mu. idle is the connection's
+// status as the server answered the last statement before it: idle, it is in no transaction,
+// whatever begin it sent before. A batch reads it once, before its first statement.
+func (c *claimsTrace) record(conn *pgx.Conn, sql string, args []any, idle bool, callers []string) {
+	pid := conn.PgConn().PID()
+	if c.begun == nil {
+		c.begun = map[uint32]string{}
+	}
+	if idle {
+		delete(c.begun, pid)
+	}
+	if sql == "begin" || strings.HasPrefix(sql, "begin ") {
+		c.begun[pid] = sql
+	}
+	c.sent = append(c.sent, tracedStatement{SQL: sql, Args: slices.Clone(args), PID: pid, Begin: c.begun[pid], Callers: callers})
+}
 
 // mark is how many statements the trace holds: what a step sends is read from there (since).
 func (c *claimsTrace) mark() int {
@@ -84,10 +111,11 @@ func (c *claimsTrace) since(mark int) []tracedStatement {
 // tracedStore is a store on dsn's database whose every statement trace sees.
 func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), dsn, trace)
+	st, err := store.OpenGated(context.Background(), dsn, pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
+	testpg.ForProject(st.Pool())
 	t.Cleanup(st.Close)
 	return st
 }
@@ -205,7 +233,7 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 //     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
-//     QueuedRootsUnder, UnfilledIssues and UnnamedIssues;
+//     QueuedRootsUnder, UnfilledIssues, UnnamedIssues and PublicationIssues;
 //   - store.(*PodRecords).listenerClaim is ClaimByToken's and ClaimBySession's;
 //   - store.claimInRelease is ClaimInReleaseByToken's and ClaimInReleaseBySession's.
 //
@@ -213,13 +241,15 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 // appear between a shared sender's own transaction closure (claimWhere, claimColumn,
 // readClaimsOnly) and its catalog caller, so they are skipped too. The pool's and the
 // transaction's sends are platform/pg's ((*Pool).QueryText, QueryRowText, ExecText, and
-// (*storeTx).Query, QueryRow, Exec), behind store's Pool wrappers. None of these names is a
-// catalog function, so skipping them cannot hide a catalog read.
+// (*storeTx).Query, QueryRow, Exec), behind store's Pool wrappers, and a migration's are its
+// transaction's ((*MigrationTx).Exec, Query, QueryRow), behind the migrator's own closure. None
+// of these names is a catalog function, so skipping them cannot hide a catalog read.
 var claimsPlumbingFrames = []string{
 	"/daemon.(*claimsTrace).TraceQueryStart",
 	"/store.(*Pool).Query", "/store.(*Pool).QueryRow", "/store.(*Pool).Exec",
 	"/pg.(*Pool).QueryText", "/pg.(*Pool).QueryRowText", "/pg.(*Pool).ExecText",
 	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec",
+	"/pg.(*MigrationTx).Exec", "/pg.(*MigrationTx).Query", "/pg.(*MigrationTx).QueryRow",
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
@@ -357,12 +387,12 @@ func TestClaimsReadCallers(t *testing.T) {
 	}
 }
 
-// projectReads identifies callers whose plan rows read a project, a page or the whole database.
+// projectReads identifies callers whose plan rows read a project or a page of it.
 // A call stack cannot establish a query's selectivity.
 func projectReads(reads []claimsRead) []claimsRead {
 	return slices.DeleteFunc(slices.Clone(reads), func(read claimsRead) bool {
 		return !slices.ContainsFunc(read.methods, func(method claimsMethod) bool {
-			return method.kind == "project" || method.kind == "project-page" || method.kind == "boot-database"
+			return method.kind == "project" || method.kind == "project-page"
 		})
 	})
 }

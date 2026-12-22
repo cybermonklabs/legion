@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -143,7 +145,7 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 				}
 			}
 			actual := hex.EncodeToString(sum.Sum(nil))
-			if len(build.SeedSources.Templates) != 2 || actual != build.Digests["seed-source"] ||
+			if len(build.SeedSources.Templates) != 3 || actual != build.Digests["seed-source"] ||
 				actual != build.SeedSources.SourceSha256 {
 				t.Fatalf("release-owned-seed-prerequisite: %s combined selected seed source %s differs from %+v", build.Ref, actual, build.SeedSources)
 			}
@@ -266,13 +268,15 @@ type twoTreeHarness struct {
 	store                          *store.Store
 	viaSupport                     bool
 	issue                          string
+	tmuxPath, tmuxLinkDir          string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
 	t.Helper()
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
 	h := &twoTreeHarness{t: t, cfg: cfg, home: home, profile: profile + "-active", proxy: proxy, ca: ca, work: t.TempDir(),
 		socket:   takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port)),
-		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}}
+		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath, tmuxLinkDir: tmuxLinkDir}
 	t.Cleanup(h.close)
 	return h
 }
@@ -308,7 +312,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	client := h.prepareProfile(helpers)
 	h.prepareLaunchers()
 	h.activateProfile(gate)
-	for _, name := range []string{"tmux", "jj", "bun"} {
+	for _, name := range []string{"jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
 			h.t.Fatal(err)
 		}
@@ -377,7 +381,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "LATE_COMPLETION_PROMISE_RESOLUTIONS"
 	})
-	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), h.tmuxLinkDir, bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+h.home, "OMP_PROFILE="+h.profile, "TMUX_TMPDIR="+h.cfg.StateDir, "TMUX=",
 		"HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca,
 		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+h.ompLauncher)
@@ -527,7 +531,7 @@ func (h *twoTreeHarness) stop() {
 
 func (h *twoTreeHarness) close() {
 	h.stop()
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-server")
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-server")
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	_ = cmd.Run()
 }
@@ -544,7 +548,7 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	if found.Session == "" || found.Locator == nil || found.Locator.Tmux == nil {
 		h.t.Fatalf("pane-identities: %s has no registered tmux pane: %+v", token, found)
 	}
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "display-message", "-p", "-t", found.Locator.Tmux.Pane, "#{pane_pid}")
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "display-message", "-p", "-t", found.Locator.Tmux.Pane, "#{pane_pid}")
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	out, err := cmd.Output()
 	if err != nil {

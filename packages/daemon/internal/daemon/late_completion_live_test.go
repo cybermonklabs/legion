@@ -11,10 +11,9 @@
 // completed has its completion taken, and the daemon writes its review record.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
-// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. CI's
-// step-models-chain job selects that Claude Code test through Bazel with no script: with
-// LEGION_E2E_NATS_URL unset it takes the package's own broker (workflowNATS), and the job's
-// PostgreSQL service is its store.
+// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
+// step-models chain runs the Claude Code test on the target's own NATS and PostgreSQL, with
+// LEGION_E2E_NATS_URL unset.
 //
 // The unit tests already hold each half: pi-shared's handoff-record.test.ts the commit the tool
 // sends for a phase its claim has left, and internal/api's handoff_test.go and
@@ -79,6 +78,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -90,7 +90,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -100,6 +99,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -198,8 +198,13 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 }
 
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, including LEGION_OMP_PATH, with t.Setenv.
-	fixtureenv.Live(t)
+	// Not parallel: fixtureenv.Live restores the script's environment outside Bazel, and the
+	// proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name
+	// LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of
+	// restoring the runner's.
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
+		fixtureenv.Live(t)
+	}
 	proveLateCompletionPairing(t, runtime.BackendClaude)
 }
 
@@ -268,13 +273,15 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		claude.Binary = testbin.Claude(t)
 	}
-	for _, tool := range []string{"bun", "jj", "git"} {
-		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Fatalf("%s is not on PATH: %v", tool, err)
-		}
-		if tool == "bun" {
-			claude.Bun = path
+	// The Claude Code panes run this bun.
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude.Bun = bun
+	for _, tool := range []string{"jj", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Fatal(err)
 		}
 	}
 	var proof liveProof
@@ -306,7 +313,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			claim.RoleImplementer: backend, claim.RoleTester: backend, claim.RoleReviewer: backend, claim.RoleMerger: backend,
 		}
 	}
-	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +548,7 @@ func (r *lateCompletionLive) seed() {
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
 	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.st.Pool(), "the late completion's seed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: listed.Title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",

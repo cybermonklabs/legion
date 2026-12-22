@@ -222,7 +222,7 @@ func (r *newsReconcileRig) holder(issue string, role claim.Role, state supervise
 // given entry given, with a session to resume.
 func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource, given int64) *supervise.Machine {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: mustClaimToken(r.t, issue, role), Project: "legion", Tree: reconcileRoot,
 		Issue: issue, Role: role, State: state, Generation: 1, Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl",
 		SuspendedBy: by, GivenEntry: given}, "")
 	if err != nil {
@@ -242,10 +242,12 @@ func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 	r.inTx(func(tx pgx.Tx) error { return r.records.PutDesignChanges(r.ctx, tx, changes) })
 }
 
-// reconcile runs the tree's design_changes row as the attempt after attempts failed ones.
+// reconcile runs the tree's design_changes row as the attempt after attempts failed ones, its
+// validator first, as its descriptor runs it.
 func (r *newsReconcileRig) reconcile(attempts int) error {
 	r.t.Helper()
-	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
+	return runValidatedByHand(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts},
+		record.DesignNewsReconcile{}, r.runner.validateDesignChanges, r.runner.designChanges)
 }
 
 // recorded is the change set the record holds of pair, and whether it holds one.

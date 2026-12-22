@@ -571,8 +571,8 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 // first would race that start, which would then find the claim running and finish without acting,
 // so the session would start again with no word of why. A start that finishes without acting is
 // deleted, and the row's next attempt then resumes the claim. A start a wake queues after this read
-// finds the claim running and finishes without acting (the outbox's start executor,
-// record.SuperviseRequest.ExitWake), so no stale task reaches the session.
+// finds the claim running and finishes without acting (record.SuperviseRequest.ExitWake), so no
+// stale task reaches the session.
 //
 // The pause is read before the start. While a project's pause stands (Deps.Paused), nothing is
 // resumed and the delivery holds as a notice to a suspended root architect holds: the pause's
@@ -904,7 +904,7 @@ const (
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
 // a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
 // and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
-// in code, which docs/kubernetes.md's restatements name, and those two functions are the one
+// in code, which docs/kubernetes/idle-release.md's restatements name, and those two functions are the one
 // statement of the terms of each kind. It reads the run and the entry c serves as the owed answer
 // and the reminder hold read them (supervise.Claim.ServingAt, through pods.IdleClaim.ReadServing),
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
@@ -931,16 +931,8 @@ const (
 func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue,
 	c supervise.Claim) (pods.IdleClaim, backstopVerdict, error) {
 	generation := issue.Generation
-	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
-	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
-		return pods.IdleClaim{}, backstopNotStepsWorker, err
-	}
-	at, known := run.Phase()
-	if !known {
-		return pods.IdleClaim{}, backstopNotStepsWorker, nil
-	}
-	stands, err := records.StepStands(ctx, tx, issue.Key, generation, c.Token, at)
-	if err != nil || !stands {
+	run, at, works, err := openStepRun(ctx, records, tx, issue.Key, generation, c.Token)
+	if err != nil || !works {
 		return pods.IdleClaim{}, backstopNotStepsWorker, err
 	}
 	facts := []pods.IdleClaim{{Token: c.Token, Role: run.Role,
@@ -956,6 +948,31 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 		return f, backstopArmed, nil
 	}
 	return f, backstopNotOwed, nil
+}
+
+// openStepRun is the run token's claim works at an open step of issue's run generation, and that
+// step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
+// that run, its kind and role name a phase, and its step still stands at that phase
+// (record.Store.StepStands). works is false for a claim that works no such step: one whose step
+// has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
+// the one statement of that rule for the two readers that ask whether a claim works its issue now:
+// a released or pause-stopped claim's backstop (getsBackstop) and the background hold of another
+// claim's adoption of the issue's working copy (workflowRuntime.worksCurrentRun).
+func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
+	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
+	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
+		return record.Run{}, "", false, err
+	}
+	at, known := run.Phase()
+	if !known {
+		return record.Run{}, "", false, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	if err != nil || !stands {
+		return record.Run{}, "", false, err
+	}
+	return run, at, true, nil
 }
 
 // holdsUndeliveredEntryTask is whether c is of the first of the two kinds of claim that owe their

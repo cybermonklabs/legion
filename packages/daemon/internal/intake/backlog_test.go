@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -45,15 +46,14 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 	// the machine decide that: at consumerSpec's 200 ms it could free the backlog's first fact
 	// before the read is made, and at one minute, or at any window, a read the machine delayed
 	// past it was made after the release, once the rest of the backlog had drained, so the row
-	// passed whatever the consumer had fetched. The window is what is left of the test binary's
-	// deadline less 30 s (testwait.Remaining). While the hold lasts nothing else reaches this
-	// consumer, a reconnect excepted (the delivery mechanism: ConsumerSpec.HandlerLimit's comment
-	// in consume.go), and the progress keeper reports the held fact in progress every third of
-	// the window (spec.AckWait/3 in consume.go). The stop deferred further down ends the hold by
-	// cancelling the handling, so the fact's transaction fails on the cancelled context and the
-	// handling naks the message as the consumer stops.
+	// passed whatever the consumer had fetched. The window is testwait.Remaining. While the hold
+	// lasts nothing else reaches this consumer, a reconnect excepted (the delivery mechanism:
+	// ConsumerSpec.HandlerLimit's comment in consume.go), and the progress keeper reports the held
+	// fact in progress every third of the window (spec.AckWait/3 in consume.go). The stop deferred
+	// further down ends the hold by cancelling the handling, so the fact's transaction fails on the
+	// cancelled context and the handling naks the message as the consumer stops.
 	spec.AckWait = testwait.Remaining(t)
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -80,8 +80,7 @@ func TestABacklogIsDeliveredOnceWhileEachFactTakesItsAcknowledgementWindow(t *te
 
 	// The read waits for the server until the row's hang guards end (testwait.Remaining), in place
 	// of the five seconds nats.go gives a request whose context has no deadline.
-	read, cancelRead := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancelRead()
+	read := testwait.Context(t)
 	item, err := stream.Consumer(read, dispatchConsumerName(spec.Project))
 	if err != nil {
 		t.Fatalf("read the Dispatch consumer: %v", err)

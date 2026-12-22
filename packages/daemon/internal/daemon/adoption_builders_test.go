@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -92,7 +93,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -188,7 +189,7 @@ func (r *adoptionRig) admitClaims(claims ...supervise.Claim) {
 // with its agent's connection.
 func (r *adoptionRig) restoreClaims() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, "legion")
+	claims, err := snapshotClaims(r.ctx, r.st, "legion")
 	if err != nil {
 		r.t.Fatalf("read the seeded claims: %v", err)
 	}

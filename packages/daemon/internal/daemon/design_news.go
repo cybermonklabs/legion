@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -57,43 +58,22 @@ const designChangesAttempts = 3
 //     next reconcile asks the history again, nothing being told from the unread row while that
 //     one is pending (readNewsRecorded). So every read this row makes ends within its bounded
 //     attempts, and a merger held for the news is released then (mergerWaitsForTheDesignGate).
-//  4. In one transaction under the fact lock (intake.SerializeFacts), it settles each owed member
+//  4. In one transaction under the project barrier held exclusive, it settles each owed member
 //     (settleNews).
 //  5. In that same transaction, it settles the tree root's architect row, and queues the root
 //     architect's news-only start when that row is owed.
 //
-// A root the record no longer holds owes nothing, and the row finishes. So does a tree owed
+// The first step is the row's validator's (validateDesignChanges), which hands the executor what it
+// read. A root the record no longer holds owes nothing, and the row finishes. So does a tree owed
 // nothing at the first step, with no lock taken: every write that leaves news owed queues a
 // reconcile of its own, or finds one waiting (record.QueueDesignNews), and this row, running, does
 // not stand in for it (record.Store.DesignNewsWaiting), which holds a waiting row so no lane claims
 // it before that write commits. A tree owed an opening alone (record.OwedNews) names no pair of
 // versions, so it reads nothing of Dispatch or of the recorded change sets, and goes straight to
 // the settling.
-func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error {
-	if r.dispatch == nil {
-		return errors.New("design_changes executor has no Dispatch client")
-	}
-	var root *record.Issue
-	var owed record.TreeNews
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if root, err = r.records.Issue(ctx, tx, row.Issue); err != nil || root == nil {
-			return err
-		}
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, root.Tree)
-		owed = record.OwedNews(facts)
-		return err
-	}); err != nil {
-		return fmt.Errorf("read what the tree of %s owes of its approved design: %w", row.Issue, err)
-	}
-	if root == nil {
-		r.log.Info("outbox design_changes of a tree the record does not hold; finished without acting", "row", row.ID, "issue", row.Issue)
-		return nil
-	}
+func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow, _ record.DesignNewsReconcile, tree designChangesRead) error {
+	root, owed := tree.root, tree.owed
 	items := record.OwedNewsItems(owed, root.Tree)
-	if len(owed.Members) == 0 && !owed.ArchitectOwed() {
-		return nil
-	}
 	baselines, historyErr := r.resolveBaselines(ctx, row, items)
 	// A tree that names no pair, such as one owed an opening alone, has no change set to read.
 	var recorded map[record.VersionPair]record.DesignChanges
@@ -472,11 +452,11 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //
 // A tree that lingers, a member out of the workflow, one that merged, or one whose phase has no
 // holder is owed nothing (record.OwedNews), so nothing is queued for it. Each start reads again,
-// when it runs, what it carries and whether it may reach its claim (the start executor's
-// newsForStart and newsOnlyRefusal), since the record can move before then. The lines that say
-// what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a settlement
-// that rolls back says nothing, and one whose commit reply is lost says it once the store says it
-// committed.
+// when it runs, what it carries and whether it may reach its claim (the start's validator,
+// startNewsOf: newsForStart and newsOnlyRefusal), since the record can move before then. The
+// lines that say what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a
+// settlement that rolls back says nothing, and one whose commit reply is lost says it once the
+// store says it committed.
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
 	if err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -806,14 +786,11 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 }
 
 // queueDesignNews queues the reconcile of each of trees' news (record.QueueDesignNews), in one
-// transaction serialized with every fact (intake.SerializeFacts), which every writer of that row
+// transaction under the project barrier held exclusive, as every fact runs, which every writer of that row
 // takes so that none queues a second beside one still to run. The lanes are woken as it commits.
 func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) error {
 	now := time.Now().UTC()
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the queue with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "queue design news", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tree := range trees {
 			if err := record.QueueDesignNews(ctx, w.records, tx, tree, now); err != nil {
 				return err

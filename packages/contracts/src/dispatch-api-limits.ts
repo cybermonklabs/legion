@@ -79,6 +79,7 @@ export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 /** GET route patterns the dashboard can time when an Inbox press starts a read. */
 export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
+  comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
   issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
@@ -113,8 +114,9 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
  * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
  * them. It answers no entry that would take the count past this, and names that id and every id
- * after it in `left`, for a later request. The first id asked is always answered, so a body made
- * mostly of escaped characters is the one answer that can pass it. Generated into Go as
+ * after it in `left`, for a later request. The first id asked is always answered whole, its body
+ * and its `field_trees` alike, so a body made mostly of escaped characters, and a first entry
+ * whose trees pass the limit, are the answers that can pass it. Generated into Go as
  * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;

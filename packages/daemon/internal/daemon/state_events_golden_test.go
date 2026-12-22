@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -167,6 +168,15 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	return time.Time{}
 }
 
+func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
+	t.Helper()
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
+	}
+	return record.OutboxPublishKey(id, r.stamped(t, createdAt))
+}
+
 // onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
 // the time itself where it is the instant of a step, since every time the rig hands a write is its
 // clock's instant (now), and otherwise the fixed instant of a time the database stamped (stamped),
@@ -286,7 +296,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		decodeState(t, publish.topic, publish.message, publish.key, encoded)
 		step.Messages = append(step.Messages, listenerEnvelope{
 			EventID: stateGoldenID("event", message.FirstSeq), Source: "agent", SourceEventID: stateGoldenID("source event", message.FirstSeq),
-			Topic: publish.topic, DedupeKey: publish.key, IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
+			Topic: publish.topic, DedupeKey: r.fixedKey(t, publish.key), IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
 			Payload: string(encoded), TraceID: stateGoldenID("trace", message.FirstSeq),
 		})
 	}
@@ -433,7 +443,9 @@ func TestStateEventsGolden(t *testing.T) {
 		write func(t *testing.T)
 	}{
 		{"the daemon boots", func(t *testing.T) {
-			if err := r.workflow.queueStateBoot(ctx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion); err != nil {
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.workflow.queueStateBoot(ctx, tx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion, nil)
+			}); err != nil {
 				t.Fatalf("queue the boot event: %v", err)
 			}
 			if _, err := r.claims.RecordBoot(ctx, r.cfg.Project, r.now); err != nil {
@@ -452,6 +464,9 @@ func TestStateEventsGolden(t *testing.T) {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {
+					return err
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err
 				}
 				_, err := r.scoped.OpenTreeLifecycle(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
@@ -526,6 +541,22 @@ func TestStateEventsGolden(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				return r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-2", Project: "LEGION", Seq: 2,
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8", "LEGION-9"})})
+			})
+		}},
+		// The root's spec gate opens and closes on the lane: its registration, which holds the
+		// tree's work, is a designGate change of the spec step from null to closed, and a person's
+		// approval of its version moves it to open. Dispatch observes neither.
+		{"the root's architect registers its spec", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1})
+			})
+		}},
+		{"a person approves the root's spec", func(t *testing.T) {
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
+					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1, ApprovedVersion: new(1),
+					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
 			})
 		}},
 	}

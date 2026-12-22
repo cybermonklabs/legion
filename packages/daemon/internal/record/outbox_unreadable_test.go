@@ -70,6 +70,8 @@ func TestAnUnknownCritNameLeavesTheRowUnread(t *testing.T) {
 		{"wrong-kind", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":["session"]}`, UnreadableCrit},
 		{"known", OutboxKindClaimRelease, `{"session":"ses-1","crit":["session"]}`, ""},
 		{"empty", OutboxKindNotice, `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Tests passed","verdict":"pass","version":4,"crit":[]}`, ""},
+		{"attestation", OutboxKindAttestationRecord, `{"generation":1,"task":"default","attester":"checks","place":1,"source_head":"c0de","read_head":"d00d","verdict":"pass","probeKey":1,"crit":["probeKey"]}`, UnreadableCrit},
+		{"gateway-class", OutboxKindGatewayClass, `{"issue":"LEGION-208","probeKey":1,"crit":["probeKey"]}`, UnreadableCrit},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

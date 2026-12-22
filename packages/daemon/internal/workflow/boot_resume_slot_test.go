@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // seedRuleSuspendedOwner records the phase owner of issue as a claim the daemon's own rule
@@ -62,7 +63,7 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	// The merging issue has no live binding. Open its tree's lifecycle without seeding a slot.
 	seedTreeLifecycle(t, pool, merging)
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -129,7 +130,7 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	now := engine.now()
 
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -145,7 +146,9 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 
 // The boot resumes both suspended agents when two open steps have the same role. The role's
 // current phases row deliberately belongs to b, not a. Each start must name its own claim, task
-// and entry work. Two steps sharing keyed agent k remain one owner and one start.
+// and entry work. Two steps sharing keyed agent k remain one owner and one start. Task z, needing a
+// and b and not started, is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks).
 //
 // Negative control: keep only the first open step before resolving suspended workers. Task b
 // then gets no start in the distinct-agents case.
@@ -166,7 +169,8 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer" + tc.key}, agents: tc.agents[:1], state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			type resumed struct {
 				token claim.Token
 				task  string
@@ -197,7 +201,7 @@ func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 				t.Fatalf("the boot's owners = %+v, want %+v: each distinct task claim once", got, want)
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 

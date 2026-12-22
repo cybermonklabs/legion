@@ -19,8 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The three fault states that keptLongRegressionSeeds keeps seeds 41, 427 and 713 for, and that
-// TestEachKeptFaultSeedReachesTheStateOfItsFault checks each seed reaches.
+// The fault states that TestEachKeptFaultSeedReachesTheStateOfItsFault checks.
 const (
 	keptFaultToldAgainAfterAFailedWrite   = "a decision told again after a catch-up whose telling write failed"
 	keptFaultDropBesideADeliveringTelling = "a drop of the root's catch-ups while a row of a kept telling is inside a publish that delivers and an unclaimed, untold copy of that telling stands"
@@ -221,7 +220,7 @@ func (s *keptForgetStore) DropCatchUps(ctx context.Context, tx pgx.Tx, issue str
 // arming, and with the seek off nothing is armed and every mark is the store's.
 func (s *keptForgetStore) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error) {
 	if source == record.KeptToldSource && s.failsToldMark.CompareAndSwap(true, false) {
-		if telling, ok := record.ParseOutboxKey(eventID); ok {
+		if telling, _, ok := record.ParseOutboxKey(eventID); ok {
 			s.failedTellings.Store(telling, true)
 		}
 		return false, errors.New("tester: the told mark's transaction did not commit")
@@ -457,11 +456,11 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 	return ok
 }
 
-// reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice
-// executor reads it (deliverNotice): the row still stands under the lease it holds, a newer
-// catch-up does not supersede it, its architect did not stop with its finished tree, no wake of
-// that architect is to be made or awaited, and no earlier notice of that architect fences it. A
-// fenced row answers the fencing row, which a seek runs first (clearFence).
+// reachesItsPublish is whether a run of the catch-up now would publish it, read as the notice's
+// validator and executor read it (validateNotice, deliverNotice): the row still stands under the
+// lease it holds, a newer catch-up does not supersede it, its architect did not stop with its
+// finished tree, no wake of that architect is to be made or awaited, and no earlier notice of that
+// architect fences it. A fenced row answers the fencing row, which a seek runs first (clearFence).
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
 	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {

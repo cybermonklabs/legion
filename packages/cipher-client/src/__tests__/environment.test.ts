@@ -3,7 +3,6 @@
 // What a deployment's variables name, and what a deployment that names half of one is told.
 
 import { afterEach, expect, test } from "bun:test";
-import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -14,6 +13,7 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "../../test/device-logins";
+import { writeRoleKey } from "../../test/role-key";
 import { DeviceLoginIdentity, deviceLoginSessionName, startDeviceLogin } from "../device-login";
 import { DEVICE_LOGIN_FILE_VAR, deviceLoginFile } from "../device-login-file";
 import {
@@ -254,17 +254,14 @@ test("a pod role trades with its own agent-secrets key", async () => {
   // The key `agent-secrets keygen` writes: P-256, PKCS#8 PEM, 0600. The broker holds the pod
   // session's exchange to this key's thumbprint, which the role's registration names.
   const keyDir = makeDirectory();
-  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-  await writeFile(join(keyDir, ROLE_KEY_FILE), pem, { mode: 0o600 });
-  const { kty, crv, x, y } = createPublicKey(pem).export({ format: "jwk" });
+  const roleKey = await writeRoleKey(keyDir);
   const broker = stubBroker(() => ({ body: accepted("role-access-token", 600) }));
   try {
     const made = await brokerTokenClient(await podRole(broker.url, keyDir));
     await made?.client.token();
     expect(broker.trades).toHaveLength(1);
     const proved = await calculateJwkThumbprint(broker.trades[0]?.proofHeader.jwk as JWK);
-    expect(proved).toBe(await calculateJwkThumbprint({ kty, crv, x, y } as JWK));
+    expect(proved).toBe(roleKey);
   } finally {
     broker.stop();
   }

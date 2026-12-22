@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -260,6 +261,13 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 	r.wakeLane(record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)})
 }
 
+// runsLane is whether this outbox runs lane: every lane but where runs says otherwise, which the
+// boot's own runner of the gateway-class lane and the outbox attach builds beside it say, so each
+// runs the lanes the other leaves (workflowRuntime.startGatewayClassLane).
+func (r *outbox) runsLane(lane record.OutboxLane) bool {
+	return r.runs == nil || r.runs(lane)
+}
+
 // wakeLane wakes the lane key names, starting it if it is not running. The wake is sent under the
 // registry lock, where it never blocks (nudge), because a lane decides to exit under the same lock
 // after finding no wake pending: a wake sent after that decision would be a wake to a lane that is
@@ -267,8 +275,12 @@ func (r *outbox) wake(issue string, kind record.OutboxKind) {
 // already deleted and starts a new one. A new lane's wake is sent before its goroutine starts, so
 // it is pending when the lane first looks: a lane that looked first would make a pass no wake asked
 // for and then a second for the wake that came after, re-arming its timer and retrying a row whose
-// claim just failed.
+// claim just failed. A lane this runner leaves to another (runsLane) is not started here: the
+// other runner's own sweep and wakes run it.
 func (r *outbox) wakeLane(key record.LaneKey) {
+	if !r.runsLane(key.Lane) {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running {
@@ -556,8 +568,13 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// renewal committed is logged once at Warn before its settle.
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
-	ended := r.nowFor(row.Kind)
-	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
+	leaseUntil := renewal.stop()
+	var unreadable *outboxkit.UnreadableRowError
+	if errors.As(err, &unreadable) {
+		// The lane will report it on a list after the lease expires.
+		return nil
+	}
+	if ended := r.nowFor(row.Kind); ended.After(leaseUntil) {
 		r.log.Warn("outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands",
 			"row", row.ID, "kind", row.Kind, "issue", row.Issue, "lease_until", leaseUntil, "ended", ended)
 	}

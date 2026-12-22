@@ -291,8 +291,8 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	})
 	t.Run("claimed-row-refusals", func(t *testing.T) {
 		row := record.OutboxRow{Kind: "probe_unknown_kind", Issue: "LEGION-208", Payload: []byte(`{}`)}
-		r := &outbox{}
-		if err := r.run(context.Background(), row); err == nil {
+		r := &outbox{log: quietLogger()}
+		if err := r.execute(context.Background(), row); err == nil {
 			t.Fatal("run accepted an unreadable claimed row")
 		}
 		if err := r.finishRefused(context.Background(), row, errors.New("refused")); err == nil {
@@ -354,7 +354,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.runner.run(t.Context(), head); err != nil {
+		if err := r.runner.execute(t.Context(), head); err != nil {
 			t.Fatal(err)
 		}
 		sent := statesPublished(t, r.publisher, before)
@@ -470,11 +470,11 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"daemon/notice_routing.go:earlierNoticeFor":              "skip",
 		"daemon/outbox.go:expediteNextRoleMessage":               "never",
 		"daemon/outbox.go:finishRefused":                         "never",
-		"daemon/outbox.go:run":                                   "never",
 		"daemon/outbox.go:stateEvents":                           "end-batch",
 		"daemon/outbox_lanes.go:finishesItsOwnRow":               "never",
 		"daemon/outbox_unreadable.go:unreadableListed":           "end-batch",
 		"daemon/owner_step_notice.go:ownerStepOfRow":             "never",
+		"outbox/registry.go:Run":                                 "never",
 		"record/intake_failures.go:countIntakeGiveUp":            "skip",
 		"record/merge_reads.go:PendingMergeRead":                 "opaque",
 		"record/merge_reads.go:UnreadMergeReads":                 "skip",
@@ -488,6 +488,7 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		"record/store_outbox_readers.go:QueuedLookStarts":        "opaque",
 		"store/noticelog/noticelog.go:Queued":                    "not-a-stored-row",
 		"store/workspace_release.go:noReaderNoticeRow":           "not-a-stored-row",
+		"workflow/linger.go:dropUnwaitedBasisSeeds":              "end-batch",
 	}
 	// A function that reads the payload at more than one call names each call.
 	sites := map[string]int{

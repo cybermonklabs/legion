@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The parent and the open child most of these tests stand up (dispatch://INFRA-3320 R9 to R12):
@@ -93,7 +94,7 @@ func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.P
 // names no place where target is "".
 func cwTransition(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, trigger TriggerKind, target phase.Phase, handoff record.PhaseRow, reason string) {
 	t.Helper()
-	if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
@@ -890,45 +891,31 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 // A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the
 // parent, so R9's guard holds its start for its open child as it holds an unmerged parent's
 // (childrenHoldingStart): the tester's pass of a parent whose pull request merged into another
-// issue's branch moves it into awaiting_children, holding the start of reviewing. The control is
-// the same parent whose pull request merged into main, which the guard leaves alone: it goes on
-// into reviewing and holds nothing, as TestAnOpenChildHoldsNoStartOutsideTheRule's merged pull
-// request does.
+// issue's branch moves it into awaiting_children, holding the start of reviewing.
 func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		stacked bool
-		want    phase.Phase
-	}{
-		{name: "merged into another issue's branch", stacked: true, want: phase.AwaitingChildren},
-		{name: "merged into main", want: phase.Reviewing},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			cwSeedParent(t, pool, cwParent, phase.Testing, 42)
-			pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/" + cwParent, Base: "main", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
-			if tc.stacked {
-				pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-300", true
-			}
-			seedPR(t, pool, pr)
-			seedMirrorChild(t, pool, cwChild, "todo", cwParent)
+	t.Run("merged into another issue's branch", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		cwSeedParent(t, pool, cwParent, phase.Testing, 42)
+		pr := record.PullRequest{State: record.PullRequestMerged, Issue: cwParent, Repo: "sjawhar/legion", Number: 42,
+			Branch: "legion/" + cwParent, Base: "legion/LEGION-300", MergedIntoIssueBase: true,
+			HeadSHA: "head", MergeSHA: "merge", Failing: []string{}}
+		seedPR(t, pool, pr)
+		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
 
-			cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
-				record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
+		cwTransition(t, pool, engine, cwParent, TriggerTesterPassed, phase.Reviewing,
+			record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "pass"}, "tested")
 
-			got := storedIssue(t, pool, cwParent)
-			if got.Phase != tc.want {
-				t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, tc.want)
-			}
-			if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; held != tc.stacked {
-				t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held %t", cwParent, got.ChildrenWait, tc.stacked)
-			}
-		})
-	}
+		got := storedIssue(t, pool, cwParent)
+		if got.Phase != phase.AwaitingChildren {
+			t.Fatalf("%s after the tester's pass = %s holding %+v, want %s", cwParent, got.Phase, got.ChildrenWait, phase.AwaitingChildren)
+		}
+		if held := got.ChildrenWait != nil && got.ChildrenWait.Start == phase.Reviewing; !held {
+			t.Fatalf("%s holds %+v after the tester's pass, want the start of reviewing held", cwParent, got.ChildrenWait)
+		}
+	})
 }
 
 // The children a return names as merged during the wait are those whose own merge the record holds

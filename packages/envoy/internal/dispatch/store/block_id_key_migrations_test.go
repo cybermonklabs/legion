@@ -5,11 +5,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // beforeBlockIDKey is the last migration before 0127_asks_block_id_key and
@@ -51,15 +50,6 @@ func writeAnchored(store *Store, table, document, blockID string) error {
 	return err
 }
 
-// sqlState is err's SQLSTATE and constraint, empty for no Postgres error.
-func sqlState(err error) (string, string) {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return "", ""
-	}
-	return pgErr.Code, pgErr.ConstraintName
-}
-
 // A block id is a string a browser's edit can make any length. Before 0127 and 0128 an
 // incompressible id past a B-tree entry's 2704 bytes fails the write of an ask block's row and of
 // an anchor (SQLSTATE 54000); a long id that compresses, which main stores, does not. The
@@ -93,12 +83,12 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 			}
 		}
 	}
-	if code, _ := sqlState(writeAskBlock(store, document, incompressible)); code != "54000" {
-		t.Fatalf("before 0127 an ask block of 3200 random hex characters answers SQLSTATE %q, want 54000", code)
+	if err := writeAskBlock(store, document, incompressible); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("before 0127 an ask block of 3200 random hex characters answers %v, want SQLSTATE %s", err, pgerrcode.ProgramLimitExceeded)
 	}
 	for _, table := range []string{"comments", "asks"} {
-		if code, _ := sqlState(writeAnchored(store, table, document, incompressible)); code != "54000" {
-			t.Fatalf("before 0127 a %s anchor in a block of 3200 random hex characters answers SQLSTATE %q, want 54000", table, code)
+		if err := writeAnchored(store, table, document, incompressible); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("before 0127 a %s anchor in a block of 3200 random hex characters answers %v, want SQLSTATE %s", table, err, pgerrcode.ProgramLimitExceeded)
 		}
 	}
 
@@ -131,8 +121,10 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 				t.Fatalf("the %s anchor in block %.20q… (%d bytes) is found %d times (%v), want once", table, id, len(id), found, err)
 			}
 		}
-		if code, constraint := sqlState(writeAskBlock(store, document, id)); code != "23505" || constraint != "asks_block_id_unique" {
-			t.Fatalf("a second ask block %.20q… (%d bytes) on the document answers %q on %q, want 23505 on asks_block_id_unique", id, len(id), code, constraint)
+		err := writeAskBlock(store, document, id)
+		state := ReadSQLState(err)
+		if !state.Is(pgerrcode.UniqueViolation) || state.PgError().ConstraintName != "asks_block_id_unique" {
+			t.Fatalf("a second ask block %.20q… (%d bytes) on the document answers %v, want %s on asks_block_id_unique", id, len(id), err, pgerrcode.UniqueViolation)
 		}
 	}
 	if err := writeAskBlock(store, other, incompressible); err != nil {

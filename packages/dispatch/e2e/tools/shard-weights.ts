@@ -10,8 +10,8 @@
  * call, until it has <count> of main's, and downloads each report it reads: about <count> + 3
  * calls of the repository's shared hourly budget, and two more for each run `--run` names. It
  * keeps the reports of a merge group's run (branch `gh-readonly-queue/main/...`) and of main's
- * own (the nightly), which run the full lane; a pull request's run is passed over unless `--run`
- * names it, since it times the pull request's code and not main's.
+ * own (the nightly), which run the full lane; a run on another branch is passed over unless
+ * `--run` names it, since it times that branch's code and not main's.
  * `--cache <dir>` keeps each extracted report as <dir>/<run id>.json and reads it from there next
  * time instead of downloading it again; each zip it downloads is deleted once extracted, so only
  * <run id>.json is kept. Without `--cache` the tool works in a temporary directory, which it
@@ -19,8 +19,8 @@
  *
  * `--run <id>`, which may be given more than once, is for a pull request that adds or grows
  * files. Main's reports hold none of their new rows until the files land, so until then the split
- * places those by their project's median row, however long they take. The pull request's own
- * full-lane run - a run under the `lane:dispatch_browser` label, which uploads the same merged
+ * places those by their project's median row, however long they take. A full-lane run on the pull
+ * request's branch - the nightly workflow dispatched there, which uploads the same merged
  * report - has measured them: named with `--run`, its
  * report joins main's, each row's median is over every report that holds it, and the new files'
  * rows are placed by their measured time before main's reports hold them. The next read from main
@@ -57,9 +57,10 @@ import { median, type ShardWeights } from "../shard-split";
 const usage =
   "usage: bun e2e/tools/shard-weights.ts --main <count> [--run <id>]... [--cache <dir>]\n" +
   "  --main   how many of the newest merged reports of main's full-lane runs to read\n" +
-  "  --run    the id of a full-lane run whose merged report to read as well, repeatable: a pull\n" +
-  "           request's own, so the files it adds or grows are placed by their measured time\n" +
-  "           before main's reports hold them; a pull request's run is read only when named\n" +
+  "  --run    the id of a full-lane run whose merged report to read as well, repeatable: one\n" +
+  "           on a pull request's branch, so the files it adds or grows are placed by their\n" +
+  "           measured time before main's reports hold them; a run on another branch is read\n" +
+  "           only when named\n" +
   "  --cache  a directory that keeps each report as <run id>.json between runs";
 
 /** The merged report's artifact on a run's first attempt (dispatch-browser.yaml's merge job). */
@@ -218,9 +219,9 @@ type Artifact = {
   } | null;
 };
 
-/** How many pages of a hundred artifacts the listing reads at most before it gives up: a pull
- *  request's run uploads the same artifact for its own lane, and those are most of the list -
- *  on 2026-11-22 the newest hundred held eleven of main's runs. */
+/** How many pages of a hundred artifacts the listing reads at most before it gives up: runs on
+ *  other branches upload the same artifact, and on 2026-11-22, when each pull request's run still
+ *  uploaded one, the newest hundred held eleven of main's runs. */
 const pagesAtMost = 10;
 
 /** A run's merged report artifact: its id, the run that uploaded it and the commit that run ran. */

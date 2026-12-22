@@ -4,7 +4,7 @@
 // (packages/pi-legion/scripts/skill-scenarios/label-texts.sh daemon): rigDaemon over the
 // run's own PostgreSQL, NATS and Dispatch, with a GitHub stand-in of the test's own, and the
 // world's agent a real pane that the daemon itself launches. It has no own case. Its parts that
-// need no Oh My Pi, and their tests, are in rig_daemon_pane_test.go, which has no build tag.
+// need no Oh My Pi are in rig_daemon_pane_live_test.go.
 //
 // The run:
 //
@@ -58,12 +58,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRigDaemonLive(t *testing.T) {
 	t.Parallel()
-	files, err := rigDaemonLiveFiles(os.Getenv)
+	files, err := rigDaemonLiveFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,10 +211,14 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile, na
 		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
 	})
 	github.refs[base] = world.Case.BaseCommit
-	// A merge-stacked case's base pull request, which readRigWorld has read and checked (basePull):
+	// A merge-stacked case's base pull request, which readRigWorld has checked (caseBasePull):
 	// GitHub's stand-in holds it and the store records it before the boot (rigDaemonOver, seedAt).
+	basePull, err := caseBasePull(world)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
-		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: world.basePull,
+		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, basePull: basePull,
 	})
 	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes); err != nil {
 		t.Fatal(err)
@@ -383,7 +388,7 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof 
 	} else if err != nil {
 		t.Fatalf("read the stream ENVOY_NOTIFICATIONS of the run's NATS: %v", err)
 	}
-	if p.st, err = store.Open(ctx, cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)

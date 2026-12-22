@@ -488,7 +488,7 @@ A merger that the daemon asked to merge the base forward in `merging` owes that 
 A claim behind the entry its phase is on, or serving no run of the issue's current generation, owes nothing until the task of that entry reaches it.
 The end-of-turn reminder of both harnesses asks this route at each turn's end and keeps no phase of its own ([Idle release](idle-release.md#idle-release) says when a reminder is due).
 It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).
-The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF_NOT_CURRENT_PHASE` to do nothing more for that work, since the daemon sends any next task itself (`owedReminder`, `packages/pi-shared/src/phase-stall.ts`).
+The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP` to do nothing more for that work, since the daemon sends any next task itself (`owedReminder`, `packages/pi-shared/src/phase-stall.ts`).
 A check report refused `CHECK_NOT_OPEN` gets one of two answers, and the reminder gives each its own instruction.
 Each answer comes in the route's words (`checkReport`, `packages/daemon/internal/api/handoff.go`) or, when the check changes between the route's read and the fact's transaction, in the engine's (`checkReported`, `packages/daemon/internal/workflow/check.go`).
 When the answer says that the issue has no open production check, the reminder tells that worker to do nothing more for that report.
@@ -552,6 +552,11 @@ This release also ends the waits on an accepted parent's approval request before
 In the transaction that queues that write, the daemon reads whether the parent is accepted, and where it is, it ends each step of another root that waits on the parent's request, naming the acceptance as the pending-basis seed's read names it.
 A seed that the same event queued can run after the write and read the parent at work, so without this end such a wait would outlive the acceptance.
 A step already open on that approval stays open.
+
+cybermonklabs/legion#9231 adds the store migration `20261212082621_tree_locks` (the functions `legion_tree_scope`, `legion_take_trees` and `legion_take_exclusive`) and the `legion.yaml` key `fact_scope`, `tree` (the default) or `serial`, read once at boot.
+In #9231 the two values behave the same: every write the daemon makes takes the project barrier exclusive, as every earlier release took its one fact lock; `tree` lets writes of different issue trees run together only from the release that scopes facts to their trees (INFRA-9065 C3), and `serial` is then the way back to one write at a time without a rollback of the image.
+A rollback to an image before #9231 takes `fact_scope` out of `legion.yaml` before that image is pinned, since such an image refuses a key it does not know by name.
+It takes no step for the migration: no earlier release calls its functions, and the migration's way back, the last paragraph of its header, drops them, with the daemons stopped, where an operator wants them gone.
 
 To roll this release back, re-pin the earlier image: the release before this change, which is whichever release of `main` precedes this change's entry.
 `main` holds twelve contract entries before this change's: `20261125161436` (`role-identities`), `20261125181543` (`look-names-its-check`), `20261125211005` (`wake-due-earliest-moment`), `20261125174608` (`cyber-policy`), `20261125180842` (`launcher-workspace-read`), `20261125161152` (`gate-basis`), `20261125182642` (`agent-actions`), `20261125181047` (`p-0-bound`), `20261125170509` (`replaces`), `20261126071719` (`workspace-init-direct-clone`), `20261125170906` (`drop-unserved-state-keys`) and `20261125174131` (`state-seq`), in that merge order.

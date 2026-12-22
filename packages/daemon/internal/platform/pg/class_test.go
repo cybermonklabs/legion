@@ -229,6 +229,48 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 			t.Fatalf("in-use counts while held: %#v", counts)
 		}
 	})
+	t.Run("session forms", func(t *testing.T) {
+		t.Parallel()
+		pool := classPool(t, 2)
+		ctx := context.Background()
+		for _, class := range []Class{ClassFacts, ClassOutbox, ClassAPI, ClassSupervise, ClassBoot} {
+			before := pool.ClassCounts()[class].Wait.Count
+			session, err := pool.Session(Track(ctx, class))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantOnlyClass(t, pool, class, 1)
+			session.Release(ctx)
+			wantOnlyClass(t, pool, class, 0)
+			if got := pool.ClassCounts()[class].Wait.Count; got != before+1 {
+				t.Errorf("a pooled session in %s recorded %d waits, want one", class, got-before)
+			}
+		}
+		config := pool.Config().ConnConfig
+		hold, err := Dial(ctx, config, ClassHold, pool.Counts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassHold, 1)
+		if err := hold.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassHold, 0)
+		sessions, err := DialSessionStore(ctx, config, pool.Counts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassSessions, 1)
+		if err := sessions.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		wantOnlyClass(t, pool, ClassSessions, 0)
+		for _, class := range []Class{ClassHold, ClassSessions} {
+			if got := pool.ClassCounts()[class].Wait.Count; got != 1 {
+				t.Errorf("a dialled connection in %s recorded %d waits, want one", class, got)
+			}
+		}
+	})
 	t.Run("a waited acquisition enters its bucket", testClassWait)
 }
 
