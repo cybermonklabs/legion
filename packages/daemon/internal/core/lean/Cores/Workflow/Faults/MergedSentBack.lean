@@ -160,7 +160,7 @@ theorem rejoins_control :
     (rejoinsOut.1.tasks.getD 1 default).state = TaskRunning ∧ (rejoinsOut.1.tasks.getD 1 default).wait = WaitJoin ∧
     (rejoinsOut.1.tasks.getD 1 default).pass = 1 ∧ NoneSentBack (staleJoin PullRequestMerged) rejoinsOut ∧
     RejoinedNotBack ((staleJoin PullRequestMerged).tasks.getD 1 default) (rejoinsOut.1.tasks.getD 1 default) := by
-  decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-! ## R7's refusal: a failure that names only merged work -/
 

@@ -352,6 +352,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
               have hu0 := hu
               unfold rejoinsUnread at hu0
               simp [hrun, hm] at hu0
+              exact absurd hu0.1.1.2 (by decide)
             | cons a as => simp [hline]
           have hq' : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
               !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = true := by

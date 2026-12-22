@@ -985,7 +985,8 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
         · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
         · rename_i hnp
           rw [if_neg hnp] at hs
-          exact (hnp (by simp [holdable, hs, hw])).elim
+          -- a running task waiting for its attestation is holdable; `rw` keeps the `getD` form `hs` and `hw` name
+          exact (hnp (by unfold holdable; rw [hs, hw]; decide)).elim
       rw [if_neg hnh] at hw hs
       refine ⟨hnr, hnh, ?_⟩
       rw [hyk]
