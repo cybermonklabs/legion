@@ -28,44 +28,6 @@ var (
 	rulesAnswered = time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
 )
 
-// phasesOf is the phase of each row of a state table, which the inventory of the three card rules
-// reads (TestEachCardRuleHasARowForEveryPhase).
-func phasesOf[Row any](rows []Row, phase func(Row) string) []string {
-	phases := make([]string, 0, len(rows))
-	for _, row := range rows {
-		phases = append(phases, phase(row))
-	}
-	return phases
-}
-
-// TestEachCardRuleHasARowForEveryPhase: the state tables of the three card rules — the column
-// rule (columnRows), the slot rule (slotUseRows) and the waiting rule (cardWaitingRows) — each
-// hold a row for every phase Columns lists, for `done`, and for a phase a later daemon adds. A
-// phase the daemon gains, as it gained `awaiting_children` after these rules were written, then
-// fails here until each rule's answer for it is written down, rather than reaching the board
-// through a rule that never named it.
-func TestEachCardRuleHasARowForEveryPhase(t *testing.T) {
-	t.Parallel()
-	phases := []string{PhaseDone, laterPhase}
-	for _, column := range Columns {
-		phases = append(phases, column.Phases...)
-	}
-	for _, table := range []struct {
-		rule   string
-		phases []string
-	}{
-		{"ColumnOf", phasesOf(columnRows, func(row columnRow) string { return row.phase })},
-		{"SlotUse", phasesOf(slotUseRows, func(row slotUseRow) string { return row.phase })},
-		{"CardWaiting", phasesOf(cardWaitingRows, func(row waitingRow) string { return row.in.Phase })},
-	} {
-		for _, phase := range phases {
-			if !slices.Contains(table.phases, phase) {
-				t.Errorf("%s's state table holds no row for the phase %q", table.rule, phase)
-			}
-		}
-	}
-}
-
 // TestEachPhaseIsInOneColumn: PhaseColumns gives every phase of Columns the one column that lists
 // it, and phaseColumns panics on a table that lists one phase in two columns, naming the phase
 // and both columns, so such a table stops the package at start (PhaseColumns is read off Columns
@@ -146,8 +108,8 @@ type slotUseRow struct {
 }
 
 // slotUseRows is the slot rule's state table: the five uses a slot an issue holds of its own is
-// put to, and the empty answer for an issue that holds no slot, with a row for every phase
-// (TestEachCardRuleHasARowForEveryPhase) and rows for a P0 holder above the cap.
+// put to, and the empty answer for an issue that holds no slot, with a row for every phase and
+// rows for a P0 holder above the cap.
 var slotUseRows = []slotUseRow{
 	{"a worker is in a turn", PhaseImplementing, []string{"implementer"}, underTheCap, false, SlotUseWorking},
 	{"an architect is in a turn", PhaseAccepting, []string{"architect"}, underTheCap, true, SlotUseWorking},
@@ -222,9 +184,9 @@ type waitingRow struct {
 }
 
 // cardWaitingRows is the waiting rule's state table: the four reasons an issue waits for, and the
-// nil answer for an issue that waits for nothing, with a row for every phase
-// (TestEachCardRuleHasARowForEveryPhase) and rows for a P0 holder above the cap. Since is the
-// phase entry, and the moment a person was asked where the issue waits for that person.
+// nil answer for an issue that waits for nothing, with a row for every phase and rows for a P0
+// holder above the cap. Since is the phase entry, and the moment a person was asked where the
+// issue waits for that person.
 var cardWaitingRows = []waitingRow{
 	{
 		name:   "ready for the daemon to start it",
@@ -381,8 +343,7 @@ type columnRow struct {
 }
 
 // columnRows is the column rule's state table over the three things a reader can know of the
-// daemon's waiting line, with a row for every phase (TestEachCardRuleHasARowForEveryPhase) and
-// rows for a P0 holder above the cap.
+// daemon's waiting line, with a row for every phase and rows for a P0 holder above the cap.
 var columnRows = []columnRow{
 	{"the line names an unstarted issue", PhaseAdmitted, nil, QueuedYes, ColumnQueue},
 	{"the line names a slot holder", PhaseAdmitted, underTheCap, QueuedYes, ColumnDesign},

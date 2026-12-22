@@ -62,10 +62,14 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
 // none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
 // one repository at a time (appauth.GitHubCredential, repositories.servesRepository), is the
-// repository state's own and is given to the factory where it is built. openSupervision hands it
-// the plan the workflow completed, so no factory reads a field the workflow sets after prepare.
+// repository state's own and is given to the factory where it is built. held is whether the
+// daemon's project release holds every pod now (projectRelease.held), which the Sandbox runtime
+// reads at every act that would make one (sandbox.Options.ProjectReleaseHolds); a runtime that
+// runs no pod takes it and reads nothing of it. openSupervision hands it the plan the workflow
+// completed, so no factory reads a field the workflow sets after prepare.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
+	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+	held func() bool) (runtime.Runtime, error)
 
 // writeOnIssue posts one message on the issue, with the document it links when it links one,
 // through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether
@@ -216,11 +220,12 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 }
 
 // podStarts is the gate the machines of this daemon start their roles' processes through
-// (supervise.Deps.PodStarts): one per daemon, on the machines' own clock,
-// under the Kubernetes runtime alone, where every role of an issue runs in the issue's one pod
-// under one memory limit. tmux runs each role in a pane of the host's, with no pod for two loads
-// to meet in, so it gets none and no start waits. settle, where it is not zero, is how long after
-// its agent's registration a load holds the pod (overrides.podLoadSettle).
+// (supervise.Deps.PodStarts): one per daemon, on clock, the machines' own unless a test names the
+// gate's (overrides.podStartClock), under the Kubernetes runtime alone, where every role of an
+// issue runs in the issue's one pod under one memory limit. tmux runs each role in a pane of the
+// host's, with no pod for two loads to meet in, so it gets none and no start waits. settle, where
+// it is not zero, is how long after its agent's registration a load holds the pod
+// (overrides.podLoadSettle).
 func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *supervise.PodStarts {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -236,7 +237,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				if err := runner.execute(ctx, start.row); err != nil {
 					t.Fatalf("run the owed-entry start row: %v", err)
 				}
-				machine.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				if got := machine.Claim().SessionAgent; got != stepAgent {
 					t.Errorf("the %s's claim records the agent %q of its session after the start, want the step's %q", role, got, stepAgent)
 				}

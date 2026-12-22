@@ -47,13 +47,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The issue pod, the claim's issue, and the session the claim's agent registers and the operator
 // then has it forget, whose names the release frees: its id, the one name of kind session, and
 // its file's base name.
 const (
-	releasePod     = "pod-uid-released"
+	releasePodUID  = "pod-uid-released"
 	releaseIssue   = "LEGION-450"
 	releaseSession = "ses-released"
 	releaseFile    = "/sessions/released.jsonl"
@@ -234,8 +235,8 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 	}
 	t.Cleanup(sup.stop)
 	rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
-		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(releasePod, 1),
-		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-450", PodUID: releasePod, Container: runtime.IssuePodContainer, Generation: 1},
+		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(releasePodUID, 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-450", PodUID: releasePodUID, Container: runtime.IssuePodContainer, Generation: 1},
 	}})
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: releaseIssue, Issue: releaseIssue,
 		Role: claim.RoleTester, State: supervise.StateQueued})
@@ -246,7 +247,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	podToken := broker.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, releasePod, time.Hour)
+	podToken := broker.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, releasePodUID, time.Hour)
 	conn := fake.NewConn()
 	conn.SetAgentSecretsToken(podToken)
 	conns.Register(token, conn)
@@ -257,7 +258,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	handle(
 		supervise.RequestSpawn{Claim: token},
@@ -302,7 +303,7 @@ func (r *releaseRig) trade() error {
 	r.t.Helper()
 	subject, err := cipherclient.MachineIdentity(getenvOf(map[string]string{
 		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
-		cipherclient.MachineTokenFileVar: writeSecret(r.t, "exchange-token", r.broker.MintSubjectToken(r.t, ciphertest.ExchangeRolesAccount, releasePod)),
+		cipherclient.MachineTokenFileVar: writeSecret(r.t, "exchange-token", r.broker.MintSubjectToken(r.t, ciphertest.ExchangeRolesAccount, releasePodUID)),
 	}))
 	if err != nil {
 		r.t.Fatal(err)

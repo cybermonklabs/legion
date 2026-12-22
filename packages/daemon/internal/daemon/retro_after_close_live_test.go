@@ -308,7 +308,7 @@ func (r *retroLive) run(name string, body func()) {
 		body()
 		completed = true
 	}()
-	<-done
+	testwait.Receive(r.t, "the step "+name+" to end", done)
 	switch {
 	case failure != nil:
 		fmt.Printf("FAIL %s at %s\n", name, failure.at)

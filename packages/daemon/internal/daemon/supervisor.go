@@ -122,6 +122,19 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return s.supervisedMachine(token)
 }
 
+// sendHeldTasks asks machines to recheck pending sends when a failed project release clears
+// its mark. Idle or ready claims otherwise need another event to reconsider the send.
+func (s *supervisor) sendHeldTasks() {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.stopped {
+		return
+	}
+	for token, member := range s.everyMember {
+		member.inbox.put(supervise.ProjectReleaseCleared{Claim: token})
+	}
+}
+
 // OnDurableState applies one durable-state callback to every current and future machine.
 func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.ClaimState)) {
 	s.mu.Lock()
@@ -405,7 +418,8 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 }
 
 // decisionFailed logs err, a decision on token's claim failing (what names it: the event its
-// machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
+// machine handled, or the release of an uncertain launch), as failed says: at
+// supervise.DecisionErrorLevel (Debug for routine waits alone, Error for every other), unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
 // (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
@@ -429,7 +443,7 @@ func (s *supervisor) decisionFailed(token claim.Token, what string, err error, f
 			"claim", token, "event", what, "error", err)
 		return false
 	}
-	s.log.Error(failed, "claim", token, "event", what, "error", err)
+	s.log.Log(s.ctx, supervise.DecisionErrorLevel(err), failed, "claim", token, "event", what, "error", err)
 	return true
 }
 

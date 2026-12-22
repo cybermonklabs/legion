@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestSupervisorEvictsEachCleanRetirement(t *testing.T) {
@@ -70,7 +71,7 @@ func TestMachineOfReturnsRetiredWithoutRememberingIt(t *testing.T) {
 		other, releaseOther, wasCreated, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester, State: supervise.StateQueued})
 		created <- createdClaim{other, releaseOther, wasCreated, err}
 	}()
-	other := <-created
+	other := testwait.Receive(t, "the Create on the pinned retired claim", created)
 	if other.err != nil || other.created || other.machine != m || other.release == nil {
 		t.Fatalf("Create on a pinned retired claim: machine=%p want %p, created=%t err=%v", other.machine, m, other.created, other.err)
 	}
@@ -137,7 +138,7 @@ func TestConcurrentCreateAndLookupShareOnePinnedRetiredMachine(t *testing.T) {
 	var releases []func()
 	var heldCreate func()
 	for range workers {
-		got := <-results
+		got := testwait.Receive(t, "a concurrent Create or lookup", results)
 		if got.release != nil {
 			if got.create && heldCreate == nil {
 				heldCreate = got.release

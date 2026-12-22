@@ -515,9 +515,9 @@ structure Report where
   gitHubUnread : Bool
   rating : Int64
   reason : String
-  mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
+  place : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.WorkPoint`: the obligation, opened by this core, whose work point the composed step

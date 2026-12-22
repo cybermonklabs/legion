@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type gatedAdmission struct {
@@ -134,7 +135,8 @@ func TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim(t *testing.T) {
 	}
 	second := createInGoroutine(r.ctx, r.sup, c)
 	closeGate.Do(func() { close(gate.gate) })
-	a, b := <-first, <-second
+	a := testwait.Receive(t, "the first Create", first)
+	b := testwait.Receive(t, "the second Create", second)
 	if a.release != nil {
 		defer a.release()
 	}

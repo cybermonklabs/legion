@@ -585,7 +585,7 @@ func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition str
 		t.Fatalf("read the embedded guidance of %s: %v", composition, err)
 	}
 	want, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths, RepositoryRole: spec.RepositoryRole, Addressing: spec.Addressing,
-		DeploymentInstructionsPath: spec.DeploymentInstructionsPath, VariantInstructionsPaths: spec.VariantInstructionsPaths})
+		DeploymentInstructionsPath: spec.DeploymentInstructionsPath, VariantInstructions: spec.VariantInstructions})
 	if err != nil {
 		t.Fatalf("compose the prompt %s's launch would carry: %v", token, err)
 	}

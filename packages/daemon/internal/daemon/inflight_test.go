@@ -622,7 +622,8 @@ func TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt(t *testing.T) {
 	bootSwept(t, logs)
 	took, stopLog := stopWithin(t, d, logs, stopHangGuard(o.stopBudget))
 
-	t.Logf("stopped in %s with the operator's spawn of %s waiting in the runtime; it was answered %d", took, spawning, <-answered)
+	t.Logf("stopped in %s with the operator's spawn of %s waiting in the runtime; it was answered %d", took, spawning,
+		testwait.Receive(t, "the operator's spawn to be answered", answered))
 	namesDeciding(t, logsStopping(t, stopLog), "supervise.RequestSpawn", spawning)
 	neededNoBudget(t, stopLog)
 	quietStop(t, stopLog)
@@ -693,7 +694,7 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	}
 	stopLog := logs.String()[mark:]
 
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the operator's suspension to be answered", answered); status != http.StatusOK {
 		t.Errorf("the operator's suspension was answered %d, want 200; the stop logged:\n%s", status, stopLog)
 	}
 	if c := storedClaim(t, cfg, token); c.State != supervise.StateSuspended || c.Locator != nil {
@@ -725,9 +726,10 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	machines := make(chan context.Context, 1)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		machines <- ctx
-		return build(ctx, listener, address, tokens, roleApps, repository, st, cached)
+		return build(ctx, listener, address, tokens, roleApps, repository, st, cached, held)
 	}
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -823,7 +825,7 @@ exec sleep 600`},
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-ended
+		testwait.Receive(t, "the worker shim to return after its cancel", ended)
 	})
 	return log
 }
@@ -898,7 +900,7 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	case <-time.After(stopBound(stopBudget)):
 		t.Fatalf("run had not returned %s after its context was cancelled; it logged:\n%s", stopBound(stopBudget), logs.String()[mark:])
 	}
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the operator's suspension to be answered", answered); status != http.StatusOK {
 		t.Errorf("the operator's suspension was answered %d, want 200", status)
 	}
 	quietStop(t, logs.String()[mark:])
@@ -1030,7 +1032,7 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	}
 	stopLog := logs.String()[mark:]
 
-	if status := <-answered; status != http.StatusOK {
+	if status := testwait.Receive(t, "the operator's close to be answered", answered); status != http.StatusOK {
 		t.Errorf("the operator's close was answered %d, want 200; the stop logged:\n%s", status, stopLog)
 	}
 	rt.mu.Lock()

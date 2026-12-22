@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // kindsThat is every declared kind that drains, or every one that breaks, in declared order, less
@@ -408,7 +409,7 @@ func TestAFloorKindOpensAPacedRoundAtOnce(t *testing.T) {
 	rig.clock.advance(50 * time.Second)
 	rig.tick()
 	for _, key := range keys {
-		rig.machineOf(key, claim.RoleArchitect).Wait()
+		rig.sent(key, claim.RoleArchitect)
 	}
 	if open := rig.openRounds(); !slices.Equal(open, keys[:1]) {
 		t.Errorf("the rounds open after a sweep 50 seconds after the first are %v, want only %v", open, keys[:1])
@@ -798,7 +799,7 @@ func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 	letLaunch()
 	c := rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	releaseSweep()
-	<-swept
+	testwait.Receive(t, "the sweep to end once released", swept)
 	if pod := podOf(c.Locator); pod != podUpdatePod {
 		t.Fatalf("the implementer was launched into pod %s while the sweep ended the round, want the round's pod %s kept", pod, podUpdatePod)
 	}
