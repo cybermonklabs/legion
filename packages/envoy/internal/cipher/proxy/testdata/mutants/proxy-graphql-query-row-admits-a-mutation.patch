@@ -1,0 +1,9 @@
+# Let a query-only allow row admit mutations.
+# must fail: TestBoundAppGraphQLQueryAllowRejectsMutationAndBatch
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -812,3 +812,3 @@
+ 		return "its document holds " + strconv.Itoa(len(operations)) + " operations"
+-	case operations[0] != operation:
++	case operations[0] != operation && operations[0] != "mutation":
+ 		return "its document holds a " + operations[0]

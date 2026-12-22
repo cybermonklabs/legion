@@ -5,9 +5,15 @@ Its layer cache is the GitHub Actions cache under the image's own scope (`cache-
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
 a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/ci-notes/ci-job-worker-image.md`, "Why only main writes the layer cache").
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
-It runs (1) from `release.yaml` on every `main` run (its push paths include every file the image builds from):
-a build-only call beside the `publish` job, linking the plugin pair `legion_build` decided, then an attest-only call after `publish`;
-and (2) by `gh workflow run worker-image.yaml --ref <ref>`, which builds that ref's head, pushes its `sha-` tag and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
+It runs in two ways:
+
+1. `release.yaml` builds the worker image on every `main` push, linking the plugin pair `legion_build` decides.
+   The build pushes the `sha-` tag only when `tree_tested` finds a passing run for the tree.
+   When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
+
+2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
+   and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
+
 `e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
 `.github/ci-notes/ci-job-worker-image.md`, "Why the build is grouped by commit and never cancelled", says when a newer run replaces one that waits.

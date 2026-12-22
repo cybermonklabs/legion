@@ -836,7 +836,6 @@
 # expect: //packages/envoy/internal/session:session_test_inner
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test_inner
-# expect: //packages/envoy/internal/stacktest:stacktest_test
 # expect: //packages/envoy/internal/store:store_test_inner
 # expect: //packages/envoy/internal/testbaseline:testbaseline_test
 # expect: //packages/envoy/internal/testcleanup:testcleanup_test
@@ -5906,7 +5905,6 @@
 //packages/envoy/internal/stacktest:go_tree
 //packages/envoy/internal/stacktest:go_tree_srcs
 //packages/envoy/internal/stacktest:stacktest
-//packages/envoy/internal/stacktest:stacktest_test
 //packages/envoy/internal/store:go_subtree
 //packages/envoy/internal/store:go_tree
 //packages/envoy/internal/store:go_tree_srcs
