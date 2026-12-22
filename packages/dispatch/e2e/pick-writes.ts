@@ -4,12 +4,10 @@
  *  until the row lets it through, with the shell's Stop trying for a pick gone late; each read of
  *  a list or of the issue with when it was sent and answered, what the server stored from the
  *  issue's own events, every value a control, a table's cell or any element shows at every
- *  animation frame, and the issue page's own picker, with the controls that reach it and the
- *  Inbox drawer on either issue page: the one with the sidebar, which holds Peek, and whose
- *  `main` holds every picker, and that of dispatch://INFRA-1196, whose icon rail opens the
- *  navigation that holds Peek and whose Details holds the repository. The rows live in the spec
- *  files of the pages they drive (`project.e2e.ts`, `board.e2e.ts`, `issues-table.e2e.ts`,
- *  `inbox-drawer.e2e.ts`, `inbox-reading-pane.e2e.ts`); this module holds no row. */
+ *  animation frame, and the controls that reach the issue page's pickers and the Inbox drawer.
+ *  The issue header holds Priority in `main`; the issue sidebar holds Assignee and Repository.
+ *  The rows live in the spec files of the pages they drive (`project.e2e.ts`, `board.e2e.ts`,
+ *  `issues-table.e2e.ts`, `inbox-drawer.e2e.ts`, `inbox-reading-pane.e2e.ts`); this module holds no row. */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
@@ -255,38 +253,10 @@ export function expectReadWhileHeld(
   ).toBe(true);
 }
 
-/** Where the issue page draws its own pickers, as a CSS selector: `main`, and Details, the drawer
- *  beside `main` in which the issue page of dispatch://INFRA-1196 keeps the repository. The Inbox
- *  drawer draws outside both. */
-export const ISSUE_PAGE_PICKERS = ':is(main, aside[aria-label="Details"])';
-
-/** The issue page's own picker named `name` (such as `Priority of CORE-1`), inside
- *  `ISSUE_PAGE_PICKERS`: the shared list's single pick (`MultiSelect`), whose trigger is named
- *  `name` and then what it shows, such as the priority's, the assignee's and the repository's
- *  (`listTrigger`). */
+/** A picker in the issue page's `main`, such as `Priority of CORE-1` in the header.
+ *  Pickers in the issue sidebar use `openIssueDetails` and `listTrigger` instead. */
 export function pagePicker(page: Page, name: string): Locator {
-  return listTrigger(page.locator(ISSUE_PAGE_PICKERS), name);
-}
-
-/**
- * Brings the issue page's own picker named `name` into view, as a reader does: the issue page
- * with the sidebar draws it in `main`; that of dispatch://INFRA-1196 keeps the repository in
- * Details, which the Details control in the issue's header opens. Settles on which of the two
- * the page draws (`settledState`), the picker first, since a picker that shows needs no press
- * even where the Details control shows beside it; presses Details only where the control showed
- * and the picker did not, and returns once the picker is visible.
- */
-export async function revealPagePicker(page: Page, name: string): Promise<void> {
-  const picker = pagePicker(page, name);
-  const details = page
-    .locator("header[data-issue-header]")
-    .getByRole("button", { exact: true, name: "Details" });
-  const shown = await settledState(`the picker ${name}`, [
-    ["picker", picker],
-    ["Details", details],
-  ]);
-  if (shown === "Details") await details.click();
-  await expect(picker).toBeVisible();
+  return listTrigger(page.locator("main"), name);
 }
 
 /**
@@ -365,9 +335,8 @@ async function exposeShown(page: Page): Promise<{ binding: string; shown: Shown 
  * any other element its text less what it hides from assistive technology, which for a single
  * pick's trigger is what its name reads after its label: the badge an Assignee or a hand-on shows,
  * or the words a Repository's badge is read by. `within`, a CSS selector, reads only the controls
- * inside what it matches - the page's `main`, `main` and Details (`ISSUE_PAGE_PICKERS`), or the
- * Inbox drawer (`[role="dialog"][aria-label="Inbox"]`). Call it before the page loads the document
- * a row watches.
+ * inside what it matches, such as the page's `main`, the issue sidebar, or the Inbox drawer.
+ * Call it before the page loads the document a row watches.
  */
 export async function watchShown(page: Page, name: string, within = ":root"): Promise<Shown> {
   const { binding, shown } = await exposeShown(page);

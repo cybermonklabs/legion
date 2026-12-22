@@ -2,13 +2,16 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import { type ClickBounds, clickBounds, setExpanded, waitBeforeClick } from "./settled";
 
+/** The issue sidebar's DOM host, also used by first-paint observers. */
+export const ISSUE_SIDEBAR_SELECTOR = "[data-issue-sidebar]";
+
 /**
  * Today's issue sidebar (`web/src/features/issue/IssueSidebar.tsx`): every property Details held,
  * in its groups. Beside the body from 1280 px, folded under the header from 761 to 1279 px, after
  * the body at 760 px and below.
  */
 export function issueSidebar(page: Page): Locator {
-  return page.locator("[data-issue-sidebar]");
+  return page.locator(ISSUE_SIDEBAR_SELECTOR);
 }
 
 /** The disclosure that opens the folded sidebar (761 to 1279 px). */
