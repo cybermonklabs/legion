@@ -96,8 +96,9 @@ _STAMPED = {
 }
 
 # The build tag of every server build the tests ask cmdtest for, the tag serverTag (main_test.go)
-# gives cmdtest: the go_binary rules below that stand for those builds build with it, and the cmdtest
-# manifests below (_TEST_BINARIES among them) declare them under its flag, so both name one tag.
+# gives cmdtest. The go_binary rules below that stand for those builds build with it, and the cmdtest
+# manifests below (_TEST_BINARIES among them) name it in the flags of each build they declare, so
+# both name one tag.
 # keep
 _SERVER_TAG = "testhooks"
 
@@ -279,11 +280,12 @@ go_binary(
 # pi-legion's rows, and the stamped dispatch_test_* below. Each is built with testhooks, which
 # compiles in any test hook that builds only under that tag; :dispatch, the production build, has no
 # tag. Tests also start builds with testhooks that no go_binary here stands for, such as
-# :checkout_builds' (checkout-builds.sh) and :dispatch_next_release_builds' (scripts/defs.bzl), and
-# builds without testhooks, for example: //docs/site:build starts :dispatch for its screenshots;
-# //packages/dispatch:e2e_verified_github starts dispatch_test's test binary (dispatch_test_inner, as
-# dispatch-iap-e2e) as its signed-IAP server; and dispatch_memory_test starts its own test binary,
-# built with the memory tag and without testhooks, as its server.
+# :checkout_builds' (checkout-builds.sh) and :dispatch_next_release_builds'
+# (packages/envoy/scripts/defs.bzl). And tests start builds without testhooks, for example:
+# //docs/site:build starts :dispatch for its screenshots; //packages/dispatch:e2e_verified_github
+# starts dispatch_test's test binary (dispatch_test_inner, as dispatch-iap-e2e) as its signed-IAP
+# server; and dispatch_memory_test starts its own test binary, built with the memory tag and
+# without testhooks, as its server.
 # keep
 go_binary(
     name = "dispatch_test_plain",
