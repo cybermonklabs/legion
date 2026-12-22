@@ -38,24 +38,31 @@ func TestDevboxGuards(t *testing.T) {
 
 	forEachMode(t, func(t *testing.T, m mode) {
 		t.Run("path_guard", func(t *testing.T) {
-			outside := filepath.Join(t.TempDir(), "x")
+			outside := t.TempDir()
+			written, patched := filepath.Join(outside, "x"), filepath.Join(outside, "y")
 			r, c, sid := bootDevboxGuards(t, m, guards, nil,
-				guardCall("write", "path", outside, "content", "outside"),
+				guardCall("write", "path", written, "content", "outside"),
+				guardCall("apply_patch", "input", "*** Begin Patch\n*** Add File: "+patched+"\n+outside\n*** End Patch"),
 				guardCall("write", "path", "inside", "content", "inside"))
 			runGuardPrompt(t, c, sid)
-			if _, err := os.Stat(outside); !os.IsNotExist(err) {
-				t.Fatalf("outside file exists or stat failed: %s: %v", outside, err)
+			if _, err := os.Stat(written); !os.IsNotExist(err) {
+				t.Fatalf("outside file exists or stat failed: %s: %v", written, err)
 			}
-			checkGuardCalls(t, r, sid, "SCHED_ALLOW_WRITE", "")
+			checkGuardCalls(t, r, sid, "SCHED_ALLOW_WRITE", "SCHED_ALLOW_WRITE", "")
+			if _, err := os.Stat(patched); !os.IsNotExist(err) {
+				t.Fatalf("outside file exists or stat failed: %s: %v", patched, err)
+			}
 			checkGuardFile(t, filepath.Join(r.workDir, "inside"), "inside")
 		})
 
 		t.Run("bash_gate", func(t *testing.T) {
 			// Resolve with the caller's Bun cache before the rig gives hooks a clean HOME.
 			cmd := exec.CommandContext(testwait.Context(t), "bun", "testdata/devbox-guards/bin/omp-guard.ts", "--guards", guards, "--resolve-omp")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
 			source, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("resolve the dev-box Oh My Pi pin: %v, stderr: %s", err, cmd.Stderr)
+				t.Fatalf("resolve the dev-box Oh My Pi pin: %v, stderr: %s", err, stderr.String())
 			}
 			r, c, sid := bootDevboxGuards(t, m, guards, []string{"--omp-source", strings.TrimSpace(string(source))},
 				guardCall("bash", "command", "cat notes.txt"),
@@ -70,9 +77,10 @@ func TestDevboxGuards(t *testing.T) {
 		})
 
 		t.Run("running_script_guard", func(t *testing.T) {
-			const original = "#!/bin/bash\nprintf 'ready\\n' > ready\nread -r _ < go.fifo\n# original\n"
+			const original = "#!/bin/bash\nprintf 'ready\\n' > ready\nread -r _ < go.fifo\n# original\n# patch me\n"
 			r, c, sid := bootDevboxGuards(t, m, guards, nil,
-				guardCall("edit", "path", "victim.sh", "old_string", "# original", "new_string", "# edited"))
+				guardCall("edit", "path", "victim.sh", "old_string", "# original", "new_string", "# edited"),
+				guardCall("apply_patch", "input", "*** Begin Patch\n*** Update File: victim.sh\n@@\n-# patch me\n+# patched\n*** End Patch"))
 			script := r.file("work/victim.sh", original)
 			fifo := filepath.Join(r.workDir, "go.fifo")
 			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
@@ -109,7 +117,8 @@ func TestDevboxGuards(t *testing.T) {
 				return string(data) == "ready\n"
 			})
 			runGuardPrompt(t, c, sid)
-			checkGuardCalls(t, r, sid, fmt.Sprintf("is being run by pid %d (", victim.Process.Pid))
+			running := fmt.Sprintf("is being run by pid %d (", victim.Process.Pid)
+			checkGuardCalls(t, r, sid, running, running)
 			checkGuardFile(t, script, original)
 			if _, err := gate.WriteString("go\n"); err != nil {
 				t.Fatal(err)
@@ -118,8 +127,8 @@ func TestDevboxGuards(t *testing.T) {
 				t.Fatal(err)
 			}
 			runGuardPrompt(t, c, sid)
-			checkGuardCalls(t, r, sid, fmt.Sprintf("is being run by pid %d (", victim.Process.Pid), "")
-			checkGuardFile(t, script, strings.Replace(original, "# original", "# edited", 1))
+			checkGuardCalls(t, r, sid, running, running, "", "")
+			checkGuardFile(t, script, strings.NewReplacer("# original", "# edited", "# patch me", "# patched").Replace(original))
 		})
 
 		t.Run("fails_closed", func(t *testing.T) {
