@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostArtifactsIdEdits = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Auth: authAny, Versions: onlyV2,
 		Description: "Apply a batch of quote- and block-anchored edit ops to a document" +

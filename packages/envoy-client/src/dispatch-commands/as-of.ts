@@ -84,10 +84,10 @@ export function resultsAtACutProblem(cut: string): string {
  * The words for a field an answer named in `Dispatch-As-Of-Absent`, by the end of its JSON
  * Pointer: a key starting with `/` is the whole pointer, any other the pointer's last segments
  * (`/open_asks/*\/referenced_by_count` ends in `referenced_by_count`). The longest match wins, and
- * a pointer that matches none is named as the pointer itself. The fields are each pointer that
- * `AbsentFields` in `packages/envoy/internal/dispatch/asof/absent.go` names, which is the only
- * table a route names absent fields from, and a few that a later server leaves out, which this
- * reader words before that server is released.
+ * a pointer that matches none is named as the pointer itself. The fields are each pointer that a
+ * Dispatch route's declaration names in its `AbsentFields`, the only place a route names absent
+ * fields from, and a few that a later server leaves out, which this reader words before that
+ * server is released.
  */
 export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   route_status: "the route's state now",

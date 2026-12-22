@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() {
-	readRowDrives["GET /api/v2/workflow-changes"] = rowDrive{
-		target:    "/api/v2/workflow-changes?day=2026-12-07",
-		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
-	}
-}
-
 // workflowChangeRead is one change as GET /api/v2/workflow-changes answers it.
 type workflowChangeRead struct {
 	Node      string    `json:"node"`

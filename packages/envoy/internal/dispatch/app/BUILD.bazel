@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "app",
+    srcs = [
+        "compose.go",
+        "modules.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/api"],
+)
+
+go_test(
+    name = "app_test",
+    srcs = [
+        "absent_fields_test.go",
+        "literal_paths_test.go",
+        "modules_test.go",
+        "one_module_test.go",
+    ],
+    # The route files, the frozen list and the three mounted_paths.go files the tests parse, and
+    # the absent-fields fixture the composed declarations are held to.
+    data = [
+        "//packages/envoy/cmd/dispatch:go_files",  # keep
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/api:testdata/v1-only-routes.txt",  # keep
+        "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
+        "//packages/envoy/internal/dispatch/routes:go_files",  # keep
+    ],
+    deps = [
+        ":app",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)

@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1IssuesKeyMessages = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/messages",
 	Auth:    authAny,
@@ -18,6 +18,7 @@ var _ = declareRoute(routeDecl{
 		"rules as a comment quote. A block quote ambiguity does not include candidate ranges. A reply written " +
 		"before deletion keeps its body and place in the thread.",
 	Handler:    (*server).createMessage,
+	Replay:     issueMessageReplay,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,
 	Delegation: delegationIssueMessage,

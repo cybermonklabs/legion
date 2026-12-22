@@ -54,10 +54,10 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // each mention's publication position, and the caller's dismissed threads by when each was
 // dismissed, ties broken by the thread's id.
 var (
-	seqPosition       = positionField{Field: "seq", Type: positionInteger}
-	eventIDPosition   = positionField{Field: "id", Type: positionInteger}
-	sourceSeqPosition = positionField{Field: "source_seq", Type: positionInteger}
-	dismissedPosition = positionField{Field: "dismissed_at,thread_id", Type: positionTimeAndID}
+	seqPosition       = positionField{Field: "seq", Type: PositionInteger}
+	eventIDPosition   = positionField{Field: "id", Type: PositionInteger}
+	sourceSeqPosition = positionField{Field: "source_seq", Type: PositionInteger}
+	dismissedPosition = positionField{Field: "dismissed_at,thread_id", Type: PositionTimeAndID}
 )
 
 // ownerLogText is what the descriptions of an issue's and a document's event log say alike: the
@@ -79,7 +79,7 @@ type eventLogV2Query struct {
 	After  *string `query:"after"`
 	Before *string `query:"before"`
 	// Sort is id, oldest first, or -id, newest first.
-	Sort querySort `query:"sort" enum:"id" default:"id"`
+	Sort QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
 // ownerEventsV2Query is the query of an issue's and a project document's event log: one page of
@@ -92,7 +92,7 @@ type ownerEventsV2Query struct {
 	// IDs keeps these events alone, by event id, at most maxEventIDs of them.
 	IDs []int64 `query:"ids,comma" min:"1"`
 	// Sort is seq, oldest first, or -seq, newest first.
-	Sort querySort `query:"sort" enum:"seq" default:"seq"`
+	Sort QuerySort `query:"sort" enum:"seq" default:"seq"`
 }
 
 // maxEventIDs is the most event ids one read of an owner's log names, as parseEventIDs holds
@@ -112,7 +112,7 @@ type referencesV2Query struct {
 	After  *string `query:"after"`
 	Before *string `query:"before"`
 	// Sort is -created_at, newest first, created_at, source_seq or -source_seq.
-	Sort querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	Sort QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 // referencesV2 is the body GET /api/v2/references answers: the envelope of the node's edges, each
@@ -210,7 +210,7 @@ func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
 // names none, up the log's position field from an after and down it from a before that comes
 // alone, and otherwise the route's own default. A before reads down because a page ends at it: a
 // before past the end of the log answers its newest page (R5).
-func logOrder(r *http.Request, sort querySort, field string, positions logPositions) querySort {
+func logOrder(r *http.Request, sort QuerySort, field string, positions logPositions) QuerySort {
 	if decoded, ok := decodedV2(r); ok {
 		if _, named := decoded.values["sort"]; named {
 			return sort
@@ -218,15 +218,15 @@ func logOrder(r *http.Request, sort querySort, field string, positions logPositi
 	}
 	switch {
 	case positions.after != nil:
-		return querySort{Field: field}
+		return QuerySort{Field: field}
 	case positions.before != nil:
-		return querySort{Field: field, Descending: true}
+		return QuerySort{Field: field, Descending: true}
 	}
 	return sort
 }
 
 // sqlDirection is the ORDER BY direction of a sort.
-func sqlDirection(sort querySort) string {
+func sqlDirection(sort QuerySort) string {
 	if sort.Descending {
 		return "desc"
 	}
@@ -278,7 +278,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 type ownerEventsRead struct {
 	logPositions
 	ids  []int64
-	sort querySort
+	sort QuerySort
 	page pageQuery
 }
 
@@ -496,7 +496,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 // sortReferenceEdges orders edges, which refs.Edges answers newest first (-created_at), by sort:
 // created_at is that order backwards, and source_seq orders by it, an edge with none after every
 // edge with one and ties left in the newest-first order.
-func sortReferenceEdges(edges []graphEdgeRead, sort querySort) {
+func sortReferenceEdges(edges []graphEdgeRead, sort QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)

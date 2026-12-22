@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -24,4 +26,10 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: artifactText{}, Params: artifactTextAsOfQuery{},
 	},
 	VariesOnAsks: true,
+	// A document gives the id of an approval request's ask and no wording. A version's markdown,
+	// an ask's block in it too, is a record: the restore's settlement writes a new version.
+	// ?blocks=true gives the blocks, each as the block routes give it.
+	AbsentFields: slices.Concat([]asof.AbsentField{
+		{Pointer: "/token", Reason: asof.ReasonNoToken},
+	}, asof.BlockFields("/blocks/*")),
 })

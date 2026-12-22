@@ -45,23 +45,24 @@ const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
 // The fields of a declaration the reader reads, which an Unread names.
 const (
-	FieldMethod       = "Method"
-	FieldPattern      = "Pattern"
-	FieldHandler      = "Handler"
-	FieldOAuthScopes  = "OAuthScopes"
-	FieldTestHook     = "TestHook"
-	FieldVersions     = "Versions"
-	FieldOfINFRA979   = "OfINFRA979"
-	FieldQuery        = "Query"
-	FieldBody         = "Body"
-	FieldShape        = "Shape"
-	FieldNoRequestKey = "NoRequestKey"
+	FieldMethod              = "Method"
+	FieldPattern             = "Pattern"
+	FieldHandler             = "Handler"
+	FieldOAuthScopes         = "OAuthScopes"
+	FieldTestHook            = "TestHook"
+	FieldVersions            = "Versions"
+	FieldOfINFRA979          = "OfINFRA979"
+	FieldQuery               = "Query"
+	FieldBody                = "Body"
+	FieldShape               = "Shape"
+	FieldNoRequestKey        = "NoRequestKey"
+	FieldDecisionBlockExempt = "DecisionBlockExempt"
 )
 
 // readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook, FieldDecisionBlockExempt},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey, FieldDecisionBlockExempt},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
@@ -84,6 +85,19 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"HandlerKey":          "the key of the handler a module serves in its place; such a declaration names no Handler, which the reader lists unread",
+		"BodyLimit":           "the largest body it reads",
+		"RefusesClosedOwner":  "that an owner's closed state refuses its upload",
+		"Replay":              "how a repeat of its keyed write is answered",
+		"Reread":              "how a repeat of its keyed write is read again",
+		"Resumes":             "that its keyed write commits its steps one by one",
+		"RefuseKey":           "how its keyed write refuses a key",
+		"AnswerHoldsSecret":   "that its answer carries a credential, which no key keeps",
+		"StatusChangeForm":    "that its refusals name what changed",
+		"AnswersLatency":      "that the keyword fill's pause times it",
+		"AbsentFields":        "the members its answer at a past time can leave out",
+		"Freshness":           "its freshness class",
+		"Deadline":            "its deadline class",
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
@@ -122,6 +136,12 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"StatusChangeForm":        "that its refusals name what changed",
+		"AnswersLatency":          "that the keyword fill's pause times it",
+		"RefusesCut":              "that it refuses every credential that carries a cut",
+		"AbsentFields":            "the members its answer at a past time can leave out",
+		"Freshness":               "its freshness class",
+		"Deadline":                "its deadline class",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }
@@ -203,6 +223,9 @@ type Declaration struct {
 	// Arms are a union body's arms (bodyStateUnion, bodyKindUnion), sorted by the value of the
 	// member that picks one; nil for every other body.
 	Arms []Arm
+	// DecisionBlockExempt is why the route leaves an ask block in its body unrefused, as its
+	// declaration states it; "" where the declaration states none.
+	DecisionBlockExempt string
 	// Unread is each field of the declaration the reader could not read, whose value above is
 	// left at its zero.
 	Unread []Unread
@@ -669,6 +692,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			unread(FieldOAuthScopes, scopes, "OAuthScopes that are neither a literal of string constants nor a package-level variable holding one")
 		}
 	}
+	if exempt, ok := fields[FieldDecisionBlockExempt]; ok {
+		if declaration.DecisionBlockExempt, ok = r.text(exempt); !ok {
+			unread(FieldDecisionBlockExempt, exempt, "a DecisionBlockExempt that is no string constant")
+		}
+	}
 
 	var shape routeShape
 	if value, ok := fields[FieldShape]; ok {
@@ -849,6 +877,15 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 		return false, false
 	}
 	return constant.BoolVal(value), true
+}
+
+// text is the value of a string constant expression.
+func (r *reader) text(expression ast.Expr) (string, bool) {
+	value := r.pass.TypesInfo.Types[expression].Value
+	if value == nil || value.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(value), true
 }
 
 // onlyV2 is whether a constant Versions is the package's onlyV2; false where Versions is no

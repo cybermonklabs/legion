@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -18,4 +19,6 @@ var _ = declareRoute(routeDecl{
 	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the document's asks that existed then, each at its newest state event at or before the cut."},
 	Shape:     routeShape{Status: http.StatusOK, Response: []shapedAsk{}, Params: artifactAsksQuery{}},
+	// The list takes no ?thread=1: unlike the issue's list, it gives no ask's thread.
+	AbsentFields: asof.AskFields("/*"),
 })

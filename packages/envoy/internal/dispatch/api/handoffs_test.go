@@ -404,7 +404,7 @@ func TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion(t *testing.T) 
 
 // A keyed handoff write past the megabyte the keyed layer holds in memory is spooled to a
 // temporary file and read back whole for its handler, and its retry replays the first answer: the
-// layer reads the handoff write's own limit (routeBody), not the megabyte every other JSON route
+// layer reads the handoff write's own limit (routeRow.BodyLimit), not the megabyte every other JSON route
 // reads.
 func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	t.Parallel()
@@ -443,7 +443,7 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 }
 
 // An answer a handoff write gets before its body is read waits for that body, read and
-// discarded up to the write's own limit (routeBody): a body past handoffRequestLimit is answered
+// discarded up to the write's own limit (routeRow.BodyLimit): a body past handoffRequestLimit is answered
 // 413 CAP_EXCEEDED in the early answer's place, one byte past the limit read, and a repeat whose
 // key a first write still holds is answered 409 KEY_IN_FLIGHT once a body past a JSON body's
 // megabyte has arrived whole.
@@ -458,7 +458,7 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	repeated.Header.Set("Content-Type", "application/json")
 	repeated.SetPathValue("key", issue.Key)
 	repeated.SetPathValue("phase", "implement")
-	holdKeyInFlight(t, database, requestKeyAgentToken, "held", target, requestDigestOf(t, repeated, handoffWritePattern))
+	holdKeyInFlight(t, database, requestKeyAgentToken, "held", target, requestDigestOf(t, repeated, "/api/v1/issues/{key}/handoffs/{phase}"))
 
 	for _, early := range []struct {
 		name     string

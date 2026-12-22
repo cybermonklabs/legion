@@ -197,7 +197,7 @@ func v2DocumentIDs() *idRoute {
 }
 
 // v2ArtifactList is the List of an owner's artifacts: no bounds of its own, so 50 and 200
-// (listBounds.limits), which a list's description words its page from.
+// (ListBounds.Limits), which a list's description words its page from.
 var v2ArtifactList = listBounds{}
 
 // artifactV2 is one artifact as a /api/v2 read and list of artifacts answers it (the route
@@ -370,7 +370,7 @@ type artifactListV2Query struct {
 type projectArtifactsV2Query struct {
 	pageQuery
 	// Issue is none for the project's own artifacts, which no issue holds, or one issue's key.
-	Issue queryFilter[string] `query:"issue"`
+	Issue QueryFilter[string] `query:"issue"`
 	Slug  string              `query:"slug"`
 	// IncludeDeleted lists the deleted documents too, each with its mark and no text; it may be
 	// given beside issue.
@@ -1069,7 +1069,7 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 type artifactVersionsV2Query struct {
 	pageQuery
 	// Sort is number, oldest first, or -number, newest first.
-	Sort querySort `query:"sort" enum:"number" default:"number"`
+	Sort QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 // listArtifactVersionsV2 answers GET /api/v2/artifacts/{id}/versions: one page of the versions GET

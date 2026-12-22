@@ -54,10 +54,10 @@ import (
 //     it; a first request still running (its lease, IdempotencyLease, renewed every
 //     keyedLeaseRenewal while it runs) is 409 KEY_IN_FLIGHT with Retry-After: 1; a finished one is
 //     answered with Idempotency-Replayed: ?1, and the handler does not run again. A route that
-//     commits a recovery point answers what it made, read now (keyedReplays), except the status
+//     commits a recovery point answers what it made, read now (routeDecl.Replay), except the status
 //     change, which answers what its steps stored, each issue as its step's write answered it
 //     (replayStatusChange); a route whose answer is one comment or issue message answers that
-//     post, read now (keyedRereads); any other answers its stored status and body - unless that
+//     post, read now (routeDecl.Reread); any other answers its stored status and body - unless that
 //     answer is a success holding a comment or a message that is deleted now, or a document
 //     version a delete renamed (answerEndedByDelete), whenever the delete began, and is then
 //     never replayed: a delete is timed from before it waited for the lock a keyed write may
@@ -145,7 +145,7 @@ const (
 	// keyedBodyMax is the largest body an upload route reads: an upload's file and a megabyte of
 	// fields (uploadArtifactFor). The handoff write reads handoffRequestLimit, the inline and the
 	// file round trips markdownRoundTripLimit and fileRoundTripLimit, and every other route a JSON
-	// body of at most maxJSONRequestBytes (routeBody).
+	// body of at most maxJSONRequestBytes (routeRow.BodyLimit).
 	keyedBodyMax = maxArtifactBlobSize + 1<<20
 	// keyedBookkeeping bounds the layer's work around the handler - the claim before it, and each
 	// statement recording its answer after it - which runs on past a client that went away, since
@@ -209,34 +209,37 @@ type keyedRoute struct {
 	// answers) names the running request's point whatever the repeat's body; elsewhere a point is
 	// passed only once the digest matched. recovery is nil where the layer read none, where the
 	// row is another request's (KEY_REUSED), and where it is past its window. A nil refuse answers
-	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
+	// as every route does (refuseKeyed). It takes the server it is called with rather than binding
+	// one, so error logging reads the handler's call site, not a binding closure's (handlerSite).
+	refuse func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	// reread is the route's Reread, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
 }
 
-// keyedReplays lists the /api/v1 routes whose write commits a recovery point: writes that also
-// deliver to sessions, whose deliveries a repeat finishes; uploads, whose stored version a repeat
-// can read; and the status change, whose steps a repeat finishes.
-// Each key names a registered route (TestEveryKeyedRouteTableNamesARoute).
-func (s *server) keyedReplays() map[string]keyedRoute {
-	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
-	return map[string]keyedRoute{
-		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
-		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
-		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},
-		http.MethodPost + " /api/v1/issues/{key}/comments":         {replay: replayRecovered(s, s.replayComment)},
-		http.MethodPost + " /api/v1/artifacts/{id}/comments":       {replay: replayRecovered(s, s.replayComment)},
-		http.MethodPost + " /api/v1/agents/{session_id}/artifacts": {replay: upload},
-		issueUploadRoute: {replay: upload},
-		http.MethodPost + " /api/v1/projects/{key}/artifacts": {replay: upload},
-		statusChangeRoute: s.statusChangeKeyedRoute(),
-	}
+// The replays of the /api/v1 writes that commit a recovery point, which each one's route file
+// names (routeDecl.Replay): writes that also deliver to sessions, whose deliveries a repeat
+// finishes; uploads, whose stored version a repeat can read; and the status change, whose steps a
+// repeat finishes.
+func agentMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayAgentMessage) }
+func broadcastReplay(s *server) keyedReplay    { return replayRecovered(s, s.replayBroadcast) }
+func issueMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayIssueMessage) }
+func commentReplay(s *server) keyedReplay      { return replayRecovered(s, s.replayComment) }
+func statusChangeReplay(s *server) keyedReplay { return replayRecovered(s, s.replayStatusChange) }
+func uploadReplayV1(s *server) keyedReplay {
+	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 }
 
+// keyed is the keyed facts the row states: how a repeat is answered, whether its steps resume, how
+// it rereads a post, and how the keyed layer refuses in the route's shape.
+func (row routeRow) keyed() keyedRoute {
+	return keyedRoute{replay: row.Replay, resumes: row.Resumes, reread: row.Reread, refuse: row.RefuseKey}
+}
+
+// statusChangeKeyedRoute is the status change's keyed facts as its own declaration states them,
+// which the issue PATCH's status-change form is keyed by too.
 func (s *server) statusChangeKeyedRoute() keyedRoute {
-	return keyedRoute{replay: replayRecovered(s, s.replayStatusChange), resumes: true, refuse: s.refuseStatusChangeKey}
+	return v1Route(s, packageRegistries().declaration(routePostV1IssuesKeyStatusChange)).keyed()
 }
 
 // refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one
@@ -245,7 +248,7 @@ func (s *server) statusChangeKeyedRoute() keyedRoute {
 // every error that is not an identity's as writeHandlerError does).
 func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyedRoute, err error, recovery json.RawMessage) {
 	if route.refuse != nil {
-		route.refuse(w, r, err, recovery)
+		route.refuse(s, w, r, err, recovery)
 		return
 	}
 	s.writeAuthenticationError(w, r, err)
@@ -258,33 +261,6 @@ func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyed
 // deleted since its first answer is answered as every read of it gives it, with no body and
 // with its mark, and never as the stored answer holds it.
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
-
-// keyedRereads is every /api/v1 keyed route whose kept answer is one comment or one issue message,
-// the post the write acted on or made, by method and pattern, with the reread a repeat of its key
-// is answered by (v1Route copies it onto the route's Reread; a /api/v2 row names its own): an
-// edit, the resolve, reopen, accept and reject of a comment, and a mentioned or targeted
-// session's reply. Such a post can be edited or deleted after the answer was kept, so the
-// bytes the key holds are not what a read of the post gives any more. Other routes' kept answers
-// can carry a post's text too - a related-item check's snippet, a write's advice, a document
-// version an accept named - and are never replayed once the post is deleted or the version
-// renamed (answerEndedByDelete). The creates are not here: each commits a recovery point and is
-// answered from it (keyedReplays). An answer that is no post - a delivery attempt, which a
-// delivery retry answers and a reply route answers for an error report - names its post by
-// comment_id or message_id and holds no body, and is replayed as it was kept (keyedAnswerPost),
-// its post deleted or not. So is the accept of a delivery, which holds the body of a direct
-// message: only a message on an issue is edited or deleted (lockedMessageForCorrection), so that
-// body is the one the message holds. Each key names a registered route
-// (TestEveryKeyedRouteTableNamesARoute).
-var keyedRereads = map[string]keyedReread{
-	http.MethodPatch + " /api/v1/comments/{id}":        (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/resolve": (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reopen":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/accept":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reject":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reply":   (*server).rereadCommentReply,
-	http.MethodPatch + " /api/v1/messages/{id}":        (*server).rereadMessage,
-	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
-}
 
 // keyedAnswerPost is the id of the post a kept success answer is, and "" for any other answer:
 // none kept, or a delivery attempt, which names its post by comment_id or message_id and holds no
@@ -375,14 +351,6 @@ func keyedMethod(route apiRoute) bool {
 	return false
 }
 
-// answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
-var answerHoldsSecret = map[string]bool{
-	http.MethodPost + " /api/v1/me/agent-tokens": true,
-}
-
 // requestKeyClaim is a keyed request's hold on its key: whose key, which key, and the attempt that
 // holds it now.
 type requestKeyClaim struct {
@@ -468,14 +436,14 @@ func readOnlyCredential(ctx context.Context) *model.Credential {
 // the server longer than the client waits could never land.
 func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
-	wildcards := patternWildcards(pattern)
+	wildcards := PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
-	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
+	bodyLimit, tooLarge := mounted.BodyLimit.Bytes, bodyLimitRefusal(mounted.BodyLimit)
 	run := handler
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := mounted.keyed()
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -600,36 +568,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		settled = true
 		answer.deliver()
 	}
-}
-
-// routeBody is the largest body a route reads and the 413 it answers one past that with: an
-// upload's file and a megabyte of fields (uploadArtifactFor) for an upload route, a handoff
-// write's own limit (handoffRequestLimit) for that one, each round trip's (markdownRoundTripLimit,
-// fileRoundTripLimit) for those two, and a JSON body (decodeJSON) for every other. The
-// limit is the most the keyed layer spools before its handler runs - a body past it is
-// refused whatever its key, so the layer answers the 413 itself rather than spool it - and
-// the most an early answer discards before it is written (drainBeforeAnswer). One answer serves
-// all three layers and the handler, so none of them can disagree with another.
-func routeBody(method, pattern string) (limit int64, tooLarge *apiError) {
-	switch route := method + " " + pattern; {
-	case keyedUploads[route]:
-		return keyedBodyMax, errUploadTooLarge
-	case route == handoffWriteRoute:
-		return handoffRequestLimit, errHandoffTooLarge
-	case route == markdownRoundTripRoute:
-		return markdownRoundTripLimit, errMarkdownRoundTripTooLarge
-	case route == fileRoundTripRoute:
-		return fileRoundTripLimit, errFileRoundTripTooLarge
-	default:
-		return maxJSONRequestBytes, errJSONTooLarge
-	}
-}
-
-// keyedUploads is every keyed route whose body may hold a file (uploadArtifactFor).
-var keyedUploads = map[string]bool{
-	issueUploadRoute: true,
-	http.MethodPost + " /api/v1/projects/{key}/artifacts":      true,
-	http.MethodPost + " /api/v1/agents/{session_id}/artifacts": true,
 }
 
 // keyLease is how long a keyed request holds its key without a renewal before a repeat presumes
@@ -759,9 +697,9 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	}
 }
 
-// patternWildcards names a route pattern's wildcards in order, the path values a request's digest
+// PatternWildcards names a route pattern's wildcards in order, the path values a request's digest
 // covers.
-func patternWildcards(pattern string) []string {
+func PatternWildcards(pattern string) []string {
 	var names []string
 	for segment := range strings.SplitSeq(pattern, "/") {
 		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
@@ -843,7 +781,7 @@ func (w spillWriter) Write(p []byte) (int, error) {
 }
 
 // readKeyedBody reads body into a keyedBody, at most one byte past limit, the route's own
-// (routeBody), writing it to digest as it goes (bodyDigest). A body that fits in
+// (routeRow.BodyLimit), writing it to digest as it goes (bodyDigest). A body that fits in
 // keyedBodyInMemory never touches the disk: a route whose limit is no more than that holds even its
 // one byte past the limit in memory.
 func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit int64) (*keyedBody, error) {
@@ -1359,7 +1297,7 @@ func (s *server) answerDrainedRepeat(
 // alone (answerFromKeyAlone) and never by its handler, so no write is made for a run withinGoingRun
 // refused. A repeat of a write already answered is answered what the key holds - its stored
 // answer, its route's keyedReplay of what it made, or the post it acted on as it stands now where
-// its route rereads one (keyedRereads) - so a retry after its run ended reads the write it made
+// its route rereads one (routeDecl.Reread) - so a retry after its run ended reads the write it made
 // (spec R4) and never the text of a post deleted since; one that names another run, or none, is
 // 422 KEY_REUSED, since the run is part of the digest (writeRequestFields); and a first still
 // running is 409 KEY_IN_FLIGHT, whose retry is judged again. A key that no longer holds an answer
@@ -1394,7 +1332,7 @@ func (s *server) answerFromKeyAlone(
 	w http.ResponseWriter, r *http.Request, mounted apiRoute, wildcards []string, login, key string, route keyedRoute,
 	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
 ) {
-	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
+	limit := mounted.BodyLimit.Bytes
 	digest := sha256.New()
 	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
 	lift := s.readFor(w)
@@ -1406,7 +1344,7 @@ func (s *server) answerFromKeyAlone(
 		unanswered(w, true, nil)
 		return
 	case size > limit:
-		s.refuseKeyed(w, r, route, tooLarge, nil)
+		s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
 		return
 	}
 	lift()
@@ -1601,7 +1539,7 @@ const answerEndedQuery = `
 // document named in an answer ends nothing either: its text, a deleted insert suggestion's words
 // included, is the document's history, which a delete leaves (comment_delete.go). The block text
 // a reply carries of the post it answers (reply_block) is left out: every keyed route whose answer
-// can hold one answers a repeat with the post read again (keyedRereads, keyedReplays;
+// can hold one answers a repeat with the post read again (routeDecl.Reread, routeDecl.Replay;
 // TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh).
 //
 // It reads no time, neither the delete's nor the key's. A delete's deleted_at is when its
@@ -1737,7 +1675,7 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 
 // settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
 // the row with it, and any other - or any answer of a route that never keeps one
-// (answerHoldsSecret) - releases the key (releaseRequestKey). keepsFailure is whether the run kept
+// (routeDecl.AnswerHoldsSecret) - releases the key (releaseRequestKey). keepsFailure is whether the run kept
 // its failure (keepKeyedFailure), which makes a 5xx a stored status (storedStatus): the row is
 // finished with it as with a 2xx or a 4xx. A row another attempt has taken over is left as it is.
 // A failure to record the answer is logged and the caller is still answered, since the handler

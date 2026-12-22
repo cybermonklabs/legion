@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch's server composes its API from one module list (`internal/dispatch/app`): each route is
+  declared in one module's registry, and the composition mounts every module's routes, builds the
+  route indexes and the Going catalogue over them, and refuses at start a route that two modules
+  declare, a route with no handler and a route whose own declaration leaves its read class or write
+  scope undecided. A route file now states its own handling facts on its declaration (its
+  keyed-write replay and reread, body limit, secret-holding answer, closed-owner refusal,
+  status-change form, answers timing, past-time refusal, the members a past-time answer may leave
+  out, and why it leaves an ask block in its body unrefused) in place of central maps keyed by the
+  route's name, and its pattern is a literal; the `decisionblock` code rule reads that last fact off
+  the declaration in place of its own list. A Going tool row names the route it writes through by
+  the route's declaration. Each route inventory test walks the composed routes, and a module's test
+  entries live in that module's own test file.
+  `asof.AbsentFields` and the route adopter (`cmd/dispatch-route-adopt`) are removed. No answer,
+  OpenAPI document or route index changes.
+time: 2026-12-19T05:15:43Z
+custom:
+    Issue: pr10759

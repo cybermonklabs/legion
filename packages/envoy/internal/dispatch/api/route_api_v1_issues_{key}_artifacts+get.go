@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -13,4 +15,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/issues/{key}/artifacts"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route lists the documents and files that the issue held then, each with its name, its versions and its approval at the cut. " + asOfRemovedDocumentNotListed},
 	Shape:       routeShape{Status: http.StatusOK, Response: []artifactRead{}, Params: issueArtifactsQuery{}},
+	// A document gives the id of an approval request's ask and no wording. A version's markdown,
+	// an ask's block in it too, is a record: the restore's settlement writes a new version.
+	AbsentFields: asof.DocumentFields("/*"),
 })

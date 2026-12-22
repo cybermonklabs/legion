@@ -7,6 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+// openAPIOperationCodes are the refusal codes route's operation lists, by name, each with its
+// status, as the document writes them (v2Extensions).
+func openAPIOperationCodes(route apiRoute) map[string]any {
+	return RefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
+}
+
 // TestProjectScopeIsListedOnTheProjectChecksRowsAndNotOnAProjectInBodyRow: PROJECT_SCOPE is what
 // the project check answers a write it mounts, a row of class scopeProject, and every such
 // operation lists it. A row of class scopeProjectInBody, which names its project in its body, is

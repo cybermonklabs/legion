@@ -19,13 +19,13 @@ import (
 // it, and the client drops the answer with it. So every layer's early answer - the keyed layer's
 // KEY_INVALID, the closed-issue refusal of an upload, LOGIN_CHANGED, a refused path parameter, a
 // handler's refusal made before it decodes - waits until the body is off the connection, read and
-// discarded, never spooled, up to the route's own limit (routeBody) and for at most
+// discarded, never spooled, up to the route's own limit (routeRow.BodyLimit) and for at most
 // bodyDrainLimit. The keyed layer reads a repeat's body itself when it finds the key held by a
 // first request still running, and judges the repeat once that body has arrived
 // (answerDrainedRepeat).
 
 // bodyDrainLimit is the longest a drain waits for the rest of a request's body, counted from when
-// the drain begins: a minute carries a whole upload (routeBody) over a link of 450 KB/s or
+// the drain begins: a minute carries a whole upload (routeRow.BodyLimit) over a link of 450 KB/s or
 // more. A body still arriving then is not waited for: its answer goes out as it stood, and the
 // connection closes after it, so a client that stopped sending does not hold its request open - nor
 // whatever the layer that answered it holds - for as long as it cares to.
@@ -64,8 +64,8 @@ func expectsContinue(r *http.Request) bool {
 
 // errUploadTooLarge is an upload route's answer to a body past its limit, errHandoffTooLarge the
 // handoff write's, errMarkdownRoundTripTooLarge and errFileRoundTripTooLarge the two round trips',
-// and errJSONTooLarge every other route's (routeBody, decodeJSON). errUploadTooLarge is the
-// marker of that refusal and never its words: each writer of a refusal answers it with the
+// and errJSONTooLarge every other route's (routeRow.BodyLimit, decodeJSON). errUploadTooLarge is
+// the marker of that refusal and never its words: each writer of a refusal answers it with the
 // server's own (server.uploadRefusal), which says what to do with the file.
 var (
 	errUploadTooLarge = errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB")
@@ -125,7 +125,7 @@ var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 // where no request is in reach, so the mount builds it with the version its route serves
 // (writeVersionedError) and the route's own body bound (apiRoute.BodyLimit).
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
+	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, bodyLimitRefusal(route.BodyLimit)
 	if tooLarge == errUploadTooLarge {
 		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
 	}

@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRoute(routeDecl{
+var routeDeleteV1AsksIdFollowersSessionId = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Auth:        authAny,

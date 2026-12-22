@@ -25,8 +25,8 @@ type widgetQuery struct {
 	pageQuery
 	Project []string            `query:"project"`
 	Pinned  bool                `query:"pinned"`
-	Issue   queryFilter[string] `query:"issue"`
-	Sort    querySort           `query:"sort" enum:"priority,updated_at" default:"-updated_at"`
+	Issue   QueryFilter[string] `query:"issue"`
+	Sort    QuerySort           `query:"sort" enum:"priority,updated_at" default:"-updated_at"`
 	Include []string            `query:"include,comma" enum:"thread,mark"`
 	From    *time.Time          `query:"from"`
 	Days    int                 `query:"days" default:"7" min:"1" max:"30"`
@@ -127,7 +127,7 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 	})
 	response := httptest.NewRecorder()
 	request(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?zz_undeclared=1", nil))
-	body := decodeBody[queryKeyUnknownBody](t, response)
+	body := decodeBody[QueryKeyUnknownBody](t, response)
 	if response.Code != http.StatusBadRequest || body.Code != "QUERY_KEY_UNKNOWN" || body.Key != "zz_undeclared" ||
 		!slices.Equal(body.Declared, widgetQueryDeclares) || body.Error == "" {
 		t.Fatalf("answered %d %s, want 400 {code: QUERY_KEY_UNKNOWN, error, key, declared}", response.Code, response.Body.String())
@@ -159,8 +159,8 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	want := widgetQuery{
 		pageQuery: pageQuery{Limit: 10, Offset: 40},
 		Project:   []string{"A", "B"}, Pinned: true,
-		Issue: queryFilter[string]{Set: true, Value: "ACME-7"},
-		Sort:  querySort{Field: "priority"}, Include: []string{"thread", "mark"},
+		Issue: QueryFilter[string]{Set: true, Value: "ACME-7"},
+		Sort:  QuerySort{Field: "priority"}, Include: []string{"thread", "mark"},
 		From: &from, Days: 30, State: "closed",
 	}
 	if got.From == nil || !got.From.Equal(from) {
@@ -184,7 +184,7 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode an empty query: %v", err)
 	}
-	if empty.Limit != 20 || empty.Offset != 0 || empty.Sort != (querySort{Field: "updated_at", Descending: true}) ||
+	if empty.Limit != 20 || empty.Offset != 0 || empty.Sort != (QuerySort{Field: "updated_at", Descending: true}) ||
 		empty.Days != 7 || empty.State != "open" || empty.Issue.Set || empty.From != nil || empty.Project != nil || empty.Pinned {
 		t.Fatalf("an empty query decoded as %+v, want every default", empty)
 	}
@@ -219,7 +219,7 @@ func TestTheV2DecoderRefusesABadBoolean(t *testing.T) {
 func TestTheV2DecoderReadsNoneAsTheUnsetValue(t *testing.T) {
 	t.Parallel()
 	route := widgetListRoute(listBounds{})
-	for target, want := range map[string]queryFilter[string]{
+	for target, want := range map[string]QueryFilter[string]{
 		"/api/v2/widgets":              {},
 		"/api/v2/widgets?issue=none":   {Set: true, None: true},
 		"/api/v2/widgets?issue=ACME-1": {Set: true, Value: "ACME-1"},
@@ -238,7 +238,7 @@ func TestTheV2DecoderRefusesABadSort(t *testing.T) {
 	for _, value := range []string{"title", "--priority", "+priority", "priority,updated_at", ""} {
 		assertQueryRefused(t, route, "/api/v2/widgets?sort="+value, apicode.InvalidQuery, "sort", "priority", "updated_at")
 	}
-	if query, err := decodeQuery(t, route, "/api/v2/widgets?sort=-priority"); err != nil || query.Sort != (querySort{Field: "priority", Descending: true}) {
+	if query, err := decodeQuery(t, route, "/api/v2/widgets?sort=-priority"); err != nil || query.Sort != (QuerySort{Field: "priority", Descending: true}) {
 		t.Fatalf("sort=-priority decoded %+v, %v", query.Sort, err)
 	}
 }
@@ -325,7 +325,7 @@ func TestAListWhoseRowsMoveTakesOnlyTheOffsetItsDocumentStates(t *testing.T) {
 	for _, moves := range []bool{true, false} {
 		row := madeUpRow()
 		row.Query = widgetQuery{}
-		row.Position = positionField{Field: "seen_at,id", Type: positionTimeAndID, Moves: moves}
+		row.Position = positionField{Field: "seen_at,id", Type: PositionTimeAndID, Moves: moves}
 		route := madeUpV2Route(row)
 		parameters, err := v2QueryParameters(route)
 		if err != nil {
@@ -461,7 +461,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		Project string
 	}
 	type sortWithoutDefault struct {
-		Sort querySort `query:"sort" enum:"priority"`
+		Sort QuerySort `query:"sort" enum:"priority"`
 	}
 	type enumOnABoolean struct {
 		Pinned bool `query:"pinned" enum:"true"`
@@ -608,7 +608,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 
 		before := runs.Load()
 		unknown := tokenRequest(t, mux, http.MethodPatch, path+"?zz_undeclared=1", map[string]any{"title": "Renamed"}, scopeless, "")
-		refusal := decodeBody[queryKeyUnknownBody](t, unknown)
+		refusal := decodeBody[QueryKeyUnknownBody](t, unknown)
 		if unknown.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" || refusal.Key != "zz_undeclared" ||
 			!slices.Equal(refusal.Declared, widgetQueryDeclares) {
 			t.Errorf("%s: a query key the row does not declare was answered %d %s, want 400 QUERY_KEY_UNKNOWN naming it and %v",
@@ -651,7 +651,7 @@ func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
 		}
 	}
 	if len(infra979) != rows {
-		t.Errorf("left out the /api/v1 mounts %q, want each of the %d OfINFRA979 rows in rowRegistry", infra979, rows)
+		t.Errorf("left out the /api/v1 mounts %q, want each of the %d OfINFRA979 rows of api's registry", infra979, rows)
 	}
 }
 
@@ -666,7 +666,7 @@ type renderedWidgetQuery struct {
 // a renders tag on a field that is no list, naming a member its enum does not hold, on a query that
 // takes no limit, or on two fields is refused at mount (compileQueryField, compileV2Query). The
 // decoder holds the page of a request that names such a member to includedPageMax before any
-// handler runs (holdIncludedPage): a limit past it is 400 INVALID_LIMIT naming the bound and the
+// handler runs (HoldIncludedPage): a limit past it is 400 INVALID_LIMIT naming the bound and the
 // member, a request that names no limit reads 20, or the row's default where that is smaller, and a
 // limit past 20 without the member is read as given.
 func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
@@ -746,8 +746,8 @@ func TestTheRendersTagHoldsTheListsPage(t *testing.T) {
 
 // Every /api/v2 route the table mounts whose query names members that render each listed row (a
 // renders tag) says so from that one declaration where a caller reads it, each worded from the
-// row's own List as the decoder reads it: its description carries the list's own limit (limits)
-// and the page with those members (includedPageText), and the document's limit parameter the same
+// row's own List as the decoder reads it: its description carries the list's own limit (Limits)
+// and the page with those members (IncludedPageText), and the document's limit parameter the same
 // page and members. So a row cannot declare the members and leave its description or the document
 // silent, nor word its page from bounds other than its List. The lists that declare them - an
 // issue's and a project's artifacts, an issue's handoffs, and the lists of asks - are among
@@ -766,14 +766,14 @@ func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if query.rendering == nil {
+		if query.Rendering == nil {
 			continue
 		}
 		rendering = append(rendering, name)
-		said := includedPageText(route.List, query.rendering.renders)
-		least, fallback, most := route.List.limits()
+		said := IncludedPageText(route.List, query.Rendering.Renders)
+		least, fallback, most := route.List.Limits()
 		if described := fmt.Sprintf("limit %d to %d (default %d), and %s, and offset;", least, most, fallback, said); !strings.Contains(route.Description, described) {
-			t.Errorf("%s names renders:%q on its include, and its description does not say %q", name, strings.Join(query.rendering.renders, ","), described)
+			t.Errorf("%s names renders:%q on its include, and its description does not say %q", name, strings.Join(query.Rendering.Renders, ","), described)
 		}
 		parameters, _ := openAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method))["parameters"].([]any)
 		limit := ""
@@ -783,7 +783,7 @@ func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
 			}
 		}
 		if !strings.Contains(limit, said) {
-			t.Errorf("%s names renders:%q on its include, and the document's limit says %q, not %q", name, strings.Join(query.rendering.renders, ","), limit, said)
+			t.Errorf("%s names renders:%q on its include, and the document's limit says %q, not %q", name, strings.Join(query.Rendering.Renders, ","), limit, said)
 		}
 	}
 	for _, list := range []string{

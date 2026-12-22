@@ -24,4 +24,8 @@ type serverRouteState struct {
 	// layers of its own route (referenceReadsMux, reference_reads.go), built by register from the
 	// table it mounts; nil on a server a test builds without register.
 	referenceReads *http.ServeMux
+	// routeRegistries is the registries the server builds its table from: zero, which reads the
+	// package's own, on every server but one a test builds with a changed declaration
+	// (withRouteRegistry).
+	routeRegistries routeRegistries
 }

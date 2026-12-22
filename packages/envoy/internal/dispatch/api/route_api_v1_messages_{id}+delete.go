@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routeDeleteV1MessagesId = declareRoute(routeDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/messages/{id}",
 	Auth:    authAny,

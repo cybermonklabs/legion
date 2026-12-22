@@ -135,27 +135,20 @@ func (rig *privateDocumentRig) awaitHandbookAskOpened(t *testing.T, place docume
 // (projectOfIssue, projectOfProject), which lets it through, and <key>/<slug> is the ref_key of the
 // other owner's document. The project's owner gets the same. The test fails where a route of the
 // table is not among the routes it walks.
-var otherKindAnswers = map[string]string{
-	"GET /api/v1/issues/{key}/artifacts/{slug}":                     "200 with the project document's row, versions and approval",
-	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              "200 with the project document's blocks",
-	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                "200 with the project document's markdown and asks",
-	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   "200 with that version of the project document",
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":              "200, the edit stored as the project document's next version",
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":           "201, a named version of the project document",
-	"GET /api/v1/projects/{key}/artifacts/{slug}":                   "200 with the issue's spec's row, versions and approval",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            "200 with the spec's blocks",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/summary":           "200 with the spec's id, project, slug, name, kind and latest version",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              "200 with the spec's markdown",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": "200 with that version of the spec",
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            "200, the edit stored as the spec's next version",
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         "201, a named version of the spec",
+var otherKindAnswers = map[string]string{}
+
+// AddOtherKindAnswers adds entries to otherKindAnswers, each from the module file of its route (addToMap).
+func AddOtherKindAnswers(entries map[string]string) struct{} {
+	return addToMap("otherKindAnswers", otherKindAnswers, entries, servedAsKeyed)
 }
 
 // notesSlug is the slug of the private issue's notes.md, a document of the issue that is not its
 // spec.
 const notesSlug = "notes-md"
 
-// TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne: a route that
+// aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne is
+// TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne's walk of routes,
+// the composed routes: a route that
 // reads or writes an issue's or a project's document by its slug (routeRow.DocumentOwner), given
 // the other kind of owner's key - the private project's key under /issues, its issue's key under
 // /projects - answers each caller exactly as for a key that names nothing, and leaves the private
@@ -166,8 +159,7 @@ const notesSlug = "notes-md"
 // names, whoever reads it. The control is each document's own path: the unlisted person gets the
 // missing answer, but for the existence-only residual (hiddenAnswerFault), and the owner's read
 // gets the document.
-func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T) {
-	t.Parallel()
+func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T, routes []apiRoute) {
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	notes := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.private.issue+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe notes of " + rig.private.issue + ".\n"}, brokerTestPerson)
@@ -189,7 +181,7 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 	}{{denied[0], false}, {denied[1], true}, {owner, false}}
 	as := missingPlace.as(rig.private, rig.private, "")
 	walked := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range routes {
 		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") {
 			continue
 		}
@@ -242,7 +234,8 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 	}
 }
 
-// TestASlugPathOfItsOwnKindReachesItsDocument: every route that reads or writes an issue's or a
+// aSlugPathOfItsOwnKindReachesItsDocument is TestASlugPathOfItsOwnKindReachesItsDocument's walk of
+// routes, the composed routes: every route that reads or writes an issue's or a
 // project's document by its slug (routeRow.DocumentOwner) reaches the document its own path names,
 // the issue's spec under /issues and the project's own document under /projects. The private
 // project's owner and the person its access list names read and write the private project's, and
@@ -251,8 +244,7 @@ func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissing
 // Each read answers 200 with the document's own sentence or id, or, for an answer that holds
 // neither (its blocks), the answer the same read by the document's id gives, so an answer about
 // another document does not pass; each write answers its route's success status.
-func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
-	t.Parallel()
+func aSlugPathOfItsOwnKindReachesItsDocument(t *testing.T, routes []apiRoute) {
 	rig := newPrivateDocumentRig(t, testServerOptions{})
 	rig.awaitHandbookAskOpened(t, rig.private)
 	rig.awaitHandbookAskOpened(t, rig.public)
@@ -278,7 +270,7 @@ func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 		{rig.public, []documentCaller{browser(brokerTestPerson), browser(listedPerson), browser(unlistedPerson), byToken}, []documentCaller{browser(unlistedPerson)}, specID(rig.public)},
 	}
 	walked := 0
-	for _, route := range (&server{}).routes() {
+	for _, route := range routes {
 		if route.DocumentOwner == documentOwnerNone || !strings.Contains(route.Pattern, "{slug}") || route.Method+" "+route.Pattern == premortemConvertRoute {
 			continue
 		}

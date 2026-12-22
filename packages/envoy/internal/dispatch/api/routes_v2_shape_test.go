@@ -109,14 +109,14 @@ func isPluralWord(word string) bool {
 }
 
 // queryFieldsOf is the keys route's query declares, by key.
-func queryFieldsOf(route apiRoute) map[string]queryField {
+func queryFieldsOf(route apiRoute) map[string]QueryField {
 	schema, err := compileV2Query(route.Query)
 	if err != nil {
 		return nil
 	}
-	fields := map[string]queryField{}
-	for _, field := range schema.fields {
-		fields[field.key] = field
+	fields := map[string]QueryField{}
+	for _, field := range schema.Fields {
+		fields[field.Key] = field
 	}
 	return fields
 }
@@ -312,7 +312,7 @@ func shapeRules() []shapeRule {
 					faults = append(faults, "filters by project, and is no read across projects (CrossProject)")
 				case route.CrossProject && (route.Method != http.MethodGet || len(segments) != 1):
 					faults = append(faults, "reads across projects at a path that is no top-level collection")
-				case route.CrossProject && (!filtered || project.kind != queryList || project.hasFallback):
+				case route.CrossProject && (!filtered || project.Kind != QueryList || project.HasFallback):
 					faults = append(faults, "reads across projects with no repeatable project filter free of a default")
 				}
 				if route.CrossProject && table.projectCollections[route.Resource] && !shapeR13Rows[name] {
@@ -393,13 +393,13 @@ func shapeRules() []shapeRule {
 						wanted = window[:2]
 					}
 					for _, key := range wanted {
-						if field, named := fields[key]; !named || field.scalar != timeType {
+						if field, named := fields[key]; !named || field.Scalar != TimeType() {
 							faults = append(faults, fmt.Sprintf("time fields %v and no time key %s", route.TimeFields, key))
 						}
 					}
 				}
 				for key, field := range fields {
-					if field.scalar == timeType && (len(route.TimeFields) == 0 || !slices.Contains(window, key)) {
+					if field.Scalar == TimeType() && (len(route.TimeFields) == 0 || !slices.Contains(window, key)) {
 						faults = append(faults, fmt.Sprintf("the time key %s windows no declared time field", key))
 					}
 				}
@@ -460,15 +460,15 @@ func shapeRules() []shapeRule {
 			faults: func(route apiRoute, _ shapeTable) []string {
 				var faults []string
 				for key, field := range queryFieldsOf(route) {
-					if field.kind == querySortValue && (key != "sort" || len(field.enum) == 0 || !field.hasFallback) {
+					if field.Kind == QuerySortValue && (key != "sort" || len(field.Enum) == 0 || !field.HasFallback) {
 						faults = append(faults, "a sort that is not sort=<field> with its fields and its default")
 					}
-					if field.kind != querySortValue && len(field.enum) == 2 && !slices.ContainsFunc(field.enum, func(value string) bool {
+					if field.Kind != QuerySortValue && len(field.Enum) == 2 && !slices.ContainsFunc(field.Enum, func(value string) bool {
 						return !slices.Contains(shapeBooleanSpellings, value)
 					}) {
-						faults = append(faults, fmt.Sprintf("%s is a boolean spelled %v, not true or false", key, field.enum))
+						faults = append(faults, fmt.Sprintf("%s is a boolean spelled %v, not true or false", key, field.Enum))
 					}
-					for _, value := range field.enum {
+					for _, value := range field.Enum {
 						if slices.Contains(shapeUnsetWords, value) {
 							faults = append(faults, fmt.Sprintf("%s spells its unset value %s, not none", key, value))
 						}
@@ -553,7 +553,7 @@ func shapeRules() []shapeRule {
 				if segments := shapeSegments(route); route.Method == http.MethodGet && len(segments) > 0 && slices.Contains(shapeFormWords, segments[len(segments)-1]) {
 					faults = append(faults, fmt.Sprintf("a read whose last segment names the form %s", segments[len(segments)-1]))
 				}
-				if include, named := queryFieldsOf(route)["include"]; named && (include.kind != queryList || !include.comma || len(include.enum) == 0) {
+				if include, named := queryFieldsOf(route)["include"]; named && (include.Kind != QueryList || !include.Comma || len(include.Enum) == 0) {
 					faults = append(faults, "an include that is no comma list of the forms it names")
 				}
 				return faults
@@ -584,13 +584,13 @@ func actionWordOf(segment string) string {
 	return ""
 }
 
-// TestTheV2TableKeepsTheOneShape is this file's /api/v2 half: every route the rules of /api/v2 bind
-// keeps every rule, the test names each route it checked and each row marked OfINFRA979 it left
-// out, and for each rule a made-up row that breaks it alone is refused by it alone.
-func TestTheV2TableKeepsTheOneShape(t *testing.T) {
-	t.Parallel()
+// theV2TableKeepsTheOneShape is TestTheV2TableKeepsTheOneShape's walk of routes, the composed
+// routes, and is this file's /api/v2 half: every route the rules of /api/v2 bind keeps every rule,
+// the test names each route it checked and each row marked OfINFRA979 it left out, and for each
+// rule a made-up row that breaks it alone is refused by it alone.
+func theV2TableKeepsTheOneShape(t *testing.T, routes []apiRoute) {
 	var checked []apiRoute
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
+	for _, route := range servedAt(apiV2, routes) {
 		if route.OfINFRA979 {
 			t.Logf("left out, a row of the INFRA-979 tree: %s %s", route.Method, route.Pattern)
 			continue
@@ -640,49 +640,18 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 }
 
 // v1ActionWordPaths are the rows of /api/v1 whose path holds an action word.
-var v1ActionWordPaths = []string{
-	"DELETE /api/v1/me/asks/{id}/snooze",
-	"GET /api/v1/comments/{id}/history",
-	"GET /api/v1/issues/resolve",
-	"GET /api/v1/issues/{key}/handoffs/{phase}/latest",
-	"GET /api/v1/me/documents/{id}/read",
-	"GET /api/v1/messages/{id}/history",
-	"GET /api/v1/priorities/{id}/history",
-	"GET /api/v1/search",
-	"GET /api/v1/search/coverage",
-	"GET /api/v1/search/results",
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
-	"POST /api/v1/artifacts/{id}/rebuild",
-	"POST /api/v1/asks/{id}/answer",
-	"POST /api/v1/asks/{id}/decline",
-	"POST /api/v1/asks/{id}/resolve",
-	"POST /api/v1/comments/{id}/accept",
-	"POST /api/v1/comments/{id}/reject",
-	"POST /api/v1/comments/{id}/reopen",
-	"POST /api/v1/comments/{id}/reply",
-	"POST /api/v1/comments/{id}/resolve",
-	"POST /api/v1/credential-grants/{id}/revoke",
-	"POST /api/v1/credential-requests/machine-lookup",
-	"POST /api/v1/credential-requests/{id}/approve",
-	"POST /api/v1/credential-requests/{id}/deny",
-	"POST /api/v1/credential-requests/{id}/dismiss",
-	"POST /api/v1/issues/{key}/nodes/{id}/settle",
-	"POST /api/v1/machine-logins/{id}/revoke",
-	"POST /api/v1/me/inbox/dismiss",
-	"POST /api/v1/me/inbox/read",
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
-	"POST /api/v1/messages/{id}/reply",
-	"POST /api/v1/projects/{key}/architecture-source/sync",
-	"POST /api/v1/projects/{key}/architecture-sources/sync",
-	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-	"POST /api/v1/results/{id}/retract",
-	"POST /api/v1/signins/{id}/revoke",
-	"PUT /api/v1/me/asks/{id}/snooze",
-	"PUT /api/v1/me/documents/{id}/read",
-	"PUT /api/v1/me/threads/{id}/read",
+var v1ActionWordPaths = []string{}
+
+// AddV1ActionWordPaths adds entries to v1ActionWordPaths, each from the module file of its route (addToSlice), and keeps the
+// list sorted.
+func AddV1ActionWordPaths(entries []string) struct{} {
+	added := addToSlice("v1ActionWordPaths", &v1ActionWordPaths, entries, keyedAsItself, servedAsKeyed)
+	slices.Sort(v1ActionWordPaths)
+	return added
 }
 
-// TestTheShapeRulesRefuseTheV1Rows is this file's /api/v1 half: three rules of R1, run on each v1
+// theShapeRulesRefuseTheV1Rows is TestTheShapeRulesRefuseTheV1Rows's walk of routes, the composed
+// routes, and is this file's /api/v1 half: three rules of R1, run on each v1
 // row read as a /api/v2 row at its path under /api/v2 with the columns of R1 its path and shape
 // decide (a v1 row declares none), refuse the action-word paths v1ActionWordPaths lists, every
 // list that answers a bare array at a path the route map keeps, and the 16 slug addresses. The
@@ -690,14 +659,13 @@ var v1ActionWordPaths = []string{
 // path as a collection. The one-address rule reads a path naming {slug} as an item of the noun
 // before its last wildcard, keyed by that wildcard, or as a collection of its last noun, in the
 // /api/v2 table with that row beside it.
-func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
-	t.Parallel()
+func theShapeRulesRefuseTheV1Rows(t *testing.T, routes []apiRoute) {
 	rules := map[string]shapeRule{}
 	for _, rule := range shapeRules() {
 		rules[rule.name] = rule
 	}
 	var v2 []apiRoute
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
+	for _, route := range servedAt(apiV2, routes) {
 		if route.v2Bound() {
 			v2 = append(v2, route)
 		}
@@ -706,9 +674,9 @@ func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
 		return len(rules[rule].faults(route, table)) > 0
 	}
 	var actions, lists, bare, slugAddresses, slugs []string
-	for _, row := range v1Declarations() {
+	for _, row := range v1Declarations(routes) {
 		name := row.Method + " " + row.Pattern
-		route := v1Route(&server{}, row, nil)
+		route := v1Route(&server{}, row)
 		route.Pattern = "/api/v2" + strings.TrimPrefix(row.Pattern, "/api/v1")
 		if refuses("action-words", route, shapeTable{}) {
 			actions = append(actions, name)

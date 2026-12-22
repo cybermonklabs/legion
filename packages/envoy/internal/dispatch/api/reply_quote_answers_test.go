@@ -76,7 +76,10 @@ var replyQuoteEventExceptions = map[string]string{
 		"reply's own event in the log is never message.created; the delivery frame that replays it is, and is a row",
 }
 
-// R8 over every answer that can hold a reply_block, as each route's declaration states its answers
+// everyAnswerThatCanHoldAReplyBlockCarriesItsQuote is
+// TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote's walk of routes, the composed routes with
+// their test hooks in, and holds R8 over every answer that can hold a reply_block, as the
+// declaration each of those routes was mounted from states its answers
 // (the type walk of TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh): each such answer is a
 // row here, read through its route, or an exception with its reason, and a route that comes to
 // answer a reply's block fails until it is one or the other. The fixture's replies quote a word of
@@ -91,8 +94,7 @@ var replyQuoteEventExceptions = map[string]string{
 // event of a reply written before the delete carries both members and still carries them in the
 // feed after it; each written after the delete carries neither; and a reply's own comment.deleted
 // or message.deleted carries neither whenever it is written.
-func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
-	t.Parallel()
+func everyAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T, routes []apiRoute) {
 	f := newQuotedPosts(t)
 	handler := f.handler
 	reply := func(name string) string { return f.replies[name].id }
@@ -176,7 +178,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	}
 
 	found := map[string]bool{}
-	for _, declared := range routeRegistry {
+	for _, declared := range declarationsOf(routes) {
 		route, shape := declared.Method+" "+declared.Pattern, declared.Shape
 		for _, body := range []any{shape.Response, shape.Advice} {
 			if body != nil && holdsReplyBlock(reflect.TypeOf(body)) {

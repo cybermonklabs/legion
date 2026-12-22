@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 var _ = declareRoute(routeDecl{
@@ -13,4 +15,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   deletedFor(http.MethodGet, "/issues?ref={ref}"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route resolves owner/repo#n by the external links that the issues held at the cut."},
 	Shape:       routeShape{Status: http.StatusOK, Response: issueRefResolved{}, Params: issueResolveQuery{}},
+	// The route answers keys: a key gives no ask's wording.
+	AbsentFields: []asof.AbsentField{},
 })

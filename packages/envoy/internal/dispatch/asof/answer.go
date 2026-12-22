@@ -16,15 +16,15 @@ import (
 // (decisions 4 and 5 of the plan). The route names each member that it leaves out by its place
 // in the answer: an RFC 6901 JSON Pointer whose array members are numbers (/open_asks/1/revision)
 // or *, which stands for every member of the array. WriteHeaders names the cut and, for each
-// such member, the pointer of AbsentFields that holds it. OmitAbsent takes the members out of
-// the encoded answer, so that each one is omitted and never written null.
+// such member, the pointer of the route's list (AbsentField) that holds it. OmitAbsent takes the
+// members out of the encoded answer, so that each one is omitted and never written null.
 
-// AbsentPointer is the pointer of AbsentFields[route] that names member, and false when the
-// table holds no pointer for it. A segment * of the table's pointer names any member of an
-// array: a number, or * itself. Every other segment names only itself.
-func AbsentPointer(route, member string) (string, bool) {
+// AbsentPointer is the pointer of fields, a route's list, that names member, and false when the
+// list holds no pointer for it. A segment * of the list's pointer names any member of an array:
+// a number, or * itself. Every other segment names only itself.
+func AbsentPointer(fields []AbsentField, member string) (string, bool) {
 	segments := strings.Split(member, "/")
-	for _, field := range AbsentFields[route] {
+	for _, field := range fields {
 		if pointerNames(strings.Split(field.Pointer, "/"), segments) {
 			return field.Pointer, true
 		}
@@ -32,8 +32,8 @@ func AbsentPointer(route, member string) (string, bool) {
 	return "", false
 }
 
-// pointerNames reports whether the segments of a pointer of AbsentFields name the segments of a
-// member.
+// pointerNames reports whether the segments of a pointer of a route's list name the segments of
+// a member.
 func pointerNames(pointer, member []string) bool {
 	if len(pointer) != len(member) {
 		return false
@@ -63,15 +63,15 @@ func isArrayIndex(segment string) bool {
 	return true
 }
 
-// WriteHeaders sets on header the headers of a past-time answer of route at cut, before its body:
-// Dispatch-As-Of (contracts.DispatchAsOfHeader), the cut, and, when the answer leaves out any
-// member, Dispatch-As-Of-Absent (contracts.DispatchAsOfAbsentHeader), the pointer of
-// AbsentFields that holds each member (AbsentPointer), each once (HeaderValue).
+// WriteHeaders sets on header the headers of a past-time answer of the route named route at cut,
+// before its body: Dispatch-As-Of (contracts.DispatchAsOfHeader), the cut, and, when the answer
+// leaves out any member, Dispatch-As-Of-Absent (contracts.DispatchAsOfAbsentHeader), the pointer
+// of absent, the route's list, that holds each member (AbsentPointer), each once (HeaderValue).
 //
-// A member that AbsentFields does not hold for route is a programming error. Then WriteHeaders
-// sets no Dispatch-As-Of-Absent and returns an error that names each such member: an answer names
-// only what the table holds for its route.
-func WriteHeaders(header http.Header, route string, cut Cut, members []string) error {
+// A member that absent does not hold is a programming error. Then WriteHeaders sets no
+// Dispatch-As-Of-Absent and returns an error that names each such member and the route: an
+// answer names only what its route's list holds.
+func WriteHeaders(header http.Header, route string, absent []AbsentField, cut Cut, members []string) error {
 	header.Set(contracts.DispatchAsOfHeader, cut.String())
 	if len(members) == 0 {
 		return nil
@@ -79,7 +79,7 @@ func WriteHeaders(header http.Header, route string, cut Cut, members []string) e
 	pointers := make([]string, 0, len(members))
 	var unheld []string
 	for _, member := range members {
-		pointer, held := AbsentPointer(route, member)
+		pointer, held := AbsentPointer(absent, member)
 		if !held {
 			unheld = append(unheld, member)
 			continue
@@ -87,8 +87,8 @@ func WriteHeaders(header http.Header, route string, cut Cut, members []string) e
 		pointers = append(pointers, pointer)
 	}
 	if len(unheld) > 0 {
-		return fmt.Errorf("asof: AbsentFields holds no pointer for %s, which the answer of %s leaves out",
-			strings.Join(unheld, ", "), route)
+		return fmt.Errorf("asof: %s declares no absent field that holds %s, which its answer leaves out",
+			route, strings.Join(unheld, ", "))
 	}
 	header.Set(contracts.DispatchAsOfAbsentHeader, HeaderValue(pointers))
 	return nil

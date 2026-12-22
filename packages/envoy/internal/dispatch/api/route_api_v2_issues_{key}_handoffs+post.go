@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
+var routePostIssuesKeyHandoffs = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Auth: authBearer, Versions: onlyV2,
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
@@ -41,5 +41,8 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal, handoffInputRefusal,
 			{Condition: apicode.HandoffFromCookie, Code: apicode.HandoffForbidden},
 		},
+		// The same write as POST /api/v1/issues/{key}/handoffs/{phase}, with the phase in the
+		// body, left alone for the same reason.
+		DecisionBlockExempt: handoffExemption,
 	}
 })

@@ -125,8 +125,8 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // thing only, whether it presents the first:
 //
 //   - A DPoP presentation (ciphertoken.Presented) is decided by decideBrokerToken, outside this.
-//     The limited-token gate runs on this branch alone, with this route's name
-//     (documentSocketRoute) and the empty route (apiRoute{}), so each limited broker token is
+//     The limited-token gate runs on this branch alone, with this socket's own route
+//     (documentSocketRoute), which refuses every cut, so each limited broker token is
 //     answered as on GET /ws/live (refuseLimitedToken). Mounted on every request, the gate would
 //     look a personal bearer up (resolvePersonalToken), which the socket never does. The decided
 //     caller is then read through optionalActor, and a refusal is written as the API writes it
@@ -150,7 +150,7 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 // project by (seenDocumentSocket).
 // A token's caller is handed on by decideDocumentSocketCaller.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	token := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, func(w http.ResponseWriter, r *http.Request) {
+	token := s.refuseLimitedToken(documentSocketRoute(), func(w http.ResponseWriter, r *http.Request) {
 		if s.requireAuthenticated(w, r) {
 			next(w, r)
 		}

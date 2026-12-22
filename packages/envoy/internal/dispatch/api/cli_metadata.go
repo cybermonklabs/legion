@@ -7,34 +7,34 @@ import (
 	"strings"
 )
 
-// cliInput names an input as an operation reads it on the wire, not by its Go field name.
-type cliInput struct {
+// CLIInput names an input as an operation reads it on the wire, not by its Go field name.
+type CLIInput struct {
 	// In locates the input in the path, query or body.
-	In requestPart `json:"in"`
+	In RequestPart `json:"in"`
 	// Name is the wildcard, query key or JSON member at that location.
 	Name string `json:"name"`
 }
 
-// cliFixed gives an input the value that selects this binding, such as the state of a transition.
-type cliFixed struct {
-	// cliInput names the input the command supplies without asking the caller.
-	cliInput
+// CLIFixed gives an input the value that selects this binding, such as the state of a transition.
+type CLIFixed struct {
+	// CLIInput names the input the command supplies without asking the caller.
+	CLIInput
 	// Value is the JSON value the command sends, including null if the operation takes it.
 	Value any `json:"value"`
 }
 
-// cliBind tells the command how to get one API input from the caller.
-type cliBind struct {
-	// cliInput names the input the command fills.
-	cliInput
+// CLIBind tells the command how to get one API input from the caller.
+type CLIBind struct {
+	// CLIInput names the input the command fills.
+	CLIInput
 	// Item takes the positional ITEM rather than a flag.
 	Item bool `json:"item,omitempty"`
 	// Flag takes the named flag instead of the positional ITEM.
 	Flag string `json:"flag,omitempty"`
 }
 
-// cliVariant distinguishes operations that share a command path.
-type cliVariant struct {
+// CLIVariant distinguishes operations that share a command path.
+type CLIVariant struct {
 	// TargetFlag selects this operation instead of another on the same path.
 	TargetFlag string `json:"target_flag"`
 	// Flags lists the flags available for this variant.
@@ -43,38 +43,38 @@ type cliVariant struct {
 	Output string `json:"output"`
 }
 
-// cliCompletion names the operation that supplies completions for an identifier flag.
-type cliCompletion struct {
+// CLICompletion names the operation that supplies completions for an identifier flag.
+type CLICompletion struct {
 	// Flag is the command flag whose value is completed.
 	Flag string `json:"flag"`
 	// Operation is the list operation by HTTP method and mounted pattern.
 	Operation string `json:"operation"`
 }
 
-// cliBinding is one command that calls the operation bearing this metadata in OpenAPI.
-type cliBinding struct {
+// CLIBinding is one command that calls the operation bearing this metadata in OpenAPI.
+type CLIBinding struct {
 	// Path is the space-separated command words, without dispatch, ITEM or flags.
 	Path string `json:"path"`
 	// Fixed lists the inputs the command sets to select the request it makes.
-	Fixed []cliFixed `json:"fixed,omitempty"`
+	Fixed []CLIFixed `json:"fixed,omitempty"`
 	// Bind lists the inputs the command takes from its caller.
-	Bind []cliBind `json:"bind,omitempty"`
+	Bind []CLIBind `json:"bind,omitempty"`
 	// Variant selects one operation when several share the path.
-	Variant *cliVariant `json:"variant,omitempty"`
+	Variant *CLIVariant `json:"variant,omitempty"`
 	// Examples show at least two ways to call the command.
 	Examples []string `json:"examples"`
 	// Text names the default columns or fields in text output.
 	Text []string `json:"text,omitempty"`
 	// Complete gives each identifier flag's list operation, where it takes one.
-	Complete []cliCompletion `json:"complete,omitempty"`
+	Complete []CLICompletion `json:"complete,omitempty"`
 }
 
-// dataCheck describes a handler's check of the data, which authority alone cannot decide.
-type dataCheck struct {
+// DataCheck describes a handler's check of the data, which authority alone cannot decide.
+type DataCheck struct {
 	// Check says what the handler requires of the data.
 	Check string `json:"check"`
 	// Input names the request input the handler reads to make the check.
-	Input cliInput `json:"input"`
+	Input CLIInput `json:"input"`
 	// Code is the apicode name the operation answers if the check refuses the call.
 	Code string `json:"code"`
 }
@@ -84,7 +84,7 @@ type cliPathUse struct {
 	// row names the operation that declares this binding.
 	row string
 	// variant selects this binding when it shares the path, or is nil for a standalone command.
-	variant *cliVariant
+	variant *CLIVariant
 }
 
 // validateCLIMetadata lists every metadata fault in the mounted table. A /api/v1 mount of the
@@ -126,9 +126,9 @@ func validateCLIMetadata(routes []apiRoute) []string {
 			}
 			body := inputs.bodyType(route.Body, binding.Fixed)
 			for _, fixed := range binding.Fixed {
-				if !inputs.declares(fixed.cliInput, body) {
+				if !inputs.declares(fixed.CLIInput, body) {
 					fault("binding %q fixes undeclared %s input %q", binding.Path, fixed.In, fixed.Name)
-				} else if fixed.cliInput == inputs.discriminator {
+				} else if fixed.CLIInput == inputs.discriminator {
 					arm, text := fixed.Value.(string)
 					if _, declared := route.Body.Arms[arm]; !text || !declared {
 						fault("binding %q fixes undeclared %s %#v", binding.Path, fixed.Name, fixed.Value)
@@ -140,7 +140,7 @@ func validateCLIMetadata(routes []apiRoute) []string {
 				if bind.Item == hasFlag || (hasFlag && emptyCLIText(bind.Flag)) {
 					fault("binding %q must bind %s input %q to either item or flag", binding.Path, bind.In, bind.Name)
 				}
-				if !inputs.declares(bind.cliInput, body) {
+				if !inputs.declares(bind.CLIInput, body) {
 					fault("binding %q binds undeclared %s input %q", binding.Path, bind.In, bind.Name)
 				}
 			}
@@ -175,7 +175,7 @@ func emptyCLIText(text string) bool { return strings.TrimSpace(text) == "" }
 
 // distinctCLIVariants reports whether exactly one target flag can select either of two bindings
 // on the same path.
-func distinctCLIVariants(left, right *cliVariant) bool {
+func distinctCLIVariants(left, right *CLIVariant) bool {
 	return left != nil && right != nil && !emptyCLIText(left.TargetFlag) &&
 		!emptyCLIText(right.TargetFlag) && left.TargetFlag != right.TargetFlag
 }
@@ -185,13 +185,13 @@ type cliOperationInputs struct {
 	// path lists the wildcards the mounted pattern declares.
 	path []string
 	// query is what a decoded operation takes, beside the common session key.
-	query v2QuerySchema
+	query QuerySchema
 	// legacyQuery declares the tagged keys of an undecoded operation.
 	legacyQuery reflect.Type
 	// bodyKind says which body inputs are available beside the selected JSON type's members.
 	bodyKind bodyKind
 	// discriminator is the input that selects a union arm, or zero for a non-union body.
-	discriminator cliInput
+	discriminator CLIInput
 }
 
 // cliInputsOf reads the path and query the same way the OpenAPI emitter does. The query's
@@ -200,12 +200,12 @@ func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
 	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
 	switch route.Body.Kind {
 	case bodyStateUnion:
-		inputs.discriminator = cliInput{partBody, "state"}
+		inputs.discriminator = CLIInput{In: PartBody, Name: "state"}
 	case bodyKindUnion:
-		if patternNames(route.Pattern, "kind") {
-			inputs.discriminator = cliInput{partPath, "kind"}
+		if PatternNames(route.Pattern, "kind") {
+			inputs.discriminator = CLIInput{In: PartPath, Name: "kind"}
 		} else {
-			inputs.discriminator = cliInput{partBody, "kind"}
+			inputs.discriminator = CLIInput{In: PartBody, Name: "kind"}
 		}
 	}
 	if route.decoded() {
@@ -219,15 +219,15 @@ func cliInputsOf(route apiRoute) (cliOperationInputs, error) {
 
 // declares reports whether the operation takes the input, including the chosen JSON arm when
 // the binding fixes a discriminator. Query and body names must match their wire spelling.
-func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) bool {
+func (inputs cliOperationInputs) declares(input CLIInput, body reflect.Type) bool {
 	switch input.In {
-	case partPath:
+	case PartPath:
 		return slices.Contains(inputs.path, input.Name)
-	case partQuery:
+	case PartQuery:
 		if input.Name == "session" {
 			return true
 		}
-		if _, declared := inputs.query.field(input.Name); declared {
+		if _, declared := inputs.query.Field(input.Name); declared {
 			return true
 		}
 		if typ := inputs.legacyQuery; typ != nil && typ.Kind() == reflect.Struct {
@@ -237,12 +237,12 @@ func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) boo
 				}
 			}
 		}
-	case partBody:
+	case PartBody:
 		if input == inputs.discriminator {
 			return true
 		}
 		if inputs.bodyKind == bodyUpload {
-			if _, declared := openAPIMultipartSchema["properties"].(map[string]any)[input.Name]; declared {
+			if _, declared := MultipartSchema()["properties"].(map[string]any)[input.Name]; declared {
 				return true
 			}
 		}
@@ -256,7 +256,7 @@ func (inputs cliOperationInputs) declares(input cliInput, body reflect.Type) boo
 
 // bodyType is the JSON body type this binding can fill, or nil if it has no typed body.
 // For a union, only the fixed discriminator selects an arm's members.
-func (inputs cliOperationInputs) bodyType(body requestBody, fixed []cliFixed) reflect.Type {
+func (inputs cliOperationInputs) bodyType(body requestBody, fixed []CLIFixed) reflect.Type {
 	switch body.Kind {
 	case bodyJSON, bodyUpload:
 		return reflect.TypeOf(body.Type)
@@ -265,7 +265,7 @@ func (inputs cliOperationInputs) bodyType(body requestBody, fixed []cliFixed) re
 		return nil
 	}
 	for _, value := range fixed {
-		if value.cliInput == inputs.discriminator {
+		if value.CLIInput == inputs.discriminator {
 			if name, ok := value.Value.(string); ok {
 				return reflect.TypeOf(body.Arms[name])
 			}

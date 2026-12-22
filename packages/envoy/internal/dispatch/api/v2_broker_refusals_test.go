@@ -29,19 +29,16 @@ import (
 
 // v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
 // secrets broker its handler makes.
-var v2BrokerCalls = map[string][]brokerCall{
-	"GET /api/v2/credential-grants":              {brokerGrantsCall},
-	"DELETE /api/v2/credential-grants/{id}":      {brokerRevokeGrantCall},
-	"GET /api/v2/credential-requests":            {brokerPendingCall},
-	"PUT /api/v2/credential-requests/{id}/state": {brokerDecisionCall, brokerDismissalCall, brokerLookupCall},
-	"POST /api/v2/machine-login-lookups":         {brokerLookupCall},
-	"GET /api/v2/machine-logins":                 {brokerMachineLoginsCall},
-	"DELETE /api/v2/machine-logins/{id}":         {brokerRevokeMachineLoginCall},
-	"GET /api/v2/me/signins":                     {brokerSignInsCall},
-	"DELETE /api/v2/me/signins/{id}":             {brokerRevokeSignInCall},
+var v2BrokerCalls = map[string][]brokerCall{}
+
+// AddV2BrokerCalls adds entries to v2BrokerCalls, each from the module file of its route (addToMap).
+func AddV2BrokerCalls(entries map[string][]brokerCall) struct{} {
+	return addToMap("v2BrokerCalls", v2BrokerCalls, entries, servedAsKeyed)
 }
 
-// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the calls the /api/v2 credential
+// theBrokerCallsDeclareEveryRefusalTheBrokerAnswers is
+// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers's walk of table, the composed routes with
+// their test hooks in. It holds the calls the /api/v2 credential
 // handlers make of the secrets broker to the refusals the broker answers on its routes, as its
 // reference generator prints them from its source into brokerRefusalsFile (readBrokerReference):
 // each refusal the broker answers there is one the call declares, by the broker's code at the
@@ -53,10 +50,9 @@ var v2BrokerCalls = map[string][]brokerCall{
 // as the broker answers it. Each member a refusal's body carries there beside code and error is
 // one brokerRefusalV2 carries, so /api/v2 keeps it; answer_id, which the broker's answer
 // middleware adds to every 4xx refusal (internal/cipher/answer) rather than its route's writer,
-// is outside the reference and brokerRefusalV2 carries it too. Every /api/v2 route that relays to
-// the broker is listed in v2BrokerCalls.
-func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
-	t.Parallel()
+// is outside the reference and brokerRefusalV2 carries it too. Every /api/v2 route of table that
+// relays to the broker is listed in v2BrokerCalls.
+func theBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T, table []apiRoute) {
 	reference := readBrokerReference(t)
 	var calls []brokerCall
 	for _, route := range slices.Sorted(maps.Keys(v2BrokerCalls)) {
@@ -85,7 +81,7 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 
 	t.Run("every /api/v2 route that relays to the broker is listed", func(t *testing.T) {
 		var relaying []string
-		for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		for _, route := range servedAt(apiV2, table) {
 			if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
 				relaying = append(relaying, route.Method+" "+route.Pattern)
 			}

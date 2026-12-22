@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -331,5 +332,18 @@ var _ = declareRoute(routeDecl{
 			"Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueCheckResults{}, Params: issueResultsQuery{},
+	},
+	// A check names no ask.
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/checks/*/compared_with", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/compared_nothing", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/pass_stands", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/ci", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/results/*/commit_stands", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/results/*/currency", Reason: asof.ReasonGitHub},
+		{Pointer: "/checks/*/results/*/not_counted", Reason: asof.ReasonCurrentDeploy},
+		{Pointer: "/checks/*/version", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: "/checks/*/sha256", Reason: asof.ReasonUndatedBlockIndex},
+		{Pointer: "/checks/*/results/*/check_words_moved", Reason: asof.ReasonUndatedBlockIndex},
 	},
 })

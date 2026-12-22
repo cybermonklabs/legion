@@ -360,6 +360,8 @@ go_test(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -842,6 +844,13 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# The frozen list app_test holds v1legacy's routes to.
+# keep
+exports_files(
+    ["testdata/v1-only-routes.txt"],
+    visibility = ["//packages/envoy/internal/dispatch/app:__pkg__"],
 )
 
 # Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that

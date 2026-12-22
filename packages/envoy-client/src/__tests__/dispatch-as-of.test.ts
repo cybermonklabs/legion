@@ -641,9 +641,9 @@ describe("a read that prints JSON at a cut", () => {
   }
 });
 
-/** The pointers of `asof.AbsentFields`, the table of every field a route can name absent, by
- *  route: the file packages/envoy/internal/dispatch/asof's TestTheAbsentFieldsFixtureIsAbsentFields
- *  writes from the table and holds to it. */
+/** The pointers each Dispatch route's declaration names in its `AbsentFields`, by route: the file
+ *  packages/envoy/internal/dispatch/app's TestTheAbsentFieldsFixtureIsTheDeclarations writes from
+ *  the composed declarations and holds to them. */
 const ABSENT_FIELDS = join(
   import.meta.dir,
   "../../../envoy/internal/dispatch/asof/testdata/absent-fields.json"
@@ -651,11 +651,11 @@ const ABSENT_FIELDS = join(
 
 /** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
  *  reader ships first, so the clients already deployed can read that server's answers. Remove a
- *  key once `AbsentFields` names it; the roster test fails until then. */
+ *  key once a declaration names it; the roster test fails until then. */
 const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
 describe("the words of the Left out at line", () => {
-  test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
+  test("name each field a route's declaration can name absent, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );

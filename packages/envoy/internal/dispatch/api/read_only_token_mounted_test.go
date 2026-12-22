@@ -50,7 +50,7 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 // each token's count is held to the rows the registered server mounts, as the walk of
 // TestEveryRowAnswersEachReadOnlyTokenByItsClass is.
 //
-// Control: the document socket's gate run with liveSocketRoute in place of its own name
+// Control: the document socket's gate run with liveSocketRoute in place of its own route
 // (documentSocketRoute) refuses the token with a cut naming GET /ws/live, and the row fails on
 // the message.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {

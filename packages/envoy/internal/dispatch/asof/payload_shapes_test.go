@@ -66,9 +66,9 @@ var shapeReaders = map[string]func(*shapeSeed){
 // and redacted, the test seeds the event and the rows that the shadow reads beside it, built from
 // the event's own ids. Then it reads the shadowed row at a cut after the event. A field the shadow
 // takes from a key the shape has is the payload's value. A field whose key the shape lacks, or
-// holds as null, is the column's default, or a field that AbsentFields names for the routes that
-// answer the table. It is never another value. The present rows hold other values, so a shadow
-// that reads the row in place of the payload fails.
+// holds as null, is the column's default, or a field that the routes that answer the table declare
+// absent (absentFieldsFixture). It is never another value. The present rows hold other values, so
+// a shadow that reads the row in place of the payload fails.
 //
 // First the inventory: each row of the shape list whose type the shadows name has a reader here
 // and its captured event, and each captured event is such a row.
@@ -555,15 +555,36 @@ func otherThan(values []string, value string) string {
 	return values[0]
 }
 
-// requireAbsent fails for each route and pointer that AbsentFields does not hold: the pointer names
-// a field that the shape does not give, which a past-time answer of the route leaves out.
+// requireAbsent fails for each route and pointer that the route does not declare absent, as
+// absentFieldsFixture holds the routes' lists: the pointer names a field that the shape does not
+// give, which a past-time answer of the route leaves out.
 func (s *shapeSeed) requireAbsent(why string, routes [][2]string) {
 	s.t.Helper()
+	declared := declaredAbsentPointers(s.t)
 	for _, route := range routes {
-		if !asof.Absent(route[0], route[1]) {
-			s.t.Errorf("%s, so %s leaves out %s at a cut; AbsentFields holds no such field for that route", why, route[0], route[1])
+		if !slices.Contains(declared[route[0]], route[1]) {
+			s.t.Errorf("%s, so %s leaves out %s at a cut; %s holds no such field for that route", why, route[0], route[1], absentFieldsFixture)
 		}
 	}
+}
+
+// absentFieldsFixture is, by route, the pointers of the absent fields each route declares, which
+// app's TestTheAbsentFieldsFixtureIsTheDeclarations writes from the composed routes. Package asof
+// cannot import the routes, so this test reads their lists from the file.
+const absentFieldsFixture = "testdata/absent-fields.json"
+
+// declaredAbsentPointers is absentFieldsFixture as it reads: by route, the pointers its list holds.
+func declaredAbsentPointers(t *testing.T) map[string][]string {
+	t.Helper()
+	encoded, err := os.ReadFile(absentFieldsFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", absentFieldsFixture, err)
+	}
+	var pointers map[string][]string
+	if err := json.Unmarshal(encoded, &pointers); err != nil {
+		t.Fatalf("decode %s: %v", absentFieldsFixture, err)
+	}
+	return pointers
 }
 
 // ownerIssue is the key of the issue that owns the captured event; the test fails for an event

@@ -21,7 +21,7 @@ var (
 	envoyRefillingRefusal      = apicode.Refusal{Condition: apicode.EnvoyListRefilling, Code: apicode.EnvoyRefilling}
 	// actingSessionMismatchRefusal is actingPerson's refusal of a `session` parameter naming
 	// another session than the credential proved, which a row declares where a value of its
-	// request, not every request, acts as the person (openAPIOperationCodes declares it for a row
+	// request, not every request, acts as the person (RefusalCodes declares it for a row
 	// whose OAuthScopes hold person, and for a body that names its writer).
 	actingSessionMismatchRefusal = apicode.Refusal{Condition: apicode.ActingSessionMismatch, Code: apicode.ActorSessionMismatch}
 	assigneeNotSignedInRefusal   = apicode.Refusal{Condition: apicode.AssigneeNotSignedIn, Code: apicode.AssigneeNotAllowed}

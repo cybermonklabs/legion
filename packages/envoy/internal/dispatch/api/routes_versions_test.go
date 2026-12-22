@@ -86,10 +86,11 @@ func v1OnlyRowsOutside(rows []routeDecl, frozen map[string]bool) []string {
 	return outside
 }
 
-// v1Declarations is every route file's declaration but a test hook's: the routes /api/v1 alone
-// serves, each naming its Successor except those on v1AwaitingV2List, by pattern and then method.
-func v1Declarations() []routeDecl {
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
+// v1Declarations is the declaration of every route of routes that a route file but a test hook's
+// declares: the routes /api/v1 alone serves, each naming its Successor except those on
+// v1AwaitingV2List, by pattern and then method.
+func v1Declarations(routes []apiRoute) []routeDecl {
+	declared := slices.SortedFunc(slices.Values(declarationsOf(routes)), byPatternThenMethod)
 	return slices.DeleteFunc(declared, func(route routeDecl) bool { return route.TestHook })
 }
 
@@ -169,17 +170,17 @@ func awaitingV2Mismatches(rows []routeDecl, awaiting []string) []string {
 	return mismatches
 }
 
-// TestAwaitingV2RoutesMatchTheAwaitingList: the routes /api/v1 alone serves that name no
+// awaitingV2RoutesMatchTheAwaitingList is TestAwaitingV2RoutesMatchTheAwaitingList's walk of
+// routes, the composed routes: the routes /api/v1 alone serves that name no
 // Successor are exactly the routes the awaiting list holds (testdata/v1-awaiting-v2-routes.txt):
 // the post-freeze /api/v1 routes that await their /api/v2 route. Each is on the frozen list too,
 // as a row other work added, and the list is sorted by path and then method. A synthetic
 // /api/v1 row that names no Successor and is not on the list is refused, and so is a line of the
 // list that matches no successor-less /api/v1 row: one no route file declares, or one whose route
 // file names a Successor.
-func TestAwaitingV2RoutesMatchTheAwaitingList(t *testing.T) {
-	t.Parallel()
+func awaitingV2RoutesMatchTheAwaitingList(t *testing.T, routes []apiRoute) {
 	awaiting := readAwaitingV2Routes(t)
-	rows := v1Declarations()
+	rows := v1Declarations(routes)
 	madeUp := routeDecl{Method: http.MethodGet, Pattern: "/api/v1/widgets", Auth: authAny, Description: "A made-up route /api/v1 alone serves."}
 	madeUpName := madeUp.Method + " " + madeUp.Pattern
 
@@ -256,7 +257,8 @@ func wildcardsOf(pattern string) []string {
 	return names
 }
 
-// TestEveryV1RowNamesItsV2Route holds the map the table records of each v1 row to its /api/v2
+// everyV1RowNamesItsV2Route is TestEveryV1RowNamesItsV2Route's walk of routes, the composed
+// routes, and holds the map the table records of each v1 row to its /api/v2
 // route (R2): every row /api/v1 alone serves names the /api/v2 route that answers it, or its
 // deletion with the route that answers for it, but a post-freeze row the awaiting list holds,
 // which names none and links GET /api/v2 until its route lands
@@ -265,11 +267,8 @@ func wildcardsOf(pattern string) []string {
 // gives; the rows of c8a44f97 name at most 137 distinct /api/v2 routes, which a table that names
 // 138 fails; and every successor is a route /api/v2 serves, GET /api/v2 for an awaiting row
 // (successors-are-mounted).
-func TestEveryV1RowNamesItsV2Route(t *testing.T) {
-	t.Parallel()
-	served := &server{}
-	rows := v1Declarations()
-	routes := served.routes()
+func everyV1RowNamesItsV2Route(t *testing.T, routes []apiRoute) {
+	rows := v1Declarations(routes)
 	frozen := readV1OnlyRoutes(t)
 	awaiting := readAwaitingV2Routes(t)
 	mounted := map[string]apiRoute{}
@@ -278,7 +277,7 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	}
 	var infra979 []routeRow
 	ofINFRA979 := map[string]bool{}
-	for _, row := range served.routeRows() {
+	for _, row := range routeRowsOf(routes) {
 		if row.OfINFRA979 {
 			infra979 = append(infra979, row)
 			ofINFRA979[row.Method+" "+versionPrefix(apiV1)+row.Pattern] = true
@@ -426,15 +425,15 @@ func TestEveryV1RowNamesItsV2Route(t *testing.T) {
 	})
 }
 
-// TestAV1OnlyRowOutsideTheFrozenListFails holds that the v1 rows and the frozen list agree: a row
+// aV1OnlyRowOutsideTheFrozenListFails is TestAV1OnlyRowOutsideTheFrozenListFails's walk of
+// routes, the composed routes: it holds that the v1 rows and the frozen list agree: a row
 // /api/v1 alone serves is one of c8a44f97's, or one other work added before /api/v2's change
 // merged, which the frozen list holds (R2). A row added after it is a routeRow, which both
 // versions serve; a made-up route file the list does not hold fails the check whatever successor
 // it names, and so does a line of the list that is no row.
-func TestAV1OnlyRowOutsideTheFrozenListFails(t *testing.T) {
-	t.Parallel()
+func aV1OnlyRowOutsideTheFrozenListFails(t *testing.T, routes []apiRoute) {
 	frozen := readV1OnlyRoutes(t)
-	rows := v1Declarations()
+	rows := v1Declarations(routes)
 	if outside := v1OnlyRowsOutside(rows, frozen); len(outside) > 0 {
 		t.Fatalf("the v1 rows and %s disagree:\n%s", v1OnlyRoutesList, strings.Join(outside, "\n"))
 	}

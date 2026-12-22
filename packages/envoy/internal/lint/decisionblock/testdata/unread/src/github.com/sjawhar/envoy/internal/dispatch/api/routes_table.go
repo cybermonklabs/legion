@@ -30,11 +30,12 @@ type requestBody struct {
 }
 
 type routeDecl struct {
-	Method   string
-	Pattern  string
-	Handler  func(*server, http.ResponseWriter, *http.Request)
-	TestHook bool
-	Shape    routeShape
+	Method              string
+	Pattern             string
+	Handler             func(*server, http.ResponseWriter, *http.Request)
+	TestHook            bool
+	Shape               routeShape
+	DecisionBlockExempt string
 }
 
 type routeRow struct {
@@ -60,6 +61,7 @@ var (
 	marked   = false
 	body     = requestBody{Kind: bodyJSON, Type: commentInput{}}
 	shape    = routeShape{Request: commentInput{}}
+	reason   = "left alone"
 )
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Handler: (*server).postComment, Shape: routeShape{Request: commentInput{}}})
@@ -85,6 +87,8 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/body", Handler: s.postComment, Body: body}
 })
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/reason", Handler: (*server).postComment, DecisionBlockExempt: reason})
 
 type server struct{}
 

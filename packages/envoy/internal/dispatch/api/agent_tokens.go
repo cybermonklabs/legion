@@ -114,7 +114,7 @@ type createAgentTokenInput struct {
 }
 
 // createAgentToken is POST /api/v1/me/agent-tokens. Its answer is the one time the token's
-// plaintext is shown, so an Idempotency-Key never keeps it (keyedWrites, answerHoldsSecret): the
+// plaintext is shown, so an Idempotency-Key never keeps it (keyedWrites, routeDecl.AnswerHoldsSecret): the
 // insert commits in a transaction of its own, which marks the key committed, and a repeat under the
 // key is 409 KEY_COMMITTED - the token was made and cannot be shown again - never a second token.
 // A token whose set holds read is kept in agent_read_tokens, and every other in agent_tokens.
@@ -179,8 +179,8 @@ type updateAgentTokenScopesInput struct {
 
 // updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
 // caller's own tokens is to hold, with the mint's refusals. Its answer holds no plaintext — the
-// token's secret was shown once, at the mint — so its key keeps that answer, which is why it is
-// not in answerHoldsSecret (request_keys.go). The update runs in a transaction of the shared
+// token's secret was shown once, at the mint — so its key keeps that answer, which is why its
+// declaration states no AnswerHoldsSecret. The update runs in a transaction of the shared
 // pool, as every keyed write does: the commit step marks the request's key committed with the
 // write itself (markRequestKeyCommitted).
 //

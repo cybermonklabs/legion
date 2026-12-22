@@ -20,16 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-const recipientPreference = `return=representation; include="dispatch-recipients"`
+const RecipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
 // The space-bearing prefix is stripped by deployed readers before they copy stored headers.
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
-const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
+const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
-	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
+	"For an array or bodiless success, Prefer: " + RecipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
 	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
 
@@ -145,7 +145,7 @@ func (w *writeRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseW
 func wantsWriteRecipients(r *http.Request) bool {
 	for _, value := range r.Header.Values("Prefer") {
 		for _, preference := range strings.Split(value, ",") {
-			if strings.TrimSpace(preference) == recipientPreference {
+			if strings.TrimSpace(preference) == RecipientPreference {
 				return true
 			}
 		}
@@ -208,7 +208,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		return
 	}
 	if preferred {
-		w.Header().Set("Preference-Applied", recipientPreference)
+		w.Header().Set("Preference-Applied", RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK
@@ -507,7 +507,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 			body = append(encoded, '\n')
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Del("Content-Length")
-			w.Header().Set("Preference-Applied", recipientPreference)
+			w.Header().Set("Preference-Applied", RecipientPreference)
 		}
 	}
 	w.WriteHeader(status)

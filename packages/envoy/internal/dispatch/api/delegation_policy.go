@@ -18,21 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type delegationWrite string
+type DelegationWrite string
 
 const (
-	delegationIssueComment    delegationWrite = "issue-comment"
-	delegationDocumentComment delegationWrite = "document-comment"
-	delegationCommentReply    delegationWrite = "comment-reply"
-	delegationIssueMessage    delegationWrite = "issue-message"
-	delegationMessageReply    delegationWrite = "message-reply"
-	delegationResolve         delegationWrite = "resolve"
+	DelegationIssueComment    DelegationWrite = "issue-comment"
+	DelegationDocumentComment DelegationWrite = "document-comment"
+	DelegationCommentReply    DelegationWrite = "comment-reply"
+	DelegationIssueMessage    DelegationWrite = "issue-message"
+	DelegationMessageReply    DelegationWrite = "message-reply"
+	DelegationResolve         DelegationWrite = "resolve"
 )
 
 // A route file's declaration grants its operation to its successor too. A row grants a computation
 // read to each version that mounts it, unless a route file answers for the row: that file's
 // declaration grants the read then, so both versions of one operation admit alike.
-func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
+func applyDelegationPolicy(table []apiRoute, declared []registeredDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
 	for at, route := range table {
@@ -49,7 +49,8 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	admitted := map[int]admission{}
 	listed := map[string]bool{}
 	var faults []string
-	for _, declaration := range declared {
+	for _, registered := range declared {
+		declaration := registered.decl
 		if declaration.Delegation == "" && declaration.DelegationState == "" && !declaration.DelegationRead {
 			continue
 		}
@@ -127,11 +128,6 @@ func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 func delegatedRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.Delegated
-}
-
-func delegationAdmits(route apiRoute) bool {
-	return route.CallerIntrospection || route.Delegation != "" || route.DelegationRead ||
-		(route.Method == http.MethodGet && route.Read.Writes == readWritesNothing)
 }
 
 func delegationRefusal(reason string) *apiError {

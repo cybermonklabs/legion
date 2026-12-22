@@ -28,40 +28,11 @@ import (
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
 // "Routes and their kinds" (INFRA-4620) and not read from the routes' declarations, so a row that
 // joins the kind or leaves it is a decision made here on purpose.
-var thePlansAnswersRows = []string{
-	"GET /api/v1/issues/{key}",
-	"GET /api/v1/issues",
-	"GET /api/v1/issues/resolve",
-	"GET /api/v1/issues/{key}/events",
-	"GET /api/v1/artifacts/{id}/events",
-	"GET /api/v1/events/log",
-	"GET /api/v1/issues/{key}/comments",
-	"GET /api/v1/artifacts/{id}/comments",
-	"GET /api/v1/comments/{id}",
-	"GET /api/v1/issues/{key}/messages",
-	"GET /api/v1/comments/{id}/history",
-	"GET /api/v1/messages/{id}/history",
-	"GET /api/v1/issues/{key}/messages/{id}",
-	"GET /api/v1/messages/{id}",
-	"GET /api/v1/issues/{key}/asks",
-	"GET /api/v1/artifacts/{id}/asks",
-	"GET /api/v1/asks/{id}",
-	"GET /api/v1/issues/{key}/artifacts",
-	"GET /api/v1/issues/{key}/artifacts/{slug}",
-	"GET /api/v1/projects/{key}/artifacts",
-	"GET /api/v1/projects/{key}/artifacts/{slug}",
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
-	"GET /api/v1/artifacts/{id}",
-	"GET /api/v1/artifacts/{id}/text",
-	"GET /api/v1/artifacts/{id}/versions/{number}",
-	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks",
-	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks",
-	"GET /api/v1/issues/{key}/results",
-	"GET /api/v1/search",
-	"GET /api/v1/search/results",
-	"GET /api/v1/agents/{session_id}/answers",
-	"GET /api/v1/asks/open",
-	"GET /api/v1/inbox",
+var thePlansAnswersRows = []string{}
+
+// AddThePlansAnswersRows adds entries to thePlansAnswersRows, each from the module file of its route (addToSlice).
+func AddThePlansAnswersRows(entries []string) struct{} {
+	return addToSlice("thePlansAnswersRows", &thePlansAnswersRows, entries, keyedAsItself, servedAsKeyed)
 }
 
 // asOfKindName is kind as a failure names it.
@@ -81,12 +52,12 @@ func asOfKindName(kind asOfKind) string {
 	return fmt.Sprintf("asOfKind(%d), which is no kind", int(kind))
 }
 
-// declaredReads is the read class of every GET route the package declares, test hooks included,
-// by "<method> <pattern>": each route's own declaration (routeDecl.Read), read off the registry
+// declaredReads is the read class of every GET route of declared, test hooks included, by
+// "<method> <pattern>": each route's own declaration (routeDecl.Read), read off the declarations
 // and not off a mounted row.
-func declaredReads() map[string]readEntry {
+func declaredReads(declared []routeDecl) map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, route := range routeRegistry {
+	for _, route := range declared {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
@@ -147,25 +118,23 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// TestEveryGETRowNamesItsAsOfKind walks every GET row of the table with its test hooks in
-// (readOnlyTable), read off the table and not listed, so a GET row added later fails here until
-// its declaration's read class names its as_of kind: a route file's, or a routeRow's own Read
-// (declaredClass). It fails once, naming each GET row whose class leaves AsOf unset
-// or holds no kind. Then it takes the as_of kind away from one route's declaration and holds
+// everyGETRowNamesItsAsOfKind is TestEveryGETRowNamesItsAsOfKind's walk of table, the composed
+// routes with their test hooks in. It walks every GET row of the table, read off the table and not
+// listed, so a GET row added later fails here until its declaration's read class names its as_of
+// kind: a route file's, or a routeRow's own Read (declaredClass). It fails once, naming each GET
+// row whose class leaves AsOf unset or holds no kind. Then it takes the as_of kind away from one
+// route's declaration and holds
 // register to refuse the table, naming that route, as it refuses a GET route stating no class.
 // Register also refuses asOfCaller outside the two caller rows and asOfMemberReads outside the
 // two mounts of the read of several records, which would otherwise answer a token's cut with the
 // present; it refuses a route of kind answers whose class says nothing of what it answers at a
 // cut (AtACut), and a route of another kind whose class says it, naming the route each time.
-// The refusals replace the package's declarations for their length
-// (withRouteRegistry).
-func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
-	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
-	// the package reads at Register (plantedRefusal, withRouteRegistry).
+// Each refused table is installed through fresh registries (withRouteRegistry).
+func everyGETRowNamesItsAsOfKind(t *testing.T, table []apiRoute) {
 	gets := 0
 	kinds := map[asOfKind]int{}
 	var problems []string
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		if route.Method != http.MethodGet {
 			continue
 		}
@@ -228,14 +197,14 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	})
 }
 
-// TestTheAsOfKindsAreThePlansTable holds the rows of kind asOfAnswers to the plan's table
+// theAsOfKindsAreThePlansTable is TestTheAsOfKindsAreThePlansTable's walk of table, the composed
+// routes with their test hooks in. It holds the rows of kind asOfAnswers to the plan's table
 // (thePlansAnswersRows), both ways: a row the plan lists that the table does not mount or that
 // is not of kind answers fails by name, and so does a row of kind answers that the plan does not
 // list. GET /api/v1/whoami and its /api/v2 successor GET /api/v2/me are the rows of kind
 // asOfCaller, and the two reference-reads mounts alone run their members' single reads
 // (asOfMemberReads). No /api/v2 row answers as_of.
-func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
-	t.Parallel()
+func theAsOfKindsAreThePlansTable(t *testing.T, table []apiRoute) {
 	listed := map[string]bool{}
 	for _, name := range thePlansAnswersRows {
 		if listed[name] {
@@ -246,7 +215,7 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 	mounted := map[string]bool{}
 	answers := map[string]bool{}
 	var callers, memberReads []string
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		mounted[name] = true
 		if route.Method != http.MethodGet {

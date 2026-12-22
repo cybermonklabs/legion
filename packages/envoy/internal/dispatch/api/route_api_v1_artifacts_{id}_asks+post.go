@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ArtifactsIdAsks = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/asks",
 	Auth:    authAny,
@@ -20,4 +20,5 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: shapedAsk{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},
+	DecisionBlockExempt: askExemption,
 })

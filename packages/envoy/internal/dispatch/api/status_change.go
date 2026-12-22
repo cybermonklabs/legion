@@ -54,9 +54,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// statusChangeRoute is the route's own name, which the advice of each write names.
-const statusChangeRoute = "POST /api/v1/issues/{key}/status-change"
-
 // The two options of a status change, as its body names them.
 const (
 	optionIncludeChildren = "include_children"

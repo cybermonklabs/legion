@@ -83,7 +83,7 @@ func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows [
 // waits on, where it rests on a project default that the records at the cut do not give (reason
 // D). The answer's as_of and each ask's age count from the cut in the read itself (listOpenAsks).
 // Each ask is open at the cut, where the record gives its question and its urgency (the comment of
-// the route's entry in asof.AbsentFields says why), so neither is left out.
+// the route's AbsentFields says why), so neither is left out.
 func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return

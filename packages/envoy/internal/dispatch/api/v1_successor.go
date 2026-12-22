@@ -172,7 +172,7 @@ func newSuccessorLink(route apiRoute) *successorLink {
 	if next.Method == "" {
 		return &successorLink{unfilled: "</api/v2>" + successorRel}
 	}
-	carried := patternWildcards(route.Pattern)
+	carried := PatternWildcards(route.Pattern)
 	link := &successorLink{unfilled: "</api/v2>" + successorRel + `; title="` + next.Method + " /api/v2" + next.Pattern + `"`}
 	if next.None != "" {
 		link.none = "</api/v2" + next.None + ">" + successorRel

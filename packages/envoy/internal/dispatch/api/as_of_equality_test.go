@@ -506,62 +506,11 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 }
 
 // asOfEqualityRows is one row per route of kind answers, each with the request's path and query.
-var asOfEqualityRows = []asOfRow{
-	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
-	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
-	{route: "GET /api/v1/issues/resolve", reads: asOfOne(func(*asOfWorld) string {
-		return "/api/v1/issues/resolve?" + url.Values{"ref": {asOfExternalRef}}.Encode()
-	})},
-	{route: "GET /api/v1/issues/{key}/events", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/events" })},
-	{route: "GET /api/v1/artifacts/{id}/events", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.handbook + "/events" })},
-	{route: "GET /api/v1/events/log", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/events/log?after=0" })},
-	{route: "GET /api/v1/issues/{key}/comments", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/comments" })},
-	{route: "GET /api/v1/artifacts/{id}/comments", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.handbook + "/comments" })},
-	{route: "GET /api/v1/comments/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/comments/" + w.threadRoot })},
-	{route: "GET /api/v1/issues/{key}/messages", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/messages" })},
-	{route: "GET /api/v1/comments/{id}/history", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/comments/" + w.threadRoot + "/history" })},
-	{route: "GET /api/v1/messages/{id}/history", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/messages/" + w.editedMessage + "/history" })},
-	{route: "GET /api/v1/issues/{key}/messages/{id}", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/issues/" + w.parent + "/messages/" + w.editedMessage
-	})},
-	{route: "GET /api/v1/messages/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/messages/" + w.delivered })},
-	{route: "GET /api/v1/issues/{key}/asks", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/issues/" + w.parent + "/asks?state=all&thread=1"
-	})},
-	{route: "GET /api/v1/artifacts/{id}/asks", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.handbook + "/asks?state=all" })},
-	{route: "GET /api/v1/asks/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/asks/" + w.approval })},
-	{route: "GET /api/v1/issues/{key}/artifacts", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/artifacts" })},
-	{route: "GET /api/v1/issues/{key}/artifacts/{slug}", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/issues/" + w.parent + "/artifacts/" + w.notesSlug
-	})},
-	{route: "GET /api/v1/projects/{key}/artifacts", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/projects/" + asOfProject + "/artifacts" })},
-	{route: "GET /api/v1/projects/{key}/artifacts/{slug}", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/projects/" + asOfProject + "/artifacts/" + w.handbookSlug
-	})},
-	{route: "GET /api/v1/agents/{session_id}/artifacts/{slug}", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/agents/" + asOfAgentSession + "/artifacts/" + w.uploadSlug
-	})},
-	{route: "GET /api/v1/artifacts/{id}", reads: func(w *asOfWorld) []asOfRead {
-		return []asOfRead{{target: "/api/v1/artifacts/" + w.notes}, {target: "/api/v1/artifacts/" + w.removed, removed: true}}
-	}},
-	{route: "GET /api/v1/artifacts/{id}/text", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.spec + "/text?blocks=true" })},
-	{route: "GET /api/v1/artifacts/{id}/versions/{number}", reads: func(w *asOfWorld) []asOfRead {
-		return []asOfRead{{target: "/api/v1/artifacts/" + w.notes + "/versions/2"}, {target: "/api/v1/artifacts/" + w.notes + "/versions/3", missing: true}}
-	}},
-	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/issues/" + w.parent + "/artifacts/" + w.notesSlug + "/blocks"
-	})},
-	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/projects/" + asOfProject + "/artifacts/" + w.handbookSlug + "/blocks"
-	})},
-	{route: "GET /api/v1/issues/{key}/results", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/results" })},
-	{route: "GET /api/v1/search", reads: asOfSearchReads("/api/v1/search")},
-	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
-	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
-		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
-	}), window: answersCursorWindow},
-	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
-	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
+var asOfEqualityRows = []asOfRow{}
+
+// AddAsOfEqualityRows adds entries to asOfEqualityRows, each from the module file of its route (addToSlice).
+func AddAsOfEqualityRows(entries []asOfRow) struct{} {
+	return addToSlice("asOfEqualityRows", &asOfEqualityRows, entries, func(row asOfRow) string { return row.route }, servedAsKeyed)
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the
@@ -795,8 +744,10 @@ func withAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
-// kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
+// everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk over table, the composed routes
+// with their test hooks in, and is the check t-routes: each route of kind answers, read with as_of
+// at the cut, answers exactly what it answered at the cut, and
 // nothing written after it, for each of four callers. Every read at the cut is made first, once
 // the world has settled and the event horizon has reached it; the cut is the database's clock
 // after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
@@ -810,8 +761,9 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
-// 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
+// Each read at the cut must reach the row's own route (the GET rows of table route it to its
+// pattern, getRowsOf) and be served: 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED
+// for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
 // the present, for one caller at least, so no row passes because nothing it reads moved.
@@ -827,8 +779,7 @@ func withAsOfValue(t *testing.T, target, value string) string {
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
-func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
-	t.Parallel()
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []apiRoute) {
 	rig := newAsOfRig(t)
 	world := seedAsOfWorld(t, rig.handler, rig.database)
 	world.seedHiddenComment(t, rig.handler, rig.database)
@@ -839,17 +790,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			brokerTestPerson, asOfOtherPerson, brokerTestPerson)
 	}
-	mux, ok := rig.handler.(*http.ServeMux)
-	if !ok {
-		t.Fatalf("the rig's handler is %T, want the *http.ServeMux register mounted", rig.handler)
-	}
+	rows := getRowsOf(table)
 	rig.settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]asOfAnswer{}
 	for rowIndex, row := range asOfEqualityRows {
 		for readIndex, read := range row.reads(world) {
-			if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
+			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.target, nil)); pattern != row.route {
 				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.route, read.target, pattern)
 			}
 			for callerIndex, caller := range callers {
@@ -1084,9 +1032,9 @@ type asOfComparison struct {
 
 // problems says each way asOf, the answer read with as_of at the cut, is not then, the answer
 // read at the cut, and is empty when it is. The answer must carry Dispatch-As-Of naming the cut,
-// and may name in Dispatch-As-Of-Absent only pointers asof.AbsentFields holds for the route, each
-// a member it leaves out. Then the two bodies are compared, once each has been brought to what
-// the plan says the as_of answer gives in their place:
+// and may name in Dispatch-As-Of-Absent only pointers the route's declaration states in its
+// AbsentFields, each a member it leaves out. Then the two bodies are compared, once each has been
+// brought to what the plan says the as_of answer gives in their place:
 //
 //   - took_ms, the request's own time, and search_id, the id of a search's own record, are in
 //     neither;
@@ -1132,7 +1080,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.cut))
 	}
 	absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(c.route, absent); err != nil {
+	if err := asof.ValidAbsent(c.route, declaredAbsent(c.route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := decodeAsOfBody(then.body)
@@ -1624,11 +1572,11 @@ func abbreviateAnswer(body []byte) string {
 	return text[:most] + fmt.Sprintf("… (%d bytes)", len(text))
 }
 
-// TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
-// their declarations state (declaredReads), both ways and each once: a route that answers as_of
-// with no row, and a row whose route does not answer as_of, each fail by name.
-func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
-	t.Parallel()
+// everyAnswersRouteHasAnEqualityRow is TestEveryAnswersRouteHasAnEqualityRow's walk of routes, the
+// composed routes with their test hooks in. It holds the harness's rows to the routes of kind
+// answers their declarations state (declaredReads), both ways and each once: a route that answers
+// as_of with no row, and a row whose route does not answer as_of, each fail by name.
+func everyAnswersRouteHasAnEqualityRow(t *testing.T, routes []apiRoute) {
 	rows := map[string]bool{}
 	var problems []string
 	for _, row := range asOfEqualityRows {
@@ -1638,7 +1586,7 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 		rows[row.route] = true
 	}
 	answers := map[string]bool{}
-	for name, entry := range declaredReads() {
+	for name, entry := range declaredReads(declarationsOf(routes)) {
 		if entry.AsOf == asOfAnswers {
 			answers[name] = true
 		}

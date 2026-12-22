@@ -44,13 +44,13 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 		if v1.schemaOwners[name] != goType && v2.schemaOwners[name] != goType {
 			failures = append(failures, fmt.Sprintf("schemaNames gives %s the name %s, and neither "+
 				"document declares a schema of that type: drop the row or name the type it meant",
-				openAPIGoTypeName(goType), name))
+				GoTypeName(goType), name))
 		}
 	}
 	for goType := range itemUnions {
-		if name := openAPISchemaName(goType); v1.schemaOwners[name] != goType && v2.schemaOwners[name] != goType {
+		if name := documentSchemaName(goType); v1.schemaOwners[name] != goType && v2.schemaOwners[name] != goType {
 			failures = append(failures, fmt.Sprintf("itemUnions names %s, and neither document declares "+
-				"a schema of that type: drop the row or name the type it meant", openAPIGoTypeName(goType)))
+				"a schema of that type: drop the row or name the type it meant", GoTypeName(goType)))
 		}
 	}
 	if len(failures) > 0 {
@@ -94,7 +94,7 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 			"cannot answer for both: a request body requires the fields tagged required:\"true\" "+
 			"and a response the fields Go's marshaller always writes, so either reading is wrong "+
 			"for one of its two directions. Give each direction a Go type of its own.",
-			openAPIGoTypeName(body))
+			GoTypeName(body))
 	}
 
 	spec := emitter.reflector.SpecEns()

@@ -104,7 +104,7 @@ func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 // constraint, and its identity breaks the tie - so a position of the time alone would lose or
 // repeat a correction at a page boundary between two equal times, as the dismissed threads'
 // would (dismissedPosition).
-var correctionPosition = positionField{Field: "edited_at,id", Type: positionTimeAndID}
+var correctionPosition = positionField{Field: "edited_at,id", Type: PositionTimeAndID}
 
 // postCorrectionsText is what the descriptions of a comment's and a message's corrections say
 // alike: the position, the order, the bounds and the refusals of a position.
@@ -127,7 +127,7 @@ func v2CommentIDs() *idRoute { return &idRoute{Kind: "comment", NotFound: apicod
 func v2MessageIDs() *idRoute { return &idRoute{Kind: "message", NotFound: apicode.MessageNotFound} }
 
 // v2HandoffList is the List of an issue's handoffs: no bounds of its own, so 50 and 200
-// (listBounds.limits), which its description words its page from.
+// (ListBounds.Limits), which its description words its page from.
 var v2HandoffList = listBounds{}
 
 // commentReadV2Query is GET /api/v2/comments/{id}'s query.
@@ -283,7 +283,7 @@ type issueHandoffsV2Query struct {
 	// that names it holds at most includedPageMax (renders).
 	Include []string `query:"include,comma" enum:"body" renders:"body"`
 	// Sort is created_at or version.
-	Sort querySort `query:"sort" enum:"created_at,version" default:"-created_at"`
+	Sort QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 // handoffV2 is one row of GET /api/v2/issues/{key}/handoffs: the handoff, and its body with
@@ -1106,7 +1106,7 @@ func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 // the default, is /api/v1's order (newest first, then by phase, then the newest version), and
 // version orders each phase's versions, the newest first after a -. Within one issue a phase and
 // a version name one handoff, so each order is total.
-func handoffListOrder(sort querySort) string {
+func handoffListOrder(sort QuerySort) string {
 	switch {
 	case sort.Field == "version" && sort.Descending:
 		return "version desc, created_at desc, phase"

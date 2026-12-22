@@ -96,7 +96,7 @@ type agentsV2Query struct {
 // heartbeat moves a session in the list, so its rows move, and the decoder refuses an offset above
 // 0 naming after: a read at one checks the heap for every session before its page
 // (agentsPageStatement).
-var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: positionTimeAndID, Moves: true}
+var lastSeenPosition = positionField{Field: "last_seen,session_id", Type: PositionTimeAndID, Moves: true}
 
 // agentPosition is one position of GET /api/v2/agents: a session's last_seen, in epoch
 // milliseconds as the listener answers it and agent_roster holds it, and its id.

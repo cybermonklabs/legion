@@ -177,7 +177,7 @@ type jsonArtifactUpload struct {
 	// is a document the owner already holds (400 ARTIFACT_INPUT, storeArtifact), or where that
 	// slug is one of the documents Dispatch makes itself (400 ARTIFACT_ROLE_NAME). A multipart
 	// upload sends its bytes as the `file` part instead and carries no content at all, which is a
-	// body of its own (openAPIMultipartSchema).
+	// body of its own (MultipartSchema).
 	//
 	// Blank content is carried to the store as it was typed, and seeded as any content is: the
 	// write parses the markdown into the document and stores what that document renders back
@@ -198,9 +198,6 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
 }
-
-// issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
-const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // refusal its handler would make (requireOpenOwnerStatus) before anything spools or parses the

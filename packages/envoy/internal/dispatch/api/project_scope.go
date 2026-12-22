@@ -187,7 +187,7 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
-	case projectPathMarkedDocument:
+	case ProjectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
 	}
 	return nil, false

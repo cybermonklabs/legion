@@ -210,12 +210,18 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 	}
 }
 
-// A test hook is a route a deployment may leave out, so each document marks each one and nothing
-// else: a client generated from it keeps the hooks out of the API it offers, and a hook that lost
-// its mark would be offered as an ordinary route. Each version serves each hook testHookNames
-// names, /api/v2 at /api/v2/_test/....
-func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
-	t.Parallel()
+// openAPIDocumentMarksEveryTestHookAndNothingElse is
+// TestOpenAPIDocumentMarksEveryTestHookAndNothingElse's walk of served and hooked, the composed
+// routes without the test hooks and with them, whose difference is the hooks. A test hook is a
+// route a deployment may leave out, so each document marks each one and nothing else: a client
+// generated from it keeps the hooks out of the API it offers, and a hook that lost its mark would
+// be offered as an ordinary route. Each version serves each hook testHookNames names, /api/v2 at
+// /api/v2/_test/....
+func openAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T, served, hooked []apiRoute) {
+	servedNames := map[string]bool{}
+	for _, route := range served {
+		servedNames[route.Method+" "+route.Pattern] = true
+	}
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		_, document := readOpenAPI(t, version)
 		marked := map[string]bool{}
@@ -226,7 +232,12 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 				}
 			}
 		}
-		hooks := openAPIHookRoutes(version)
+		hooks := map[string]bool{}
+		for _, route := range servedAt(version, hooked) {
+			if name := route.Method + " " + route.Pattern; !servedNames[name] {
+				hooks[name] = true
+			}
+		}
 		requireRouteNames(t, "the test hooks the table mounts with Deps.TestHooksEnabled and not without", hooks, testHookNamesAt(version))
 		for name := range hooks {
 			if !marked[name] {
@@ -254,7 +265,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		documents[version], _ = tree.(map[string]any)["paths"].(map[string]any)
 	}
-	plain := openAPISchemaPrefix + "ErrorBody"
+	plain := SchemaPrefix + "ErrorBody"
 	checked := 0
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		paths := documents[route.Version]
@@ -285,7 +296,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{openAPISchemaPrefix + "ForeignChildOpenError", plain} {
+	for _, want := range []string{SchemaPrefix + "ForeignChildOpenError", plain} {
 		if !strings.Contains(string(encoded), `"`+want+`"`) {
 			t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %s, which does not name %s", encoded, want)
 		}
@@ -293,14 +304,14 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 }
 
 // A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
-// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
+// refusal of an undeclared query key at 400 (QueryKeyUnknownBody), and its handler answers plain
 // refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
 // default answer covers only the statuses the document does not name, so each operation whose 400
 // names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
 // code and error as well.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	unknown, plain := SchemaPrefix+"QueryKeyUnknownBody", SchemaPrefix+"ErrorBody"
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
@@ -416,7 +427,7 @@ func TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument(t *testing.T) {
 	declaredElsewhere := map[string]string{"GET /api/v1/search": "GET /api/v1/search/results"}
 	asOf := parameter{Name: asOfParameter, In: "query"}
 	answers := 0
-	reads := declaredReads()
+	reads := declaredReads(packageRegistries().declarations())
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		read := get(name)
 		if read == nil {
@@ -477,7 +488,7 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 		}
 		held := 0
 		for _, body := range sortedOpenAPITypes(bodies) {
-			name := openAPISchemaName(body)
+			name := documentSchemaName(body)
 			if name == "" {
 				// An unnamed struct is written where it stands, and is held against its tags by
 				// the walk of the named body that holds it.
@@ -486,7 +497,7 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 			declared, inDocument := document.Components.Schemas[name]
 			if !inDocument {
 				t.Errorf("%s is a request body and the document declares no schema %s for it",
-					openAPIGoTypeName(body), name)
+					GoTypeName(body), name)
 				continue
 			}
 			var schema map[string]any
@@ -501,7 +512,7 @@ func TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag(t *testing.T) {
 		}
 		for _, body := range bothDirections {
 			t.Errorf("%s is reflected both as a request body and as a response, and one schema "+
-				"cannot answer for both directions", openAPIGoTypeName(body))
+				"cannot answer for both directions", GoTypeName(body))
 		}
 	})
 }
@@ -606,7 +617,7 @@ func openAPITypeHolds(declared any, want string) bool {
 // nothing cannot pass for a walk that found everything right.
 func holdOpenAPIRequiredToTags(t *testing.T, body reflect.Type, schema map[string]any) int {
 	t.Helper()
-	name := openAPIGoTypeName(body)
+	name := GoTypeName(body)
 	got, want := openAPIRequiredOf(t, name, schema), openAPITaggedRequired(body)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s requires %v and its fields tag %v: what a caller must send is the "+
@@ -654,7 +665,7 @@ func sortedOpenAPITypes(types map[reflect.Type]bool) []reflect.Type {
 		ordered = append(ordered, goType)
 	}
 	sort.Slice(ordered, func(i, j int) bool {
-		return openAPIGoTypeName(ordered[i]) < openAPIGoTypeName(ordered[j])
+		return GoTypeName(ordered[i]) < GoTypeName(ordered[j])
 	})
 	return ordered
 }
@@ -745,7 +756,7 @@ func TestTheV2DocumentRequiresWhatTheStructsTag(t *testing.T) {
 			continue
 		}
 		if _, declared := document.Components.Schemas[name]; !declared {
-			t.Errorf("%s answers an object and the document declares no schema %s for it", openAPIGoTypeName(goType), name)
+			t.Errorf("%s answers an object and the document declares no schema %s for it", GoTypeName(goType), name)
 			continue
 		}
 		schema := schemaOf(name)
@@ -834,7 +845,7 @@ func holdWriteRecipientsMember(t *testing.T, name string, schema map[string]any)
 	properties, _ := schema["properties"].(map[string]any)
 	property, holds := properties["write_recipients"].(map[string]any)
 	required, _ := schema["required"].([]any)
-	if !holds || property["$ref"] != openAPISchemaPrefix+"WriteRecipients" || slices.Contains(required, any("write_recipients")) {
+	if !holds || property["$ref"] != SchemaPrefix+"WriteRecipients" || slices.Contains(required, any("write_recipients")) {
 		t.Errorf("%s answers a write, and its write_recipients is %v, required %t: want an optional reference to WriteRecipients",
 			name, properties["write_recipients"], slices.Contains(required, any("write_recipients")))
 	}
@@ -850,7 +861,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	t.Helper()
 	if open, isBool := schema["additionalProperties"].(bool); !isBool || open {
 		t.Errorf("%s (%s) is not closed: an answer holds no member its type does not declare, so its schema "+
-			"says additionalProperties false", name, openAPIGoTypeName(goType))
+			"says additionalProperties false", name, GoTypeName(goType))
 	}
 	properties, _ := schema["properties"].(map[string]any)
 	required, _ := schema["required"].([]any)
@@ -860,7 +871,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 		declared[field.name] = true
 		property, holds := properties[field.name]
 		if !holds {
-			t.Errorf("%s declares no property %s, which %s.%s writes", name, field.name, openAPIGoTypeName(goType), field.field.Name)
+			t.Errorf("%s declares no property %s, which %s.%s writes", name, field.name, GoTypeName(goType), field.field.Name)
 			continue
 		}
 		// A field an embedded pointer carries is left out while that pointer is nil, so it is
@@ -868,7 +879,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 		always := !openAPIOmitsEmpty(field.field.Tag.Get("json")) && !field.throughPointer
 		if always != slices.Contains(required, any(field.name)) {
 			t.Errorf("%s: %s.%s is tagged %q, so %s is %s, and the document says otherwise", name,
-				openAPIGoTypeName(goType), field.field.Name, field.field.Tag.Get("json"), field.name,
+				GoTypeName(goType), field.field.Name, field.field.Tag.Get("json"), field.name,
 				map[bool]string{true: "required (the marshaller always writes it)", false: "optional (the marshaller leaves it out when empty)"}[always])
 		}
 		if !always {
@@ -888,7 +899,7 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	}
 	for _, property := range slices.Sorted(maps.Keys(properties)) {
 		if !declared[property] {
-			t.Errorf("%s declares %s, which no field of %s writes", name, property, openAPIGoTypeName(goType))
+			t.Errorf("%s declares %s, which no field of %s writes", name, property, GoTypeName(goType))
 		}
 	}
 }
@@ -1092,7 +1103,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, openAPISchemaPrefix))
+			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -1134,7 +1145,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				if !ok {
 					return schema
 				}
-				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, SchemaPrefix))
 			}
 		}
 		prefix := versionPrefix(version)
@@ -1255,11 +1266,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), openAPISchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), SchemaPrefix)
 		components := emitter.reflector.SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": openAPISchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := emitter.recipientAnswer(original)
