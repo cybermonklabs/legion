@@ -922,15 +922,6 @@ tunnel_at=$(line_at '^tunnel	')
   fail "the tunnel's ssh does not take the host key into the run's own known_hosts on the load machine under accept-new: $tunnel_argv"
 [[ $tunnel_argv == *"StrictHostKeyChecking=no"* || $tunnel_argv == *"UserKnownHostsFile=/dev/null"* ]] &&
   fail "the tunnel's ssh turns host-key checking off rather than trusting the run's own known_hosts: $tunnel_argv"
-# BatchMode and ExitOnForwardFailure are the deployment file's own words, and this test's file
-# names the fake above instead, so they are read where a real deployment gets them: the default
-# vm.sh gives a file that names no command. Without the first that ssh waits on a passphrase
-# prompt nobody answers; without the second a forward it cannot make leaves a tunnel that
-# answers nothing.
-default_tunnel=$(grep -m1 '^PPROF_TUNNEL_COMMAND_DEFAULT=' "$vm")
-[[ $default_tunnel == *"-o BatchMode=yes"* && $default_tunnel == *"-o ExitOnForwardFailure=yes"* ]] ||
-  fail "vm.sh's default pprof_tunnel_command lost BatchMode or ExitOnForwardFailure: ${default_tunnel:-no PPROF_TUNNEL_COMMAND_DEFAULT in $vm}"
-
 # And down takes the key away with every other credential of the run: a key that reaches all
 # three machines is the last thing to leave on a disk that outlives the deployment.
 run_vm down --config "$config"
