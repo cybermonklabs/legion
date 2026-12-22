@@ -25,11 +25,13 @@
 --
 -- The column is nullable with no default: the release before this one neither reads nor writes it
 -- and goes on writing documents with no role, which this schema admits, so it rolls beside this
--- one (`internal/dispatch/store/README.md`). The add and the backfill
--- each take artifacts' ACCESS EXCLUSIVE lock in this transaction.
+-- one (`internal/dispatch/store/README.md`). The add takes artifacts' ACCESS EXCLUSIVE lock and
+-- checks its two constraints against every stored row under it. It holds that lock until the
+-- transaction commits, so the backfill and the unique index build run under it too.
 -- replaces: 20261102110000_artifact_document_roles.up.sql sha256:c1baf6dd0b73518908dcb2ea3e1c75266785ddd26f4cfdfd2f6c7d40071beeec
 -- replaces: 20261102110000_artifact_document_roles.up.sql sha256:e115a323a6bb24d737ca4996fe74e79c13c54b644b792c31996b12111dff2ae0
 -- replaces: 20261102110000_artifact_document_roles.up.sql sha256:b5a52d598ebf3d4ce72c8f515f8d1fbda1226deee235d220b4426b71f4f72564
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:3aff970e84f5d410c00ebcf63a8c234778b8fc82d5e41631f103fcd755fb9699
 --
 -- `artifacts_issue_role` is the partial unique index. A later Markdown upload can also turn an
 -- older file or image at a

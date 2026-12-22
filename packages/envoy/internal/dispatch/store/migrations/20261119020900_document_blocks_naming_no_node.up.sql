@@ -13,16 +13,19 @@
 -- them, so they prove it. The bound is the store's address bound (graphstore.MaxAddressBytes, 1024
 -- bytes), which also keeps every key well inside what a B-tree entry holds: an address past it, which
 -- 0121 hashes for that reason, is no row of this index. A row leaves the index when its node is
--- named, so after the backfill it holds only the rows a release before the store writes.
+-- named. After a complete backfill the index still holds the rows of retired documents, which the
+-- backfill neither writes nor counts (refs.DocumentRetired), and the rows a release before the
+-- store writes.
 --
 -- It is built `concurrently`, outside the runner's transaction: a plain build would hold SHARE on
 -- document_blocks, which blocks every write, for the length of a read of the table. A concurrent
 -- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on.
--- Its columns come with
--- 20261109022248, which sorts before it. A failed build leaves an INVALID index of this name, which
+-- Its key column, node_id, comes with 0121, and node_kind, which its predicate reads, with
+-- 20261109022248; both sort before it. A failed build leaves an INVALID index of this name, which
 -- the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt. It is a
 -- performance index: no constraint and no later migration depends on it.
 -- replaces: 20261119020900_document_blocks_naming_no_node.up.sql sha256:185bfa4b16df181f89b05275bbc8ea65f5924e7e03343490bc84912091de7229
+-- replaces: 20261119020900_document_blocks_naming_no_node.up.sql sha256:2cdd0a541f3ab935e35c87eef0ce41e454ce9a960b5194c40fe06a8bbaa44cce
 create index concurrently if not exists document_blocks_naming_no_node
     on document_blocks (node_id)
     where node_kind is null and octet_length(node_id) <= 1024;

@@ -29,11 +29,12 @@
 -- a plain build of this index took 1.5 s on the pod.
 --
 -- replaces: 20261120140008_events_project_setting.up.sql sha256:bc9752d9bc182d746f1d8cda6ac018dc6ded5e1312144b5da89eb3a5a354fb0f
+-- replaces: 20261120140008_events_project_setting.up.sql sha256:3fe1a3ce8e444384b304ef3bcdb8fd4d039048b3500bc723ed1952ae179c2856
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

@@ -6,12 +6,13 @@
 --
 -- Why it exists. A read at a cut gives a document's name as the previous_name of its first
 -- artifact.renamed after the cut, which names the document in its payload (artifact.id)
--- (internal/dispatch/asof, artifactsShadow). Without this index the only index that narrowed the
--- read was the owner's, so each document's read read every event of its issue from the table: on
--- a copy of production's event log (843,238 events, 2026-11-20), 4.3 ms for each document, 0.9 s
--- of a search at a cut. The index holds only the events of that type, keyed by the document's id,
--- in id order, so the read finds the first rename after the cut. Production's log held no rename
--- on 2026-11-20, so the index is near empty.
+-- (internal/dispatch/asof, artifactsShadow). Without this index no index narrows the read to the
+-- document: no other index holds the renames by the document's id, and the read names no owner
+-- column of events, so no owner's index serves it. On a copy of production's event log (843,238
+-- events, 2026-11-20), the read without it took 4.3 ms for each document, 0.9 s of a search at a
+-- cut. The index holds only the events of that type, keyed by the document's id, in id order, so
+-- the read finds the first rename after the cut. Production's log held no rename on 2026-11-20, so
+-- the index is near empty.
 --
 -- The predicate must stay the shadow's word for word: artifactsShadow names the one type in its
 -- read. When the two do not agree, the answer stays correct, but the read does not use this index
@@ -25,11 +26,12 @@
 -- a plain build of this index took 1.0 s on the pod.
 --
 -- replaces: 20261120140007_events_artifact_renamed.up.sql sha256:b17194f4770a09201168e2b8e09a8391af5723363abbca1fc22951feaaa814ae
+-- replaces: 20261120140007_events_artifact_renamed.up.sql sha256:ed44db752c26fe43d021c994d541ca5a45e4531541751b474ee238085e1dd789
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

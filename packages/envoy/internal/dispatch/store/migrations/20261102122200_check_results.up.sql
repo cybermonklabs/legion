@@ -15,8 +15,9 @@
 --   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read
 --                      compares it with the block's digest now: a check whose words changed
 --                      since makes every result recorded against the older words older too.
---   role               who recorded it (implementer, tester, reviewer): at most 32 characters
---                      of [a-z-], the grammar the pull-request body line prints.
+--   role               who recorded it (implementer, tester, reviewer). This migration's check
+--                      takes at most 32 characters of [a-z-]; later migrations changed the check
+--                      (below). The pull-request body line prints a stored role as written.
 --   surface, run       where a person reaches the change and the command that proved it.
 --   observed           what the command printed.
 --   commit_sha         the 40-hex commit the check ran at.
@@ -33,15 +34,21 @@
 --                      can find the event a row was written by.
 -- Nothing updates a row: a result is a record of one run, and another run is another row.
 --
--- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one
+-- A new table: nothing existing is read or rewritten. Its foreign keys take SHARE ROW EXCLUSIVE
+-- on issues and artifacts until the commit, so a write of either table waits for the commit and a
+-- read does not. The runner's first lock, SHARE UPDATE EXCLUSIVE, covers both tables too and
+-- conflicts with no plain read or write (`internal/pgmigrate/doc.go`). The release before this
+-- one neither reads nor writes the table, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261102122200_check_results.up.sql sha256:b921c3fda08ec1a9b0b8e0a263704d01c5a9a2a82ac4a8f68a836ec0756afeae
 -- replaces: 20261102122200_check_results.up.sql sha256:53e9ec869c5a665ce2c313715f1f70931cd955c024a9c9d9340d1c69b8b456b0
+-- replaces: 20261102122200_check_results.up.sql sha256:e3da2d719281fb8ec66529f1b82c6add8276d53d49a193af4e927444a49c3820
 --
 -- From `20261128161114_check_results_no_role` on, `POST /api/v1/issues/{key}/results` stored the
 -- role the session held on the recording issue, or `""` for none; a row recorded before that kept
--- the role its request named.
+-- the role its request named. That migration widened `check_results_role_check` to take `''`, and
+-- `20261202192055_check_results_role_grammar` then held each row written from then on to `''` or
+-- a role legionclaim.IsRole takes.
 --
 -- The read also compares the changed version: the check's words moved only where both it and the
 -- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded

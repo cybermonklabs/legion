@@ -11,10 +11,11 @@
 -- arm classes each row by the projection row it consults (`projects`) and drops a row whose class
 -- is null, so before this migration the view answers none of these.
 --
--- This is the one migration of this child that states graph_edges. It re-states the arm list of
--- 20261125163553_graph_edges_asks (cybermonklabs/legion#4173) - its `node_kind is null` tests on the
--- two asks arms and the ask_followers arm, and the tuple arm's cases and joins for an ask's
--- relations - with two changes:
+-- This child states graph_edges here and again in 20261126050007_graph_edges_store_class_last,
+-- which adds this migration's two changes to 20261125163554's definition. This one re-states the
+-- arm list of 20261125163553_graph_edges_asks (cybermonklabs/legion#4173) - its `node_kind is
+-- null` tests on the two asks arms and the ask_followers arm, and the tuple arm's cases and joins
+-- for an ask's relations - with two changes:
 --
 --   - The tuple arm gains the class `store`, which consults no projection row. A tuple is of the
 --     class when its kind is `changed_by_run`, `has_kind`, `triggered_by`, `constrained_by` or
@@ -38,19 +39,20 @@
 --     census, which reads the node kinds the view names as literals, would read no `lens_block`
 --     at all. The arm's rules are the tuple arm's: the newest tuple of each relation while that
 --     one asserts, out of a node whose state is not `gone`, its to side and dates rendered as the
---     tuple arm renders them. A tuple of those kinds out of a finding falls past the class `store`
---     to the tuple arm's block-reference class, which answers a tuple only while a `block_refs`
---     row of the pair carries the block's node, and no such row names a finding, so no relation
---     is answered twice.
+--     tuple arm renders them. A tuple of those kinds out of a finding is not of the class `store`
+--     in the tuple arm. Its `part_of` takes no class there, so the tuple arm drops it, and each of
+--     the other six falls to the class `block_ref`, which answers a tuple only while a
+--     `block_refs` row of the pair carries the block's node; no such row names a finding, so no
+--     relation is answered twice.
 --
 -- The two changes are one migration because a migrate pass applies each file in a transaction of
 -- its own, in version order, and applies every file the database does not hold, one below a
 -- version it already holds too. A migration of this child that stated the view from an arm list
 -- without 20261125163553's, applied to a database that already holds 20261125163553, would leave
 -- the view without the ask arms a build of that release reads, from that migration's commit until
--- a later one put them back. With this child's arms stated here alone, a pass re-states the view
--- only to 20261125163553's arm list or to this one, which holds every arm of that one, so no pass
--- leaves the view without an arm a live build reads.
+-- a later one put them back. This child states the view here and in 20261126050007, and each of
+-- the two holds every arm of 20261125163553's list, so no migration of this child leaves the view
+-- without an arm a live build reads.
 --
 -- It drops no arm of 20261125163553 and changes no row an arm answered before: the rows it adds
 -- are tuples of the class `store` and relations out of a finding, which only this child writes -
@@ -68,6 +70,7 @@
 --
 -- The read registry maps the lens_block predicate onto the store's block row at that id.
 -- replaces: 20261126050002_graph_edges_asks_and_store_class.up.sql sha256:f2682f5e909dc95c0096cf39a182e1929ba3ad5979cac2519554776f56962016
+-- replaces: 20261126050002_graph_edges_asks_and_store_class.up.sql sha256:60bec533ecfbc4ad06d5905119a95d220d396d49b384f3428d480c6aa05bd51a
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs

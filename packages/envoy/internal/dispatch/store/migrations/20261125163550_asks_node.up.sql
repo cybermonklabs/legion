@@ -33,11 +33,17 @@
 -- Each ALTER holds ACCESS EXCLUSIVE on its table for the rest of this one transaction, so the
 -- migration holds asks while it waits for ask_followers. Every writer takes the two in that same
 -- order - an ask's row before its follower rows, in each create and in a follow, which reads the
--- ask first - so no live writer closes a cycle with it. The half-second bound is 20261109022248's,
--- for the reason it gives: a lock this migration cannot take at once fails it with 55P03 having
--- applied nothing, and the runner retries within its shared run budget (internal/pgmigrate/doc.go), rather than
--- holding every reader of asks behind it.
+-- ask first - so no writer closes a cycle with it over those two tables. Each foreign key also
+-- locks graph_nodes SHARE ROW EXCLUSIVE, after its own table, and a writer of an ask, in this
+-- release and in the release before, writes the ask's node before its row: it holds graph_nodes
+-- while it waits for asks, and so can close a cycle with this migration. The bound this file sets
+-- on its own lock waits (`set local lock_timeout`, below) is 20261109022248's, for the reason it
+-- gives: it is shorter than deadlock_timeout's default, so this migration gives up first, before
+-- either deadlock check runs. It fails with 55P03 having applied nothing, the writer finishes, and
+-- the runner retries within its shared run budget (internal/pgmigrate/doc.go), rather than holding
+-- every reader of asks and every writer of graph_nodes behind it.
 -- replaces: 20261125163550_asks_node.up.sql sha256:da3bf18a516c849e5f5c16870107888bdb11354b2c6909052d86abe0171a7d76
+-- replaces: 20261125163550_asks_node.up.sql sha256:1a6002d20d806388a4822248050ed850c85fef207e3208d390150769d218f403
 set local lock_timeout = '500ms';
 
 alter table asks add column node_kind text, add column node_address text,

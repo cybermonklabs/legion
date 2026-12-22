@@ -15,10 +15,11 @@
 -- than inferred from an absence.
 --
 -- The mark is not a row of issue_facts_cursor (20261117100000). That table holds one row per
--- named feed and a position in it: a number the next pass reads on from. A project's whole
--- computation has no position. It is a fact about a project, keyed by the project, read as a yes
--- or a no, so a row of it would leave `name` holding two kinds of thing and `position` meaning
--- nothing for one of them.
+-- cursor of a feed, each with a position in it: a number the next pass reads on from. Its one
+-- other row, stamped_builds_roll (legionfacts' rollCursor), stands in no feed and holds no
+-- position. A project's whole computation has no position either, and it is a fact about a
+-- project, keyed by the project, read as a yes or a no, so a row of it would put project keys in
+-- `name` beside the cursors' names, with `position` meaning nothing for any of them.
 --
 --   project_key     the project, and the row's identity: one mark per project.
 --   computed_at     the moment the pass that read the project whole computed as of. It is
@@ -36,31 +37,45 @@
 --                   the consumer). It is written in the same transaction as computed_at, as
 --                   that pass's rows and as its cursors, so a pass that failed leaves the
 --                   build of the pass before it. A pass whose build is not the one the column
---                   holds reads that project whole again (legionfacts.legionProjects). The
---                   consumer refuses an empty build where its loop starts and writes the build
---                   the pass ran under (legionfacts.Deps.Build, legionfacts.markComputedWhole),
---                   so no pass writes null or ''. The pass compares with `is not distinct
---                   from`, which holds null equal to no build string, so a row that holds null,
---                   which no pass writes, is read whole by the next pass, as R9 asks of a project
---                   whose mark names no build the running process is.
+--                   holds reads that project whole again and takes the record where computed_at
+--                   is before its process started. Otherwise it yields to that build: it reads
+--                   nothing whole until no live process serves that build, where that build is
+--                   a stamped commit. A lost change cursor is the one exception, which reads
+--                   every project whole (legionfacts.legionProjects). The consumer refuses an
+--                   empty build where its loop starts and writes the build the pass ran under
+--                   (legionfacts.Deps.Build, legionfacts.markComputedWhole), so no pass writes
+--                   null or ''. The pass compares with `is not distinct from`, which holds null
+--                   equal to no build string, so a row that holds null, which no pass writes,
+--                   counts as a record of another build. R9 asks a whole read of a project
+--                   whose mark names no build the running process is: a process that started
+--                   after computed_at makes it, and one that started at or before it yields
+--                   for as long as it runs, because a yield ends only for a build that is a
+--                   stamped commit (legionfacts.releaseCommit).
 --
--- The rule that decides which issues carry Legion phase work lives in the build: the role names
--- and the title shape of legion/session_title.go, which legion.ParseSessionTitle reads, and
--- legion.PhaseWorkKeys's reading of handoffs. A release that gives an issue phase work by that
--- rule writes no event at all. No feed names such an issue, and the consumer's mirror read of
--- the stale rows finds only the losses, because an issue that gains work holds no row to be
--- read. The whole-project read is the one pass that reaches it. It costs one whole read per
--- build per project, and two releases are built from two commits, so each release pays that
--- read once.
+-- The rule that decides which issues carry Legion phase work lives in the build: the title shape
+-- of legion/session_title.go, which legion.ParseSessionTitle reads with the role names
+-- legionclaim.IsRole takes, and legion.PhaseWorkKeys's reading of handoffs. A release that gives
+-- an issue phase work by that rule writes no event at all. No feed names such an issue, and the
+-- consumer's mirror read of the stale rows finds only the losses, because an issue that gains
+-- work holds no row to be read. The whole-project read is the one pass that reaches it. It costs
+-- one whole read per build per project, and one more when a roll of the build beside another
+-- stamped build ends (below). Two releases are built from two commits, so each release pays it.
 --
 -- One new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so the two builds roll together
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261117100003_issue_facts_computed.up.sql sha256:0623ff5067c02fd06b9f490192e0ff56980d90ec3900010c631be1b8d7a3261e
--- While a later release rolls, the old
--- build and the new one take the consumer's lease in turn and computed_build holds one build, so
--- each pass reads the projects whole again under its own build until the older process stops
--- (legionfacts.legionProjects says what that costs).
+-- replaces: 20261117100003_issue_facts_computed.up.sql sha256:9037d69ce9738ffd32363f541de252830c29a0da2321c795904bc5fc5568260e
+-- While a later release rolls, the old build and the new one take the consumer's lease in turn
+-- and computed_build holds one build. The new build reads each project whole once and takes the
+-- record. The old build then yields to it: it reads nothing whole, writes the rows its feeds name
+-- under its own build and stamps with that build each row it would delete, and the new build
+-- computes each of those rows again (legionfacts.otherBuildsRows). A process of the old build
+-- that starts again during the roll reads each project whole and takes the record back, and the
+-- new build yields to it until no live process serves the old build. Once no page finds two
+-- stamped builds serving at once, the new build reads each project whole once more (the
+-- `stamped_builds_roll` row of issue_facts_cursor). legionfacts.legionProjects says what a whole
+-- read costs.
 --
 -- The image stamp `processBuild` reads is `main.buildCommit`.
 create table issue_facts_computed (

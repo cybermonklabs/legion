@@ -21,8 +21,10 @@
 -- issue_key left to the recheck. And an index decides a plan, never an answer: that release would
 -- answer the same rows from a sequential scan if the planner chose one.
 --
--- Every lock a statement here takes is held until the runner's one transaction commits. `drop
--- index` takes ACCESS EXCLUSIVE on pull_request_heads first, so every read and write of the table,
+-- Every lock a statement here takes is held until the runner's one transaction commits. Before
+-- any statement, the runner takes SHARE UPDATE EXCLUSIVE on pull_request_heads, the table of the
+-- dropped index, which conflicts with no plain read or write (`internal/pgmigrate/doc.go`).
+-- `drop index` then upgrades that to ACCESS EXCLUSIVE, so every read and write of the table,
 -- the results route's reads among them, waits through the build that follows and the commit. The
 -- build reads a row per pull request Dispatch has seen an event for: thousands, not millions.
 --
@@ -32,12 +34,14 @@
 -- row `for no key update`, which takes ROW SHARE, granted beside SHARE; its insert then needs ROW
 -- EXCLUSIVE, which waits behind SHARE, while the `drop index` needs ACCESS EXCLUSIVE, which waits
 -- behind that ROW SHARE. Postgres aborts one of the two, and a migration aborted with 40P01 fails
--- the boot, since the runner retries a lock timeout alone. Dropping first takes the strongest lock
--- at once, with nothing to upgrade from, so the migration only waits.
+-- the boot, since the runner retries a lock timeout alone. Dropping first upgrades only from the
+-- runner's first lock, which conflicts with no plain read or write, so that deadlock cannot form
+-- and the migration only waits.
 -- This migration refuses and rewrites no row.
 -- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f7434d5fce11b09845898f76de1413d9295524be75a384a21cb6a964d1e7d06b
 -- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:f32e8cb4941c61846e2f60f1d23ffbcd8fa2b691f7cb5f162bb4002c0e52b3c4
 -- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:150d8de698117ade67781809da7d62f06262cfaf480c7eb3bdd2f2557f8ce1e7
+-- replaces: 20261128191029_pull_request_heads_merged_unread_any_issue.up.sql sha256:e9bdb245bd9c76ecec45bd04e84f9a7e6642e97dd7786e8389fd69aa3ac8a661
 --
 -- Before this repair, an incomplete merge envelope could keep both the earlier issue and the
 -- time of that earlier read, so the unread arm never offered the merged row again.

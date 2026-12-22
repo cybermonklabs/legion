@@ -20,15 +20,18 @@
 -- issue write, claim, route and status change writes. A plain build holds SHARE on it for one
 -- read of the table, which blocks every one of those writes until it ends. A concurrent build
 -- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
--- passes over the table and a wait for the transactions already open, each wait bounded by
--- pgmigrate.IndexBuildLockTimeout and tried again as the runner tries every lock wait
--- (pgmigrate.ExecNonTransactional). A failed build leaves an INVALID index of this name on
--- issues, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its next
--- attempt or boot.
+-- passes over the table and of its waits: for the table's writers before each pass, and after the
+-- second pass for each transaction whose snapshot is older than its own.
+-- pgmigrate.IndexBuildLockTimeout bounds each wait (pgmigrate.ExecNonTransactional). A wait that
+-- times out has spent more than pgmigrate.LockTimeoutRetryBudget, so that attempt is the start's
+-- last, and the next start tries again. A failed build leaves an INVALID index of this name on
+-- issues, which the runner's next attempt drops with DROP INDEX CONCURRENTLY before it builds the
+-- index again.
 --
 -- `issues_done_p0` keys `issues (key) where priority = 0 and status = 'done'`.
 -- This ordinary non-unique index refuses and rewrites no row.
 -- replaces: 20261127112234_issues_done_p0.up.sql sha256:7ad2f668bc03d25fd97b701c3b2d885b8b38f837e17669fc350b40ab3839cc93
+-- replaces: 20261127112234_issues_done_p0.up.sql sha256:c2c376a7011103ab3a7298343aa46f1a5477047c5d56a7a4b8adf20887e7ba75
 --
 -- The nearest ancestor rule works within `refs.IssueDepthCap` links and across projects.
 -- `openP0Descent` in `internal/dispatch/delivery/unowned.go` repeats the partial predicates and

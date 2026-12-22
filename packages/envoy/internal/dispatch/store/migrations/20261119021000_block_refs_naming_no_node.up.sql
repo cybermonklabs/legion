@@ -13,16 +13,19 @@
 -- them, so they prove it. The bound is the store's address bound (graphstore.MaxAddressBytes, 1024
 -- bytes) on each end, which also keeps every key inside what a B-tree entry holds: an address past
 -- it, which 0121 hashes for that reason, is no row of this index. A row leaves the index when its
--- node is named, so after the backfill it holds only the rows a release before the store writes.
+-- node is named. After a complete backfill the index still holds the rows of retired documents,
+-- which the backfill neither writes nor counts (refs.DocumentRetired), and the rows a release
+-- before the store writes.
 --
 -- It is built `concurrently`, outside the runner's transaction: a plain build would hold SHARE on
 -- block_refs, which blocks every write, for the length of a read of the table. A concurrent build
 -- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on.
--- Its columns come with 20261109022248,
--- which sorts before it. A failed build leaves an INVALID index of this name, which the runner
--- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt. It is a performance
--- index: no constraint and no later migration depends on it.
+-- Its key columns, from_node, kind, to_kind and to_id, come with 0121, and node_kind, which its
+-- predicate reads, with 20261109022248; both sort before it. A failed build leaves an INVALID
+-- index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the
+-- next attempt. It is a performance index: no constraint and no later migration depends on it.
 -- replaces: 20261119021000_block_refs_naming_no_node.up.sql sha256:85c2c6ea709d8f4feb22aa260efb5289d02011156f5664e87c3b3af01d166ae1
+-- replaces: 20261119021000_block_refs_naming_no_node.up.sql sha256:57290ba6fd2941e7d2fab3b5c43b6c905a736337d951c65ccebe91373be26c72
 create index concurrently if not exists block_refs_naming_no_node
     on block_refs (from_node, kind, to_kind, to_id)
     where node_kind is null and octet_length(from_node) <= 1024 and octet_length(to_id) <= 1024;
