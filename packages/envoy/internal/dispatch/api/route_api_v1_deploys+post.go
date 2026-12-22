@@ -23,7 +23,9 @@ var _ = declareRoute(routeDecl{
 		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
 		"400 DEPLOY_INPUT.\n\n" +
 		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +
-		"failed GitHub read does not prove absence.\n\n" +
+		"failed GitHub read does not prove absence. A repeat, the program's current commit again or a stored " +
+		"generation at its own commit, is answered from the stored row with no GitHub read, even where GitHub " +
+		"no longer holds the commit.\n\n" +
 		"recorded_by comes from the credential, not the request body. An unbound personal token records its " +
 		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
 		"keeps that session as the writer. This field records audit attribution and does not grant person " +
@@ -35,10 +37,14 @@ var _ = declareRoute(routeDecl{
 		"row, a generation below the program's newest gives 409 DEPLOY_NOT_NEWEST, a new generation whose time " +
 		"precedes the program's current deploy gives 409 DEPLOY_NOT_NEWEST too, and any other generation records a " +
 		"new deploy whatever its commit, so a roll of the same build with a new config opens a new observation " +
-		"window. The record takes the advisory lock of its repository and program alone and no issue-owner lock.\n\n" +
+		"window. The record takes the advisory lock of its repository and program and no issue-owner lock.\n\n" +
 		"The delivery timeline records program delivery after the configured production job succeeds, from the " +
 		"intake and the reconcile, under that same lock. The workflow run's conclusion alone does not establish job " +
 		"success.\n\n" +
+		"Each new deploy this route records, and each deploy row the delivery timeline writes or a rerun moves, " +
+		"appends one deploy.written in the same transaction on each project that names the deploy's repository " +
+		"as its default or as one of its issues' own, under those projects' owner locks. Its payload is the row as " +
+		"written, the deploy this route answers, and it notifies nobody. A repeat appends none.\n\n" +
 		"Every new deploy this route records owes one deploy.recorded event per affected open issue, a config-only " +
 		"roll at a new generation included. A deploy the delivery timeline records owes them when its commit is " +
 		"not its program's current deploy's, except in the repository's first such pass, which records every " +

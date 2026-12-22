@@ -72,7 +72,7 @@ func headerWayBack(t *testing.T, version int) string {
 // is the one read that names both dropped columns of the claim side; its phases read
 // (internal/record/store.go, Postgres.Phases); and the delivery read its retirement makes
 // (RetireDelivery). The release this rollback targets is a later one, contract 87 at commit
-// 0b297211, which is the release docs/kubernetes.md tells an operator to roll back to, and two
+// 0b297211, which is the release docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md tells an operator to roll back to, and two
 // of these three copies are not word for word what that release reads. Its claimSelect names,
 // past every column copied here, c.last_turn_start, c.last_turn_end, c.last_death_cause,
 // c.last_start_failure, c.last_ready, c.turn_outcomes, c.abandoned_session, c.leak_check_cause

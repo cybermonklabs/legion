@@ -12,11 +12,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Pool is the database a Runner applies on: its transactions, and the turn of its facts
-// (store.Pool.FactTurn), which an apply outside a fact takes before it opens its transaction.
+// Pool is the database a Runner applies on: its transactions, and the gate of its facts
+// (store.Pool.FactGate), which an apply outside a fact waits in, exclusive, before its transaction
+// (store.TransactScoped). Nothing in this package calls FactGate: the method is here so that a pool
+// with no fact gate cannot be handed to a runner (NewComposed, and workflowcore.Runner, take a
+// Pool). store.TransactScoped finds the gate only at run time, and runs a pool without one
+// ungated, so a runner on such a pool would hold a connection while it waits on the barrier,
+// outside the gate's arrival order.
 type Pool interface {
 	store.TxPool
-	FactTurn(ctx context.Context) (func(), error)
+	FactGate(ctx context.Context, exclusive bool) (release func(), err error)
 }
 
 // Effect is what the runner reads of one effect the step emitted.
@@ -58,7 +63,8 @@ type Core[S, E, F any] interface {
 	// LockComposition takes, in tx, the lock of the project state subject's step shares, before the
 	// runner locks subject, and answers the project's last runner time.
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
-	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept.
+	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept. A
+	// subject the core holds is refused with a *HeldSubject, and what Load wrote of the hold stands.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
 	// ComposedStep is the composed step: it applies event to before in tx, after the project lock
 	// and the subject lock, and answers the next state and the effects the runner carries and keeps.
@@ -109,6 +115,28 @@ type Point struct {
 // not reached: the outbox runs it again on its backoff, and it is never finished undelivered.
 var ErrPointNotYetDue = errors.New("the point is not yet due at the runner's time")
 
+// ErrPointHeld is DeliverPoint's refusal of a point of a subject the core holds (HeldSubject): the
+// outbox runs it again on its backoff, and it is applied once the hold has ended.
+var ErrPointHeld = errors.New("the point's subject is held, and the core steps none of its events")
+
+// ErrSubjectHeld is the error of an apply whose load the core refused because it holds the subject
+// (HeldSubject): nothing applied, the key is unspent, and Result.Held carries the hold's words. A
+// caller of ApplyIn answers it rather than reading Result.Held as a success, so no work is finished
+// on an apply that did nothing (workflowcore's Events); a caller that may go on reads it with
+// errors.Is and says, where it does, why nothing of its event is lost.
+var ErrSubjectHeld = errors.New("the core holds the subject of the event and applied nothing")
+
+// HeldSubject is a Load's refusal of a subject the core holds and steps no event of (Core.Load):
+// what the load wrote stands, and Words say why it is held and what ends the hold. The apply
+// answers Result.Held with them.
+type HeldSubject struct {
+	Words string
+}
+
+func (h *HeldSubject) Error() string {
+	return "the core holds its subject and steps none of its events: " + h.Words
+}
+
 // Result is what one apply answers.
 type Result[F any] struct {
 	// At is the runner time the event applied at.
@@ -119,6 +147,9 @@ type Result[F any] struct {
 	Repeat bool
 	// Spent: the apply spent its key (Core.Spent), so the same event is answered Repeat from now on.
 	Spent bool
+	// Held is the words of the hold of a subject the core does not step (HeldSubject), "" for an
+	// apply that loaded its state: nothing applied, and the key is left unspent.
+	Held string
 }
 
 // Clock is the narrowing of clock.Clock the runner reads.

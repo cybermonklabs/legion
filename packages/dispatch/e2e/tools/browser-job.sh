@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir>
-#                [--select] [--cache <name>] [--cache-read-only] [--lane full|pull-request]
+#                [--select] [--cache <name>] [--cache-read-only]
 #                [--build <labels>] [--via job|local] [--dry-run]
 #
 # Runs `bazel test --config=ci <labels>` of cybermonklabs/legion at <sha> in one build Job, in the
@@ -17,8 +17,6 @@
 #   --cache-read-only    read the cache, add nothing to it, and refuse a cache that does not exist
 #   --select             run CI's own pull_request selection between <sha> and the patched tree
 #                        and test only the selected test-browser targets among tests(<labels>)
-#   --lane <lane>        the lane `runtime-inputs browser` keys the targets under (default full,
-#                        as on every route but pull_request)
 #   --build <labels>     also build these labels and copy their outputs to <dir>/build/
 #   --via local          run the same pod script in a local container of the image, for a
 #                        single spec target; the default, job, is a build Job
@@ -54,14 +52,14 @@
 # signal met is deleted too.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--lane full|pull-request] [--build <labels>] [--via job|local] [--dry-run]"
+usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--build <labels>] [--via job|local] [--dry-run]"
 refuse() { echo "browser-job.sh: $*" >&2; exit 2; }
 
-commit='' targets='' patch='' out='' no_cache=0 cache='' read_only=0 selecting=0 lane=full build='' via=job dry_run=0
+commit='' targets='' patch='' out='' no_cache=0 cache='' read_only=0 selecting=0 build='' via=job dry_run=0
 [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   case $1 in
-    --commit | --targets | --patch | --out | --cache | --lane | --build | --via)
+    --commit | --targets | --patch | --out | --cache | --build | --via)
       [ "$#" -ge 2 ] || refuse "$1 takes a value"
       case $1 in
         --commit) commit=$2 ;;
@@ -69,7 +67,6 @@ while [ "$#" -gt 0 ]; do
         --patch) patch=$2 ;;
         --out) out=$2 ;;
         --cache) cache=$2 ;;
-        --lane) lane=$2 ;;
         --build) build=$2 ;;
         --via) via=$2 ;;
       esac
@@ -94,7 +91,6 @@ read -ra build_list <<< "${build//,/ }"
 for target in "${build_list[@]}"; do [[ $target =~ $label ]] || refuse "--build '$build' is not a Bazel label"; done
 if [ -n "$patch" ] && { [ ! -f "$patch" ] || [ ! -r "$patch" ]; }; then refuse "--patch $patch is no readable file"; fi
 case $via in job | local) ;; *) refuse "--via is job or local, not $via" ;; esac
-case $lane in full | pull-request) ;; *) refuse "--lane is full or pull-request, not $lane" ;; esac
 if [ "$no_cache" = 1 ]; then
   [ -z "$cache" ] && [ "$read_only" = 0 ] || refuse "--no-cache reads no cache, so it takes no --cache or --cache-read-only"
 else
@@ -113,6 +109,13 @@ tries=${BROWSER_JOB_STATE_TRIES:-20}
 root=$(git -C "$here" rev-parse --show-toplevel) || refuse "$here is in no git checkout"
 git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
   || refuse "$commit is not a commit of this clone ($root): fetch it, and push it, since the pod fetches it from GitHub"
+runtime_inputs_path=.github/scripts/dispatch-browser-runtime-inputs.sh
+if ! git -C "$root" cat-file -e "$commit:$runtime_inputs_path" 2>/dev/null &&
+   [[ $(git -C "$root" show "$commit:tools/bazelci/cmd/runtime-inputs/main.go" 2>/dev/null) != *'func browser()'* ]]; then
+  refuse "$commit does not support runtime-inputs browser without a lane. Choose 688f1614 or a later main commit."
+fi
+runtime_inputs_script=$root/$runtime_inputs_path
+[ -r "$runtime_inputs_script" ] || refuse "cannot read $runtime_inputs_script"
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-job.XXXXXX")
 exec 3>&2
 note() { printf 'browser-job.sh %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&3; }
@@ -218,9 +221,10 @@ if [ "$via" = job ] || [ "$dry_run" = 1 ]; then
   BJ_IMAGE=$image BJ_OPTIONS=$options BJ_NAMESPACE=$namespace BJ_LABEL_DOMAIN=$label_domain BJ_CLASS=$class \
   BJ_RUNTIME_CLASS=$runtime_class BJ_BUCKET=$bucket BJ_OWNER=$owner BJ_PROJECT=$project BJ_SESSION=$session \
   BJ_TITLE=$title BJ_DEADLINE=$deadline BJ_CPU=$cpu BJ_MEM=$mem BJ_DISK=$disk BJ_COMMIT=$commit \
-  BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_LANE=$lane BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
+  BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
   BJ_SELECT=$selecting BJ_CACHE_SAVE=$cache_save BJ_CACHE=$cache BJ_CACHE_OBJECT=$cache_object \
   BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object BJ_RUN=$run \
+  BJ_RUNTIME_INPUTS_SCRIPT=$runtime_inputs_script \
     bash "$here/job/render.sh" > "$work/job.yaml" 2> "$work/render.err" || refuse "$(cat "$work/render.err")"
   if [ "$dry_run" = 1 ]; then
     cat "$work/job.yaml"
@@ -257,7 +261,7 @@ finish() {
 pod_env=(
   "HOME=/work/home" "TMPDIR=/work/tmp" "PATH=/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin"
   "BJ_COMMIT=$commit" "BJ_TARGETS=${target_list[*]}" "BJ_BUILD=${build_list[*]}" "BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0)"
-  "BJ_SELECT=$selecting" "BJ_LANE=$lane" "BJ_CACHE=$cache" "BJ_CACHE_SAVE=$cache_save" "BJ_BUCKET="
+  "BJ_SELECT=$selecting" "BJ_CACHE=$cache" "BJ_CACHE_SAVE=$cache_save" "BJ_BUCKET="
   "BJ_CACHE_OBJECT=" "BJ_PATCH_OBJECT=" "BJ_OUT_OBJECT=" "BROWSER_IMAGE=$image" "BROWSER_CONTAINER_OPTIONS=$options"
 )
 if [ "$via" = local ]; then
@@ -272,7 +276,8 @@ if [ "$via" = local ]; then
   set +e
   docker run --rm --name "legion-$run" --user 1001 --init --shm-size=4g --security-opt seccomp=unconfined \
     --cpus "$cpu" --memory "${mem%i}" -v "$w:/work" -v "$store:/store" "${env_args[@]}" "$image" \
-    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion 2>&1 | tee "$log" >&3
+    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion \
+    "$(cat "$runtime_inputs_script")" 2>&1 | tee "$log" >&3
   set -e
   # Hand what the container wrote back to this user, then remove the run's directory.
   docker run --rm --user 0 -v "$w:/work" "$image" chown -R "$(id -u):$(id -g)" /work > /dev/null 2>&1 || note "could not take back $w"

@@ -139,7 +139,7 @@ const (
 	// brings that role back into this pod. Its recorded name stays `unowned_operator_suspended`,
 	// from when the operator's was the one suspension that held: a release record holds the
 	// hold's name and nothing else (idleHoldNames), the records already written carry this one,
-	// and a deployment reads the hold by it (docs/kubernetes.md), so a new name would read one
+	// and a deployment reads the hold by it (docs/kubernetes/idle-release.md), so a new name would read one
 	// hold as two across the records written before and after it.
 	IdleHoldUnownedSuspensionHolds
 	// IdleHoldUnownedDelivery: a task, notice, message or start waits for delivery to a role of

@@ -27,8 +27,8 @@
 #
 # It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
 # tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
-# build of the server, `build:contracts` and `build:web`, and then, from packages/dispatch, with
-# the image's PostgreSQL 18:
+# build of the server, `build:contracts` and the test build of the web app (`DISPATCH_TEST_HOOKS=1
+# bun run build:web`), and then, from packages/dispatch, with the image's PostgreSQL 18:
 #
 #   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
 #     --config e2e/playwright.config.ts --project=<the project> --workers=1 \
@@ -58,7 +58,7 @@
 # the labels and annotations its admission requires are in that deployment's own declaration.
 #
 #   --image <ref>@sha256:<64 hex>   required: the browser CI image, by digest, never by tag
-#                                   (docs/kubernetes.md, "Pin by digest, never by tag"): the one
+#                                   (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag"): the one
 #                                   .github/workflows/dispatch-browser.yaml's `alone` job runs, built
 #                                   from .github/docker/browser.Dockerfile, with Playwright's
 #                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and python3
@@ -144,7 +144,7 @@
 # The line `PLAYWRIGHT EXIT STATUS: <n>` tells Playwright's own status apart from this script's.
 #
 # This script is synchronous and runs for as long as the Job does, and its clean-up is a trap, so
-# a role that runs it from its own bash tool runs it detached (docs/kubernetes.md, "Running a
+# a role that runs it from its own bash tool runs it detached (docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a
 # workload in the cluster from a role"). Run it with `--dry-run` first:
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/dispatch-spec-job.XXXXXX")
@@ -298,7 +298,7 @@ yaml_quote() {
 }
 
 # A digest and nothing else. A tag is mutable, and a run on an image nobody can name again proves
-# nothing (docs/kubernetes.md, "Pin by digest").
+# nothing (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 commit_shape='^[0-9a-f]{40}$'
 [ -n "$image" ] || refuse "no --image: name the browser CI image, by digest"
@@ -419,7 +419,7 @@ job_body=$(< "$lib/dispatch-spec-job-container.sh")
 job_body=${job_body#*$'\n\n'}
 
 # ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
+# The manifest. Every field below is one of the rules of docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload
 # in the cluster from a role", or one the namespace's admission requires; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <file>: the Job of the run $run

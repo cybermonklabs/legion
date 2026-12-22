@@ -33,12 +33,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -100,6 +100,24 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 	if opts.DispatchProject != cfg.Project {
 		t.Errorf("sandboxOptions gives the Dispatch project %q, want the configuration's project %q", opts.DispatchProject, cfg.Project)
+	}
+}
+
+func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	for _, target := range []string{"", "example-config"} {
+		var env map[string]string
+		if target != "" {
+			env = map[string]string{"LEGION_RETIRE_PROJECT_RULES_CONFIGMAP": target}
+		}
+		opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(env), quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.RetireProjectRulesConfigMap != target {
+			t.Errorf("retirement target = %q, want %q", opts.RetireProjectRulesConfigMap, target)
+		}
 	}
 }
 
@@ -268,7 +286,7 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	newest := all[len(all)-1].Version
-	reader, err := store.Open(context.Background(), database)
+	reader, err := testpg.OpenStore(context.Background(), database)
 	if err != nil {
 		t.Fatalf("open the fresh database to read its schema version: %v", err)
 	}
@@ -703,15 +721,15 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
-// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// A pod made at the task-branch-adoption entry already runs an Oh My Pi that takes --resume-in-cwd.
 // The resume threshold must not move to this release's entry, nor to the floor, and discard those
-// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
-// until the update round its floor drift opens replaces it.
+// live sessions: a pod made between that entry and the floor resumes with the flag until the
+// update round its floor drift opens replaces it.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
-	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
-		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
+		t.Fatalf("resume threshold %d, want %d", contracts.ResumeInCWD, want)
 	}
 	if contracts.ResumeInCWD >= contracts.Floor {
 		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
@@ -1186,10 +1204,9 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 }
 
 // awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
-// wait sets no span of its own: it asks until the test binary's deadline less testwait's margin
-// (testwait.Remaining), so a daemon a loaded machine boots slowly is waited for (one beside six
-// busy loops on a two-CPU pod took 14 s to reach its intake stage), and one that never answers
-// fails naming the last error its poll read.
+// wait asks until testwait.Remaining's bound ends, so a daemon a loaded machine boots slowly is
+// waited for (one beside six busy loops on a two-CPU pod took 14 s to reach its intake stage), and
+// one that never answers fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
@@ -1238,7 +1255,6 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
-		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},
 	} {
 		if row.got != row.want {
 			t.Errorf("%s = %s, want %s", row.option, row.got, row.want)

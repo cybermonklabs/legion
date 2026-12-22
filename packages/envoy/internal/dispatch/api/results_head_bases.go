@@ -19,6 +19,39 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
+// gateOpenHeads is the pull request number and repository whose gate takes its read at the head
+// and its read of the asked pull request's stored head (GateReader.resultsOfChecks) from explicit
+// claims (forIssue). It holds no answer: the comparison reader's issueHeads holds each one for a
+// head generation, and a head the read learns clears it (clearHeadComparisons).
+type gateOpenHeads struct {
+	repo   string
+	number int
+}
+
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+	var broadOpen []int
+	for _, h := range broad {
+		if h.Open && strings.EqualFold(h.Repo, g.repo) {
+			broadOpen = append(broadOpen, h.Number)
+		}
+	}
+	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
+}
+
+// heads is broad, the issue's attributed heads, with its open heads of g's repository replaced by
+// the explicit claims (forIssue). The comparison reader's heads of a gate read and the gate's read
+// of the asked pull request's stored head (GateReader.resultsOfChecks) both come from it.
+func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+	claimed, err := g.forIssue(ctx, s, issue, broad)
+	if err != nil {
+		return nil, err
+	}
+	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
+		return h.Open && strings.EqualFold(h.Repo, g.repo)
+	})
+	return append(broad, claimed...), nil
+}
+
 // attributedHeads shares one read per issue and head generation.
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
@@ -28,6 +61,9 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		return heads, nil
 	}
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+	if err == nil && c.gateHeads != nil {
+		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
+	}
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}
@@ -74,7 +110,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		heads = slices.Clone(heads)
 	}
 	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
-		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.HeadRef), check.BlockID)
+		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
 	})
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)
