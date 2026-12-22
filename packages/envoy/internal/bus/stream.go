@@ -1171,11 +1171,6 @@ func streamCapturesRoleLanes(subjects []string) bool {
 }
 
 func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
-	for _, subject := range roleLaneSubjects {
-		if err := js.PurgeStream(Stream, &nats.StreamPurgeRequest{Subject: subject}); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
