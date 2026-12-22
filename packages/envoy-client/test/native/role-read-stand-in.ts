@@ -7,9 +7,11 @@ import {
   encodeRoleCatchupAnswer,
   type FrameGap,
   headerBlockBytes,
+  type NativeHeaders,
   type RoleCatchupAnswer,
   type RoleCatchupRequest,
   roleCatchupSubject,
+  type StoredCopy,
   sessionLiveSubject,
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
@@ -45,6 +47,34 @@ import type { RoleStandIn } from "./role-stand-in";
  *  and the CRLF after the payload. */
 const FRAME_WIRE_OVERHEAD_BYTES = NATS_MAX_CONTROL_LINE_BYTES + "\r\n".length;
 
+/** The bytes a page counts for a frame of `headers` and a payload of `payloadBytes` bytes: its
+ *  header block and payload with their wire overhead. */
+export function pageFrameBytes(headers: NativeHeaders, payloadBytes: number): number {
+  return headerBlockBytes(headers) + payloadBytes + FRAME_WIRE_OVERHEAD_BYTES;
+}
+
+/** The headers of the catch-up frame of `stored`, read from the stream `readStreamId`, under the
+ *  request `requestId` after its chain's frame at `lastSequence`. It throws for a frame the
+ *  contracts refuse. */
+export function catchupFrame(
+  stored: StoredCopy,
+  readStreamId: string,
+  requestId: string,
+  lastSequence: bigint
+): NativeHeaders {
+  const frame = buildServiceFrame({
+    kind: "catchup",
+    stored,
+    readStreamId,
+    requestId,
+    lastSequence,
+  });
+  if (!frame.ok) {
+    throw new Error(`the contracts refuse a role read frame: ${JSON.stringify(frame.refusal)}`);
+  }
+  return frame.value;
+}
+
 /** One request the stand-in decoded. */
 export interface RoleReadRecord {
   readonly sid: string;
@@ -53,13 +83,14 @@ export interface RoleReadRecord {
 }
 
 /** One page the stand-in served: its request, the sequence of each frame it sent, in order, the
- *  bytes of those frames as the page counts them, the gap evidence `withhold` kept out of its
- *  answer, and its answer. */
+ *  bytes of each of those frames and of them all as the page counts them, the gap evidence
+ *  `withhold` kept out of its answer, and its answer. */
 export interface RoleReadPage {
   readonly sid: string;
   readonly ctx: string;
   readonly request: RoleCatchupRequest;
   readonly frames: readonly bigint[];
+  readonly sizes: readonly number[];
   readonly bytes: number;
   readonly withheld: readonly FrameGap[];
   readonly answer: RoleCatchupAnswer;
@@ -113,6 +144,7 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
     let last = request.position;
     let bytes = 0;
     const frames: bigint[] = [];
+    const sizes: number[] = [];
     const gaps: FrameGap[] = [];
     for (const item of read.items) {
       if (item.type === "gap") {
@@ -131,23 +163,19 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
         );
       }
       const { subject, sequence, stored_at_ns: storedAtNs } = decoded.value;
-      const frame = buildServiceFrame({
-        kind: "catchup",
-        stored: { subject, sequence, storedAtNs, headers: item.headers },
-        readStreamId: read.mailboxStreamId,
-        requestId: request.request,
-        lastSequence: last,
-      });
-      if (!frame.ok) {
-        throw new Error(`the contracts refuse a role read frame: ${JSON.stringify(frame.refusal)}`);
-      }
-      const size =
-        headerBlockBytes(frame.value) + item.payload.byteLength + FRAME_WIRE_OVERHEAD_BYTES;
+      const headers = catchupFrame(
+        { subject, sequence, storedAtNs, headers: item.headers },
+        read.mailboxStreamId,
+        request.request,
+        last
+      );
+      const size = pageFrameBytes(headers, item.payload.byteLength);
       if (frames.length === request.max_frames || bytes + size > request.max_bytes) break;
       connection.publish(sessionLiveSubject(sid, ctx), item.payload, {
-        headers: msgHeaders(frame.value),
+        headers: msgHeaders(headers),
       });
       frames.push(sequence);
+      sizes.push(size);
       bytes += size;
       last = sequence;
     }
@@ -166,6 +194,7 @@ export async function roleReadStandIn(options: RoleReadStandInOptions): Promise<
       ctx,
       request,
       frames,
+      sizes,
       bytes,
       withheld,
       answer: {

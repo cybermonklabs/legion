@@ -220,6 +220,10 @@ export interface RoleStandIn {
   setLease(lease: RoleLease): void;
   /** Stores `copy` on the role mailbox after its last item, with `Nats-TTL: never`. */
   storeCopy(copy: RoleCopy): Promise<StoredRoleItem>;
+  /** `copy` as `storeCopy` would store it now: after the mailbox's last item, its predecessor, at
+   *  the stream's next sequence, with a stored time whose fraction has nine digits, the longest
+   *  that NATS writes. */
+  nextCopy(copy: RoleCopy): Promise<{ readonly stored: StoredCopy; readonly predecessor: bigint }>;
   /** Stores a gap marker on the role mailbox after its last item: a scalar gap covering
    *  `covered` (a `lost` marker covers itself), or a retention descriptor (`from`, `through`]. */
   storeGapMarker(marker: RoleGapMarker): Promise<StoredRoleItem>;
@@ -312,6 +316,19 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   async function lastOnMailbox(): Promise<bigint> {
     const last = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { last_by_subj: mailbox });
     return BigInt(last?.seq ?? 0);
+  }
+
+  /** The headers `storeCopy` stores `copy` under, after `predecessor` in the stream `identity`. */
+  function copyHeaders(copy: RoleCopy, predecessor: bigint, identity: string): NativeHeaders {
+    return buildRoleCopyHeader({
+      originSubject: copy.originSubject,
+      sender: copy.sender,
+      publicationId: msgIdPublicationId(copy.publicationId),
+      originProject: copy.originProject,
+      mailboxSubject: mailbox,
+      mailboxStreamId: identity,
+      predecessor,
+    });
   }
 
   /** Stores `payload` with `headers` on the mailbox, which the leader takes only directly after
@@ -586,20 +603,26 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     async storeCopy(copy) {
       const predecessor = await lastOnMailbox();
       const { identity } = await mailboxesState(jsm);
-      const headers = buildRoleCopyHeader({
-        originSubject: copy.originSubject,
-        sender: copy.sender,
-        publicationId: msgIdPublicationId(copy.publicationId),
-        originProject: copy.originProject,
-        mailboxSubject: mailbox,
+      return store(predecessor, copyHeaders(copy, predecessor, identity), copy.envelope, {
         mailboxStreamId: identity,
+        sender: copy.sender,
+        originProject: copy.originProject,
+      });
+    },
+    async nextCopy(copy) {
+      const predecessor = await lastOnMailbox();
+      const { identity, tail } = await mailboxesState(jsm);
+      // 999,999 ns past a whole millisecond leaves no trailing zero for the fraction to drop.
+      const storedAtNs = BigInt(Math.floor(now())) * 1_000_000n + 999_999n;
+      return {
         predecessor,
-      });
-      return store(predecessor, headers, copy.envelope, {
-        mailboxStreamId: identity,
-        sender: copy.sender,
-        originProject: copy.originProject,
-      });
+        stored: {
+          subject: mailbox,
+          sequence: BigInt(tail) + 1n,
+          storedAtNs,
+          headers: copyHeaders(copy, predecessor, identity),
+        },
+      };
     },
     async storeGapMarker(marker) {
       const predecessor = await lastOnMailbox();

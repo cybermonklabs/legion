@@ -25,13 +25,16 @@ import {
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { gapKey, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import {
+  catchupFrame,
   grantedRoleClaim,
+  pageFrameBytes,
   type RoleReadPage,
   type RoleReadStandIn,
   type RoleReadStandInOptions,
   roleReadStandIn,
 } from "../../test/native/role-read-stand-in";
 import {
+  type RoleCopy,
   type RoleStandIn,
   roleStandIn,
   type StoredRoleItem,
@@ -86,11 +89,13 @@ const EIGHT_READ = sessionUser("sess-roles-eight-read");
 const NINE = sessionUser("sess-roles-nine");
 const NINE_ABOVE = sessionUser("sess-roles-nine-above");
 const CLAIMS = sessionUser("sess-roles-claims");
-/** The sessions of case 10's runs: pages within the frame bound, within the byte bound, live
- *  frames past the reserve, and the start's refusal of a buffer too small. */
+/** The sessions of case 10's runs: a backlog of three pages read beside live frames, pages within
+ *  the byte bound, a page of gap markers alone, live frames past the reserve of a small page, and
+ *  the start's refusal of a buffer too small. */
 const TEN = {
-  frame: sessionUser("sess-roles-ten-frame"),
-  byte: sessionUser("sess-roles-ten-byte"),
+  pages: sessionUser("sess-roles-ten-pages"),
+  bytes: sessionUser("sess-roles-ten-bytes"),
+  markers: sessionUser("sess-roles-ten-markers"),
   reserve: sessionUser("sess-roles-ten-reserve"),
   start: sessionUser("sess-roles-ten-start"),
 } as const;
@@ -116,8 +121,16 @@ interface Handed {
   readonly answer: HandleOutcome;
 }
 
+/** What an answer gate recorded before one page's answer: the page, the key of each item whose
+ *  host call had started by then, and the role adapter's drops. */
+interface GateRecord {
+  readonly page: RoleReadPage;
+  readonly handed: readonly string[];
+  readonly drops: Readonly<Record<RoleDropReason, number>>;
+}
+
 /** A host that logs each item it is handed, with its answer, beside the stand-in's durable
- *  record, and the digest of each copy as its call starts. */
+ *  record, and the key of each item as its call starts: a copy's digest, a gap's record key. */
 function recording(host: HostStandIn): {
   readonly host: NativeHost;
   readonly log: Handed[];
@@ -136,6 +149,7 @@ function recording(host: HostStandIn): {
         return answer;
       },
       reportGap: async (gap) => {
+        started.push(gapKey(gap));
         const answer = await host.reportGap(gap);
         log.push({ item: "gap", key: gapKey(gap), kind: gap.kind, answer });
         return answer;
@@ -234,30 +248,46 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     return standIn;
   }
 
-  /** Stores a role copy labelled `label` on `standIn`'s mailbox, under `publicationId`: a fresh
-   *  one unless given, as a restore stores an earlier copy again under its own. Its envelope's
-   *  summary is padded to `summaryBytes` when given. */
-  async function roleCopy(
+  /** The role copy labelled `label` for `standIn`'s mailbox under `publicationId`, its envelope's
+   *  summary padded so the envelope is `envelopeBytes` bytes when given. */
+  function roleCopyOf(
     standIn: RoleStandIn,
     label: string,
-    publicationId: string = randomId128(),
-    summaryBytes = 0
-  ): Promise<RoleCopyStored> {
+    publicationId: string,
+    envelopeBytes?: number
+  ): RoleCopy {
     const originSubject = roleSubject(PROJECT, standIn.role);
-    const envelope = JSON.parse(new TextDecoder().decode(copyEnvelope(originSubject, label)));
-    const stored = await standIn.storeCopy({
+    const plain = copyEnvelope(originSubject, label);
+    const pad = (envelopeBytes ?? plain.byteLength) - plain.byteLength;
+    return {
       originSubject,
       sender: "sender-session",
       publicationId,
       originProject: PROJECT,
       envelope: new TextEncoder().encode(
-        JSON.stringify({ ...envelope, payload_summary: label.padEnd(summaryBytes, ".") })
+        JSON.stringify({
+          ...JSON.parse(new TextDecoder().decode(plain)),
+          payload_summary: label.padEnd(label.length + pad, "."),
+        })
       ),
-    });
+    };
+  }
+
+  /** Stores a role copy labelled `label` on `standIn`'s mailbox, under `publicationId`: a fresh
+   *  one unless given, as a restore stores an earlier copy again under its own. Its envelope is
+   *  `envelopeBytes` bytes when given. */
+  async function roleCopy(
+    standIn: RoleStandIn,
+    label: string,
+    publicationId: string = randomId128(),
+    envelopeBytes?: number
+  ): Promise<RoleCopyStored> {
+    const copy = roleCopyOf(standIn, label, publicationId, envelopeBytes);
+    const stored = await standIn.storeCopy(copy);
     const digest = publicationDigest(
-      "sender-session",
+      copy.sender,
       msgIdPublicationId(publicationId),
-      originSubject
+      copy.originSubject
     );
     return { ...stored, digest };
   }
@@ -343,15 +373,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
    * A gate the role-read stand-in runs before each answer, bound to a session once it started.
    * It runs `before`, then waits until the session took every message the stand-in's connection
    * published so far, the page's frames among them: a message with no header block published
-   * after them comes back as one more `not_a_frame` drop. It then records the page, the copies
-   * the host was handed by then and the role adapter's drops.
+   * after them comes back as one more `not_a_frame` drop. It then records the page, the key of
+   * each item whose host call had started by then and the role adapter's drops.
    */
   function answerGate(before?: (page: RoleReadPage, index: number) => Promise<void>) {
-    const seen: {
-      readonly page: RoleReadPage;
-      readonly handed: readonly string[];
-      readonly drops: Readonly<Record<RoleDropReason, number>>;
-    }[] = [];
+    const seen: GateRecord[] = [];
     let bound: { readonly session: NativeSession; readonly started: readonly string[] } | undefined;
     return {
       seen,
@@ -979,88 +1005,325 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     );
   });
 
-  /** Case 10's backlog: `count` copies on `standIn`'s mailbox, labelled from 1, each envelope's
-   *  summary padded to `summaryBytes`. */
+  /** Case 10's copies: `count` copies on `standIn`'s mailbox, labelled from `first`. */
   async function backlog(
     standIn: RoleStandIn,
     count: number,
-    summaryBytes = 0
+    first = 1
   ): Promise<RoleCopyStored[]> {
     const copies: RoleCopyStored[] = [];
-    for (let label = 1; label <= count; label += 1) {
-      copies.push(await roleCopy(standIn, `${label}`, randomId128(), summaryBytes));
+    for (let label = first; label < first + count; label += 1) {
+      copies.push(await roleCopy(standIn, `${label}`));
     }
     return copies;
   }
 
-  for (const bound of ["frame", "byte"] as const) {
-    test(`(10, ${bound} bound) a role backlog larger than one page is read in pages ${bound === "frame" ? "of four frames" : "within twice the largest role service frame"}: each request carries the page bounds and goes from the last_seq of the answer before it, each page reaches the host in stored order only after its answer, and the read ends at the tail`, async () => {
-      const user = TEN[bound];
-      const standIn = await standInFor(user, `case-ten-${bound}`);
-      // Four small copies fill a page of the frame run. Three copies of about 60 KB fill a page of
-      // the byte run, since a fourth would pass its byte bound.
-      const bounds =
-        bound === "frame"
-          ? {
-              liveBuffer: { frames: 12, bytes: 1 << 20 },
-              rolePage: { frames: 4, bytes: 3 << 18, reserve: { frames: 8, bytes: 1 << 18 } },
-            }
-          : {
-              liveBuffer: { frames: 120, bytes: 3 * ROLE_SERVICE_FRAME_MAX_BYTES },
-              rolePage: {
-                frames: 100,
-                bytes: 2 * ROLE_SERVICE_FRAME_MAX_BYTES,
-                reserve: { frames: 20, bytes: ROLE_SERVICE_FRAME_MAX_BYTES },
-              },
-            };
-      const perPage = bound === "frame" ? 4 : 3;
-      // The last page holds the tail and the copy before it: a lone tail would reach the host
-      // from its own live frame, which waits on the page before.
-      const copies =
-        bound === "frame" ? await backlog(standIn, 10) : await backlog(standIn, 8, 60_000);
-      const start = (copies[0] as RoleCopyStored).predecessor;
-      standIn.setPosition(start);
-      const gate = answerGate();
-      const run = await begin(user, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
-      gate.bind(run.session, run.started);
-      hold(run.session, standIn);
-      await standIn.sendFrame((copies.at(-1) as RoleCopyStored).sequence);
-      await until(
-        "every copy's receipt",
-        () => run.session.counters().receipts.completed === copies.length
-      );
-      const pages: bigint[][] = [];
-      for (let at = 0; at < copies.length; at += perPage) {
-        pages.push(copies.slice(at, at + perPage).map((copy) => copy.sequence));
-      }
-      const lasts = pages.map((page) => page.at(-1) as bigint);
-      expect(run.reads.pages.map((page) => [...page.frames])).toEqual(pages);
-      expect(run.reads.pages.map((page) => page.answer.last_seq)).toEqual(lasts);
-      expect(run.reads.requests.map(({ request }) => request)).toEqual(
-        lasts.map((_, index) => ({
-          request: expect.any(String),
-          project: PROJECT,
-          role: standIn.role,
-          position: index === 0 ? start : lasts[index - 1],
-          max_frames: bounds.rolePage.frames,
-          max_bytes: bounds.rolePage.bytes,
-        }))
-      );
-      const digests = new Map(copies.map((copy) => [copy.sequence, copy.digest]));
-      expect(
-        gate.seen.map(({ page, handed }) =>
-          page.frames.filter((seq) => handed.includes(digests.get(seq) as string))
-        )
-      ).toEqual(pages.map(() => []));
-      expect(
-        run.log.filter((handed) => handed.item === "copy").map((handed) => handed.key)
-      ).toEqual(copies.map((copy) => copy.digest));
-      expect(run.session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 0 });
-      for (const page of run.reads.pages) {
-        expect(page.bytes).toBeLessThanOrEqual(page.request.max_bytes);
-      }
-    });
+  /** Stores a role copy labelled `label` on `standIn`'s mailbox whose catch-up frame, as a page
+   *  counts it, is `frameBytes` bytes when its stored time's fraction has nine digits. */
+  async function copyOfFrame(
+    standIn: RoleStandIn,
+    label: string,
+    frameBytes: number
+  ): Promise<RoleCopyStored> {
+    const publicationId = randomId128();
+    const next = await standIn.nextCopy(roleCopyOf(standIn, label, publicationId));
+    const headers = catchupFrame(
+      next.stored,
+      await cluster.mailboxStreamId(),
+      randomId128(),
+      next.predecessor
+    );
+    return roleCopy(standIn, label, publicationId, frameBytes - pageFrameBytes(headers, 0));
   }
+
+  /** Throws once the role adapter's full live buffer discarded frames, or a request of `reads`
+   *  repeats an earlier one's position, neither of which a read of case 10 does, so a wait on a
+   *  read that overflows or loops ends there. */
+  function readsInPages(session: NativeSession, reads: RoleReadStandIn): void {
+    const overflowed = session.counters().roles.buffer_full;
+    if (overflowed > 0) {
+      throw new Error(`the full live buffer discarded ${overflowed} role frames`);
+    }
+    const positions = reads.requests.map(({ request }) => request.position);
+    if (new Set(positions).size < positions.length) {
+      throw new Error(`a role read asked a position again: ${positions.join(", ")}`);
+    }
+  }
+
+  /** The host log's entries of `copies`, each handled once. */
+  function applied(copies: readonly RoleCopyStored[]): Handed[] {
+    return copies.map((copy) => ({ item: "copy", key: copy.digest, answer: "applied" }));
+  }
+
+  /** The keys among `keys` of each page whose host call had started before that page's answer. */
+  function startedEarly(
+    seen: readonly GateRecord[],
+    keys: readonly (readonly string[])[]
+  ): string[][] {
+    return seen.map(({ handed }, index) =>
+      handed.filter((key) => keys[index]?.includes(key) === true)
+    );
+  }
+
+  /** Case 10's stated bounds: pages of 100 frames beside a reserve of 20 in a live buffer of 120,
+   *  with bytes enough that the frame bound ends each page. */
+  const TEN_PAGES = {
+    liveBuffer: { frames: 120, bytes: 5 << 18 },
+    rolePage: { frames: 100, bytes: 1 << 20, reserve: { frames: 20, bytes: 1 << 18 } },
+  };
+
+  test("(10, run 1) a role backlog of three pages, 250 copies with a retention gap between pages one and two, is read in pages of 100 frames beside a reserve of 20 in a live buffer of 120 while one live frame of the mailbox comes during each request and 25 during the third: the first three requests go from the position and each answer's LastSeq, each page reaches the host only after its answer, the gap before the first copy above it, and the 8 live frames that found the reserve full reach the host from a fourth page, which reads on past the last of them", async () => {
+    const standIn = await standInFor(TEN.pages, "case-ten-pages");
+    // The 101st of 251 copies, the first above page one, is decided a retention gap.
+    const stored = await backlog(standIn, 251);
+    const retained = stored[100] as RoleCopyStored;
+    await standIn.expire(retained.sequence, "retention");
+    const copies = stored.filter((copy) => copy !== retained);
+    const start = (stored[0] as RoleCopyStored).predecessor;
+    standIn.setPosition(start);
+    // During each request, once its page's frames are out, the role service stores copies above
+    // the tail and sends each live: one, and 25 during the third, when the tail's live frame and
+    // the two earlier ones already hold 3 of the reserve's 20 places.
+    const during: RoleCopyStored[][] = [];
+    const gate = answerGate(async (_page, index) => {
+      const first = stored.length + during.flat().length + 1;
+      const added = await backlog(standIn, index === 2 ? 25 : 1, first);
+      during.push(added);
+      for (const copy of added) await standIn.sendFrame(copy.sequence);
+    });
+    const run = await begin(TEN.pages, standIn, {
+      bounds: TEN_PAGES,
+      beforeAnswer: gate.beforeAnswer,
+    });
+    gate.bind(run.session, run.started);
+    hold(run.session, standIn);
+    await standIn.sendFrame((stored.at(-1) as RoleCopyStored).sequence);
+    await until("every copy's receipt", () => {
+      readsInPages(run.session, run.reads);
+      return (
+        gate.seen.length === run.reads.requests.length &&
+        run.session.counters().receipts.completed === copies.length + during.flat().length
+      );
+    });
+    expect(during.map((added) => added.length)).toEqual([1, 1, 25, 1]);
+    const [first, second, burst, fourth] = during as [
+      RoleCopyStored[],
+      RoleCopyStored[],
+      RoleCopyStored[],
+      RoleCopyStored[],
+    ];
+    const kept = burst.slice(0, 17);
+    const discarded = burst.slice(17);
+    const last = (page: readonly RoleCopyStored[]) => (page.at(-1) as RoleCopyStored).sequence;
+    const pages = [
+      copies.slice(0, 100),
+      copies.slice(100, 200),
+      [...copies.slice(200), ...first, ...second],
+      discarded,
+    ];
+    const gap: FrameGap = { form: "scalar", kind: "retention", covered_seq: retained.sequence };
+    expect(
+      run.reads.pages.map((page) => ({
+        frames: [...page.frames],
+        last: page.answer.last_seq,
+        gaps: page.answer.gaps,
+      }))
+    ).toEqual(
+      pages.map((page, index) => ({
+        frames: page.map((copy) => copy.sequence),
+        last: last(page),
+        gaps: index === 1 ? [gap] : [],
+      }))
+    );
+    // The fourth request goes from the head that the third page and the 17 live frames that
+    // waited on it left, past that answer's LastSeq and below the last discarded frame.
+    expect(run.reads.requests.map(({ request }) => request)).toEqual(
+      [start, last(pages[0] ?? []), last(pages[1] ?? []), last(kept)].map((position) => ({
+        request: expect.any(String),
+        project: PROJECT,
+        role: standIn.role,
+        position,
+        max_frames: 100,
+        max_bytes: 1 << 20,
+      }))
+    );
+    expect(
+      startedEarly(
+        gate.seen,
+        pages.map((page) => page.map((copy) => copy.digest))
+      )
+    ).toEqual([[], [], [], []]);
+    expect(gate.seen.map(({ drops }) => [drops.reserve_full, drops.buffer_full])).toEqual([
+      [0, 0],
+      [0, 0],
+      [8, 0],
+      [8, 0],
+    ]);
+    const key = gapDigest(standIn.mailbox, await cluster.mailboxStreamId(), retained.sequence);
+    expect(run.log).toEqual([
+      ...applied(copies.slice(0, 100)),
+      { item: "gap", key, kind: "retention", answer: "applied" },
+      ...applied([...copies.slice(100), ...first, ...second, ...burst, ...fourth]),
+    ]);
+    expect(receiptLog(standIn)).toEqual(
+      [...copies, ...during.flat()].map((copy) => ({
+        seq: copy.sequence,
+        epoch: 1n,
+        fate: "sent",
+        outcome: "success",
+        position: copy.sequence,
+      }))
+    );
+    expect(run.session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 8 });
+  });
+
+  test("(10, run 2) a role backlog is read in pages within a byte bound of twice the largest role service frame beside a frame bound of 100: frames of 66,000 bytes end each page on its byte bound, three to a page, and the copy whose frame is the largest role service frame reaches the host from a page that holds it whole beside one of them; each request goes from the answer's LastSeq, and each page reaches the host only after its answer", async () => {
+    const largest = ROLE_SERVICE_FRAME_MAX_BYTES;
+    const standIn = await standInFor(TEN.bytes, "case-ten-bytes");
+    // Three frames of 66,000 bytes fit twice the largest frame, 203,642 bytes, and a fourth
+    // would pass it; the largest fits beside one of them and not beside two.
+    const planned = [66_000, 66_000, 66_000, 66_000, largest, 66_000, 66_000, 66_000];
+    const copies: RoleCopyStored[] = [];
+    for (const [index, frameBytes] of planned.entries()) {
+      copies.push(await copyOfFrame(standIn, `${index + 1}`, frameBytes));
+    }
+    const pages = [copies.slice(0, 3), copies.slice(3, 5), copies.slice(5)];
+    const bounds = {
+      liveBuffer: { frames: 120, bytes: 3 * largest },
+      rolePage: { frames: 100, bytes: 2 * largest, reserve: { frames: 20, bytes: largest } },
+    };
+    const start = (copies[0] as RoleCopyStored).predecessor;
+    standIn.setPosition(start);
+    const gate = answerGate();
+    const run = await begin(TEN.bytes, standIn, { bounds, beforeAnswer: gate.beforeAnswer });
+    gate.bind(run.session, run.started);
+    hold(run.session, standIn);
+    await standIn.sendFrame((copies.at(-1) as RoleCopyStored).sequence);
+    await until("every copy's receipt", () => {
+      readsInPages(run.session, run.reads);
+      return run.session.counters().receipts.completed === copies.length;
+    });
+    const last = (page: readonly RoleCopyStored[]) => (page.at(-1) as RoleCopyStored).sequence;
+    expect(
+      run.reads.pages.map((page) => ({ frames: [...page.frames], last: page.answer.last_seq }))
+    ).toEqual(
+      pages.map((page) => ({ frames: page.map((copy) => copy.sequence), last: last(page) }))
+    );
+    expect(run.reads.requests.map(({ request }) => request)).toEqual(
+      [start, last(pages[0] ?? []), last(pages[1] ?? [])].map((position) => ({
+        request: expect.any(String),
+        project: PROJECT,
+        role: standIn.role,
+        position,
+        max_frames: 100,
+        max_bytes: 2 * largest,
+      }))
+    );
+    // Each frame is its planned size, short only by the zeros NATS drops from the end of its
+    // stored time's fraction: at most a dot and nine digits.
+    const sizes = run.reads.pages.flatMap((page) => page.sizes);
+    expect(
+      sizes
+        .map((size, index) => (planned[index] as number) - size)
+        .filter((short) => short < 0 || short > 10)
+    ).toEqual([]);
+    // Each page holds its frames whole within the byte bound, and the first frame of the next
+    // page would have passed it.
+    const bytes = run.reads.pages.map((page) => page.bytes);
+    expect(bytes).toEqual(
+      run.reads.pages.map((page) => page.sizes.reduce((sum, size) => sum + size, 0))
+    );
+    expect(bytes.filter((page) => page > 2 * largest)).toEqual([]);
+    expect(
+      run.reads.pages
+        .slice(1)
+        .map((page, index) => (bytes[index] as number) + (page.sizes[0] as number) > 2 * largest)
+    ).toEqual([true, true]);
+    expect(
+      startedEarly(
+        gate.seen,
+        pages.map((page) => page.map((copy) => copy.digest))
+      )
+    ).toEqual([[], [], []]);
+    expect(run.log).toEqual(applied(copies));
+    expect(run.session.counters().roles).toMatchObject({ buffer_full: 0, reserve_full: 0 });
+  });
+
+  test("(10, run 3) a page of gap evidence alone, the 100 expired markers that follow a first page of 100 copies, moves no lease position: the request after it names that page's LastSeq and gets the next page, not the same one, and each page reaches the host only after its answer", async () => {
+    const standIn = await standInFor(TEN.markers, "case-ten-markers");
+    // The role service decided copies 1 to 100 expired and moved its position past them, and
+    // stored their markers, as case 7's marker follows the copy it covers, after the 100 copies of
+    // page one.
+    const expired = await backlog(standIn, 100);
+    const copies = await backlog(standIn, 100, 101);
+    const markers: StoredRoleItem[] = [];
+    for (const copy of expired) {
+      markers.push(await standIn.storeGapMarker({ kind: "expired", covered: copy.sequence }));
+    }
+    const after = await backlog(standIn, 2, 201);
+    const last = (page: readonly StoredRoleItem[]) => (page.at(-1) as StoredRoleItem).sequence;
+    standIn.setPosition(last(expired));
+    let leaseAtThird: bigint | undefined;
+    const gate = answerGate(async (_page, index) => {
+      if (index === 2) leaseAtThird = standIn.position;
+    });
+    const run = await begin(TEN.markers, standIn, {
+      bounds: TEN_PAGES,
+      beforeAnswer: gate.beforeAnswer,
+    });
+    gate.bind(run.session, run.started);
+    hold(run.session, standIn);
+    await standIn.sendFrame(last(after));
+    await until("every copy's receipt", () => {
+      readsInPages(run.session, run.reads);
+      return run.session.counters().receipts.completed === copies.length + after.length;
+    });
+    const pages = [copies, markers, after];
+    expect(
+      run.reads.pages.map((page) => ({
+        frames: [...page.frames],
+        last: page.answer.last_seq,
+        gaps: page.answer.gaps,
+      }))
+    ).toEqual(
+      pages.map((page) => ({
+        frames: page.map((item) => item.sequence),
+        last: last(page),
+        gaps: [],
+      }))
+    );
+    expect(run.reads.requests.map(({ request }) => request.position)).toEqual([
+      last(expired),
+      last(copies),
+      last(markers),
+    ]);
+    // When the third request came, no receipt had moved the lease past page one's last copy.
+    expect(leaseAtThird !== undefined && leaseAtThird <= last(copies)).toBe(true);
+    const identity = await cluster.mailboxStreamId();
+    const gaps = expired.map((copy) => gapDigest(standIn.mailbox, identity, copy.sequence));
+    expect(
+      startedEarly(gate.seen, [
+        copies.map((copy) => copy.digest),
+        gaps,
+        after.map((copy) => copy.digest),
+      ])
+    ).toEqual([[], [], []]);
+    expect(run.log).toEqual([
+      ...applied(copies),
+      ...gaps.map((key): Handed => ({ item: "gap", key, kind: "expired", answer: "applied" })),
+      ...applied(after),
+    ]);
+    expect(receiptLog(standIn)).toEqual(
+      [...copies, ...after].map((copy) => ({
+        seq: copy.sequence,
+        epoch: 1n,
+        fate: "sent",
+        outcome: "success",
+        position: copy.sequence,
+      }))
+    );
+    expect(standIn.leaseWrites).toBe(copies.length + after.length);
+  });
 
   test("(10, reserve) live frames that arrive while a page is in flight and find the reserve full are discarded and counted, never a frame of the page: the read is not restarted, and a later page reads them", async () => {
     const standIn = await standInFor(TEN.reserve, "case-ten-reserve");
@@ -1081,10 +1344,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     gate.bind(run.session, run.started);
     hold(run.session, standIn);
     await standIn.sendFrame(copy(5).sequence);
-    await until(
-      "every copy's receipt",
-      () => run.session.counters().receipts.completed === copies.length
-    );
+    await until("every copy's receipt", () => {
+      readsInPages(run.session, run.reads);
+      return run.session.counters().receipts.completed === copies.length;
+    });
     expect(gate.seen[0]).toMatchObject({ handed: [], drops: { reserve_full: 2, buffer_full: 0 } });
     const sequences = (labels: readonly number[]) => labels.map((label) => copy(label).sequence);
     expect(run.reads.pages.map((page) => [...page.frames])).toEqual([
