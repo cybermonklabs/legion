@@ -208,7 +208,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			continue
 		}
 		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
-			return failed(side.Name + ": " + cause(err).Error())
+			return failed(side.Name + ": " + err.Error())
 		}
 		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
