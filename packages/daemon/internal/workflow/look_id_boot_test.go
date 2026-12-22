@@ -230,7 +230,8 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		// older is the task of a start row of the look an older daemon queued, "" for none.
 		older string
 		// pending is the task pending on the checking role's claim, nil for none.
-		pending *lookBootTask
+		pending      *lookBootTask
+		wrongPending bool
 		// queued is a start row queued for the checking role, nil for none.
 		queued *lookBootTask
 		// reissues says the boot gives the look an id and a new task; false for a control.
@@ -280,6 +281,10 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		{name: "control: a look with its own id and no task pending", check: lookBootOwnIDOf},
 		{name: "control: a task of the look whose delivery holds the look's own id", check: lookBootOwnIDOf,
 			pending: &lookBootTask{look: 2, id: lookBootOwnID}},
+		{name: "the only task of the current look is on another role's claim", check: lookBootOwnIDOf,
+			wrongPending: true, reissues: true},
+		{name: "control: an eligible claim already has the look alongside the wrong claim", check: lookBootOwnIDOf,
+			wrongPending: true, pending: &lookBootTask{look: 2, id: lookBootOwnID}},
 		{name: "control: a task of the look whose delivery holds no look id, of an issue that runs again", child: lookBootRunsAgain,
 			check: lookBootOwnIDOf, pending: &lookBootTask{look: 2}},
 		{name: "control: a task of the previous look whose delivery holds no look id", check: lookBootOwnIDOf,
@@ -330,6 +335,10 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			}
 			if tc.pending != nil {
 				seedLookBootTask(t, rig.pool, child, seeded, *tc.pending)
+			}
+			if tc.wrongPending {
+				reviewer := seedPhaseWorker(t, rig.pool, child.Key, claim.RoleReviewer, "")
+				seedLookBootTaskOn(t, rig.pool, child, seeded, lookBootTask{look: seeded.Looks, id: seeded.CurrentLookID()}, reviewer)
 			}
 			if tc.queued != nil {
 				queueLookBootStart(t, rig, child, seeded, *tc.queued)

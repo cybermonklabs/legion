@@ -224,7 +224,8 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
-// ProductionCheckHeldNotice tells the controller why a closed tree cannot run its check.
+// An earlier daemon would retry this notice instead of delivering later writes on its lane.
+// A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the

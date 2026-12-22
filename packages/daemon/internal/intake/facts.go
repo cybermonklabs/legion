@@ -3153,17 +3153,17 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 // CheckLookEnded is a look of issue Issue's production check ending with no report: Cause is
 // `look bound` (the check_look row due at the look's bound), `operator hold` or `controller hold`
 // (a check start the outbox met a suspension of the check's role on, which holds against every
-// rule, named by whose it is), `claim failed`, or CheckLookTreeClosed. Look and OpenedAt
+// rule, named by whose it is), or `claim failed`. Look and OpenedAt
 // select the current look of one check, so a row of a look already ended changes nothing.
 // A zero opening can identify only the newest check at generation zero.
+// HoldUntilBound prevents another start when no automatic recovery can start the checker.
 type CheckLookEnded struct {
-	Issue    string
-	Look     int
-	Cause    string
-	OpenedAt time.Time
+	Issue          string
+	Look           int
+	Cause          string
+	OpenedAt       time.Time
+	HoldUntilBound bool `json:",omitempty"`
 }
-
-const CheckLookTreeClosed = "the issue's tree has no open lifecycle"
 
 func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }
 

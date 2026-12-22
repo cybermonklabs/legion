@@ -4638,6 +4638,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
+	var check *record.ProductionCheck
+	if payload.Op == "start" && payload.CheckLook > 0 {
+		var worker claim.Token
+		check, worker, err = r.checkLookHolds(ctx, row, payload, issue)
+		if err != nil || check == nil {
+			return err
+		}
+		payload.Role, payload.Claim = check.Role, worker
+	}
 	// The row's claim and slot, resolved once here (claim.ResolveSlot), so a claim of another
 	// project is refused before reservedTreeClose reserves the tree's cleanup. pauseStop, dispatched
 	// above, reads its own claim on the claim's issue (ClaimIssue).
@@ -4677,7 +4686,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// agent the idle release released, on the run's open retro and its agent (retroHolds), and the
 	// wake of a tree root's architect for a finding that retro publishes (RetroWake) on the tree's
 	// open retros (retroWakeHolds).
-	var check *record.ProductionCheck
 	// roleRun is the run the start's claim runs, or last ran, at the issue's generation (startEntry,
 	// record.Store.RunOfClaim), read once for the entry fence below; the design gate's fence of a
 	// first phase reads its move from the same run (firstPhaseStart). A start the fence does not
@@ -4702,16 +4710,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		defer release()
 	}
 	switch {
-	case payload.CheckLook > 0:
-		if check, err = r.checkLookHolds(ctx, row, payload, issue, token); err != nil || check == nil {
-			return err
-		}
-		if payload.Role != check.Role || found && machine.Published().Role != check.Role {
-			// A queued look from before the role check can still name another role's claim.
-			if payload.Claim != "" || payload.Role != check.Role {
-				payload.Role, payload.Claim = check.Role, ""
-				return r.supervise(ctx, row, payload)
-			}
+	case check != nil:
+		if found && !check.IsReportRole(machine.Published().Role) {
 			return fmt.Errorf("start look %d of %s's production check: claim %s cannot report as %s",
 				check.Looks, issue.Key, token, check.Role)
 		}
@@ -4972,7 +4972,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The shared rule resolved the claim and its slot above; a second agent's slot
 		// (`implementer-2`) need not be the role of its step. A role of the plan needs that slot
 		// alone, since it has no deployment-owned resources (roleWaitsForItsPod).
-		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
+		if held, err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role, check); err != nil || held {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -7743,10 +7743,12 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // its next try asks again. Where the release is on and no decline holds the pod, the idle release
 // of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
 // (releaseUnownedPod).
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
+// A check on an issue that has left the workflow needs no row retry when replacing its pod
+// requires an operator: the check's bound supplies its last chance to run.
+func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role, check *record.ProductionCheck) (bool, error) {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	judged := role
 	if runtime.OtherSlot(slot, role) {
@@ -7754,24 +7756,29 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		if err != nil {
 			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
 			if row.AwaitsPodSince == nil {
-				return err
+				return false, err
 			}
 			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
 				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-			return wait.Errorf("%w", heldPodWait(row.LastError))
+			return false, wait.Errorf("%w", heldPodWait(row.LastError))
 		}
 		judged = runtime.JudgedRole(defined, slot, role)
 	}
 	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
 	if !lack.Any() {
-		return nil
+		return false, nil
 	}
 	lack = runtime.JudgedLack(lack, judged, role)
 	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	if !told {
+	holdCheck := check != nil && !record.InWorkflow(issue) && !r.idleReleases
+	if !told || holdCheck {
 		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
 		if err == nil && notice != nil {
+			if holdCheck {
+				cause := fmt.Sprintf("pod %s was built %s and needs an operator to replace it", pod, made)
+				return true, r.endUnreportedCheckLook(ctx, row, *check, cause, true)
+			}
 			err = r.enqueueNotice(ctx, issue.Key, notice.Kind, *notice)
 			told = err == nil
 		}
@@ -7784,7 +7791,7 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if told {
 		prefix = startWaitToldPrefix
 	}
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
 // heldPodWait is the wait for its pod a start's last try left (record.OutboxRow.LastError), which
@@ -7950,39 +7957,47 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
-// checkLookHolds reads the check, opening, look and look ID named by the start row.
-// A current retained-merge reassessment may run beside its next change, but not on token, the
-// row's claim, while that claim works a step of the change: the start then waits
-// (supervise.ErrDeliveryPending), so a reassessment owns no phase work, and its wake cannot retry
-// a failed testing claim and redeliver that claim's held phase task. Old looks of an ordinary
-// rerun cannot resume that run's claims. Their rows finish at this fence, and their own bounds
-// end them rather than keeping an obsolete look alive indefinitely. Rejected rows log the
-// reason, never the ID or task.
-func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) (*record.ProductionCheck, error) {
-	check, err := r.productionCheck(ctx, row.Issue, payload.CheckOpenedAt)
-	if err != nil {
-		return nil, err
-	}
+// checkLookHolds fences the look before choosing which claim to start. Its retained-merge
+// reassessment must wait for the selected checker, not for work held by a past recipient.
+func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (
+	check *record.ProductionCheck, worker claim.Token, err error,
+) {
 	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
-	why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID)
-	if why == "" {
-		if record.OnNextChange(issue) {
-			var working bool
-			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
-				working = found && run.Mark == record.RunOpen
-				return err
-			}); err != nil {
-				return nil, fmt.Errorf("read %s's phase work for the production assessment: %w", token, err)
-			}
-			if working {
-				return nil, fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
-			}
+	var why string
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		check, err = r.records.ProductionCheckAt(ctx, tx, row.Issue, payload.CheckOpenedAt)
+		if err != nil {
+			return err
 		}
-		return check, nil
+		role := payload.Role
+		if check != nil {
+			role = check.Role
+		}
+		why = record.WhyLookDoesNotHold(&issue, check, role, look, payload.LookID)
+		if why != "" {
+			return nil
+		}
+		worker, err = record.CheckWorker(ctx, r.records, tx, issue.Key, issue.Project, *check)
+		if err != nil || !record.OnNextChange(issue) {
+			return err
+		}
+		run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, worker)
+		if err != nil {
+			return err
+		}
+		if found && run.Mark == record.RunOpen {
+			return fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, worker, supervise.ErrDeliveryPending)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve the reporting claim for %s's production check: %w", issue.Key, err)
 	}
-	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
-	return nil, nil
+	if why != "" {
+		r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
+		return nil, "", nil
+	}
+	return check, worker, nil
 }
 
 // retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
@@ -8127,7 +8142,7 @@ func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payloa
 	holds supervise.SuspendSource) error {
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,
 		"why", fmt.Sprintf("the %s suspended the check's role; the look ends", holds))
-	return r.endUnreportedCheckLook(ctx, row, check, string(holds)+" hold")
+	return r.endUnreportedCheckLook(ctx, row, check, string(holds)+" hold", false)
 }
 
 func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, issue record.Issue, check *record.ProductionCheck, err error) error {
@@ -8135,12 +8150,12 @@ func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, 
 		!errors.Is(err, treelifecycle.ErrLifecycleAbsent) && !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 		return err
 	}
-	return r.endUnreportedCheckLook(ctx, row, *check, intake.CheckLookTreeClosed)
+	return r.endUnreportedCheckLook(ctx, row, *check, "the issue's tree has no open lifecycle", true)
 }
 
-func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string) error {
+func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string, holdUntilBound bool) error {
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), check.Looks),
-		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
+		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt, HoldUntilBound: holdUntilBound}, r.handlers...); err != nil {
 		return fmt.Errorf("end look %d of %s's production check (%s): %w", check.Looks, row.Issue, cause, err)
 	}
 	return nil

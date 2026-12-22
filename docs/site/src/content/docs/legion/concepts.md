@@ -1313,11 +1313,13 @@ after release. No controller resume is needed, including for a done issue or a l
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
-If a done issue's tree cannot start the role, Legion tells the controller once and holds the check until its bound.
+Legion holds the check until its bound if a closed tree cannot start the role or if the role needs an operator to replace its pod.
+It tells the controller once for that check.
 A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
+A boot can reissue the current look if its only saved task cannot reach the role that reports it.
 A look is bounded at two hours, and a look nobody reported — its two hours or a hold the
 operator or the controller put on the agent — starts the next look two hours later. An agent
 whose claim fails, in a look or after it ended, backs the check off: the next look comes two

@@ -1200,7 +1200,7 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
 		return intake.Result{}, err
 	}
-	if fact.Cause == intake.CheckLookTreeClosed {
+	if fact.HoldUntilBound {
 		first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
 		if err != nil {
 			return intake.Result{}, err
