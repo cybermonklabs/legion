@@ -110,31 +110,6 @@ def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
   if ok then (tasks.getD i default, true) else (default, false)
 
-/-- The head read by each auxiliary input is still the input task's current passed head
-(`workflow/auxiliary.go:90–95`). -/
-def auxiliaryInputsCurrent (s : State) (read : AuxiliaryRead) : Bool :=
-  (read.inputs.getD []).all fun i =>
-    let (t, found) := taskOf s.tasks i.key
-    found && i.head == t.passedHead
-
-/-- The auxiliary arm of `invalidAgentWait` (`workflow/agent_wait.go:160–175`). An ordinary
-step place cannot be the owner's retro, so its claim is the step's claim. -/
-def auxiliaryWaitCurrent (s : State) (w : AgentWaiter) (read : AuxiliaryRead) : Bool :=
-  let (t, found) := taskOf s.tasks w.task
-  let (step, _) := stepAt t w.place
-  w.generation == s.generation && found && isStepPlace t w.place && step.attests &&
-    step.role == w.role && step.claim == w.claim && auxiliaryInputsCurrent s read &&
-    !s.lingers && !s.outOfWorkflow
-
-/-- Go's `auxiliaryPending` (`workflow/auxiliary.go:57–65`). Place zero reads any place. -/
-def auxiliaryPending (s : State) (task : String) (place : Int64) : Bool :=
-  s.agentWaiters.any (fun w =>
-    w.task == task && (place == 0 || w.place == place) &&
-      w.start.auxiliaryRead.any (auxiliaryWaitCurrent s w)) ||
-    s.owed.any (fun o => o.auxiliary && o.task == task && (place == 0 || o.place == place)) ||
-    s.openRuns.any (fun r => r.auxiliary && r.generation == s.generation &&
-      r.task == task && (place == 0 || r.place == place))
-
 /-- Go's `visit` of `implementationInputs`, over `(seen, found)`. -/
 def visitInputs (tasks : List Task) : Nat → String → List String × List String → List String × List String
   | 0, _, acc => acc
@@ -179,6 +154,32 @@ def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
 def attestationDeclared (s : State) (a : Attestation) : Bool :=
   let (t, found) := taskOf s.tasks a.attester
   found && isStepPlace t a.position && (attestedInputs s t a.position).contains a.task
+
+/-- Each input still has the read's head and still belongs to the planned attestation
+(`workflow/auxiliary.go`, `auxiliaryInputsCurrent`). -/
+def auxiliaryInputsCurrent (s : State) (attester : Task) (place : Int64) (read : AuxiliaryRead) : Bool :=
+  let targets := attestedInputs s attester place
+  (read.inputs.getD []).all fun i =>
+    let (t, found) := taskOf s.tasks i.key
+    found && i.head == t.passedHead && targets.contains i.key
+
+/-- The auxiliary arm of `invalidAgentWait` (`workflow/agent_wait.go:160–175`). An ordinary
+step place cannot be the owner's retro, so its claim is the step's claim. -/
+def auxiliaryWaitCurrent (s : State) (w : AgentWaiter) (read : AuxiliaryRead) : Bool :=
+  let (t, found) := taskOf s.tasks w.task
+  let (step, _) := stepAt t w.place
+  w.generation == s.generation && found && isStepPlace t w.place && step.attests &&
+    step.role == w.role && step.claim == w.claim && auxiliaryInputsCurrent s t w.place read &&
+    !s.lingers && !s.outOfWorkflow
+
+/-- Go's `auxiliaryPending` (`workflow/auxiliary.go:57–65`). Place zero reads any place. -/
+def auxiliaryPending (s : State) (task : String) (place : Int64) : Bool :=
+  s.agentWaiters.any (fun w =>
+    w.task == task && (place == 0 || w.place == place) &&
+      w.start.auxiliaryRead.any (auxiliaryWaitCurrent s w)) ||
+    s.owed.any (fun o => o.auxiliary && o.task == task && (place == 0 || o.place == place)) ||
+    s.openRuns.any (fun r => r.auxiliary && r.generation == s.generation &&
+      r.task == task && (place == 0 || r.place == place))
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -658,7 +659,7 @@ def latestRunAt (runs : List Run) (task : String) (place : Int64) : Run × Bool 
   let mut found : Run := default
   let mut ran := false
   for run in runs do
-    if run.task == task && run.place == place && (!ran || run.entry > found.entry) then
+    if run.auxiliaryRead.isNone && run.task == task && run.place == place && (!ran || run.entry > found.entry) then
       found := run
       ran := true
   return (found, ran)
@@ -1031,7 +1032,8 @@ forgets), then forgets the task's occupant. -/
 def waitAttestation (st : Stepping) (ti : Nat) : Stepping :=
   let t := st.s.tasks.getD ti default
   if t.wait != WaitAttestation then
-    let st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
+    let st := mootOwed st (fun o => !o.auxiliary && o.task == t.id && o.place == t.«at» &&
+      o.role == (stepAt t t.«at»).1.role) Core.EntrySuperseded
     let st := forgetRunningAgent st t.id
     { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAttestation } }
   else st
