@@ -110,9 +110,9 @@ function unanswered(node: TreeNode): boolean {
       return node.question;
     // A check that has not passed: any of the other states the page's one reading of a
     // check gives, as the server reads its results (`statement-rules.ts`'s `checkStanding`), which
-    // the page draws as Failed, Out of date, Retracted, Cannot tell, Could not read, No result
-    // and Not yet due (`NODE_STATE_WORDS.check`). Each leaves the work it covers unproved, which is what the
-    // reader came to see; only `passed` says the issue need not look. A `check` block of a
+    // the page draws as Failed, Out of date, Retracted, Cannot tell, Could not read, or No result
+    // (`NODE_STATE_WORDS.check`). Each leaves the work it covers unproved; only `passed` says
+    // the issue need not look. A `check` block of a
     // document other than the Verification document is no check (`isCheck`): it draws no state,
     // the results read never answers for it, and it holds the reader up for nothing.
     case "check":
