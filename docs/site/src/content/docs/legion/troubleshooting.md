@@ -13,17 +13,22 @@ directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.
-A task with dependencies waits for their own final-step passes and for its join.
+A task with dependencies waits for their final-step passes. The first worker of an implementing
+task merges the input revisions in its brief. A task with no implementation step also waits
+for the daemon to prepare its branch.
 A task also waits if its logical agent or claim is already working another step.
 `legion state --json` shows each task's position, wait and worker.
 
 An input's own pass does not attest its merge.
 A dependent tester or reviewer must attest the current input commit.
-If a joined test fails, only the inputs named by that failure return.
-The dependent task rejoins their fixes before its tester continues.
+If a test of combined work fails, only the inputs named by that failure return.
+The next run uses the corrected inputs.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
-Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
-A passed task, or the task that merges at its gate, whose step has no run in the issue's current generation cannot be read: one with an implementation step goes back to its last one the same way, and one with none is joined again, so its own step runs again.
+Where that read finds an input missing, a task with an implementation step goes back to its last one. The brief names the input to merge.
+A task with no implementation step waits for the daemon to join its inputs again.
+A passed task or a merging task at its gate also reruns if its step has no run in the current
+generation. An implementing task goes back to its last implementation step. For a task with
+none, the daemon prepares the inputs again and restarts the step that reads them.
 A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
 A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
@@ -490,34 +495,21 @@ Check, in order:
    Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
    It logs `delivery rank fallback` at each such read.
 
-5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
-   branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
-   branch, as the implement App, and again before the worker of each tree member's first step
-   starts, so no agent's push is the one that creates it (GitHub can refuse that push on a large
-   repository). A branch GitHub already has is kept as it is. While GitHub answers with a rate
-   limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
-   daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
-   `outbox row failed`, with `kind` `issue_branch`.
-
-   A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
-   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
-   private-name rules match. The daemon logs it once, records it, tells the owning architect once
-   for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
-   so the first push makes the branch. The daemon logs the refusal for good like this:
-
-   ```text
-   {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
-   ```
-
-   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
-   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
-   branch row, at its next change or its next run, then clears the refusal from `legion state` once
-   a create ends with no error — the branch it makes or one the roles' first push made already
-   standing — or a next change's move writes the branch.
-6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
+5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
    meanwhile. A child's own architect claims nothing in Dispatch.
+
+## A worker cannot prepare its task branch
+
+Read the worker's `legion working-copy` error. Check the repository, branch and start revision
+in its brief. The worker creates a missing branch through the GitHub REST API, not by pushing
+to a new ref. If GitHub refuses the creation, check the worker's GitHub App permissions
+(`Contents: Read and write`) and any ruleset on that branch. Do not force a push.
+
+For a task with an implementation step, merge the exact commits in the brief. Resolve conflicts
+on the task's branch. For a task whose brief names a failed daemon join, follow its repair
+instructions. Those instructions can name a separate join branch.
 
 ## A tree waits on a person
 

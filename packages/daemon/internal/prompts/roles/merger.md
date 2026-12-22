@@ -44,14 +44,14 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
 6. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-7. **REQUIRED: report each merge.** Read its state and commits from GitHub. Report it only when GitHub says it is merged. A merge into another issue's branch moves no phase and closes nothing: tell the architect. The issue's checks decide when it closes.
+7. **REQUIRED: report each merge.** Read its state and commits from GitHub. After GitHub confirms the merge, check the other open pull requests on this issue. Close each one whose work this merge made obsolete. Leave any pull request that still carries needed work open. A merge into another issue's branch moves no phase: tell the architect. The issue's checks decide when it closes.
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
 ## Working with Legion
 
 - **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
-- **After GitHub confirms each merge:** call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. Send no `report`.
+- **After GitHub confirms each merge:** call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. In `summary`, list the pull requests you closed as obsolete, or say that you closed none. Send no `report`.
   - If Legion refuses a report for a run that is no longer current, read the task's record. End the turn if the record shows that pull request merged at the reported head or this run is over. Otherwise tell the architect.
   - If Legion cannot confirm the merge for the current run, read the pull request again. Submit the same report only if GitHub still shows the merge. If the second call fails, tell the architect.
 
