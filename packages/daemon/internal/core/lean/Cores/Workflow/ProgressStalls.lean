@@ -739,9 +739,10 @@ def settleOnce : State :=
     openRuns := [{ generation := 0, task := "w", place := 1, role := Implementer, claim := "i", entry := 1,
                    retroOpen := false }] }
 
-/-- The issue's own pull request's event at `hw`, for `w`. -/
+/-- The issue's own pull request's event at `hw`, for `w`: the core derives it own, as it has the Repo and Number of
+`settleOnce`'s pull request (`State.ownsPullRequest`). -/
 def passes : Event := NewPullRequest 4 {
-  task := "w", own := true, tells := false,
+  task := "w", tells := false,
   pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "hw" } }
 
 def settleFact : List Act := [.event passes]
