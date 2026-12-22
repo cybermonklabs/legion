@@ -281,7 +281,13 @@ func TestAFactWithNoTreeReadsItsConditionInItsTransaction(t *testing.T) {
 		hook.armed.Store(true)
 		head := strings.Repeat("2", 40)
 		id = r.publishPull(synchronize(head))
-		late.await(t, "the synchronize of the pull request recorded after its first take")
+		testwait.Eventually(t, "the late synchronize reaching its hold or committing without it", func() bool {
+			return late.isHeld() || r.applied("github", id)
+		})
+		if !late.isHeld() {
+			t.Fatalf("the late synchronize committed before its handler held the exclusive barrier: #%d records %q, want %s open",
+				a.number, r.pullRequestRow(a.number), head)
+		}
 		if got := r.heldLocks(r.heldBy()); got != "barrier [ExclusiveLock granted], legion.apply_fact true, tree keys []" {
 			t.Fatalf("the late synchronize's committing attempt holds %s; want the barrier exclusive and legion.apply_fact", got)
 		}
