@@ -3915,6 +3915,8 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
     exact (SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hd)).2.2.1.trans
       (releaseVerifying_ids _)
   have h4 := Ok.releaseBlockingAttesters (Ok.returnLacking (Ok.joinCarried h3) he) he
+  change Good s e (endOverRuns (releaseBlockingAttesters (returnLacking (joinCarried (releaseHeldRetro
+    (endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t })) none))))) none).effects
   exact (Ok.endOverRuns (starting := none) h4 (Or.inl he)).good
 
 /-! ### A run's end, on the pass -/
