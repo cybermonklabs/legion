@@ -763,8 +763,9 @@ func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect
 	s = st.s
 	var effects []Effect
 	switch {
-	case p.Cause == CauseChecks, p.Cause == CauseReviewRequests, p.Cause == CauseDraftObserved:
-		// Those facts can change GitHub's answer without changing the review round.
+	case p.Cause == CauseChecks, p.Cause == CauseReviewRequests, p.Cause == CauseDraftObserved, p.Cause == CauseSinksHoldEnded:
+		// Those facts can change GitHub's answer without changing the review round. The end of a
+		// sinks hold changes nothing of the round either: it asks only the read the hold kept back.
 	case p.Cause == "", p.Cause == CauseSynchronizedDraftObserved,
 		p.Cause == CauseSynchronized && !changedReadHead(s, p):
 		s, effects = pullRequestEvent(s, at, p)

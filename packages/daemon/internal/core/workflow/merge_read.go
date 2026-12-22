@@ -18,6 +18,10 @@ const (
 	CauseBasePushed                = "base_pushed"
 	CauseLinkedDraft               = "linked_draft"
 	CauseLinkHead                  = "link_head"
+	// CauseSinksHoldEnded is the end of the hold of an issue for its plan's unrecorded needs, one
+	// event for each open pull request of the issue's own or linked (workflow's readAfterSinksHold).
+	// The core stepped nothing of the held issue, so a head that moved during the hold asked no read.
+	CauseSinksHoldEnded = "sinks_hold_ended"
 )
 
 // ReadPullRequestMergeState also serves the base-push walk and startup recovery, which have their
@@ -31,6 +35,11 @@ func ReadPullRequestMergeState(s State, p PullRequestEvent) bool {
 	switch p.Cause {
 	case CauseBasePushed:
 		return true
+	case CauseSinksHoldEnded:
+		// The record holds no answer for the pull request's current head: a head that moved during
+		// the hold, which cleared the answer, or a pull request opened during it. A head with an
+		// answer moved nothing the hold kept from the core.
+		return pr.MergeState == ""
 	case CauseOpened:
 		return s.PullRequestBefore.State != PullRequestOpen || changedReadHead(s, p)
 	case CauseSynchronized:

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -247,6 +248,92 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 	assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
 	if c := tasks["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) {
 		t.Fatalf("c after b's pass is %s at %+v, want running at its first step; the issue: %s", c.State, c.Place, sinksSeen(t, pool, engine, root.Key))
+	}
+}
+
+// A head that moves while its issue is held for its plan's unrecorded needs asks no read of
+// GitHub's merge state then: the workflow core decides every read and steps nothing of a held
+// issue. The version that ends the hold hands the core each open pull request of the issue
+// (readAfterSinksHold), and the core asks the read of b's, whose head moved and whose answer the
+// move cleared; a's, whose head the record holds GitHub's answer for, asks none. The fault: no
+// event at the hold's end, so b's new head stays unread until a later fact or the next boot.
+func TestAHeadThatMovedDuringASinksHoldIsReadWhenTheHoldEnds(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _, root, implemented := seedSinks(t, pool, sinksCase{pool: migratedPool, passed: record.TaskDone})
+	var asked []string
+	engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }
+	if _, err := pool.Exec(t.Context(), `update pull_requests set merge_state = 'clean' where issue = $1`, root.Key); err != nil {
+		t.Fatalf("record GitHub's answer for the heads of a and b: %v", err)
+	}
+	if result := complete(t, pool, engine, "b-implemented", implemented); result.Refusal == nil || result.Refusal.Code != sinksHeldCode {
+		t.Fatalf("UNKNOWN: b's implementer's completion = %+v (refusal %+v), want refused %s: the case's premise",
+			result, result.Refusal, sinksHeldCode)
+	}
+	b := storedPullRequest(t, pool, "sjawhar/legion", 45)
+	if b == nil || b.HeadSHA != "head-b" || b.MergeState != record.MergeStateClean {
+		t.Fatalf("UNKNOWN: b's pull request is %+v, want sjawhar/legion#45 at head-b, answered clean: the case's premise", b)
+	}
+	apply := applyFacts(t, pool, engine)
+	mustSpend(t, "the synchronize of b's pull request during the hold", apply("synchronize-45", intake.PullRequestSynchronized{
+		Repo: "sjawhar/legion", Number: 45, Branch: b.Branch, Base: b.Base, Before: "head-b", HeadSHA: "head-b2",
+		Sender: "a-writer", UpdatedAt: stepClock.Add(time.Hour)}))
+	if moved := storedPullRequest(t, pool, "sjawhar/legion", 45); moved == nil || moved.HeadSHA != "head-b2" || moved.MergeState != record.MergeStateUnread {
+		t.Fatalf("UNKNOWN: b's pull request after the synchronize is %+v, want head-b2 with no answer: the case's premise", moved)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || len(asked) != 0 {
+		t.Fatalf("UNKNOWN: after the synchronize %s stands %s and asked the reads %v, want held and none: the case's premise",
+			root.Key, sinksSeen(t, pool, engine, root.Key), asked)
+	}
+	mustTake(t, "version 2, which ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
+		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
+		t.Fatalf("UNKNOWN: %s after version 2 stands %s, want the hold ended: the case's premise", root.Key, sinksSeen(t, pool, engine, root.Key))
+	}
+	if want := []string{"sjawhar/legion#45"}; !slices.Equal(asked, want) {
+		t.Fatalf("the version that ends the hold asked the reads %v, want %v: b's head moved during the hold, a's did not", asked, want)
+	}
+}
+
+// The daemon's start read asks the workflow core, for each open pull request, whether a settlement
+// of its recorded head owes a read (Engine.StartupPullRead). The core steps nothing of an issue held
+// for its plan's unrecorded needs, so none of its pull requests owes one: the query answers false
+// with no error (Events.StartupPullRead, heldRead), where an error would count the pull request owed
+// and log a warning at each start. The control is the same plan with b needing a, which holds
+// nothing, and answers with no error. The fault: the held load's refusal returned as the error.
+func TestTheStartReadOfAPullRequestOfASinksHeldIssueOwesNothing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		bNeeds []string
+		held   bool
+	}{
+		{"a plan of two sinks, held", nil, true},
+		{"a plan of one sink, not held", []string{"a"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, _, root, _ := seedSinks(t, pool, sinksCase{pool: migratedPool, passed: record.TaskDone, bNeeds: tc.bNeeds})
+			b := storedPullRequest(t, pool, "sjawhar/legion", 45)
+			if b == nil {
+				t.Fatal("UNKNOWN: the record holds no sjawhar/legion#45 for b: the case's premise")
+			}
+			var owed bool
+			err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+				var err error
+				owed, err = engine.StartupPullRead(t.Context(), tx, *b)
+				return err
+			})
+			if err != nil || owed {
+				t.Fatalf("the start read of b's pull request = %t, %v; want false and no error", owed, err)
+			}
+			if held := issueOf(t, pool, engine, root.Key).Phase == phase.Held; held != tc.held {
+				t.Fatalf("UNKNOWN: %s held=%t after the start read, want %t: the case's premise (%s)", root.Key, held, tc.held,
+					sinksSeen(t, pool, engine, root.Key))
+			}
+		})
 	}
 }
 

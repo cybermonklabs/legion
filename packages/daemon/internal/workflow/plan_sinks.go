@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -247,6 +248,9 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // with no open run of the issue's at that place is started here, as the step it stands at, once:
 // the workflow core decides each start at the fact's settle, owing it, holding it for its agent, or
 // answering nothing where it owes that start or holds it already (its guard: handedStartRefusedLine).
+//
+// Before those starts it asks the core about each open pull request of the issue's
+// (readAfterSinksHold), for the merge-state reads the hold kept back.
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -261,7 +265,51 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a version of the plan that records its tasks' needs ends the hold of its issue",
 		"issue", held.Key, "generation", held.Generation, "version", version, "phase", written.Phase)
+	if err := e.readAfterSinksHold(ctx, tx, written, version); err != nil {
+		return err
+	}
 	return e.startDeferredSteps(ctx, tx, written)
+}
+
+// readAfterSinksHold hands the workflow core one event (CauseSinksHoldEnded) for each open pull
+// request of issue's own or linked, once the hold of issue for its plan's unrecorded needs ended.
+// While the hold stood the core stepped nothing of the issue, so the read of GitHub's merge state
+// that a head move of one of its pull requests owes was never asked (pastTheSinksHold); the core
+// decides now which of them owes it (ReadPullRequestMergeState). The engine asks no read itself.
+func (e *Engine) readAfterSinksHold(ctx context.Context, tx pgx.Tx, issue record.Issue, version int) error {
+	prs, err := e.store.TaskPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	sets, err := e.store.PullRequestSetsOf(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	for _, pr := range sets[issue.Key] {
+		if pr.Linked && !slices.ContainsFunc(prs, func(own record.PullRequest) bool { return e.samePullRequest(own, pr) }) {
+			prs = append(prs, pr)
+		}
+	}
+	at := e.now()
+	kind := fmt.Sprintf("%s:%d", coreworkflow.CauseSinksHoldEnded, version)
+	for _, pr := range prs {
+		if pr.State != record.PullRequestOpen {
+			continue
+		}
+		s, ok, err := e.issueOfPullRequest(ctx, tx, pr)
+		if err != nil {
+			return err
+		}
+		if !ok || s.issue.Key != issue.Key {
+			continue
+		}
+		before := coreworkflow.PullRequestSnapshot{Head: pr.HeadSHA, State: string(pr.State)}
+		if err := pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(),
+			pr, false, before, false, coreworkflow.CauseSinksHoldEnded, "", at)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // startDeferredSteps starts each task of issue's plan that stands running at a step, waiting for
