@@ -55,3 +55,40 @@ func TestAVersionGivesTheMergeToATaskThatPassedItsSteps(t *testing.T) {
 		})
 	}
 }
+
+// A later version that makes two tasks that passed their steps merge by themselves, on a plan that
+// does not attest, opens both merges at once, and the two mergers share the merger's one agent: of
+// a and e, each `implementer:<id>` and passed, and d, which needs both and was stopped, version 2
+// removes d. Both are taken to their merges, running; a's merger starts, and e's start waits for the
+// merger's agent (D4: a merge reserves its merger's agent, so a second merge waits for the first to
+// release it), recorded on e's row, with nothing of e's merge started.
+//
+// The fault it catches is a second owed merge whose merger starts at once beside the first (its
+// control: oweVersionMerges starting each merger as a start the core already owed, which the core
+// does not judge, under which the merger starts twice).
+func TestAVersionThatOpensTwoMergesStartsOneMergerAndTheOtherWaitsForItsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"impl-e"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "e"}, state: record.TaskStopped, place: stepPlace(1)})
+	mustTake(t, "version 2, which removes d", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer:a"}),
+		keyed(t, "e", "", []string{"implementer:e"}))))
+	starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger)
+	if len(starts) != 1 {
+		t.Fatalf("the merger's starts on %s = %+v, want one: a's merge runs on the merger's agent, and e's waits for it", root.Key, starts)
+	}
+	assertStartOf(t, starts[0], "a")
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "a", merge, record.StepWaitNone)
+	assertWaits(t, tasks, "e", merge, record.StepWaitAgent)
+	if tasks["e"].StepWaitSince == nil {
+		t.Fatalf("task e of %s waits for the merger's agent with no moment recorded, want step_wait_since set", root.Key)
+	}
+	assertNothingStarted(t, pool, root.Key, "e", merge)
+}
