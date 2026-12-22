@@ -616,6 +616,19 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 	sid := *frame.SID
 	subject := bus.DeliverSubject(socket.session)
 	if frame.Subject != subject {
+		if strings.HasPrefix(frame.Subject, bus.DeliverSubjectPrefix) {
+			conn := socket.sockets.client.Connection()
+			sub, err := conn.Subscribe(frame.Subject, func(msg *nats.Msg) { socket.forward(sid, msg) })
+			if err != nil {
+				socket.endNATS("subscribe a refused subject", err)
+				return
+			}
+			socket.subsMu.Lock()
+			if socket.subs != nil {
+				socket.subs[sid] = sub
+			}
+			socket.subsMu.Unlock()
+		}
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
