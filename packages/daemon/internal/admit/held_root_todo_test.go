@@ -115,7 +115,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 
 	seedHeldRoot := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) record.Hold {
 		t.Helper()
-		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
+		// A person's todo after promotion restarts an owner-stopped task, not an escalated task.
+		hold := record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
 		stored := queuedRoot(child, root, "B", 2)
 		stored.Phase, stored.Hold, stored.Generation, stored.HandedOverFrom = phase.Held, &hold, 2, root
 		putIssue(t, pool, stored)
@@ -217,8 +218,8 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	// workflow as a parked root does (releaseUnslotted, workflow's LeaveUnslotted), done with its
 	// tree closed, with nothing started and nothing told to the controller, which reads the root
 	// from the state (#4065). The person's todo with the label then queues it again (readmit), so it
-	// never reaches the release of a hold (workflow's releaseHeldRoot) and no worker starts in a tree
-	// that has not opened. The leave already set the phase to done and cleared the hold, and the
+	// never reaches the stopped-root restart (workflow's releaseStoppedRoot). The tree never opened
+	// and no worker starts. The leave set the phase to done and cleared the hold, and the
 	// root is no longer a child of a closed tree, so it is a readmit with no carry: a new generation
 	// at admitted, holding nothing the first carry brought.
 	t.Run("a carried held root a person moves out of the line leaves the workflow, and its todo starts no worker", func(t *testing.T) {

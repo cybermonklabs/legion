@@ -110,14 +110,11 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
 // issue past its review (LEGION-172, at_work),
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
-// (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a root whose task was stopped in its merge (LEGION-197, task_stopped) and a
-// member of a tree whose root's request for new work waits for its merge read (LEGION-199 under
-// LEGION-198, root_merge_read; verifying's close_waits is LEGION-307's, below). Beside them stands
-// a parent an earlier release held before its retro for the child at work beneath it (LEGION-195
-// over LEGION-196, hold reason children), which no word of the ladder names now: store migration
-// 20261222065143_obsolete_holds releases such a hold, and the ladder reads what is left as any
-// other hold (record.HeldReasonOf). Its second part is a running tree, LEGION-300, whose members
+// (LEGION-181), two parents in awaiting_children on their open children (LEGION-186 before
+// implementing and LEGION-195 before retro), a root whose task was stopped in its merge (LEGION-197,
+// task_stopped) and a member of a tree whose root's request for new work waits for its merge read
+// (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is LEGION-307's, below).
+// Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -141,8 +138,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		Since: record.EventMark{Seq: 5}}
 	held := observedIssue("LEGION-306", "LEGION-300", "LEGION-300", "in_progress", phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-	heldParent := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.Held)
-	heldParent.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+	waitingRoot := observedIssue("LEGION-195", "LEGION-195", "", "needs_review", phase.AwaitingChildren)
+	// The default task has not entered retro. Its start can be rebuilt when the child closes.
+	waitingRoot.SetChildrenWait(&record.ChildrenWait{Start: phase.Retro, Since: releasedAt})
 	stoppedTask := observedIssue("LEGION-197", "LEGION-197", "", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
 	// The sub-parent holds the start of implementing while its child LEGION-187, which Dispatch
@@ -178,7 +176,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-180", "LEGION-180", "", "todo", phase.Admitted),
 		observedIssue("LEGION-181", "LEGION-180", "LEGION-180", "todo", phase.Admitted),
 		answeredRoot,
-		heldParent,
+		waitingRoot,
 		observedIssue("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing),
 		stoppedTask,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
@@ -290,6 +288,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		for _, mirrored := range []struct{ key, status, parent string }{
 			{"LEGION-130", "todo", ""}, {"LEGION-171", "todo", "LEGION-170"}, {"LEGION-180", "todo", ""},
 			{"LEGION-182", "backlog", "LEGION-181"}, {"LEGION-187", "todo", "LEGION-186"}, {"LEGION-900", "todo", ""}, {"LEGION-901", "todo", ""}, {"LEGION-903", "todo", ""},
+			{"LEGION-196", "in_progress", "LEGION-195"},
 		} {
 			blockers := map[string][]string{"LEGION-130": {"LEGION-903"}, "LEGION-171": {"LEGION-900"}, "LEGION-180": {"LEGION-901"}}[mirrored.key]
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: mirrored.key, Project: "LEGION", Seq: 1,
@@ -591,6 +590,25 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	if architects < 3 || workers < 9 || slotted < 5 || waiting < 2 || unrecorded != 2 || treeless != 2 || len(observed.Admission.Waiting) == 0 || len(observed.Admission.Held) == 0 {
 		t.Fatalf("the full state holds %d architects, %d workers, %d slots, %d waits, %d unrecorded and %d tree-less issues, %d waiting and %d held: the seed shows too little to compare",
 			architects, workers, slotted, waiting, unrecorded, treeless, len(observed.Admission.Waiting), len(observed.Admission.Held))
+	}
+
+	// Parity alone could pass if both views lost the waiting root's phase or its child.
+	const parent, child = "LEGION-195", "LEGION-196"
+	if root := observed.Issues[parent]; root.Phase != phase.AwaitingChildren || root.Tree != parent || root.Slot != nil {
+		t.Errorf("%s: observed phase %q, tree %q, slot %+v; want awaiting_children in its own tree without a slot", parent, root.Phase, root.Tree, root.Slot)
+	}
+	if slices.Contains(observed.Admission.Active, parent) || slices.Contains(observed.Admission.Waiting, parent) {
+		t.Errorf("%s: waiting for a child must put it in neither admission.active nor admission.waiting", parent)
+	}
+	if !slices.ContainsFunc(observed.Admission.Held, func(row api.HeldIssue) bool {
+		return row.Issue == parent && row.Reason == record.HeldAwaitingChildren && slices.Equal(row.HeldBy, []string{child})
+	}) {
+		t.Errorf("admission.held = %+v; want %s awaiting_children held by %s alone", observed.Admission.Held, parent, child)
+	}
+	if !slices.ContainsFunc(observed.Admission.Blocked, func(row api.BlockedIssue) bool {
+		return row.Issue == parent && slices.Equal(row.BlockedBy, []string{child})
+	}) {
+		t.Errorf("admission.blocked = %+v; want %s blocked by %s alone", observed.Admission.Blocked, parent, child)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 // A phase worker's entry is its run's: each start of a worker's step raises the entry one above
@@ -36,6 +37,25 @@ func (s *Postgres) EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([
 		return nil, fmt.Errorf("read the entry runs of %v: %w", issues, err)
 	}
 	return runs, nil
+}
+
+// GiveRunTask records the retry's work and its pull selection on the run ref names. The entry
+// and its original task stay as they were. An absent run is an error.
+func (s *Postgres) GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error {
+	if ref.zero() {
+		return fmt.Errorf("give a task to %s: %w", ref.describe(), errNoRun)
+	}
+	tag, err := tx.Exec(ctx, `update step_starts set given_task = $7,
+		given_pull_known = $8, given_pull_repo = $9, given_pull_number = $10 where `+runKey,
+		ref.keyArgs(storetext.Text(task), pull.Known, pull.Repo, pull.Number)...)
+	if err != nil {
+		return fmt.Errorf("give a task to %s: %w", ref.describe(), err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("give a task to %s: the store holds no such run", ref.describe())
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 // RoleEntryRun is the run of issue, among runs (Store.EntryRuns), whose start raised the highest

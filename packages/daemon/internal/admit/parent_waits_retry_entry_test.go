@@ -15,7 +15,7 @@ import (
 
 const pwOperatorRetry = "the operator retried this phase's worker"
 
-// A restart's task belongs to its own entry (record.RunEntry.Given, record.Run.GivenFor). The
+// A restart's task belongs to its own entry (record.RunEntry.Given). The
 // implementer's claim fails on entry 3, and the workflow core owes that entry again on the
 // operator's retry (intake.RestartPhase).
 // A later start owed to the same worker must keep the later entry's work when a child opens, not
@@ -121,13 +121,16 @@ func TestOpeningAChildPreservesTheRetryOnTheCurrentEntry(t *testing.T) {
 			if before.Ref != original.Ref || before.Entry.Task != row.entry || !strings.Contains(before.Entry.Given, "Reason: "+pwOperatorRetry+".") {
 				t.Fatalf("the retried run = %+v, want the original run and task %q with the saved retry reason", before, row.entry)
 			}
+			if row.entry == "" && !before.Entry.GivenPull.Known {
+				t.Fatalf("the retry of the cleared entry did not save its pull request selection: %+v", before.Entry)
+			}
 
 			moveChild(t, pool, admission, "child-opened", spChild, spParent, "backlog", 1)
 
 			if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil || !holdsSlot(t, pool, spParent) {
 				t.Fatalf("the parent = phase %s, wait %+v, slots %+v; want its existing implementing entry to keep its slot", got.Phase, got.ChildrenWait, slots(t, pool))
 			}
-			if got := entryRun(t, pool, spParent, role); got.Entry.Entry != 3 || got.Entry.Task != row.entry || got.Entry.Given != before.Entry.Given {
+			if got := entryRun(t, pool, spParent, role); got.Ref != before.Ref || got.Entry != before.Entry || got.Entry.Entry != 3 {
 				t.Fatalf("the run after child opening = %+v, want the same entry and retry %+v", got.Entry, before.Entry)
 			}
 			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {

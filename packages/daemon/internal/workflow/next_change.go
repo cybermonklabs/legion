@@ -426,8 +426,9 @@ func checkFailedText(failed record.CheckWait) string {
 	return text
 }
 
-// recordUnmergedReasons records one next-change reason per unmerged commit that has no open
-// reason yet. A head still missing after a merged change carried it reopens its existing reason.
+// recordUnmergedReasons records one next-change reason per unmerged commit in a counted
+// verifying read. A read during the change can see passed work before its pull request merges.
+// A head still missing after a merged change carried it reopens its existing reason.
 func (e *Engine) recordUnmergedReasons(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
 	if len(view.wait.Unmerged) == 0 {
 		return nil
@@ -850,9 +851,6 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if err := e.recordCheckReasons(ctx, tx, issue, view); err != nil {
-		return err
-	}
-	if err := e.recordUnmergedReasons(ctx, tx, issue, view); err != nil {
 		return err
 	}
 	if view, err = e.closeWait(ctx, tx, issue); err != nil {

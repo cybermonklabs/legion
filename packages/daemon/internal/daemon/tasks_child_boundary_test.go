@@ -126,20 +126,33 @@ func TestAnOpenChildHoldsNoAcceptanceOrMergeOfAnExplicitPlan(t *testing.T) {
 	r := newChildBoundaryRig(t)
 	r.giveTasksPlan(tasksPlan{
 		order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer acceptance:owner"},
+		steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester acceptance:owner"},
 	})
 	r.openGate(phase.Implementing)
 	worker, step := r.nextStep("the plan's prerequisite implementation")
-	if step.task != "a" {
-		t.Fatalf("the prerequisite starts %s, want a", step.task)
+	if step.task != "a" || step.phase != string(phase.Implementing) || worker.role != claim.RoleImplementer {
+		t.Fatalf("the prerequisite gives %s/%s to %s, want a/implementing to an implementer", step.task, step.phase, worker.token)
 	}
 	r.implement(worker, step)
-	worker, step = r.nextStep("the plan's final implementation")
-	if step.task != "b" {
-		t.Fatalf("the dependent starts %s, want b", step.task)
+	reviewer, review := r.nextStep("the prerequisite's review")
+	if review.task != "a" || review.phase != string(phase.Reviewing) || reviewer.role != claim.RoleReviewer {
+		t.Fatalf("the prerequisite gives %s/%s to %s, want a/reviewing to a reviewer", review.task, review.phase, reviewer.token)
 	}
+	r.review(reviewer, review)
+
+	worker, step = r.nextStep("the plan's final implementation")
+	if step.task != "b" || step.phase != string(phase.Implementing) || worker.role != claim.RoleImplementer {
+		t.Fatalf("the dependent gives %s/%s to %s, want b/implementing to an implementer", step.task, step.phase, worker.token)
+	}
+	r.startedAfter("b", "a")
 	child := r.openChild()
 	r.implement(worker, step)
+	tester, test := r.nextStep("the dependent's test while the child is open")
+	if test.task != "b" || test.phase != string(phase.Testing) || tester.role != claim.RoleTester {
+		t.Fatalf("the dependent gives %s/%s to %s, want b/testing to a tester", test.task, test.phase, tester.token)
+	}
+	r.test(tester, test)
+
 	r.waitPhase(phase.Accepting)
 	if got := r.signOff(r.key); got != r.lastStepInto() {
 		t.Fatalf("sign-off with %s open entered %s, want %s", child, got, r.lastStepInto())
@@ -157,6 +170,9 @@ func TestAnOpenChildHoldsNoAcceptanceOrMergeOfAnExplicitPlan(t *testing.T) {
 			retro, step := r.nextStep("the parent's retro")
 			r.retroOf(retro, step)
 		}
+	}
+	if shown := scratchIssueOf(t, r.dispatch.base, child); shown.Parent == nil || *shown.Parent != r.key || shown.Status != "triage" {
+		t.Fatalf("after acceptance and merge start, Dispatch shows %+v for %s, want an open triage child of %s", shown, child, r.key)
 	}
 }
 

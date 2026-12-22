@@ -1412,8 +1412,13 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !strings.Contains(starts[0].task, "Reason: "+pwOperatorRetry+".") {
 			t.Fatalf("worker starts = %+v, want the implementer's retry", starts)
 		}
-		if run := entryRun(t, pool, spParent, claim.RoleImplementer); run.Ref != before.Ref || run.Entry.From != phase.Retro {
-			t.Fatalf("the implementer's run = %+v, want it still on the entry raised out of retro", run.Entry)
+		retry := pnWorkerStart(t, pool, spParent, claim.RoleImplementer)
+		if !retry.ResendEntry || retry.Entry != before.Entry.Entry {
+			t.Fatalf("the worker start = %+v, want a resend of entry %d", retry, before.Entry.Entry)
+		}
+		if run := entryRun(t, pool, spParent, claim.RoleImplementer); run.Ref != before.Ref || run.Entry.From != phase.Retro ||
+			!run.Entry.MovedBack || run.Entry.Entry != before.Entry.Entry || run.Entry.Task != before.Entry.Task {
+			t.Fatalf("the implementer's run = %+v, want it still on the entry raised out of retro: %+v", run.Entry, before.Entry)
 		}
 		if told := spNotices(t, pool, spParent); len(told) != 0 {
 			t.Fatalf("awaiting-children notices = %+v, want none", told)

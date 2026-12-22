@@ -234,7 +234,6 @@ var wantLockSites = []string{
 	"internal/daemon/notice_exceptions.go outbox.reholdNotice store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.cancelRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",

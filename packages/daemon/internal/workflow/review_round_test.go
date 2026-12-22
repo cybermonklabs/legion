@@ -134,8 +134,10 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: before.Claim,
 				}))
 				after, start := reviewerEntry(t, pool), onlyReviewerStart(t, pool)
-				if after.Ref != before.Ref || after.Entry != before.Entry || !start.ResendEntry || start.Entry != before.Entry.Entry {
-					t.Fatalf("retry queued %+v and left %+v, want the unchanged reviewer entry %+v", start, after, before)
+				want := before.Entry
+				want.Given = strings.TrimRight(before.Entry.Task, " ") + reviewOperatorRetrySuffix
+				if after.Ref != before.Ref || after.Entry != want || !start.ResendEntry || start.Entry != before.Entry.Entry {
+					t.Fatalf("retry queued %+v and left %+v, want the original reviewer run with retry evidence %+v", start, after, want)
 				}
 				return pool, strings.TrimSuffix(before.Entry.Task, reviewedPartOf(commitNamed(row)))
 			},

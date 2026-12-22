@@ -533,9 +533,10 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	if !runsFreeAt(s.Tasks, t.ID, t.At) {
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
 	}
-	// An open child that holds the step's phase holds the retried start for the children, as the
-	// engine's retry of the phase did (childrenHoldingSamePhaseStart), its reason the retry's.
-	if (&stepping{s: s}).childrenHold(t, step.Phase) {
+	// A retry of the open entry from retro or merging retains that entry's exemption.
+	// Other retries and first entries still wait for open children where the phase requires it.
+	fromAccepted := ran && run.Entry != 0 && !run.Ended && (run.From == Retro || run.From == Merging)
+	if !fromAccepted && (&stepping{s: s}).childrenHold(t, step.Phase) {
 		return restart{kind: restartAwaitChildren, ti: ti, reason: r.Reason}
 	}
 	if !ran || run.Entry == 0 {

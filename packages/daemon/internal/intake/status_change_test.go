@@ -440,3 +440,15 @@ func TestAPersonsStatusThroughABearerIsNoSessionsStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestAStatusChangeCannotReadAPersonFromItsBearerField(t *testing.T) {
+	t.Parallel()
+	var change StatusChange
+	raw := []byte(`{"Actor":{"Kind":"session","ID":"ses-1"},"BearerPerson":"a-person"}`)
+	if err := json.Unmarshal(raw, &change); err != nil {
+		t.Fatal(err)
+	}
+	if change.Actor.ID != "ses-1" || change.ByPerson() || change.Person() != "" {
+		t.Fatalf("decoded %+v; want the session without a proved person", change)
+	}
+}

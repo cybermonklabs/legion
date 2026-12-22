@@ -317,15 +317,39 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	t.Run("the owning architect of a parent held before its retro records the defect", func(t *testing.T) {
+	t.Run("the owning architect records a defect after the parent's saved retro starts", func(t *testing.T) {
 		t.Parallel()
-		h, _, _ := statusHarness(t)
+		h, handlers, statuses := statusHarness(t)
+		// Migration 20261222065143_obsolete_holds saves the unentered retro as the default
+		// task's child-input wait. The child still has work and the parent is not in retro.
 		setIssue(t, h, statusRoot, func(issue *record.Issue) {
-			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+			issue.Phase = phase.AwaitingChildren
+			issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Retro, Since: time.Now().UTC()})
 		})
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.AwaitingChildren || got.Hold != nil ||
+			got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Retro || record.Accepted(*got) {
+			t.Fatalf("%s stands in %s with hold %+v and wait %+v, want an unaccepted parent waiting to start retro", statusRoot, got.Phase, got.Hold, got.ChildrenWait)
+		}
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-		if answer := answeredDefect(t, reportDefectAs(h, architect.grant(t), statusRoot, defectText, defectHead, "")); answer.State != "recorded" {
-			t.Fatalf("answer = %+v, want recorded", answer)
+		refused(t, reportDefectAs(h, architect.grant(t), statusRoot, defectText, defectHead, ""), http.StatusConflict, "DEFECT_BEFORE_LAST_STEP")
+		if rows := defectRows(t, h, statusRoot); len(rows) != 0 {
+			t.Fatalf("defects before the saved retro starts = %+v, want none", rows)
+		}
+
+		dispatchStatusMove(t, h, handlers, statuses, statusChild, "done")
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Retro || got.ChildrenWait != nil {
+			t.Fatalf("%s after its child leaves stands in %s with wait %+v, want retro with no wait", statusRoot, got.Phase, got.ChildrenWait)
+		}
+		answer := answeredDefect(t, reportDefectAs(h, architect.grant(t), statusRoot, defectText, defectHead, ""))
+		if answer.State != "recorded" || answer.Defect == "" || answer.NextChange == nil || *answer.NextChange != 2 {
+			t.Fatalf("answer = %+v, want state recorded, an id and nextChange 2", answer)
+		}
+		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || strconv.FormatInt(rows[0].id, 10) != answer.Defect ||
+			rows[0].role != "architect" || rows[0].text != defectText || rows[0].head != defectHead {
+			t.Fatalf("defects = %+v, want the one defect %s the architect reported at %s", rows, answer.Defect, defectHead)
+		}
+		if at := issuePhaseOf(t, h, statusRoot); at != phase.Retro {
+			t.Fatalf("%s after the report stands in %s, want retro: the call moves no phase", statusRoot, at)
 		}
 		if got := noticesOfKindOn(t, h, statusRoot, "defect-reported"); got != 0 {
 			t.Fatalf("defect-reported notices = %d, want none: the architect reported it itself", got)

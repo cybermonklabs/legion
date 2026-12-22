@@ -22,11 +22,6 @@ func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase = at })
 }
 
-func holdFrom(t *testing.T, h *harness, key string, at phase.Phase) {
-	t.Helper()
-	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase, issue.Hold = phase.Held, &record.Hold{From: at} })
-}
-
 // ownersBacklog is the owning architect's own write of backlog on key in Dispatch, as the event
 // consumer delivers it. Dispatch shows the write at the issue's next sequence, and the write's
 // event, whose actor is owner's session, is applied through handlers, the daemon's own chain. The
@@ -61,6 +56,7 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	}{
 		{role: "implementer", typ: plan.TypeImplementation, agent: "implementer"},
 		{role: "reviewer", typ: plan.TypeReview, agent: "reviewer"},
+		{role: "acceptance", key: "owner", typ: plan.TypeReview},
 	}
 	implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	seed := func(t *testing.T) (*harness, liveClaim) {
@@ -75,6 +71,24 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 		}
 		seedOwnerActPlan(t, h, statusRoot, ownerActTaskSeed{id: "a", steps: steps})
 		return h, architect
+	}
+	// A run from before retros ran beside their merges still enters retro at sign-off.
+	signOffIntoRetro := func(t *testing.T, h *harness, architect liveClaim) {
+		t.Helper()
+		acceptPhase(t, h, statusRoot, phase.Accepting)
+		answer := h.request(http.MethodPost, "/legion/v1/signoff", SignOffRequest{
+			GrantID: architect.grant(t), Issue: statusRoot,
+		}, nil)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("sign-off of %s = %d %s, want 200", statusRoot, answer.Code, answer.Body)
+		}
+		if at := issuePhaseOf(t, h, statusRoot); at != phase.Retro {
+			t.Fatalf("%s after sign-off stands in %s, want retro", statusRoot, at)
+		}
+		run := entryRunOf(t, h, statusRoot, claim.RoleImplementer)
+		if run.Mark != record.RunOpen || run.Ref.Kind() != record.PlaceRetro || run.Entry.Entry == 0 {
+			t.Fatalf("the implementer's run after sign-off = %+v, want an open retro entry", run)
+		}
 	}
 	// moveBack is grant's request_backward_move of the root to implementing: an architect's names
 	// the root as issue, and a phase worker's names none, since it moves its own issue.
@@ -91,8 +105,11 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 		if recorder := moveBack(t, h, grant, ""); recorder.Code != http.StatusOK {
 			t.Fatalf("the %s's move of %s back = %d %s, want 200", role, statusRoot, recorder.Code, recorder.Body)
 		}
-		if got := planTasksOf(t, h, statusRoot)["a"]; got.Place != implementing {
-			t.Fatalf("task a of %s after the %s's move back = %+v, want it at its implementing step", statusRoot, role, got)
+		if got := planTasksOf(t, h, statusRoot)["a"]; got.State != record.TaskRunning || got.Place != implementing {
+			t.Fatalf("task a of %s after the %s's move back = %+v, want it running at its implementing step", statusRoot, role, got)
+		}
+		if at := issuePhaseOf(t, h, statusRoot); at != phase.Implementing {
+			t.Fatalf("%s after the %s's move back stands in %s, want implementing", statusRoot, role, at)
 		}
 	}
 
@@ -105,7 +122,11 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			h, architect := seed(t)
-			acceptPhase(t, h, statusRoot, tc.at)
+			if tc.at == phase.Retro {
+				signOffIntoRetro(t, h, architect)
+			} else {
+				acceptPhase(t, h, statusRoot, tc.at)
+			}
 
 			// The architect's own move back is refused outside accepting, and moves nothing.
 			refused(t, moveBack(t, h, architect.grant(t), statusRoot), http.StatusConflict, "BACKWARD_REFUSED")
@@ -117,14 +138,21 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 		})
 	}
 
-	t.Run("held from retro", func(t *testing.T) {
-		h, _ := seed(t)
-		holdFrom(t, h, statusRoot, phase.Retro)
-
+	t.Run("stopped from retro", func(t *testing.T) {
+		h, architect := seed(t)
+		signOffIntoRetro(t, h, architect)
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+		if stopped := stopTask(h, architect.grant(t), statusRoot, "a"); stopped.Code != http.StatusOK {
+			t.Fatalf("stop task a of %s = %d %s, want 200", statusRoot, stopped.Code, stopped.Body)
+		}
+
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
-		if got := readIssue(t, h, statusRoot); got.Phase != phase.Held {
-			t.Fatalf("%s after the refused move stands in %s, want held", statusRoot, got.Phase)
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Held || got.Hold == nil ||
+			got.Hold.Reason != record.HoldTaskStopped || got.Hold.From != phase.Retro {
+			t.Fatalf("%s after the refused move stands in %s with hold %+v, want stopped from retro", statusRoot, got.Phase, got.Hold)
+		}
+		if got := planTasksOf(t, h, statusRoot)["a"]; got.State != record.TaskStopped || got.Place.Kind != record.PlaceRetro {
+			t.Fatalf("task a of %s after the refused move = %+v, want it still stopped at retro", statusRoot, got)
 		}
 	})
 }

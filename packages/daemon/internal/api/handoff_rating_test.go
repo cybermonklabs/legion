@@ -46,10 +46,9 @@ func ratedAs(fact intake.HandoffComplete, score int, reason string) bool {
 // issue for it: which completion ends the retro is the workflow's to judge where it ends it
 // (TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn). So the fact the route applies
 // carries a rating of a right form as the completion named it, and that the claim must rate,
-// wherever the route read the issue: in retro, past it in merging, and held from it. The workflow
-// writes it on the retro's record for the completion in retro alone: that completion moves the
-// issue on to merging (TriggerRetroCompleted), so a late one finds the implementer's retro
-// standing and is answered as the same completion (TestARatedRetroSentAgainKeepsItsFirstRating).
+// wherever the route read the issue: in retro, past it in merging, and stopped from retro.
+// Only the completion that ends the retro writes its rating and moves the issue to merging
+// (TriggerRetroCompleted). A retry finds the same completion (TestARatedRetroSentAgainKeepsItsFirstRating).
 func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -58,14 +57,14 @@ func TestTheRetrosAgentGivesTheRating(t *testing.T) {
 	}{
 		{name: "in retro", at: phase.Retro},
 		{name: "in merging", at: phase.Merging},
-		{name: "held from its retro", at: phase.Retro, held: true},
+		{name: "stopped from its retro", at: phase.Retro, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, "LEGION-208", tc.at)
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 			if tc.held {
-				holdFrom(t, h, "LEGION-208", tc.at)
+				heldByStop(t, h, "LEGION-208", tc.at)
 			}
 
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee",
@@ -675,33 +674,33 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 	}{Cases: cases})
 }
 
-// unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
-// transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
-// gives the issue back the phase it was held from, as a release of the hold in place leaves it
-// (recordtest.SeedAt, which releases its task there): the release committing after the completion
-// route read the issue held and before the fact took the lock every fact applies under. So the
-// route reads one phase and the workflow core another.
-type unholding struct {
+// stoppingBeforeCompletion stands the task where its owner's stop leaves it, after the route
+// reads it in retro and before the workflow judges the completion in the fact transaction.
+type stoppingBeforeCompletion struct {
 	workflowcore.CompletionRunner
-	pool  store.TxPool
-	retry map[string]bool
+	pool store.TxPool
+	stop map[string]bool
 }
 
-func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
-	if u.retry[subject] {
-		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+func (s stoppingBeforeCompletion) Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if s.stop[subject] {
+		if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			issue, err := records.Issue(ctx, tx, subject)
-			if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+			if err != nil {
 				return err
 			}
-			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
+			if issue == nil || issue.Phase != phase.Retro {
+				return fmt.Errorf("stop %s before its completion: expected it in retro, got %+v", subject, issue)
+			}
+			issue.Hold = &record.Hold{From: phase.Retro, Reason: record.HoldTaskStopped}
+			_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Held)
 			return err
 		}); err != nil {
 			return corerun.Result[composed.WorkflowEffect]{}, err
 		}
 	}
-	return u.CompletionRunner.Apply(ctx, subject, key, e)
+	return s.CompletionRunner.Apply(ctx, subject, key, e)
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -730,45 +729,32 @@ func completionSpent(t *testing.T, h *harness, key string) bool {
 
 // The rating of the plan is judged where the retro ends: on the issue as the completion's own
 // transaction reads it, under the lock every fact applies under, where the workflow ends the
-// retro (TriggerRetroCompleted). The route reads the issue before that lock, and the issue can
-// move between the two reads: a release of a hold in place puts the issue back in its phase at the
-// same generation. unholding plays that release inside the fact's transaction for the rows
-// retried, so the route reads the issue held and the workflow reads the phase it was held from.
-// Each row is an issue of its own, worked by an implementer whose claim is
-// live and records the plugin contract the row names.
-//   - A rated completion from a plugin that must rate, read held and judged in retro: the retro
-//     ends with its rating written, in one rated step record.
-//   - Its unrated twin: PLAN_RATING_REQUIRED, naming the retro the workflow read, with nothing
-//     recorded: no completion on the implementer's row, no rated record, and the fact left
+// retro (TriggerRetroCompleted). The route reads the issue before that lock. In two cases the
+// owner stops the task in between: even though the route saw retro, the workflow refuses both
+// completions before it checks for a rating. Each case has a live implementer claim.
+//   - A rated retro completion writes one rated step record.
+//   - Its unrated twin is refused PLAN_RATING_REQUIRED with nothing recorded and the fact
 //     unspent. The same completion, rated, is then taken.
-//   - A held issue's rated and unrated completions, with no retry: the workflow's own refusal of a
-//     held issue (HANDOFF_NOT_CURRENT_PHASE) comes before any rule of the rating.
-//   - An unrated completion from a plugin before the rating, in retro: taken, with no rating.
-//   - A rated completion read held and judged in implementing: PLAN_RATING_UNEXPECTED, naming
-//     implementing, the phase the workflow read, with nothing recorded.
+//   - Rated and unrated completions racing an owner's stop are refused HANDOFF_NOT_CURRENT_PHASE
+//     before any rating rule.
+//   - An unrated retro completion from an older plugin is taken with no rating.
+//   - A rating on an implementation completion is refused PLAN_RATING_UNEXPECTED, naming
+//     implementing, with nothing recorded and the fact unspent.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
-	// standing is how the issue stands when its completion is sent: in its phase, held from it, or
-	// held from it and retried inside the fact's transaction before the workflow reads it.
-	type standing int
-	const (
-		inPhase standing = iota
-		held
-		retried
-	)
 	retroDone := func(liveClaim) HandoffCompleteRequest {
 		return HandoffCompleteRequest{Summary: "retro done", Commit: "c0ffee"}
 	}
 	implemented := func(c liveClaim) HandoffCompleteRequest {
 		return HandoffCompleteRequest{Summary: "implemented", Commit: headSHA, Report: c.report("implement", 1)}
 	}
-	retry := map[string]bool{}
+	stop := map[string]bool{}
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) {
-		o.Completions = unholding{CompletionRunner: o.Completions, pool: o.Pool, retry: retry}
+		o.Completions = stoppingBeforeCompletion{CompletionRunner: o.Completions, pool: o.Pool, stop: stop}
 	})
 	for i, row := range []struct {
 		name     string
 		at       phase.Phase
-		stands   standing
+		stopped  bool
 		contract int
 		request  func(liveClaim) HandoffCompleteRequest
 		rated    bool
@@ -779,17 +765,17 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 		standAt      phase.Phase
 		ratedRecords int
 	}{
-		{name: "a rated completion from a plugin that must rate, its hold retried after the route read it", at: phase.Retro, stands: retried,
-			contract: DaemonAPIVersion(), request: retroDone, rated: true, status: http.StatusOK, standAt: phase.Merging, ratedRecords: 1},
-		{name: "its unrated twin", at: phase.Retro, stands: retried, contract: DaemonAPIVersion(), request: retroDone,
+		{name: "a rated completion from a plugin that must rate", at: phase.Retro, contract: DaemonAPIVersion(), request: retroDone,
+			rated: true, status: http.StatusOK, standAt: phase.Merging, ratedRecords: 1},
+		{name: "its unrated twin", at: phase.Retro, contract: DaemonAPIVersion(), request: retroDone,
 			status: http.StatusBadRequest, code: "PLAN_RATING_REQUIRED", says: "this completion of phase retro of %s carries no rating of the plan", standAt: phase.Retro},
-		{name: "a rated completion of an issue held from its retro", at: phase.Retro, stands: held, contract: DaemonAPIVersion(), request: retroDone, rated: true,
+		{name: "a rated completion after the owner stops the retro", at: phase.Retro, stopped: true, contract: DaemonAPIVersion(), request: retroDone, rated: true,
 			status: http.StatusConflict, code: "HANDOFF_NOT_CURRENT_PHASE", standAt: phase.Held},
-		{name: "an unrated completion of an issue held from its retro", at: phase.Retro, stands: held, contract: DaemonAPIVersion(), request: retroDone,
+		{name: "an unrated completion after the owner stops the retro", at: phase.Retro, stopped: true, contract: DaemonAPIVersion(), request: retroDone,
 			status: http.StatusConflict, code: "HANDOFF_NOT_CURRENT_PHASE", standAt: phase.Held},
-		{name: "an unrated completion from a plugin before the rating, in retro", at: phase.Retro, stands: inPhase, contract: PlanRatingContract - 1, request: retroDone,
+		{name: "an unrated completion from a plugin before the rating, in retro", at: phase.Retro, contract: PlanRatingContract - 1, request: retroDone,
 			status: http.StatusOK, standAt: phase.Merging},
-		{name: "a rated completion judged in implementing, its hold retried after the route read it", at: phase.Implementing, stands: retried,
+		{name: "a rated completion judged in implementing", at: phase.Implementing,
 			contract: DaemonAPIVersion(), request: implemented, rated: true, status: http.StatusBadRequest, code: "PLAN_RATING_UNEXPECTED",
 			says: "this completion of phase implementing of %s names planRating or planReason", standAt: phase.Implementing},
 	} {
@@ -809,10 +795,7 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.PluginContract != row.contract {
 				t.Fatalf("the claim is %s at contract %d, want working at %d: this row proves nothing", c.State, c.PluginContract, row.contract)
 			}
-			if row.stands != inPhase {
-				holdFrom(t, h, key, row.at)
-			}
-			retry[key] = row.stands == retried
+			stop[key] = row.stopped
 			if row.rated {
 				req.PlanRating, req.PlanReason = new(3), new("The plan fit the work but for its tests.")
 			}
@@ -847,6 +830,9 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			rated := row.request(implementer)
 			rated.GrantID, rated.PlanRating, rated.PlanReason = implementer.grant(t), new(4), new("The plan fit the work.")
 			completion(t, h.complete(rated))
+			if at := issuePhaseOf(t, h, key); at != phase.Merging {
+				t.Fatalf("%s after the rated completion stands in %s, want merging", key, at)
+			}
 			if got := ratedStepRecords(t, h, key); got != 1 {
 				t.Fatalf("after the rated completion %s has %d rated step records, want 1", key, got)
 			}

@@ -124,7 +124,8 @@ func nextChangeDiagnosisChange(t *testing.T, options doneByChecksOptions) (*done
 		t.Fatalf("the predecessor lacks a retained complete merge or already has a change: %+v", predecessor)
 	}
 
-	failed := r.awaitResultFact(r.recordCheck("c-live", "fail", r.standIn.commitOnMain(doneByChecksLaterCommit)))
+	failedResult := r.recordCheck("c-live", "fail", r.standIn.commitOnMain(doneByChecksLaterCommit))
+	failed := r.awaitResultFact(failedResult)
 	r.awaitCloseRead(key, "the real failing result", failed, cLiveFails)
 	r.awaitIssue(key, "the check-created next change", func(issue api.Issue) error {
 		if issue.Generation != predecessor.Generation+1 || issue.Phase != phase.Planning {
@@ -137,8 +138,7 @@ func nextChangeDiagnosisChange(t *testing.T, options doneByChecksOptions) (*done
 	if baseline.issue.Phase != phase.Implementing || baseline.issue.NextChange != baseline.issue.Generation ||
 		baseline.issue.NextChanges != predecessor.NextChanges+1 || baseline.issue.Merge != predecessor.Merge ||
 		baseline.issue.NextChangeFollows != predecessor.Merge.Number || baseline.issue.NextChangeFollowsRepo != predecessor.Merge.Repo ||
-		baseline.pull != nil || len(baseline.defects) != 1 || baseline.defects[0].Kind != record.DefectKindCheck ||
-		baseline.defects[0].Check != "c-live" || baseline.defects[0].CarriedBy != baseline.issue.Generation {
+		baseline.pull != nil || !nextChangeDiagnosisOnlyCheck(baseline, failedResult, baseline.issue.Generation) {
 		t.Fatalf("the fixture did not create a no-PR implementing change carrying only c-live at the retained merge: %+v", baseline)
 	}
 	if !slices.ContainsFunc(baseline.wait.Checks, func(check record.WaitCheck) bool {
@@ -225,24 +225,59 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	r, first := nextChangeDiagnosisChange(t, doneByChecksOptions{beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
 		r.cfg.AdmissionCap = 1
 	}})
-	key := r.key
-	r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(key), doneByChecksSecondHead)
+	key, branch := r.key, claim.IssueBranch(r.key)
+	// Let a real close read see the passed head while its own pull request is still open.
+	nextChangeDiagnosisHoldReads(r)
+	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	r.awaitProcessed("github", r.publishPullAs(doneByChecksSecondPull, "opened", "diagnosis-own-opened"))
+	var passedBefore time.Time
 	for _, check := range []string{"c-unit", "c-preview"} {
-		r.awaitResultFact(r.recordCheck(check, "pass", doneByChecksSecondHead))
+		passedBefore = r.awaitResultFact(r.recordCheck(check, "pass", doneByChecksSecondHead))
 	}
 	r.walkImplementing(doneByChecksSecondHead)
 	r.walkTesting(doneByChecksSecondHead)
 	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.heldOutbox.releaseKind(key, record.OutboxKindCloseRead)
+	r.awaitCloseRead(key, "the passed head before its own merge", passedBefore, func(read doneByChecksRead) error {
+		want := record.UnmergedHead{Task: planmodel.DefaultTask, Head: doneByChecksSecondHead}
+		if read.generation != first.issue.Generation || !slices.Contains(read.answer.Unmerged, want) {
+			return fmt.Errorf("generation %d, unmerged heads %+v, want generation %d with %+v", read.generation, read.answer.Unmerged, first.issue.Generation, want)
+		}
+		return nil
+	})
+	unmerged := nextChangeDiagnosisSnapshot(r)
+	if unmerged.issue.Phase != phase.Merging || unmerged.issue.NextChange != first.issue.Generation ||
+		!nextChangeDiagnosisOwnRow(unmerged.pull, doneByChecksSecondPull, branch, doneByChecksSecondHead, record.PullRequestOpen) ||
+		!nextChangeDiagnosisOnlyCheck(unmerged, first.defects[0].Result, first.issue.Generation) {
+		t.Fatalf("the pre-merge read must leave generation %d merging on its own open #%d with only the original c-live reason: %+v",
+			first.issue.Generation, doneByChecksSecondPull, unmerged)
+	}
 	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("generation %d's merger completion = %d %s, want 200", first.issue.Generation, status, body)
 	}
-	r.awaitCloseRead(key, "generation 2's own merge", merged, namesMerge("c-live", doneByChecksSecondMerge))
+	r.awaitCloseRead(key, "generation 2's own merge", merged, func(read doneByChecksRead) error {
+		if err := namesMerge("c-live", doneByChecksSecondMerge)(read); err != nil {
+			return err
+		}
+		block, _ := read.check("c-live")
+		if read.generation != first.issue.Generation || len(read.answer.Unmerged) != 0 ||
+			block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonNoResult {
+			return fmt.Errorf("own merge at generation %d: c-live = %+v, unmerged heads = %+v; want generation %d, no new result and no unmerged heads",
+				read.generation, block.PassStands, read.answer.Unmerged, first.issue.Generation)
+		}
+		return nil
+	})
 	r.awaitIssue(key, "generation 2's own merge", inVerifying)
-	predecessor := r.issueRow(key)
-	if predecessor.Generation != first.issue.Generation || predecessor.NextChange != 0 || predecessor.Merge.Number != doneByChecksSecondPull {
-		t.Fatalf("the predecessor = %+v, want generation %d at the merge of #%d with no change open", predecessor, first.issue.Generation, doneByChecksSecondPull)
+	settled := nextChangeDiagnosisSnapshot(r)
+	predecessor := settled.issue
+	if predecessor.Generation != first.issue.Generation || predecessor.NextChange != 0 || predecessor.NextChanges != first.issue.NextChanges ||
+		predecessor.Merge.Number != doneByChecksSecondPull || predecessor.Merge.SHA != doneByChecksSecondMerge ||
+		!nextChangeDiagnosisOwnRow(settled.pull, doneByChecksSecondPull, branch, doneByChecksSecondHead, record.PullRequestMerged) ||
+		!settled.pull.MergedAsOwn || len(settled.defects) != 0 || settled.wait.Ended == nil ||
+		settled.wait.Ended.Generation != first.issue.Generation || settled.wait.Ended.PullRequest != doneByChecksSecondPull {
+		t.Fatalf("the predecessor = %+v, want generation %d resolved by its own merge of #%d with no open reason or change",
+			settled, first.issue.Generation, doneByChecksSecondPull)
 	}
 
 	// A root waiting for its design approval holds the rig's one admission slot, so the next change
@@ -254,7 +289,8 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, filler.Key+" to hold the only admission slot", func() bool {
 		return slices.Contains(r.d.state().Admission.Active, filler.Key)
 	})
-	failed := r.awaitResultFact(r.recordCheck("c-live", "fail", r.standIn.commitOnMain(doneByChecksSecondPassCommit)))
+	failedResult := r.recordCheck("c-live", "fail", r.standIn.commitOnMain(doneByChecksSecondPassCommit))
+	failed := r.awaitResultFact(failedResult)
 	r.awaitCloseRead(key, "the failure after generation 2's merge", failed, cLiveFails)
 	change := predecessor.Generation + 1
 	r.awaitIssue(key, "the next change after generation 2's merge", func(issue api.Issue) error {
@@ -265,7 +301,8 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	})
 	opened := nextChangeDiagnosisSnapshot(r)
 	if opened.issue.NextChange != change || opened.issue.NextChanges != predecessor.NextChanges+1 || opened.issue.Merge != predecessor.Merge ||
-		opened.pull != nil || opened.plan != nil || len(opened.defects) != 1 || opened.defects[0].Check != "c-live" || opened.defects[0].CarriedBy != change {
+		opened.issue.NextChangeFollowsRepo != predecessor.Merge.Repo || opened.issue.NextChangeFollows != predecessor.Merge.Number ||
+		opened.pull != nil || opened.plan != nil || !nextChangeDiagnosisOnlyCheck(opened, failedResult, change) {
 		t.Fatalf("the fixture did not open a no-PR change %d carrying only c-live before its first step: %+v", change, opened)
 	}
 	owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
@@ -288,11 +325,14 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	}
 	subjects := []string{nextChangeDiagnosisForeignHead}
 	if ownRow {
-		r.standIn.open(nextChangeDiagnosisOwnPull, claim.IssueBranch(key), nextChangeDiagnosisOwnHead)
+		r.standIn.open(nextChangeDiagnosisOwnPull, branch, nextChangeDiagnosisOwnHead)
 		r.awaitProcessed("github", r.publishPullAs(nextChangeDiagnosisOwnPull, "opened", "diagnosis-own-row-opened"))
 		subjects = append(subjects, nextChangeDiagnosisOwnHead)
 	}
 	before := nextChangeDiagnosisSnapshot(r)
+	if before.issue.NextChange != change || !nextChangeDiagnosisOnlyCheck(before, failedResult, change) {
+		t.Fatalf("before the foreign pull request, want only the new c-live failure in change %d: %+v", change, before)
+	}
 	switch {
 	case plan == nextChangeDiagnosisNoPlanRows && before.plan != nil:
 		t.Fatalf("the change held before its first step holds a plan: %+v", before.plan)
@@ -300,10 +340,8 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 		t.Fatalf("the change does not hold its owner's plan of task %s: %+v", planmodel.DefaultTask, before.plan)
 	case plan != nextChangeDiagnosisNoPlanRows && before.plan.Tasks[0].State != record.TaskStopped:
 		t.Fatalf("the owner's task is not stopped: %+v", before.plan.Tasks[0])
-	case ownRow && !slices.ContainsFunc(before.pulls, func(pull string) bool {
-		return strings.Contains(pull, fmt.Sprintf("#%d from %s,", nextChangeDiagnosisOwnPull, claim.IssueBranch(key)))
-	}):
-		t.Fatalf("the record holds no row of #%d on %s: %v", nextChangeDiagnosisOwnPull, claim.IssueBranch(key), before.pulls)
+	case ownRow && !nextChangeDiagnosisOwnRow(before.pull, nextChangeDiagnosisOwnPull, branch, nextChangeDiagnosisOwnHead, record.PullRequestOpen):
+		t.Fatalf("the record holds no own open pull request #%d on %s: %+v", nextChangeDiagnosisOwnPull, branch, before)
 	}
 
 	nextChangeDiagnosisHoldReads(r)
@@ -332,6 +370,17 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	}
 	if t.Failed() {
 		t.FailNow()
+	}
+	atForeignMerge := nextChangeDiagnosisSnapshot(r)
+	foreignRow := fmt.Sprintf("%s#%d from ", liveRepo, nextChangeDiagnosisForeignPull)
+	if slices.ContainsFunc(atForeignMerge.pulls, func(pull string) bool { return strings.HasPrefix(pull, foreignRow) }) {
+		t.Fatalf("the prose-attributed foreign pull request on %s became a daemon pull request row: %v",
+			nextChangeDiagnosisForeignBranch, atForeignMerge.pulls)
+	}
+	if atForeignMerge.issue.NextChange != change || !nextChangeDiagnosisOnlyCheck(atForeignMerge, failedResult, change) ||
+		(ownRow && !nextChangeDiagnosisOwnRow(atForeignMerge.pull, nextChangeDiagnosisOwnPull, branch, nextChangeDiagnosisOwnHead, record.PullRequestOpen)) ||
+		(!ownRow && atForeignMerge.pull != nil) {
+		t.Fatalf("the foreign merge changed the own pull request or the c-live reason of change %d: %+v", change, atForeignMerge)
 	}
 	if plan == nextChangeDiagnosisRestartedTask {
 		revised := owner.upload("plan.md", textPlan(planmodel.DefaultTask, "implementer tester", nextChangeDiagnosisTaskText), owner.live(document.id).Token)
@@ -369,8 +418,8 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	r.awaitCloseRead(key, stage, passedAt, eachPasses("c-unit", "c-preview", "c-live"))
 	kept := nextChangeDiagnosisSnapshot(r)
 	nextChangeDiagnosisIdentity(t, opened.issue, kept.issue)
-	if kept.issue.NextChange != change || kept.pull == nil || kept.pull.Number != nextChangeDiagnosisOwnPull ||
-		kept.pull.State != record.PullRequestOpen || kept.wait.Unread != nil || len(kept.wait.Checks) != 0 {
+	if kept.issue.NextChange != change || !nextChangeDiagnosisOwnRow(kept.pull, nextChangeDiagnosisOwnPull, branch, nextChangeDiagnosisOwnHead, record.PullRequestOpen) ||
+		kept.wait.Unread != nil || len(kept.wait.Checks) != 0 {
 		t.Fatalf("after %s the change = %+v, want change %d open on its own open #%d alone, on a counted read with no check waiting",
 			stage, kept, change, nextChangeDiagnosisOwnPull)
 	}
@@ -408,6 +457,7 @@ func nextChangeDiagnosisAttribution(key, repo string, number int, added bool) fu
 			Repo   string  `json:"repo"`
 			Number int     `json:"number"`
 			From   *string `json:"from"`
+			Source string  `json:"source"`
 			To     *string `json:"to"`
 		}
 		if event.Type != "issue.pull_request_attribution_changed" || json.Unmarshal(event.Payload, &payload) != nil ||
@@ -415,7 +465,7 @@ func nextChangeDiagnosisAttribution(key, repo string, number int, added bool) fu
 			return false
 		}
 		if added {
-			return payload.To != nil && *payload.To == key
+			return payload.To != nil && *payload.To == key && payload.Source == "title_body"
 		}
 		return payload.From != nil && *payload.From == key && payload.To == nil
 	}
@@ -504,6 +554,18 @@ func nextChangeDiagnosisSnapshot(r *doneByChecksRig) nextChangeDiagnosisState {
 		t.Fatal(err)
 	}
 	return state
+}
+
+func nextChangeDiagnosisOwnRow(pull *record.PullRequest, number int, branch, head string, state record.PullRequestState) bool {
+	return pull != nil && pull.Repo == liveRepo && pull.Number == number && pull.Branch == branch && pull.HeadSHA == head && pull.State == state
+}
+
+func nextChangeDiagnosisOnlyCheck(state nextChangeDiagnosisState, result string, generation uint64) bool {
+	if len(state.defects) != 1 {
+		return false
+	}
+	defect := state.defects[0]
+	return defect.Kind == record.DefectKindCheck && defect.Check == "c-live" && defect.Result == result && defect.CarriedBy == generation
 }
 
 func nextChangeDiagnosisIdentity(t *testing.T, before, after record.Issue) {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -206,7 +207,7 @@ func checkFirstChildAfterItsTreesCleanup(t *testing.T, parent string, file func(
 	mnwRootAtDone(t, pool, "in_progress", true, false)
 	before := mnwLifecycle(t, pool)
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, t.Context()), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
 	})

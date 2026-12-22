@@ -257,11 +257,21 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			if generation != 2 || checks.issueRow(r.key).NextChange != generation {
 				t.Fatalf("production failure did not start next change 2: %+v", checks.issueRow(r.key))
 			}
+			child := ""
 			if children {
-				checks.childFiled(doneByChecksIssueSpec{title: "The child keeps working", number: r.number + 1, head: doneByChecksGearsHead})
-				r.waitPhase(phase.AwaitingChildren)
+				child = checks.childFiled(doneByChecksIssueSpec{title: "The child keeps working", number: r.number + 1, head: doneByChecksGearsHead})
+				// The open child holds the next start, not the planner's running step.
+				if before := checks.issueRow(r.key); before.Phase != phase.Planning || before.ChildrenWait != nil {
+					t.Fatalf("%s while its planner is working and %s is open: phase %s, wait %+v; want planning with no wait",
+						r.key, child, before.Phase, before.ChildrenWait)
+				}
+				r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.AwaitingChildren)
 			}
 			parent := checks.issueRow(r.key)
+			if held := parent.ChildrenWait; children &&
+				(held == nil || held.Start != phase.Implementing || !slices.Equal(held.Children, []string{child})) {
+				t.Fatalf("%s after planning: wait %+v, want the start of implementing held by %s", r.key, held, child)
+			}
 			taskState := func(key string, gen uint64) string {
 				t.Helper()
 				var tasks strings.Builder
@@ -279,10 +289,8 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				t.Fatalf("next change has no unfinished task: %s", work)
 			}
 			childWork := ""
-			child := ""
 			var childGeneration uint64
 			if children {
-				child = checks.issues[len(checks.issues)-1].key
 				childGeneration = checks.issueRow(child).Generation
 				childWork = taskState(child, childGeneration)
 			}
@@ -641,9 +649,10 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			checks.awaitCloseRead(r.key, "fresh production recovery", reported, eachPasses(doneByChecksCheck, "c-sibling"))
 			checks.awaitIssue(r.key, "fresh recovery ends the no-PR change", inPhase(phase.Verifying))
 			ended := checks.issueRow(r.key)
-			if ended.Generation != generation || ended.NextChange != 0 || ended.NextChanges != 1 ||
+			if ended.Generation != generation || ended.NextChange != 0 || ended.NextChanges != 1 || ended.ChildrenWait != nil ||
 				!strings.Contains(taskState(r.key, generation), `"done"`) {
-				t.Fatalf("fresh-recovery end: generation %d, change %d of %d, tasks %s", ended.Generation, ended.NextChange, ended.NextChanges, taskState(r.key, generation))
+				t.Fatalf("fresh-recovery end: generation %d, change %d of %d, child wait %+v, tasks %s",
+					ended.Generation, ended.NextChange, ended.NextChanges, ended.ChildrenWait, taskState(r.key, generation))
 			}
 			// A merge's end marks the carried failure merged (workflow's changeMerged); the end with no
 			// pull request leaves it unmerged and the retained merge as it stood.
@@ -659,7 +668,9 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				t.Fatalf("fresh-recovery end: carried failure %+v, retained merge %+v, want the failure unmerged and the merge %+v kept: an end with no pull request",
 					carried, ended.Merge, parent.Merge)
 			}
-			planner.endTurn()
+			if !children {
+				planner.endTurn()
+			}
 			freshRead("another result after the end")
 			if now := checks.issueRow(r.key); now.Generation != generation || now.NextChange != 0 || now.NextChanges != 1 {
 				t.Fatalf("ended work started another change: %+v", now)

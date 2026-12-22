@@ -1066,6 +1066,9 @@ type Store interface {
 	// reader of a phase worker's entry reads it from (Postgres.EntryRuns, RoleEntryRun,
 	// EntryRunAt).
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// GiveRunTask records a retry's work and pull request selection on the exact entry run,
+	// leaving the task the entry originally raised unchanged.
+	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
 	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
 	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
 	// keeps. Its generation comes from the stored task. The next start of the place clears it.

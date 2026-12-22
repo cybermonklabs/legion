@@ -245,6 +245,9 @@ type Run struct {
 	ReviewType bool
 	BeforeWait bool
 	Ended      bool
+
+	// From is the phase the recorded run's start moved the task from.
+	From Phase
 }
 
 type Row struct {

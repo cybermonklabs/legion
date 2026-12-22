@@ -47,9 +47,9 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // text, so what a claim behind its entry is sent is composed in one place however the start is
 // made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
 // launch budget is at risk. run is the run whose entry the claim is behind. rows is the issue's
-// phases rows where the caller read them in this fact (the ready's), nil for none, which the resume
-// task of a run that stores no task is composed from (resumeTaskFrom), so the ready reads the rows
-// once.
+// phases rows the caller already read, or nil to read them here if the resume needs them.
+// A resend with a retry reason records that task on the run without changing its entry
+// or original task. A resend without a reason leaves the saved retry alone.
 //
 // Every start it writes is a re-assertion (startMarks.reasserts), whichever door it came
 // through: the admission pass's sweep of the claims behind their entry, on every pass and on the
@@ -71,11 +71,20 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	marks.roundNamed = run.Entry.Task != ""
 	marks.reasserts = true
 	work := run.Entry.Task
+	givenPull := run.Entry.GivenPull
 	if work == "" {
-		var err error
-		// The resume task is composed for the role's own step, a later step of a join among them
-		// (TaskScope.of).
-		if work, err = e.resumeTaskFrom(ctx, tx, s.of(role), rows); err != nil {
+		// Use the same step and pull request for the resume text and the saved retry selection.
+		view := s.of(role)
+		pull, err := e.readTaskPull(ctx, tx, view, taskPull{})
+		if err != nil {
+			return err
+		}
+		givenPull = pull.snapshot()
+		work, err = e.resumeTaskOn(ctx, tx, view, rows, pull)
+		if err != nil {
+			return err
+		}
+		if work, err = e.withBaseMergeRun(ctx, tx, view.issue, view.workPhase(), work); err != nil {
 			return err
 		}
 		// The resume task of the reviewer, and of a review step of a role of the deployment or of
@@ -111,6 +120,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		// line end that closes that part stays and the send-time rewrite of a later text of the
 		// task (WithTaskText, SentTask) still finds the part.
 		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
+		if err := e.store.GiveRunTask(ctx, tx, run.Ref, work, givenPull); err != nil {
+			return err
+		}
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
 }

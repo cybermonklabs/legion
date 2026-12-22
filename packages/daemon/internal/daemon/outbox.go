@@ -1379,9 +1379,17 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
 		return true
 	}
-	var closed *closeSetBackRefusal
-	if row.Kind == record.OutboxKindDispatchStatus && errors.As(err, &closed) {
-		return true
+	if row.Kind == record.OutboxKindDispatchStatus {
+		var closed *closeSetBackRefusal
+		if errors.As(err, &closed) {
+			return true
+		}
+		// A close undo can still land while the recorded close waits. Its typed retry
+		// takes precedence over the general classification of the wrapped Dispatch refusal.
+		var undo *closeUndoRetry
+		if errors.As(err, &undo) {
+			return false
+		}
 	}
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:

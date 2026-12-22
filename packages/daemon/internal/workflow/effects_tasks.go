@@ -463,15 +463,12 @@ const baseMergeRun = "Test the head merged with the tip of the pull request's ba
 // at is testing, so a start of another phase, the admission pass's send of each owed entry among
 // them, reads nothing more.
 //
-// work carries no copy of the sentence: the sentence is a decoration of a send, the one of the
-// daemon's two made here, once, by the raise of a phase worker's entry (enter) and the send of the
-// phase's resume task (ResumeTask); the reviewer's round
-// sentences are the other, written after it (namingTheReviewRound). It is never part of the task
-// the record keeps as the one a role was given (record.RunEntry.Given) or the task a held start
-// keeps (record.ChildrenWait.Task), so a release that changes the sentence finds no copy of an
-// earlier one in either. An architect's task takes no sentence: enter calls this for a phase
-// worker alone, and the phases an architect works, admitted and
-// accepting, are not testing.
+// The base-merge sentence and the review round's sentences (namingTheReviewRound) are decorations
+// added when a start sends work. A new entry saves the undecorated work as RunEntry.Given and
+// the decorated task as RunEntry.Task. An explicit retry keeps Task and saves the resend with its
+// reason as Given (sendOwedEntry). A child-held start (record.ChildrenWait.Task) keeps neither
+// decoration so the return adds each only once. An architect's task takes no sentence: enter
+// calls this for a phase worker alone, and neither admitted nor accepting is testing.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {
 	if at != phase.Testing {
 		return work, nil

@@ -772,7 +772,7 @@ def acceptedReport (s : State) (t : Task) : Handoff :=
     let (word, writer) := handoffOf step.phase
     let word := if writer != step.role then "" else word
     { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-      verdict := row.verdict, summary := row.summary, body := row.report }
+      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- Go's `settleSignOffs` (`core/workflow/settle.go`), the owner's sign-off pass (INFRA-6532 S4). Where the tree does not
 linger and no hold on the acceptance holds it (`signOffHeld`), each task signed off (`signedOff`), in task order, moves

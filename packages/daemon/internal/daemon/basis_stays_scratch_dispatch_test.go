@@ -790,18 +790,28 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	}
 }
 
-// finishBasisPlanning completes the default task's planner step in this rig, which runs
-// no real planner. The real completion handler decides whether its next start can enter.
+// finishBasisPlanning records the held start without running admission. The pending seed
+// order tests drive the Dispatch status write and the seed separately.
 func (r *personHandoverRig) finishBasisPlanning(key, child string) {
 	r.t.Helper()
-	if issue := r.record(key); issue.Phase != phase.Planning {
-		r.t.Fatalf("%s stands at %s before planning completes, want planning even with %s open", key, issue.Phase, child)
+	r.finishBasisPlanningWith(key, child, func(fact intake.HandoffComplete) (intake.Result, error) {
+		return r.applyAsTheDaemon("api", "finish-planning-"+key, fact), nil
+	})
+}
+
+// finishBasisPlanningWith checks the wait committed by the planner's completion.
+func (r *personHandoverRig) finishBasisPlanningWith(key, child string, complete func(intake.HandoffComplete) (intake.Result, error)) {
+	t := r.t
+	t.Helper()
+	before := r.record(key)
+	if before.Phase != phase.Planning {
+		t.Fatalf("%s stands at %s before planning completes, want planning even with %s open", key, before.Phase, child)
 	}
-	if got := r.applyAsTheDaemon("api", "finish-planning-"+key, intake.HandoffComplete{
+	if got, err := complete(intake.HandoffComplete{
 		Issue: key, Role: claim.RolePlanner, Claim: r.roleToken(key, claim.RolePlanner),
-		Generation: r.record(key).Generation, Summary: "Planned.", HandoffRecord: "plan-" + key, HandoffVersion: 1,
-	}); got.Refusal != nil {
-		r.t.Fatalf("the planner's completion of %s was refused: %+v", key, got.Refusal)
+		Generation: before.Generation, Summary: "Planned.", HandoffRecord: "plan-" + key, HandoffVersion: 1,
+	}); err != nil || got.Refusal != nil {
+		t.Fatalf("the planner's completion of %s = %+v, %v; want it applied", key, got.Refusal, err)
 	}
 	issue := r.record(key)
 	if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Implementing ||
@@ -928,6 +938,7 @@ type pendingOptions struct {
 	noV4, noRequest bool
 	openedBefore    bool
 	member, sibling string
+	completeParent  func(intake.HandoffComplete) (intake.Result, error)
 }
 
 // pendingRun is one run of k11: R and P as a basisRun names them, the version of P's document the
@@ -1008,7 +1019,13 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			})
 			// The member does not interrupt R's planner. Finish planning so that the open
 			// member holds the default task at its next start.
-			r.finishBasisPlanning(run.root.Key, run.member.Key)
+			key, child := run.root.Key, run.member.Key
+			r.finishBasisPlanningWith(key, child, opt.completeParent)
+			// The completion commits the wait. A separate admission pass returns the slot.
+			settled(t, r.d, "release the admission slot of "+key+" while it stays in awaiting_children for "+child, func(s api.State) bool {
+				parent := s.Issues[key]
+				return parent.Phase == phase.AwaitingChildren && parent.Slot == nil && !slices.Contains(s.Admission.Active, key)
+			})
 		}
 		if opt.openedBefore {
 			r.moveRecord(run.root.Key, phase.Implementing)
@@ -1068,10 +1085,11 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing
 	// A root in awaiting_children holds no slot while it waits on its open children
 	// (dispatch://INFRA-3320 R11); every other phase here keeps the slot it was started with.
 	issue := state.Issues[run.root.Key]
-	slotted := issue.Slot != nil && slices.Contains(state.Admission.Active, run.root.Key)
-	if issue.Phase != standing || slotted != (standing != phase.AwaitingChildren) {
-		t.Fatalf("%s stands at %s with slot %+v after the pending registration, want it at %s, in its slot unless it waits on its children\nstate %s",
-			run.root.Key, issue.Phase, issue.Slot, standing, body)
+	active := slices.Contains(state.Admission.Active, run.root.Key)
+	wantSlot := standing != phase.AwaitingChildren
+	if issue.Phase != standing || (issue.Slot != nil) != wantSlot || active != wantSlot {
+		t.Fatalf("%s stands at %s with slot %+v and admission active %t after the pending registration, want it at %s with slot present and admission active both %t\nstate %s",
+			run.root.Key, issue.Phase, issue.Slot, active, standing, wantSlot, body)
 	}
 	if ended := writtenNotices(t, r.pool, run.root.Key, "basis-ended"); len(ended) != 0 {
 		t.Fatalf("the pending registration of %s wrote basis-ended notices %+v, want none", run.root.Key, ended)
@@ -1245,10 +1263,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	t.Parallel()
 	pause, held, drop := &callHold{}, &outboxHold{}, &consumerDrop{}
 	r := newPersonHandoverRig(t, 80)
+	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	r.tune = func(o *overrides) {
 		o.gateRegistrationRead = pause.hook
 		o.holdOutbox = held.holds
 		o.dropConsumedEvent = drop.drops
+		o.supervising = func(_ *supervisor, liveApply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			apply = liveApply
+		}
 	}
 	r.boot()
 	// The rig's database holds the outbox from the boot's migration on, so the record of what the
@@ -1376,7 +1398,16 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	t.Logf("%s, implementing, opened again at its version %d on %s's version %d", before.root.Key, before.rootVersion, before.parent.Key, before.basisVersion)
 
 	// A member of R's tree in its first phase.
-	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
+	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{
+		place: ancestorLive, member: "Gondola cabin heater",
+		completeParent: func(fact intake.HandoffComplete) (intake.Result, error) {
+			built, err := routeFact(t.Context(), r.pool, fact)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			return apply(t.Context(), "api", "finish-planning-"+fact.Issue, built)
+		},
+	})
 	r.registerOn(member.basisRun)
 	r.pendingRegistered(member.basisRun, member.ask, phase.AwaitingChildren)
 	mark := r.markOpening(member.root.Key, member.member.Key, record.AudienceHolder, claim.Agent(claim.RolePlanner))

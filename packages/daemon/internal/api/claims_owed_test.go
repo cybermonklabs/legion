@@ -542,15 +542,26 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		})
 	}
 
-	// A person parks the root of a tree while its member tests: the root leaves the workflow at
-	// done and its tree stops, which suspends the member's claims where they stand but leaves the
-	// member in testing, and the tester's suspension waits for its turn to end. A completion made
-	// in that turn is owed and taken, as the release before the linger's removal owed and took it
-	// for a parked root (only a closed root's tree lingered): the member moves on to reviewing,
-	// and the start of its next phase is fenced while its root is out of the workflow
-	// (workflow.StoppedAncestor, which the outbox's start reads), until the root stands in the
-	// workflow again. Dispatch refuses a person's done of the root while the member is open (R41
-	// of dispatch://INFRA-3570), so the park is the way the root leaves here.
+	memberStartFence := func(t *testing.T, h *harness) string {
+		t.Helper()
+		var why string
+		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			member, err := records.Issue(ctx, tx, "LEGION-208")
+			if err != nil || member == nil {
+				return fmt.Errorf("read LEGION-208: %v (%+v)", err, member)
+			}
+			why, err = workflow.StoppedAncestor(ctx, records, tx, *member)
+			return err
+		}); err != nil {
+			t.Fatalf("read the fence on LEGION-208's starts: %v", err)
+		}
+		return why
+	}
+
+	// Parking the root stops the member's run without moving its task or interrupting its
+	// current turn. The tester must not be reminded or allowed to advance the ended run,
+	// and the ancestor must still fence any starts while parked.
 	t.Run("member of a parked tree", func(t *testing.T) {
 		h, engine, _ := newEntryHarness(t)
 		root := "LEGION-207"
@@ -562,34 +573,69 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		assertIssuePhase(t, h, phase.Testing)
 		tester := newLiveClaimIn(t, h, root, "LEGION-208", claim.RoleTester)
 		takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
+		open := entryRunOf(t, h, "LEGION-208", claim.RoleTester)
+		if open.Mark != record.RunOpen || open.Claim != tester.token {
+			t.Fatalf("the tester's run before parking = %+v, want an open run of %s", open, tester.token)
+		}
+		tester.owes(t, "the testing phase of LEGION-208")
+		before := len(completionKeys(t, h, "LEGION-208"))
 
 		applyEntryFact(t, h, engine, "parked", intake.DispatchIssue{Key: root, Status: "backlog", Title: root, ResolvedRepo: "acme/widgets", HandedOver: true})
 		if parked := readIssue(t, h, root); parked == nil || parked.Phase != phase.Done || record.InWorkflow(*parked) {
 			t.Fatalf("the parked root = %+v, want it out of the workflow at done: the case's own premise", parked)
 		}
 		assertIssuePhase(t, h, phase.Testing)
+		if ended := entryRunOf(t, h, "LEGION-208", claim.RoleTester); ended.Ref != open.Ref || ended.Mark != record.RunEnded {
+			t.Fatalf("the tester's run after parking = %+v, want the same run ended", ended)
+		}
+		tester.owesNothing(t)
+		refused(t, h.complete(completionOf(t, tester, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_STEP")
+		assertIssuePhase(t, h, phase.Testing)
+		if after := len(completionKeys(t, h, "LEGION-208")); after != before {
+			t.Fatalf("parking and the refusal left %d processed completions, want %d: the refusal must not spend the key", after, before)
+		}
+
+		if why, want := memberStartFence(t, h), "ancestor "+root+" is out of the workflow"; !strings.HasPrefix(why, want) {
+			t.Fatalf("the fence on LEGION-208's starts = %q, want it to begin %q: no new phase run starts while the root is parked", why, want)
+		}
+	})
+
+	// A member can have a live run under a root that is still parked, if the tree reopened
+	// for that member. The root's standing alone must not fence that run.
+	t.Run("active member of a reopened tree", func(t *testing.T) {
+		h, _, _ := newEntryHarness(t)
+		const root = "LEGION-207"
+		h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+			Title: root, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", HandedOver: true})
+		memberOf(t, h, root)
+		implementer := newLiveClaimIn(t, h, root, "LEGION-208", claim.RoleImplementer)
+		// Seed the state after the child's request reopened the tree under workflow authority.
+		if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			lifecycle, found, err := records.TreeLifecycle(ctx, tx, testProject, root)
+			if err != nil {
+				return err
+			}
+			if !found || !lifecycle.OpenUnderWorkflow() {
+				return fmt.Errorf("no open workflow lifecycle for %s: %+v", root, lifecycle)
+			}
+			return records.MarkTreeReopened(ctx, tx, root, lifecycle.Epoch)
+		}); err != nil {
+			t.Fatalf("seed the reopened tree: %v", err)
+		}
+		if why := memberStartFence(t, h); why != "" {
+			t.Fatalf("the reopened tree still fences its member's starts: %s", why)
+		}
+		completion(t, h.complete(completionOf(t, implementer, "implement", headSHA, 1)))
+		assertIssuePhase(t, h, phase.Testing)
+		tester := newLiveClaimIn(t, h, root, "LEGION-208", claim.RoleTester)
+		takeStart(t, h, tester.token, "LEGION-208", claim.RoleTester)
+		if parked := readIssue(t, h, root); parked == nil || parked.Phase != phase.Done || record.InWorkflow(*parked) {
+			t.Fatalf("the reopened tree's root = %+v, want it still parked", parked)
+		}
 		tester.owes(t, "the testing phase of LEGION-208")
 		completion(t, h.complete(completionOf(t, tester, "test", headSHA, 1)))
 		assertIssuePhase(t, h, phase.Reviewing)
-
-		fence := func() string {
-			t.Helper()
-			var why string
-			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				member, err := record.NewStore().Issue(ctx, tx, "LEGION-208")
-				if err != nil || member == nil {
-					return fmt.Errorf("read LEGION-208: %v (%+v)", err, member)
-				}
-				why, err = workflow.StoppedAncestor(ctx, record.NewStore(), tx, *member)
-				return err
-			}); err != nil {
-				t.Fatalf("read the fence on LEGION-208's starts: %v", err)
-			}
-			return why
-		}
-		if why, want := fence(), "ancestor "+root+" is out of the workflow"; !strings.HasPrefix(why, want) {
-			t.Fatalf("the fence on LEGION-208's next start = %q, want it to begin %q: the reviewer is not to start while the root is parked", why, want)
-		}
 	})
 }
 
@@ -1274,58 +1320,69 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	}
 }
 
-// Two claims of one issue can hold one role: the agent of key a, `…-implementer`, on the tester's
-// step, beside the tester's own claim, `…-tester`, of an earlier version of the plan. The tester's
-// run names key a's claim at its step's entry. The claim that works that step owes the testing
-// phase, and the tester's own claim owes nothing, though it holds the role and stands behind the
-// run's entry: the completion route refuses its report of the step (HANDOFF_NOT_THE_STEPS_WORKER),
-// and the daemon sends it none of the step's work. The fault is a rule that judges a claim by its
-// role alone, under which both claims owe the phase. The twin: a cleared phases row names no
-// step, and no run remains open; the completion route judges a report by its role, so both
-// claims owe.
+// A tester's step can run under another role's claim, such as an implementer named for the same
+// agent key. Only the run's claim owes and can report that step, even when the tester's own claim
+// holds a turn of the same entry. Ending that run without moving the task stops both the reminder
+// and its worker's completion; a phases row alone cannot make a run current.
 func TestClaimOwedIsThePhaseOfTheClaimThatWorksTheStepAlone(t *testing.T) {
-	const key = "LEGION-208"
-	h, _, _ := newEntryHarness(t)
-	keyed, err := claim.NewToken(testProject, key, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runsStep(t, h, key, "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed, 2)
-	seedIssueAt(t, h, key, phase.Testing)
-	putTesterRow := func(stepTask string, place int) {
-		t.Helper()
-		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			records := record.NewStore()
-			if stepTask == "" {
-				runs, err := records.OpenRuns(ctx, tx, []string{key})
-				if err != nil {
-					return err
-				}
-				if run, found := recordtest.RunOfRole(runs, key, claim.RoleTester); found {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-						return err
-					}
-				}
+	const key, task, entry = "LEGION-208", "a", 2
+	for _, state := range []string{"open", "ended"} {
+		t.Run(state, func(t *testing.T) {
+			h, _, _ := newEntryHarness(t)
+			keyed, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if _, err := tx.Exec(ctx, `delete from phases where issue = $1 and role = $2`, key, string(claim.RoleTester)); err != nil {
+			runsStep(t, h, key, task, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed, entry)
+			seedIssueAt(t, h, key, phase.Testing)
+			seedPullRequest(t, h, key, headSHA)
+			// Leave Claim empty: the stored run, not the phases row, assigns the worker.
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
+					Issue: key, Role: claim.RoleTester, StepTask: task, StepPlace: 2,
+				})
+			}); err != nil {
+				t.Fatalf("seed the testing step's phases row: %v", err)
+			}
+			run := entryRunOf(t, h, key, claim.RoleTester)
+			if run.Mark != record.RunOpen || run.Claim != keyed || run.Entry.Entry != entry {
+				t.Fatalf("the testing step's run = %+v, want an open run at entry %d of %s", run, entry, keyed)
+			}
+			worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+			worker.worksTask(t, supervise.RequestDeliver{
+				ID: "outbox:testing", Task: "Test the change.", Phase: phase.Testing,
+				Role: claim.RoleTester, PlanTask: task, Generation: 1, Entry: entry,
+			})
+
+			if state == "open" {
+				own := newLiveClaim(t, h, key, claim.RoleTester)
+				takeTask(t, h, own.token, "outbox:testing:old-claim", "Test the change.", entry, 1)
+				own.owesNothing(t)
+				refused(t, h.complete(completionOf(t, own, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
+				assertIssuePhase(t, h, phase.Testing)
+				worker.owes(t, "the testing phase of "+key)
+				completion(t, h.complete(completionOf(t, worker, "test", headSHA, 1)))
+				assertIssuePhase(t, h, phase.Reviewing)
+				return
+			}
+
+			if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, ended, err := record.NewStore().EndRun(ctx, tx, run.Ref, "")
+				if err == nil && !ended {
+					return fmt.Errorf("the testing run of %s was not open to end", worker.token)
+				}
 				return err
+			}); err != nil {
+				t.Fatalf("end the testing run without moving its task: %v", err)
 			}
-			return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester,
-				StepTask: stepTask, StepPlace: place})
-		}); err != nil {
-			t.Fatalf("seed the tester's row of %s: %v", key, err)
-		}
+			worker.owesNothing(t)
+			refused(t, h.complete(completionOf(t, worker, "test", headSHA, 1)), http.StatusConflict, "HANDOFF_NOT_CURRENT_STEP")
+			assertIssuePhase(t, h, phase.Testing)
+			if got := completionKeys(t, h, key); len(got) != 0 {
+				t.Fatalf("the ended run's refusal spent %v, want no processed completions", got)
+			}
+		})
 	}
-	putTesterRow("a", 2)
-	own := newLiveClaim(t, h, key, claim.RoleTester)
-	worker := liveClaimOnRole(t, h, key, keyed, claim.RoleTester)
-
-	worker.owes(t, "the testing phase of "+key)
-	own.owesNothing(t)
-
-	putTesterRow("", 0)
-	worker.owes(t, "the testing phase of "+key)
-	own.owes(t, "the testing phase of "+key)
 }
 
 // The implementer's phases row of the issue names no claim, while its run raised entry 2 under

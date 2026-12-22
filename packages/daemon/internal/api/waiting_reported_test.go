@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -205,15 +206,9 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		// A root the daemon has not started, which a link holds: it stands in the line and the
 		// promotion passes over it.
 		{key: queuedRoot, stands: phase.Admitted, status: "todo", tree: queuedRoot},
-		// The live tree the held child belongs to, and the child itself, held at admitted by a
-		// link: a child the workflow holds is out of the line altogether. The root was started in
-		// implementing, a phase that keeps a slot, holding the row it was started with
-		// (record.KeepsSlot), and the held child is an open Dispatch child of it, so the admission
-		// pass stops that phase and the root waits in awaiting_children, holding no row
-		// (dispatch://INFRA-3320 R9, R11). A phase R9 does not reach would not keep this case: a
-		// root in retro or merging holds no row either, and admission.active below lists the
-		// issues holding one, so the root is asserted as R9 makes it rather than moved into one of
-		// them.
+		// The held child is open under a live, slotted root. It does not interrupt the root's
+		// implementation; it holds the default task's next start when the implementer finishes.
+		// The child itself is held at admitted by a link and does not enter the line.
 		{key: treeRoot, stands: phase.Implementing, status: "in_progress", tree: treeRoot, slotted: true},
 		{key: heldChild, stands: phase.Admitted, status: "in_progress", tree: treeRoot, parent: treeRoot},
 		// An issue a person moved out of the workflow, and one at work waiting on nothing.
@@ -266,14 +261,60 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		Steps: steps, State: projectedSource{records: records, steps: steps}, Pool: st.Pool(), StateTransactions: st.Pool(),
 		OperatorToken: waitOperator,
 	})
-	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
-	request.Header.Set("Authorization", "Bearer "+waitOperator)
-	recorder := httptest.NewRecorder()
-	server.Handler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
+	readState := func() []byte {
+		request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+		request.Header.Set("Authorization", "Bearer "+waitOperator)
+		recorder := httptest.NewRecorder()
+		server.Handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
+		}
+		return recorder.Body.Bytes()
 	}
-	body := recorder.Body.Bytes()
+
+	// The first admission pass sees the open child but does not stop implementation.
+	var before api.State
+	if err := json.Unmarshal(readState(), &before); err != nil {
+		t.Fatalf("decode state before the completion: %v", err)
+	}
+	if root := before.Issues[treeRoot]; root.Phase != phase.Implementing || root.Slot == nil || !slices.Contains(before.Admission.Active, treeRoot) {
+		t.Fatalf("before the completion, %s is in phase %s with slot %+v and admission.active = %v; want implementing with its slot",
+			treeRoot, root.Phase, root.Slot, before.Admission.Active)
+	}
+
+	// An implementer's completion at the open pull request's head reaches the testing start.
+	const head, completionID = "head-220", "implementation-completed"
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: treeRoot, Repo: waitRepo, Number: 42, Branch: "legion/" + treeRoot, Base: "main", Generation: 1,
+			State: record.PullRequestOpen, HeadSHA: head, CheckedHead: head,
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, Failing: []string{},
+		})
+	}); err != nil {
+		t.Fatalf("record the pull request of %s: %v", treeRoot, err)
+	}
+	project, err := claim.ProjectToken(waitProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	implementer, err := claim.NewToken(project, treeRoot, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := workflowcore.Runner(st.Pool(), workflowcore.New(records, engine)).WithClock(engine)
+	result, err := intake.ApplyFact(ctx, st.Pool(), "api", completionID, intake.HandoffComplete{
+		Issue: treeRoot, Task: "default", Role: claim.RoleImplementer, Claim: implementer, OwnClaim: true,
+		Generation: 1, Serving: 1, Summary: "implemented", Commit: head, Received: waitNow,
+		HandoffRecord: "implement-220", HandoffVersion: 1, Report: `{"record":"implement-220"}`,
+	}, workflowcore.Completion(runner, completionID), engine, admission)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("complete implementation of %s = %+v, %v; want it taken", treeRoot, result.Refusal, err)
+	}
+	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick-after-completion", intake.ControllerTick{}, engine, admission); err != nil {
+		t.Fatalf("run an admission pass after the completion: %v", err)
+	}
+
+	body := readState()
 
 	var served struct {
 		Admission map[string]json.RawMessage `json:"admission"`
@@ -358,13 +399,31 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{atWork}; !slices.Equal(got, want) {
 		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
 	}
-	// The tree's root waits on its open child in awaiting_children: out of admission.active,
-	// and held with that child named as what holds it (dispatch://INFRA-3320 R9, R11).
-	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
-		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)
+	// The open child holds the testing start, not the implementation that finished.
+	root := state.Issues[treeRoot]
+	if root.Phase != phase.AwaitingChildren || root.Status != "in_progress" || root.Slot != nil {
+		t.Errorf("issues.%s has phase %s, status %s and slot %+v; want awaiting_children, in_progress and no slot",
+			treeRoot, root.Phase, root.Status, root.Slot)
 	}
 	if row, named := heldRow(admissionView.Held, treeRoot); !named || row.Reason != record.HeldAwaitingChildren || !slices.Equal(row.HeldBy, []string{heldChild}) {
 		t.Errorf("admission.held names %s as %+v (named %t), want awaiting_children held by %s", treeRoot, row, named, heldChild)
+	}
+	if got := blockedBy(admissionView.Blocked, treeRoot); !slices.Equal(got, []string{heldChild}) || slices.Contains(admissionView.Waiting, treeRoot) {
+		t.Errorf("%s is blocked by %v and admission.waiting = %v; want blocked by %s and not in the line", treeRoot, got, admissionView.Waiting, heldChild)
+	}
+	var persisted *record.Issue
+	if err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		persisted, err = records.Issue(ctx, tx, treeRoot)
+		return err
+	}); err != nil {
+		t.Fatalf("read the held start of %s: %v", treeRoot, err)
+	}
+	if persisted == nil || persisted.ChildrenWait == nil {
+		t.Fatalf("no child wait was stored for %s", treeRoot)
+	}
+	if wait := persisted.ChildrenWait; wait.Start != phase.Testing || !slices.Equal(wait.Children, []string{heldChild}) {
+		t.Errorf("the stored wait of %s holds %s for %v; want testing for %s", treeRoot, wait.Start, wait.Children, heldChild)
 	}
 	for _, list := range []struct {
 		name string

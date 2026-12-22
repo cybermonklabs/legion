@@ -74,6 +74,23 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	return st
 }
 
+// seedBeforeObsoleteHolds lends current fixture writers the columns they name. Drops happen
+// in the seed transaction, so the predecessor schema and migration history are unchanged at commit.
+func seedBeforeObsoleteHolds(ctx context.Context, pool *store.Pool, seed func(context.Context, pgx.Tx) error) error {
+	return seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table issues add column next_change_request_id bigint,
+			add column observed_close_waits boolean, add column observed_close_wait_requester text`); err != nil {
+			return err
+		}
+		if err := seed(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `alter table issues drop column next_change_request_id,
+			drop column observed_close_waits, drop column observed_close_wait_requester`)
+		return err
+	})
+}
+
 func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -211,7 +228,7 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: 3, Role: "tester", Type: "testing"},
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -397,7 +414,7 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "b", Position: 2, Role: "tester", Type: "testing"},
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -537,7 +554,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	if originUnknown {
 		heldFrom = nil
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -630,20 +647,30 @@ func heldReviewHandoffRecovery(t *testing.T, state string) {
 	token := mustClaimToken(t, key, role)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
-	putOutboxIssue(t, pool, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "Review",
-		Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Reviewing, Generation: generation,
-		Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true})
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "Review",
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Reviewing, Generation: generation,
+			Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true}, phase.Reviewing)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the predecessor's reviewing issue: %v", err)
+	}
 	treeStore := outboxTreeStore(t, pool, key)
 	holdSlot(t, pool, key)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo,
+	var held record.Run
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo,
 			Number: 42, Base: "main", Branch: claim.IssueBranch(key), HeadSHA: head, CheckedHead: head,
 			Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: now})
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, StateReadAt: now}); err != nil {
+			return err
+		}
+		var err error
+		held, err = recordtest.SeedEntry(ctx, tx, records, key, role, record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Testing}, now)
+		return err
 	}); err != nil {
-		t.Fatalf("record the review's pull request: %v", err)
+		t.Fatalf("seed the predecessor's review run and pull request: %v", err)
 	}
-	held := seedEntryRun(t, pool, key, role, record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Testing}, now)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Position() != place || held.Claim != token || held.Entry.Entry != entry || !held.PullRequest.Names(repo, 42) {
 		t.Fatalf("predecessor review run = %+v; want the open reviewer at default/4, entry 7, on pull request 42", held)
@@ -685,15 +712,24 @@ func heldReviewHandoffRecovery(t *testing.T, state string) {
 		submitted := record.SubmittedReview{Request: strings.Repeat("a", 64), Issue: key, Repo: repo, Number: 42,
 			Head: head, Event: record.ReviewApprove, Claim: token, Session: session, Entry: entry,
 			ReviewID: 11, SubmittedAt: approvalAt, RecordedAt: approvalAt}
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutSubmittedReview(ctx, tx, submitted)
+		if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := records.PutSubmittedReview(ctx, tx, submitted); err != nil {
+				return err
+			}
+			result, err := intake.ApplyFact(ctx, pool, "github", "held-review-approved", intake.PullRequestReview{
+				Repo: repo, Number: 42, ID: submitted.ReviewID, State: state, CommitID: head, HeadSHA: head,
+				Author: reviewApp, Body: "Approved.", SubmittedAt: approvalAt, Submitted: &submitted,
+			}, engine)
+			if err != nil {
+				return err
+			}
+			if result.Refusal != nil {
+				return fmt.Errorf("approval refused: %v", result.Refusal)
+			}
+			return nil
 		}); err != nil {
-			t.Fatalf("record the reviewer's submission to GitHub: %v", err)
+			t.Fatalf("record the predecessor's approval while held: %v", err)
 		}
-		applyFact(t, pool, "github", "held-review-approved", intake.PullRequestReview{
-			Repo: repo, Number: 42, ID: submitted.ReviewID, State: state, CommitID: head, HeadSHA: head,
-			Author: reviewApp, Body: "Approved.", SubmittedAt: approvalAt, Submitted: &submitted,
-		}, engine)
 	}
 
 	assertHandoff := func() {
@@ -821,10 +857,13 @@ func heldReviewHandoffRecovery(t *testing.T, state string) {
 	assertHandoff()
 }
 
+// A predecessor row has no close_undo_refused column. Compare the whole row against the
+// migrated row, including the false default that the new column must take.
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select to_jsonb(o)::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select ('{"close_undo_refused":false}'::jsonb || to_jsonb(o))::text
+		from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot
@@ -869,7 +908,7 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: task, Position: 2, Role: string(role), Type: "testing", AgentKey: "checks", Agent: "checks"},
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -980,6 +1019,67 @@ func seedHeldUpgradeDebt(t *testing.T, pool *store.Pool, run record.Run, subject
 	}
 }
 
+// seedStoppedParentBeforeUpgrade writes the predecessor's saved start and ended step runs
+// in its own columns. The current issue and plan writers read fields added after this schema.
+func seedStoppedParentBeforeUpgrade(t *testing.T, st *store.Store, dispatchProject, project, root, child string, token claim.Token, task string, at time.Time) {
+	t.Helper()
+	planner, err := claim.NewToken(project, root, claim.RolePlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := claim.IssueBranch(root)
+	planningRun := workflow.StepID(root, 1, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 1}, 1)
+	implementingRun := workflow.StepID(root, 1, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 2}, 1)
+	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, repo, github_repo, default_branch,
+			phase, generation, status, rank, handed_over, last_dispatch_seq, tree_generation, children_wait_start,
+			children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_wait_owner, children_waited_at)
+			values ($1, $1, $2, 'Parent', 'acme/widgets', 'acme/widgets', 'main', 'awaiting_children', 1, 'in_progress', 'U',
+			true, 1, 0, 'implementing', 'Finish the parent change.', 'a child is still open', $3, array[$4::text], 'default', $3)`,
+			root, dispatchProject, at, child); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)
+			values ($1, $2, 1, 'workflow')`, project, root); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 0, 'default', '', '', $2)`, root, at); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default,
+			state, running_kind, position, branch)
+			values ($1, 1, 'default', 0, 'The project''s default steps.', true, 'running', 'step', 2, $2)`, root, branch); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task)
+			values ($1, 1, $2, true)`, root, branch); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 1, 'default', 1, 'planner', 'planning', '', 'planner'),
+				($1, 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'),
+				($1, 1, 'default', 3, 'tester', 'testing', '', 'tester'),
+				($1, 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'),
+				($1, 1, 'default', 5, 'acceptance', 'review', 'owner', '')`, root); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into step_starts
+			(issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task, role, branch, record)
+			select $1, 1, 'default', 'step', r.place, 1, r.claim, r.started, 'ended', r.entry, r.entry_task, r.role, $2,
+				jsonb_build_object('id', r.id, 'task', 'default', 'step', r.place, 'kind', 'step',
+					'role', r.role, 'type', r.type, 'agent', r.claim, 'generation', 1, 'started_at', r.started)
+			from (values
+				(1, $3::text, $4::timestamptz, 0, '', 'planner', 'planning', $5::text),
+				(2, $6::text, $7::timestamptz, 1, $8::text, 'implementer', 'implementation', $9::text)
+			) as r(place, claim, started, entry, entry_task, role, type, id)`,
+			root, branch, planner, at.Add(-time.Minute), planningRun, token, at, task, implementingRun)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the waiting parent's predecessor rows: %v", err)
+	}
+}
+
 func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1003,24 +1103,18 @@ func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 	}
 	calls := len(rt.Calls())
 	at := time.Now().UTC().Add(-time.Minute)
-	wait := record.ChildrenWait{Start: phase.Implementing, Task: "Finish the parent change.", Reason: "a child is still open",
-		Since: at, Children: []string{child}}
-	seedWorkflowTreeIn(t, st, project, record.Issue{Key: root, Tree: root, Project: cfg.Project, Title: "Parent",
-		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.AwaitingChildren,
-		Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 1,
-		ChildrenWait: &wait, ChildrenWaitedAt: &at},
-		supervise.Claim{Token: token, Project: project, Issue: root, Tree: root, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateWorking, Session: session, SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-			Locator: &loc, PluginContract: api.DaemonAPIVersion(), BootTokenHash: supervise.HashBootToken(bootToken),
-			ServingGeneration: 1, GivenEntry: 1, LastTurnStart: at,
-			Pending: &supervise.Delivery{ID: "stopped-delivery", Task: "Work before the wait.", Phase: phase.Implementing,
-				PlanTask: "default", Generation: 1, Entry: 1, QueuedAt: at, DeliveredAt: at, ConfirmedAt: at}})
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), root, claim.RoleImplementer,
-			record.RunEntry{Entry: 1, Task: "Work before the wait."}, at)
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	const stoppedTask = "Work before the wait."
+	seedStoppedParentBeforeUpgrade(t, st, cfg.Project, project, root, child, token, stoppedTask, at)
+	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: project, Issue: root, Tree: root, Role: claim.RoleImplementer,
+		Generation: 1, State: supervise.StateWorking, Session: session, SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
+		Locator: &loc, PluginContract: api.DaemonAPIVersion(), BootTokenHash: supervise.HashBootToken(bootToken),
+		ServingGeneration: 1, GivenEntry: 1, LastTurnStart: at}); err != nil {
+		t.Fatalf("seed the live implementer: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
+		(claim_token, delivery_id, task, phase, plan_task, generation, entry, queued_at, delivered_at, confirmed_at)
+		values ($1, 'stopped-delivery', $2, 'implementing', 'default', 1, 1, $3, $3, $3)`, token, stoppedTask, at); err != nil {
+		t.Fatalf("seed the predecessor's confirmed delivery: %v", err)
 	}
 	setChild := func(status string, seq int64) {
 		t.Helper()
@@ -1032,9 +1126,11 @@ func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 		}
 	}
 	setChild("in_progress", 1)
-	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', $1, '{"op":"retire_task","role":"implementer","phase":"implementing","entry":1,"generation":1}', 0, now(), '')`, root); err != nil {
-		t.Fatal(err)
+	var retirement int64
+	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', $1, '{"op":"retire_task","role":"implementer","phase":"implementing","entry":1,"generation":1}', 0, now(), '')
+		returning id`, root).Scan(&retirement); err != nil {
+		t.Fatalf("seed the predecessor's task retirement: %v", err)
 	}
 	recordOutboxWrites(t, st.Pool())
 	writePrompt(t, cfg, token)
@@ -1045,6 +1141,10 @@ func TestUpgradeRetiresTheStoppedTaskWithoutStoppingItsWorker(t *testing.T) {
 	ticks := make(chan time.Time, 1)
 	o.controllerTicks = ticks
 	startDaemon(t, cfg, o)
+	var queued bool
+	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, retirement).Scan(&queued); err != nil || queued {
+		t.Fatalf("obsolete retirement %d after boot: queued=%t, error=%v; want the upgrade to remove it", retirement, queued, err)
+	}
 
 	readClaim := func() supervise.Claim {
 		t.Helper()
@@ -1322,7 +1422,7 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
 	}
 	status := workflow.PhaseStatus(at)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -1475,7 +1575,7 @@ func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskH
 		wantTask = "held"
 	}
 	status := workflow.PhaseStatus(phase.Implementing)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two sinks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {

@@ -5,9 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -59,13 +62,10 @@ func requireRetiredMachines(t *testing.T, sup *supervisor, keep bool) {
 	}
 }
 
-// retiredTaskOutcome runs the sequence the review reproduced on a retired claim kept in memory or
-// evicted: the implementer is started on implementing with its task held, the operator stops it
-// (it retires and keeps the task), the parent's move to awaiting_children runs its `retire_task`
-// row, the parent comes back to implementing at the same run, and the operator retries the claim,
-// which comes up. It returns the task the store holds after the row, and the prompts the worker
-// was sent once it came up.
-func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
+// retiredTaskOutcome starts a stopped implementer without handing it any new work. At entry 2
+// the saved delivery of entry 1 is stale even though its phase and issue generation still match.
+// With entry 1 still current, the same start must deliver the task it found on the claim.
+func retiredTaskOutcome(t *testing.T, keep bool, entry int64) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -96,6 +96,17 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 		},
 	}
 	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
+	raise := func(entry int64, task string) {
+		t.Helper()
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer,
+				record.RunEntry{Entry: entry, Task: task}, time.Now())
+			return err
+		}); err != nil {
+			t.Fatalf("record implementing entry %d: %v", entry, err)
+		}
+	}
+	raise(1, stopped)
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
 	}, time.Now())); err != nil {
@@ -105,41 +116,41 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 		t.Fatalf("keep=%t: stop the implementer: %v", keep, err)
 	}
 	machine.Wait()
-	if c := machine.Claim(); c.State != supervise.StateRetired || c.Pending == nil || c.Pending.Task != stopped {
-		t.Fatalf("keep=%t: after the stop the implementer is %s holding %+v, want retired holding the phase's task", keep, c.State, c.Pending)
+	stoppedClaim := machine.Claim()
+	if stoppedClaim.State != supervise.StateRetired || stoppedClaim.Pending == nil || stoppedClaim.Pending.Task != stopped {
+		t.Fatalf("keep=%t: after the stop the implementer is %s holding %+v, want retired holding the phase's task",
+			keep, stoppedClaim.State, stoppedClaim.Pending)
 	}
 	release()
 	requireRetiredMachines(t, sup, keep)
 
-	waiting := issue
-	waiting.Phase = phase.AwaitingChildren
-	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
-	putOutboxIssue(t, pool, records, waiting)
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
-		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1,
-	}, time.Now())); err != nil {
-		t.Fatalf("keep=%t: run the retirement: %v", keep, err)
+	if entry > 1 {
+		raise(entry, "Implement the revised change.")
 	}
-	held, found, err := st.ReadClaim(ctx, token)
-	if err != nil || !found {
-		t.Fatalf("keep=%t: read the implementer after the retirement: found %t, %v", keep, found, err)
+	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, ReleaseResume: true,
+	}, time.Now())
+	row.ID = 2
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("keep=%t: start the retired implementer: %v", keep, err)
 	}
-
-	putOutboxIssue(t, pool, records, issue)
 	retried, release, found, err := sup.MachineOf(ctx, token)
 	if err != nil || !found {
-		t.Fatalf("keep=%t: look the implementer up for the operator's retry: found %t, %v", keep, found, err)
+		t.Fatalf("keep=%t: look up the implementer after the start: found %t, %v", keep, found, err)
 	}
 	defer release()
-	if err := retried.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("keep=%t: the operator's retry: %v", keep, err)
+	retried.Wait()
+	if got := retried.Claim(); got.Generation <= stoppedClaim.Generation || got.Locator == nil {
+		t.Fatalf("keep=%t: the start did not relaunch the retired claim: generation=%d (was %d), locator=%v",
+			keep, got.Generation, stoppedClaim.Generation, got.Locator)
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	generation := retried.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl"},
+		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
+			PluginContract: sup.deps.PluginContract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
 	} {
 		if err := retried.Handle(ctx, ev); err != nil {
@@ -147,23 +158,35 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 		}
 	}
 	retried.Wait()
-	return held.Pending, conn.Prompts()
+	held, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found || !supervise.SaidReady(held.State) {
+		t.Fatalf("keep=%t: read the ready implementer: state=%s, found=%t, error=%v", keep, held.State, found, err)
+	}
+	prompts := conn.Prompts()
+	if entry == 1 {
+		id := stoppedClaim.Pending.ID
+		if held.Pending == nil || held.Pending.ID != id || len(prompts) != 1 || prompts[0].DeliveryID != id {
+			t.Fatalf("keep=%t: current entry: stored delivery=%+v, prompts=%+v; want delivery %s sent once", keep, held.Pending, prompts, id)
+		}
+	} else if held.Pending != nil || len(prompts) != 0 {
+		t.Fatalf("keep=%t: superseded entry: stored delivery=%+v, prompts=%+v; want no delivery and no prompt", keep, held.Pending, prompts)
+	}
 }
 
-// A `retire_task` row retires the stopped phase's task of a retired claim the supervisor no longer
-// holds in memory as it does one it holds: the row rebuilds the evicted machine (MachineOf), so
-// the store keeps no task of the stopped phase, and the worker the operator's retry brings back
-// after the parent's return to that phase is sent nothing of it. The evicted arm is the sequence
-// that sent "Continue Parent. Issue: LEGION-208. Phase: implementing." while the row looked the
-// claim up in memory alone.
-func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
+// A retried start checks whether the saved delivery's step entry still stands.
+// A cached claim and a claim rebuilt from storage must give the same answer.
+func TestARetriedStartRespectsTheTaskEntryBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
-	for _, keep := range []bool{true, false} {
-		pending, prompts := retiredTaskOutcome(t, keep)
-		if pending != nil || len(prompts) != 0 {
-			t.Errorf("keep=%t: after the retirement the store holds %+v and the worker was sent %+v; want no task and no prompt", keep, pending, prompts)
+	t.Run("current_entry", func(t *testing.T) {
+		for _, keep := range []bool{true, false} {
+			retiredTaskOutcome(t, keep, 1)
 		}
-	}
+	})
+	t.Run("superseded_entry", func(t *testing.T) {
+		for _, keep := range []bool{true, false} {
+			retiredTaskOutcome(t, keep, 2)
+		}
+	})
 }
 
 // retiredLookOutcome runs a reported `retire_look` row of look 1 on a retired tester claim that

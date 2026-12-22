@@ -735,10 +735,11 @@ func (c Core) entries(ctx context.Context, tx pgx.Tx, issue string) ([]workflow.
 
 // runOf is run as the core reads it, where it is of issue's generation and of a task of the plan:
 // its place on its task's line, 0 where a later version of the plan left that place off the line;
-// Phase, the phase its start recorded (record.Run.Phase); Given says its entry holds the task its
-// start wrote (record.RunEntry.Task); Reviewed is the head it proves a review read
-// (Engine.ProvenReview); ReviewType that its start kept a step of the type review; BeforeWait that
-// it started before the issue began to wait on its children (issues.children_waited_at).
+// Phase, the phase its start recorded (record.Run.Phase); From, the phase it moved the task from
+// (record.RunEntry.From); Given, whether the entry holds the task its start wrote
+// (record.RunEntry.Task); Reviewed, the head it proves a review read (Engine.ProvenReview);
+// ReviewType, whether its start kept a step of type review; BeforeWait, whether it started
+// before the issue began waiting for its children (issues.children_waited_at).
 func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.Run, bool) {
 	if run.Ref.Generation() != issue.Generation {
 		return workflow.Run{}, false
@@ -752,7 +753,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		Ended:      run.Mark == record.RunEnded}, true
+		Ended:      run.Mark == record.RunEnded, From: workflow.Phase(run.Entry.From)}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the

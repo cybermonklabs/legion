@@ -173,6 +173,40 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
+	requirePullReads := func(key string, sent []tracedStatement, wantViewReads int) {
+		t.Helper()
+		var viewReads, admissionReads int
+		for _, statement := range sent {
+			switch {
+			case strings.Contains(statement.SQL, "from pull_requests where issue = any($1)"):
+				viewReads++
+				if len(statement.Args) != 1 {
+					t.Fatalf("record of %s: issue pull request read has %d arguments, want one", key, len(statement.Args))
+				}
+				issues, ok := statement.Args[0].([]string)
+				if !ok || !slices.Equal(issues, []string{key}) {
+					t.Errorf("record of %s reads issue pull requests for %v, want only %s", key, statement.Args[0], key)
+				}
+			case strings.Contains(statement.SQL, "from pull_requests join selected on selected.key = pull_requests.issue"):
+				// The project admission judgment reads the selected task of the one seeded
+				// parent waiting to enter retro. It must not read unrelated pull requests.
+				admissionReads++
+				if len(statement.Args) != 2 {
+					t.Fatalf("record of %s: admission pull request read has %d arguments, want two", key, len(statement.Args))
+				}
+				issues, issuesOK := statement.Args[0].([]string)
+				tasks, tasksOK := statement.Args[1].([]string)
+				if !issuesOK || !tasksOK || !slices.Equal(issues, []string{"LEGION-195"}) || !slices.Equal(tasks, []string{"default"}) {
+					t.Errorf("record of %s reads admission pull requests for %v, want only LEGION-195's waiting start", key, statement.Args)
+				}
+			case strings.Contains(statement.SQL, "from pull_requests"):
+				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
+			}
+		}
+		if viewReads != wantViewReads || admissionReads != 1 {
+			t.Errorf("record of %s sent %d view and %d admission pull request reads, want %d and one", key, viewReads, admissionReads, wantViewReads)
+		}
+	}
 	unrecorded := []string{"LEGION-7", "LEGION-8"} // The rig's claims on issues with no record.
 	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
 		inState, recorded := whole.Issues[key]
@@ -199,31 +233,11 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 			t.Errorf("the record of %s = %s,\nwant its entry in the whole state %s", key, got, want)
 		}
 		sent := trace.since(mark)
-		var pullReads int
-		for _, statement := range sent {
-			if !strings.Contains(statement.SQL, "from pull_requests") {
-				continue
-			}
-			if !strings.Contains(statement.SQL, "from pull_requests where issue = any($1)") {
-				t.Errorf("record of %s sent an unexpected pull request read: %s", key, statement.SQL)
-				continue
-			}
-			pullReads++
-			if len(statement.Args) != 1 {
-				t.Fatalf("record of %s: pull request read has %d arguments, want one", key, len(statement.Args))
-			}
-			issues, ok := statement.Args[0].([]string)
-			if !ok || !slices.Equal(issues, []string{key}) {
-				t.Errorf("record of %s reads pull requests for %v, want only %s", key, statement.Args[0], key)
-			}
-		}
 		wantPullReads := 1
 		if inState.Status == string(api.Unrecorded) {
 			wantPullReads = 0
 		}
-		if pullReads != wantPullReads {
-			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
-		}
+		requirePullReads(key, sent, wantPullReads)
 		var holdReads int
 		for _, statement := range sent {
 			if !strings.Contains(statement.SQL, "from pod_holds") {
@@ -265,8 +279,10 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if len(missing.Issues) != 0 {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
 	}
-	for _, statement := range trace.since(mark) {
-		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
+	sent := trace.since(mark)
+	requirePullReads("LEGION-999999", sent, 0)
+	for _, statement := range sent {
+		if strings.Contains(statement.SQL, "from pod_holds") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
 	}

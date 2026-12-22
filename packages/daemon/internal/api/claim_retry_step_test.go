@@ -66,6 +66,8 @@ func TestRetryOfAnUnassignedClaimCannotRestartEitherReviewersStep(t *testing.T) 
 	}
 	calls := len(h.runtime.Calls())
 	before := planTasksOf(t, h, retryIssue)
+	beforeA, beforeB := retryRun(t, h, a), retryRun(t, h, b)
+	beforeClaim := h.stored(stale)
 	got := h.operator(http.MethodPost, path+"/retry", nil)
 	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), string(stale)) {
 		t.Fatalf("retry of the unassigned reviewer = %d: %s; want a conflict naming %s", got.Code, got.Body, stale)
@@ -76,6 +78,10 @@ func TestRetryOfAnUnassignedClaimCannotRestartEitherReviewersStep(t *testing.T) 
 	if after := planTasksOf(t, h, retryIssue); !reflect.DeepEqual(after, before) {
 		t.Error("the refused retry changed task standings")
 	}
-	retryRun(t, h, a)
-	retryRun(t, h, b)
+	if !reflect.DeepEqual(retryRun(t, h, a), beforeA) || !reflect.DeepEqual(retryRun(t, h, b), beforeB) {
+		t.Error("the refused retry changed a reviewer's run")
+	}
+	if after := h.stored(stale); after.State != beforeClaim.State || after.Session != beforeClaim.Session {
+		t.Errorf("the refused retry left %s %s in %q, want %s in %q", stale, after.State, after.Session, beforeClaim.State, beforeClaim.Session)
+	}
 }

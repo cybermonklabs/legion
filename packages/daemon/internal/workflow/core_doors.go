@@ -279,8 +279,8 @@ func coreTrigger(from phase.Phase, handoff record.PhaseRow, movedBack bool) Trig
 // already names, which the claim may hold already (a retry of its step, its worker lost, a report
 // of an older entry), so the start is marked a resend (record.SuperviseRequest.ResendEntry) and the
 // claim's given entry does not decline it (supervise's given). fresh, a retry's Fresh, starts the
-// claim in a session of its own (record.SuperviseRequest.FreshSession), and reason, a retry's
-// reason, is named last in the work sent (startMarks.retryReason).
+// claim in a session of its own (record.SuperviseRequest.FreshSession). A nonempty reason is
+// appended to the task and saved on this exact run with the resend (sendOwedEntry).
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
 ) error {

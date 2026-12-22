@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -69,8 +69,10 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
+		if _, ended, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
 			return err
+		} else if !ended {
+			return fmt.Errorf("the tester's run of entry %d was not open", stopped)
 		}
 		issue.SetChildrenWait(&record.ChildrenWait{Owner: old.Ref.Task(), Start: phase.Testing, Task: old.Entry.Given,
 			TaskPull: old.Entry.GivenPull, Reason: child + " was open", Since: time.Now().UTC(), Children: []string{child}})
@@ -89,18 +91,15 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		return engine.ReturnFromChildren(ctx, tx, *issue)
 	})
 
-	// Before the return's task reaches the tester, the stopped round's turn reports its completion
-	// at the head the record holds. Refused, with nothing moved and nothing recorded.
+	// The old turn reports at the same head and step before the tester takes the returned task.
+	// Its run ended at the wait, so the report must not advance the returned run or spend its key.
 	before := recordedCompletions(t, h, claim.RoleTester)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
-	for _, want := range []string{
-		"the move that handed the phase out again moved the issue back",
-		"nothing was recorded",
-	} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
+		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_NOT_CURRENT_STEP")
+	const want = "the tester's completion is not of the run of step 3 of task default of LEGION-208, where the task stands; " +
+		"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself"
+	if message != want {
+		t.Fatalf("the refusal = %q, want %q", message, want)
 	}
 	if got := recordedCompletions(t, h, claim.RoleTester); got != before {
 		t.Fatalf("%d tester completions are recorded after the refusal, want the %d there were", got, before)
@@ -117,4 +116,7 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass on the head merged with its base",
 		Verdict: "pass", Commit: headSHA, Report: tester.report("test", 2)}))
 	assertIssuePhase(t, h, phase.Reviewing)
+	if got := recordedCompletions(t, h, claim.RoleTester); got != before+1 {
+		t.Fatalf("%d tester completions are recorded after the current entry's completion, want %d", got, before+1)
+	}
 }

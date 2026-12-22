@@ -88,6 +88,7 @@ func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, re
 		{Issue: retryIssue, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
 		{Issue: retryIssue, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer-2"},
 		{Issue: retryIssue, Generation: 1, Task: "b", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: b.agent},
+		{Issue: retryIssue, Generation: 1, Task: "c", Position: 1, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
 	}
 	if sameRole {
 		steps = append(steps, record.PlanStep{Issue: retryIssue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: a.agent})
@@ -97,6 +98,8 @@ func runningRetryTasks(t *testing.T, sameRole bool) (*harness, *factRecorder, re
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{
 			{Issue: retryIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
 			{Issue: retryIssue, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
+			// The tester attests both inputs. Only c merges, so a and b can run independently.
+			{Issue: retryIssue, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Task c.", State: record.TaskWaiting, Needs: []string{"a", "b"}},
 		}, steps); err != nil {
 			return err
 		}
@@ -231,8 +234,24 @@ func TestRetryRoutesRestartOnlyTheRequestedRunningTask(t *testing.T) {
 		t.Run(door.name, func(t *testing.T) {
 			h, facts, sibling, worker := runningRetryTasks(t, false)
 			beforeTasks, beforeRun := planTasksOf(t, h, retryIssue), retryRun(t, h, sibling)
-			if got := door.ask(t, h, worker); got.Code != door.status {
+			got := door.ask(t, h, worker)
+			if got.Code != door.status {
 				t.Fatalf("retry = %d: %s; want %d", got.Code, got.Body, door.status)
+			}
+			wantSession := "ses_" + string(worker.agent)
+			if door.fresh {
+				var answer FreshSessionResponse
+				decodeInto(t, got, &answer)
+				if answer.PhaseNotRestarted != "" {
+					t.Fatalf("fresh session did not restart the phase: %s", answer.PhaseNotRestarted)
+				}
+				wantSession = ""
+			}
+			if session := h.stored(worker.token).Session; session != wantSession {
+				t.Errorf("%s records session %q, want %q", worker.token, session, wantSession)
+			}
+			if session := h.stored(sibling.token).Session; session != "ses_"+string(sibling.agent) {
+				t.Errorf("retry changed the other worker's session to %q", session)
 			}
 			wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: retryIssue, Role: worker.role, Claim: worker.token, FreshSession: door.fresh})
 			wantRetryStart(t, h, worker, door.fresh)

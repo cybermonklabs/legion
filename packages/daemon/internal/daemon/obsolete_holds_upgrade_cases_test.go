@@ -185,6 +185,7 @@ func obsoleteHoldLiveSubjects(t *testing.T, pool *store.Pool, key string) []stri
 
 // obsoleteHoldDebt is every workflow obligation row as text: the tables, the live projections, the
 // details, the subjects' counters and the points.
+// Before the upgrade, the future outbox column close_undo_refused has the meaning of its false default.
 func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var debt string
@@ -193,7 +194,8 @@ func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 		'live', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.episode), '[]'::jsonb) from core_live_obligations x where x.core='workflow'),
 		'effects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.id), '[]'::jsonb) from core_effects x where x.core='workflow'),
 		'subjects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject), '[]'::jsonb) from core_subjects x where x.core='workflow'),
-		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'))::text`).Scan(&debt); err != nil {
+		'points', (select coalesce(jsonb_agg('{"close_undo_refused":false}'::jsonb || to_jsonb(x) order by x.id), '[]'::jsonb)
+			from outbox x where x.kind='core_point'))::text`).Scan(&debt); err != nil {
 		t.Fatalf("read the workflow obligations: %v", err)
 	}
 	return debt

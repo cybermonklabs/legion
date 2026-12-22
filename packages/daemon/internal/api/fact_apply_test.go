@@ -242,21 +242,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/children/park":  {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/children/rerun": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/stall/stopped":  {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
-		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			// A failure of the architect's claim holds an issue in accepting, whose role is the
-			// architect's (workflow's claimFailed), and the held run is the step of the phase its
-			// hold is from (record.StandsAt).
-			seedTree(t, r.h, "LEGION-208", "LEGION-209")
-			setIssue(t, r.h, "LEGION-209", func(issue *record.Issue) {
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Accepting}
-			})
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-209", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return r.h.request(http.MethodPost, "/legion/v1/phase/retry", map[string]any{
-					"grantId": architect.grant(t), "issue": "LEGION-209", "decision": "retry"}, nil)
-			}}}
-		}},
+		"POST /legion/v1/phase/retry":    {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/gates/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 			r.statuses.documents = map[string]string{artifact: "LEGION-208"}

@@ -892,11 +892,12 @@ func TestAReopenedChildReentersItsTree(t *testing.T) {
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
 					}
-					lifecycle, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", root, treelifecycle.AuthorityWorkflow)
+					held := testpg.Held(t, ctx)
+					lifecycle, err := treelifecycle.ReserveCleanup(held, tx, "legion", root, treelifecycle.AuthorityWorkflow)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := treelifecycle.ConfirmCleanup(t.Context(), tx, "legion", root, lifecycle.Epoch); err != nil {
+					if err := treelifecycle.ConfirmCleanup(held, tx, "legion", root, lifecycle.Epoch); err != nil {
 						t.Fatal(err)
 					}
 				}

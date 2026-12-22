@@ -733,12 +733,13 @@ func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.Bool(u.ReviewType)
 	w.Bool(u.BeforeWait)
 	w.Bool(u.Ended)
+	w.String(string(u.From))
 }
 
 func GetRun(r *leancodec.Reader) workflow.Run {
 	return workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
 		MovedBack: r.Bool(), Given: r.Bool(), Reviewed: r.String(), Phase: workflow.Phase(r.String()), ReviewType: r.Bool(),
-		BeforeWait: r.Bool(), Ended: r.Bool()}
+		BeforeWait: r.Bool(), Ended: r.Bool(), From: workflow.Phase(r.String())}
 }
 
 func MarkRun(at int64, u workflow.Run) workflow.Run {
@@ -748,7 +749,7 @@ func MarkRun(at int64, u workflow.Run) workflow.Run {
 		Given: leancodec.MarkBool(at+7, u.Given), Reviewed: leancodec.MarkString(at+8, u.Reviewed),
 		Phase:      workflow.Phase(leancodec.MarkString(at+9, string(u.Phase))),
 		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait),
-		Ended: leancodec.MarkBool(at+12, u.Ended)}
+		Ended: leancodec.MarkBool(at+12, u.Ended), From: workflow.Phase(leancodec.MarkString(at+13, string(u.From)))}
 }
 
 func PutRow(w *leancodec.Writer, o workflow.Row) {

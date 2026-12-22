@@ -151,25 +151,35 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
+	const (
+		statusRefused = "STATUS_WRITE_NOT_PERMITTED: status write refused"
+		waitEnded     = "the close no longer waits in the daemon"
+	)
 	for _, tc := range []struct {
 		name, key, code                 string
 		lastErrorAfterFirst             string
 		waits, acceptsOnRetry, waitEnds bool
 		daemonClosed                    bool
 		writes                          int
-		finished, notice                bool
+		finished, wantUndoRetry         bool
+		noticeCause                     string
 	}{
-		{name: "state arrives before retry", key: "LEGION-811", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, acceptsOnRetry: true, writes: 2, finished: true},
-		{name: "refusal persists", key: "LEGION-812", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, writes: 3, finished: true, notice: true},
-		{name: "close no longer waits", key: "LEGION-813", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, waitEnds: true, writes: 1, finished: true, notice: true},
-		{name: "outside the close wait", key: "LEGION-814", code: "STATUS_WRITE_NOT_PERMITTED", writes: 1, finished: true, notice: true},
+		{name: "state arrives before retry", key: "LEGION-811", code: "STATUS_WRITE_NOT_PERMITTED", waits: true,
+			acceptsOnRetry: true, writes: 2, finished: true, wantUndoRetry: true},
+		{name: "refusal persists", key: "LEGION-812", code: "STATUS_WRITE_NOT_PERMITTED", waits: true,
+			writes: 3, finished: true, wantUndoRetry: true, noticeCause: statusRefused},
+		{name: "close no longer waits", key: "LEGION-813", code: "STATUS_WRITE_NOT_PERMITTED", waits: true,
+			waitEnds: true, writes: 1, finished: true, wantUndoRetry: true, noticeCause: waitEnded},
+		{name: "outside the close wait", key: "LEGION-814", code: "STATUS_WRITE_NOT_PERMITTED",
+			writes: 1, finished: true, noticeCause: statusRefused},
 		{name: "credential refusal", key: "LEGION-815", code: "FORBIDDEN", writes: 3},
 		{name: "undo retry survives changed diagnostic text", key: "LEGION-817", code: "STATUS_WRITE_NOT_PERMITTED", waits: true,
-			waitEnds: true, writes: 1, finished: true, notice: true, lastErrorAfterFirst: "the saved diagnostic was replaced"},
+			waitEnds: true, writes: 1, finished: true, wantUndoRetry: true, noticeCause: waitEnded,
+			lastErrorAfterFirst: "the saved diagnostic was replaced"},
 		{name: "credential failure does not acquire an undo retry", key: "LEGION-818", code: "FORBIDDEN", writes: 3,
-			lastErrorAfterFirst: "STATUS_WRITE_NOT_PERMITTED: this diagnostic is not a policy"},
+			lastErrorAfterFirst: "retry the refused close undo: " + statusRefused},
 		{name: "the daemon's committed close supersedes the retry", key: "LEGION-819", code: "STATUS_WRITE_NOT_PERMITTED",
-			waits: true, waitEnds: true, daemonClosed: true, writes: 1, finished: true},
+			waits: true, waitEnds: true, daemonClosed: true, writes: 1, finished: true, wantUndoRetry: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -206,12 +216,20 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 				}
 				var attempts int
 				var next time.Time
-				err := pool.QueryRow(ctx, "select attempts, next_at from outbox where id = $1", row.ID).Scan(&attempts, &next)
+				var closeUndoRefused bool
+				err := pool.QueryRow(ctx, "select attempts, next_at, close_undo_refused from outbox where id = $1", row.ID).
+					Scan(&attempts, &next, &closeUndoRefused)
 				if errors.Is(err, pgx.ErrNoRows) {
+					if run == 0 && tc.wantUndoRetry {
+						t.Error("the first refusal ended the status row instead of recording a close undo retry")
+					}
 					break
 				}
 				if err != nil || attempts != run+1 || !next.Equal(now.Add(retryDelay(row.Kind, run))) {
 					t.Fatalf("after try %d, attempts and next due = %d, %v (%v); want the status lane's backoff", run+1, attempts, next, err)
+				}
+				if closeUndoRefused != tc.wantUndoRetry {
+					t.Errorf("after try %d, persisted close_undo_refused = %t, want %t", run+1, closeUndoRefused, tc.wantUndoRetry)
 				}
 				now = next
 				if tc.acceptsOnRetry {
@@ -229,16 +247,31 @@ func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
 			if got := len(client.statuses); got != tc.writes {
 				t.Fatalf("Dispatch status writes = %d, want %d", got, tc.writes)
 			}
+			wantStatus := "done"
+			if tc.acceptsOnRetry {
+				wantStatus = "in_progress"
+			}
+			if client.issue.Status != wantStatus {
+				t.Fatalf("Dispatch shows %q, want %q after writes %q", client.issue.Status, wantStatus, client.statuses)
+			}
 			if finished := outboxRowsOfKind(t, pool, tc.key, record.OutboxKindDispatchStatus) == 0; finished != tc.finished {
 				t.Fatalf("status row finished = %t, want %t", finished, tc.finished)
 			}
-			var reason string
-			err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where issue = $1 and kind = $2", tc.key, record.OutboxKindNotice).Scan(&reason)
-			switch {
-			case tc.notice && (err != nil || !strings.Contains(reason, "Dispatch kept "+tc.key+" closed. The daemon did not restore")):
-				t.Fatalf("architect's notice = %q, %v; want that Dispatch kept the close", reason, err)
-			case !tc.notice && !errors.Is(err, pgx.ErrNoRows):
-				t.Fatalf("architect's notice = %q, %v; want none", reason, err)
+			wantNotices := 0
+			if tc.noticeCause != "" {
+				wantNotices = 1
+			}
+			if got := outboxRowsOfKind(t, pool, tc.key, record.OutboxKindNotice); got != wantNotices {
+				t.Fatalf("notice rows = %d, want %d", got, wantNotices)
+			}
+			if wantNotices == 1 {
+				var kind, role, reason string
+				err := pool.QueryRow(ctx, `select payload->>'kind', payload->>'role', payload->>'reason'
+					from outbox where issue = $1 and kind = $2`, tc.key, record.OutboxKindNotice).Scan(&kind, &role, &reason)
+				wantReason := "Dispatch kept " + tc.key + " closed. The daemon did not restore its previous status and will not retry. " + tc.noticeCause + "."
+				if err != nil || kind != "message-refused" || role != "architect" || reason != wantReason {
+					t.Fatalf("notice kind, role, reason = %q, %q, %q (%v); want message-refused for the architect: %q", kind, role, reason, err, wantReason)
+				}
 			}
 		})
 	}

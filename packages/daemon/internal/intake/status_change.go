@@ -44,21 +44,23 @@ type StatusChange struct {
 	WriteID string
 	// PreviousStatus is the status an issue.closed event replaced, where Dispatch recorded it.
 	PreviousStatus string
-	personBearer   string
+	// BearerPerson comes only from the credential stamp on a Dispatch status event.
+	// It is derived by the decoder, not read from a serialized StatusChange.
+	BearerPerson string `json:"-"`
 }
 
 // Person is the person who wrote the event, named directly by a user actor or proved by
 // Dispatch's status stamp on a bearer write. It is empty when the event names no person.
 func (c StatusChange) Person() string {
-	if c.personBearer != "" {
-		return c.personBearer
+	if c.BearerPerson != "" {
+		return c.BearerPerson
 	}
 	return personOf(c.Actor)
 }
 
 // ByPerson reports a user or a proved personal bearer, even if its event names no person.
 func (c StatusChange) ByPerson() bool {
-	return !c.DaemonActor && (c.Actor.Person() || c.PersonScoped || c.personBearer != "")
+	return !c.DaemonActor && (c.Actor.Person() || c.PersonScoped || c.BearerPerson != "")
 }
 
 // personOf is the person actor names as an event's author: only a user actor with an id is one.
@@ -122,7 +124,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	change.WriteID = issue.WriteID
 	change.StatusRights, change.StatusRole, change.PersonScoped = issue.StatusRights, issue.StatusRole, issue.PersonScoped
 	change.Changed = statusChanged(event.Type, issue.Changed)
-	change.personBearer = issue.bearerPerson(event, change.Changed, change.DaemonActor)
+	change.BearerPerson = issue.bearerPerson(event, change.Changed, change.DaemonActor)
 	if event.Type == "issue.closed" {
 		change.PreviousStatus = issue.PreviousStatus
 	}
@@ -212,7 +214,7 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 // move either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
 	f.StatusRights, f.DaemonActor, f.StatusSourced, f.StatusSourceSeq = source.StatusRights, source.DaemonActor, true, source.Seq
-	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor, source.personBearer), source.Person(), source.PersonScoped
+	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor, source.BearerPerson), source.Person(), source.PersonScoped
 	f.Requester = statusRequester(f.StatusSession(), source.StatusRole)
 	if f.Status == record.DoneStatus {
 		f.PreviousStatus = source.PreviousStatus
