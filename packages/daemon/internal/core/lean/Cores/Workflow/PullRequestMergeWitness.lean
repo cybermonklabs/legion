@@ -22,8 +22,9 @@ def before : State :=
     owed := [{ effect := 1, claim := "merger", task := "a", place := 2, role := Merger, entry := 1 }]
     lastEffect := 1 }
 
+/-- The task's own pull request (it has `before`'s Repo and Number), merged at `h`. -/
 def merged : Event := NewPullRequest 100
-  { task := "a", own := true, tells := false,
+  { task := "a", tells := false,
     pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h" } }
 
 theorem merged_event_enters_merge :

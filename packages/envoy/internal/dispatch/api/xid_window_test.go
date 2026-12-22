@@ -668,18 +668,14 @@ func xidWindowIssueCloseWithOpenAsks(t *testing.T, f *xidFixture) {
 	})
 }
 
-// TestXidWindowsUnderTheParentStatusRule measures, with DISPATCH_PARENT_STATUS_RULE on, the two
-// writes to which the rule adds a statement inside the xid window: a create under a parent,
-// whose write phase reads the parent's row `for share` just before its insert, and a close, whose
-// write phase reads the issue's open children again after its own update. With the rule off
-// neither statement runs, and xidWindowIssueCreateWithSpec and xidWindowIssueCloseWithOpenAsks
-// hold those two writes to the windows they hold without it. The create goes first and files
-// its issue under a parent of its own, so the fixture's issue has no child when it closes. The
+// TestXidWindowsUnderTheParentStatusRule checks that the parent's chain and the issues below a
+// close are read before the writer takes a transaction ID. The create files its issue under
+// a separate parent, so the fixture's issue has no child when it closes. The
 // fixture settles each document twenty milliseconds after a write, and each step waits for every
 // document to settle first, so the close settles nothing before its transaction.
 func TestXidWindowsUnderTheParentStatusRule(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
-	f := newXidFixture(t, testServerOptions{settle: 20 * time.Millisecond, parentStatusRule: true}, "")
+	f := newXidFixture(t, testServerOptions{settle: 20 * time.Millisecond, parentStatusRuleProjects: []string{xidProject}}, "")
 	runXidSteps(t, f, true, []xidStep{
 		{"issue create under a parent", xidWindowIssueCreateUnderAParent},
 		{"issue close with open asks", xidWindowIssueCloseUnderTheRule},
