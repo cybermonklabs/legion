@@ -424,7 +424,9 @@ func TestDeferredApprovalRecoveryAgreesWithLean(t *testing.T) {
 			mid := states[0]
 			if task := mid.Tasks[0]; task.At != 2 || len(task.Reruns) != 0 || mid.PullRequest.Approval.Yes ||
 				mid.PullRequest.ResetWhy != "no recorded approval names the prior head" ||
-				slices.ContainsFunc(effects[0], func(e workflow.Effect) bool { return e.Kind == workflow.EffectOweTask && e.Owe.Role == workflow.Reviewer }) {
+				slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Role == workflow.Reviewer
+				}) {
 				t.Fatalf("want no reviewer rerun before merge entry: %+v, effects %+v", mid, effects[0])
 			}
 			if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, change, nil); err != nil || d != nil {
@@ -4134,12 +4136,10 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The copy's Faults/OweLeavesPlace.lean fires_b: a's checker start at place 1 refused at entry 2, b at its
-			// step x, b's checker claim reports a pass. No task runs the checker's step, so rule 10 refuses the report
-			// HANDOFF_NOT_CURRENT_PHASE, spent, as main does (main stops a, engine_transition.go:128-129 at 6ad3bb3e).
-			// A Go whose runsAt counts a moves b on from x.
+			// b's checker run was in testing. Its completion is not current now that b stands at x.
+			// The work at x and a's owed start must survive the spent phase refusal.
 			name:   "lost_role_other_task_not_current",
-			start:  lostRolePair(1),
+			start:  lostRoleOtherTaskNotCurrent(),
 			events: []workflow.Event{workflow.NewReport(200, lostRoleReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
@@ -4152,11 +4152,10 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The control of lost_role_other_task_not_current: a's run of entry 2 in the record, so a runs its checker
-			// step and b's report is current as before the decision: b moves on from x.
+			// b's own checker run stands at its current place, regardless of a's similarly named step.
 			name:   "lost_role_other_task_current_control",
-			start:  lostRolePair(2),
-			events: []workflow.Event{workflow.NewReport(200, lostRoleReport())},
+			start:  lostRoleOtherTaskCurrent(),
+			events: []workflow.Event{workflow.NewReport(200, lostRoleCurrentReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if b := states[0].Tasks[1]; b.State == workflow.TaskRunning {
 					t.Fatalf("b's report left b running at %d, want it moved on from x", b.At)
@@ -4852,6 +4851,27 @@ func lostRolePair(aEntry int64) workflow.State {
 			{Task: "b", Place: 2, Role: "x", Claim: genIssue + "/x", Entry: 1, Given: true}},
 		Owed:       []workflow.Owed{{Effect: 9, Claim: genIssue + "/checker-a", Task: "a", Place: 1, Role: "checker", Entry: 2}},
 		LastEffect: 9}
+}
+
+func lostRoleOtherTaskNotCurrent() workflow.State {
+	s := lostRolePair(1)
+	s.Tasks[1].Line[0].Phase = workflow.Testing
+	s.Runs[1].Phase = workflow.Testing
+	return s
+}
+
+func lostRoleOtherTaskCurrent() workflow.State {
+	s := lostRolePair(2)
+	s.Tasks[1].Line[1] = s.Tasks[1].Line[0]
+	s.Runs[2] = workflow.Run{Task: "b", Place: 2, Phase: workflow.StepPhase, Role: "checker",
+		Claim: s.Tasks[1].Line[1].Claim, Entry: 2, Given: true}
+	return s
+}
+
+func lostRoleCurrentReport() workflow.Report {
+	r := lostRoleReport()
+	r.Key, r.Entry = "checker-b-2", 2
+	return r
 }
 
 // lostRoleReport is the checker claim of b's run reporting a pass.
@@ -5667,6 +5687,7 @@ func TestLinkedReviewReadsAndRerunAttestationAgreeWithLean(t *testing.T) {
 	for _, pos := range []int64{4, 6} {
 		t.Run(fmt.Sprintf("rerun proof names position %d", pos), func(t *testing.T) {
 			start := rerunAtMerge(func(s *workflow.State) {
+				s.PullRequest.MergeState = workflow.MergeStateClean
 				s.Attests, s.Tasks[0].Line[3].Attests = true, true
 				s.Tasks[0].Reruns, s.Tasks[0].PassedHead = []int64{4}, "h1"
 				s.Runs = append(s.Runs, caseRun("a", 4, workflow.Reviewer, 2))
@@ -5791,7 +5812,8 @@ func TestSavedReviewApprovalNeedsACompletionAgreesWithLean(t *testing.T) {
 				events = append(events, workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: c.cause, PullRequest: fact}))
 			}
 			if c.enters {
-				retro := caseReport("retro-for-merge", workflow.Implementer, 1, "", "retro", "")
+				start.Runs[len(start.Runs)-1].Entry = 2
+				retro := caseReport("retro-for-merge", workflow.Implementer, 2, "", "retro", "")
 				retro.Rating, retro.Reason, retro.MustRate, retro.Commit = 4, "reviewed the plan", true, fact.Head
 				events = append(events, workflow.NewReport(400, retro))
 			}
