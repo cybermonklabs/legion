@@ -53,15 +53,23 @@ var Analyzer = &analysis.Analyzer{
 
 // Writers is each non-test file of the module allowed to insert a row of events, by its path
 // within packages/envoy, with the number of such inserts it holds. The broker's is the one a write
-// phase queues (events.Broker.QueueAppendWithLogins). The fixture seeder of package legiontest
-// bulk-inserts a synthetic Legion history into a test database: it is an ordinary package rather
-// than a _test.go file only because Go cannot share test-only code across packages. The command
-// bar evaluation seed records and orders its history before the server opens the database;
-// fixtureimports prohibits importing that seed into the server.
+// phase queues (events.Broker.QueueAppendWithLogins). Three are fixture seeders, each an ordinary
+// package rather than a _test.go file only because Go cannot share test-only code across
+// packages: legiontest bulk-inserts a synthetic Legion history into a test database; listseed
+// (the roster's events, the big issue's, and each ask's ask.opened) seeds the list pages' corpus,
+// which the api package's page tests clone; and issuelistseed (each issue's events, and the private
+// project's access changes) seeds the issue list's corpus, which the issue-list tests write into a
+// database of their own. The load stack writes both corpora before its measured run opens any
+// subscription to the log. The command bar evaluation seed records and orders its history before
+// the server opens the database; fixtureimports prohibits importing that seed into the server. A
+// file whose count changes (an insert moved, grew, or was written around a value the fold cannot
+// resolve) is reported, so the entry is updated or the insert goes back through Append.
 var Writers = map[string]int{
-	"going/eval/write.go":                               1,
-	"internal/dispatch/events/broker.go":                1,
-	"internal/dispatch/legion/legiontest/legiontest.go": 1,
+	"going/eval/write.go":                                              1,
+	"internal/dispatch/events/broker.go":                               1,
+	"internal/dispatch/legion/legiontest/legiontest.go":                1,
+	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": 4,
+	"internal/dispatch/store/storetest/listseed/listseed.go":           9,
 }
 
 func run(pass *analysis.Pass) (any, error) {

@@ -57,13 +57,17 @@ var Analyzer = &analysis.Analyzer{
 // through one writer (asks.Settle), whose one statement writes the state from a parameter
 // (asks.Settled.Queue, named Queue here), so the restore of a withdrawn ask and of a retracted one
 // are writers through it; AskOpeningChangeCensus names the functions that hand it a change that
-// can leave an ask open.
+// can leave an ask open. The lists' corpus fixture (store/storetest/listseed) seeds plain asks,
+// none an approval request, into the database of a list-page test or of the load stack's seed
+// (loadgen seed-lists), before the reads they measure.
 var AskOpeningWriterCensus = map[string]string{
-	"openApprovalAsk": "internal/dispatch/api/reviews.go",
-	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
-	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
-	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	"openApprovalAsk":     "internal/dispatch/api/reviews.go",
+	"Queue":               "internal/dispatch/asks/settle.go",
+	"openAsk":             "internal/dispatch/api/asks.go",
+	"createAskBlock":      "internal/dispatch/docs/ask_blocks.go",
+	"writeAsks":           "cmd/dispatch-seed/write_items.go",
+	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
+	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
 	// Loads historical asks into owners inserted in the same offline transaction.
 	"writeEvalAsks": "going/eval/write.go",
 }

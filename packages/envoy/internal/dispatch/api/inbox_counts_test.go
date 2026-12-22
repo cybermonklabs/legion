@@ -118,13 +118,15 @@ func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps De
 // Project access is set directly because no route writes a project's owner or visibility.
 // Alice owns the private project; Bob is neither its owner nor a member.
 //
-// For alice and for bob: the waiting count answers {count} alone, asksWaitingOn over their Inbox's
-// rows; each project's count answers the status their read of that project's issues (GET
-// /api/v2/projects/{key}/issues) answers, and where that is 200, asksWaitingOn over their Inbox's
-// rows of that project; the per-session read answers sessionAskCounts over their Inbox's rows; and
-// the unread count of GET /api/v1/me/replies at limit 1, the read the Inbox number adds, is the
-// total its whole read answers. The answered ask, the closed issue's ask and the dismissed thread
-// are in no answer: no Inbox row, no session entry or issue key, and no thread of the replies.
+// For alice and for bob: the waiting count's body is the bytes `{"count":N}` and a newline, N
+// asksWaitingOn over their Inbox's rows; each project's count at /api/v1 answers 200 and those bytes
+// with N asksWaitingOn over their Inbox's rows of that project, the project bob may not see
+// included; each project's count at /api/v2 answers the status their read of that project's issues
+// (GET /api/v2/projects/{key}/issues) answers, and where that is 200, the same bytes; the
+// per-session read answers sessionAskCounts over their Inbox's rows; and the unread count of GET
+// /api/v1/me/replies at limit 1, the read the Inbox number adds, is the total its whole read
+// answers. The answered ask, the closed issue's ask and the dismissed thread are in no answer: no
+// Inbox row, no session entry or issue key, and no thread of the replies.
 func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -279,8 +281,8 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			holdCount := func(target string, body []byte, rows []inboxCountRow, scope string, now time.Time) {
 				t.Helper()
 				want := asksWaitingOn(rows, login, now)
-				if got, answer := strings.TrimSpace(string(body)), fmt.Sprintf(`{"count":%d}`, want); got != answer {
-					t.Errorf("GET %s as %s answered %s, want %s: asksWaitingOn over the rows the Inbox lists %s", target, login, got, answer, login)
+				if answer := fmt.Sprintf("{\"count\":%d}\n", want); string(body) != answer {
+					t.Errorf("GET %s as %s answered %q, want %q: asksWaitingOn over the rows the Inbox lists %s", target, login, body, answer, login)
 				}
 				if pinned, held := seeded[login][scope]; held && want != pinned {
 					t.Errorf("GET %s as %s answered %s; the Inbox counts %d, want both %d", target, login, body, want, pinned)
@@ -340,7 +342,14 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 
 			for _, project := range []string{countsPublicProject, countsPrivateProject} {
-				target := "/api/v1/projects/" + project + "/asks/waiting-count"
+				rows := inboxOf("/api/v1/inbox?project=" + project)
+				atV1 := "/api/v1/projects/" + project + "/asks/waiting-count"
+				holdCount(atV1, read(atV1), rows, project, now)
+				if project == countsPrivateProject {
+					t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
+						login, len(rows), project, asksWaitingOn(rows, login, now), login)
+				}
+				target := "/api/v2/projects/" + project + "/asks/waiting-count"
 				count := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 				issues := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/issues", nil, login)
 				if count.Code != issues.Code {
@@ -355,12 +364,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 					t.Logf("%s's reads of %s's count and issues both answer %d", login, project, issues.Code)
 					continue
 				}
-				rows := inboxOf("/api/v1/inbox?project=" + project)
 				holdCount(target, count.Body.Bytes(), rows, project, now)
-				if project == countsPrivateProject {
-					t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
-						login, len(rows), project, asksWaitingOn(rows, login, now), login)
-				}
 			}
 		})
 	}

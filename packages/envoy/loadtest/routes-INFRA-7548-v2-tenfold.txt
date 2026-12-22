@@ -1,0 +1,69 @@
+# Each row is one scheduled form at 1 request/s; --requests 53 drives all rows at that rate.
+# Value sets share their form's slots, never add scheduled load, and retain independent pagers.
+# cycle-priority repeats [0,none,0,all,0,levels,0,3]; cycle-advances repeats [id,none].
+# Original values page in order. Added values stride over at most 33 offsets per pass, including
+# first and last, then shift the stride start. At the window's start each cycle restarts at 0.
+# User-Agent loadgen-issue-list/<form>/<value>/<offset>/<total>/<limit> records value and paging
+# evidence without priority IDs. issue-list-forms -concrete-values enumerates the count/plan paths.
+# Token readers see public projects; listed readers see all; restricted readers see one small
+# project; walk readers see the largest project alone. Pinned forms read as the corpus's pinner.
+# Every form pages at limit=250. changed_after uses its own changed_through cursor.
+# Format: <rate> <form> <identity> GET <path> <encoding> [cycle-priority|cycle-advances]
+
+1 v2-plain token GET /api/v2/issues?limit=250&offset={il_page_offset} identity
+1 v2-status token GET /api/v2/issues?status=in_progress&limit=250&offset={il_page_offset} identity
+1 v2-parent token GET /api/v2/issues?parent={il_parent_20}&limit=250&offset={il_page_offset} identity
+1 v2-label token GET /api/v2/issues?label=bug&limit=250&offset={il_page_offset} identity
+1 v2-priority token GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-advances token GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-advances-own token GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-open token GET /api/v2/issues?open=true&limit=250&offset={il_page_offset} identity
+1 v2-moved token GET /api/v2/issues?moved=true&limit=250&offset={il_page_offset} identity
+1 v2-pinned person:person-0 GET /api/v2/issues?pinned=true&limit=250&offset={il_page_offset} identity
+1 v2-route-status token GET /api/v2/issues?route_status=no_holder&limit=250&offset={il_page_offset} identity
+1 v2-updated token GET /api/v2/issues?updated_from={il_updated_from}&updated_to={il_updated_to}&limit=250&offset={il_page_offset} identity
+1 v2-closed token GET /api/v2/issues?closed_from={il_closed_from}&closed_to={il_closed_to}&limit=250&offset={il_page_offset} identity
+1 v2-ancestor token GET /api/v2/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
+1 v2-changed-after token GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-keys token GET /api/v2/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
+1 v2-ref token GET /api/v2/issues?ref={il_leaf}&limit=250&offset={il_page_offset} identity
+
+1 v2-project-plain token GET /api/v2/projects/{il_big_project}/issues?limit=250&offset={il_page_offset} identity
+1 v2-project-status token GET /api/v2/projects/{il_big_project}/issues?status=in_progress&limit=250&offset={il_page_offset} identity
+1 v2-project-parent token GET /api/v2/projects/{il_big_project}/issues?parent={il_parent_20}&limit=250&offset={il_page_offset} identity
+1 v2-project-label token GET /api/v2/projects/{il_big_project}/issues?label=bug&limit=250&offset={il_page_offset} identity
+1 v2-project-priority token GET /api/v2/projects/{il_big_project}/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-project-advances token GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-project-advances-own token GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-project-open token GET /api/v2/projects/{il_big_project}/issues?open=true&limit=250&offset={il_page_offset} identity
+1 v2-project-moved token GET /api/v2/projects/{il_big_project}/issues?moved=true&limit=250&offset={il_page_offset} identity
+1 v2-project-pinned person:person-0 GET /api/v2/projects/{il_big_project}/issues?pinned=true&limit=250&offset={il_page_offset} identity
+1 v2-project-route-status token GET /api/v2/projects/{il_big_project}/issues?route_status=no_holder&limit=250&offset={il_page_offset} identity
+1 v2-project-updated token GET /api/v2/projects/{il_big_project}/issues?updated_from={il_updated_from}&updated_to={il_updated_to}&limit=250&offset={il_page_offset} identity
+1 v2-project-closed token GET /api/v2/projects/{il_big_project}/issues?closed_from={il_closed_from}&closed_to={il_closed_to}&limit=250&offset={il_page_offset} identity
+1 v2-project-ancestor token GET /api/v2/projects/{il_big_project}/issues?ancestor={il_largest_subtree}&limit=250&offset={il_page_offset} identity
+1 v2-project-changed-after token GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-keys token GET /api/v2/projects/{il_big_project}/issues?{il_keys_100}&limit=250&offset={il_page_offset} identity
+
+1 v2-listed-priority person:person-7 GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-listed-advances person:person-7 GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-listed-advances-own person:person-7 GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-listed-changed-after person:person-7 GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-listed-priority person:person-7 GET /api/v2/projects/{il_big_project}/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-project-listed-advances person:person-7 GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-project-listed-advances-own person:person-7 GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-project-listed-changed-after person:person-7 GET /api/v2/projects/{il_big_project}/issues?changed_after={il_page_cursor}&limit=250 identity
+
+1 v2-restricted-priority person:person-10 GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-restricted-advances person:person-10 GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-restricted-advances-own person:person-10 GET /api/v2/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-restricted-changed-after person:person-10 GET /api/v2/issues?changed_after={il_page_cursor}&limit=250 identity
+1 v2-project-restricted-priority person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-project-restricted-advances person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-project-restricted-advances-own person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?advances={il_largest_priority}&own=true&limit=250&offset={il_page_offset} identity
+1 v2-project-restricted-changed-after person:person-10 GET /api/v2/projects/{il_restricted_project}/issues?changed_after={il_page_cursor}&limit=250 identity
+
+1 v2-walk-priority person:person-11 GET /api/v2/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-walk-advances person:person-11 GET /api/v2/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances
+1 v2-project-walk-priority person:person-11 GET /api/v2/projects/{il_big_project}/issues?priority=0&limit=250&offset={il_page_offset} identity cycle-priority
+1 v2-project-walk-advances person:person-11 GET /api/v2/projects/{il_big_project}/issues?advances={il_largest_priority}&limit=250&offset={il_page_offset} identity cycle-advances

@@ -1873,6 +1873,7 @@ exports_files(
 exports_files(
     ["e2e/acceptance/dispatch-lines.jq"],
     visibility = [
+        "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],

@@ -43,8 +43,9 @@ const (
 // priorities page and a priority's own page send it, which runs the unpaged statement; the same
 // list of open work alone (`&open=true`), which runs the unpaged statement too; the list's first
 // page of 50, which runs the paged one; and that first page as GET /api/v2/issues answers it
-// (v2), which runs the paged statement of /api/v2 (listingTextsV2.walk.paged), a text no /api/v1
-// request sends, and answers its page in the /api/v2 envelope.
+// (v2), whose listing statement is its page's keys read (the plain /api/v2 keys text,
+// issuePlainListingV2Query), a text no /api/v1 request sends, and answers its page in the /api/v2
+// envelope.
 type priorityListRequest struct {
 	name  string
 	query string
@@ -66,11 +67,13 @@ var priorityListRequests = []priorityListRequest{
 // the same request for open work alone (`&open=true`), the first request's first page of 50, and
 // that page as GET /api/v2/issues answers it, to 200 ms at the 90th percentile under each of the
 // two plans a connection runs a statement with (speedCustomPlans): the generic plan every run
-// after the fifth may take, and the plan made for its arguments. Each plan is forced on the
-// connection (newForcedPlan), so the plan measured is the one named whatever Postgres would
-// choose, and the connection runs with JIT off, as production's Cloud SQL does. The corpus is
-// production's counts (seedListCorpus), whose largest priority holds listCorpusLargest issues,
-// listCorpusLargestOpen of them open, so the open list reads fewer rows than the list, as
+// after the fifth may take, and the plan made for its arguments. The /api/v2 page is read under
+// the plan made for its arguments alone: its transaction plans for its values whatever the
+// connection's plan_cache_mode (inPlainReadSnapshot), so it never runs a generic plan. Each plan is
+// forced on the connection (newForcedPlan), so the plan measured is the one named whatever
+// Postgres would choose, and the connection runs with JIT off, as production's Cloud SQL does. The
+// corpus is production's counts (seedListCorpus), whose largest priority holds listCorpusLargest
+// issues, listCorpusLargestOpen of them open, so the open list reads fewer rows than the list, as
 // production's 989 open of 2,210 do.
 //
 // Each request's answer is held first; then its buffer arm, the pages its plan touches against
@@ -102,6 +105,9 @@ func TestAPriorityListAnswersWithinItsBoundOnEveryPlan(t *testing.T) {
 		t.Run(plan.name, func(t *testing.T) {
 			forced := newForcedPlan(t, corpus.database, plan.mode)
 			for _, request := range priorityListRequests {
+				if request.v2 && plan.mode == "force_generic_plan" {
+					continue
+				}
 				t.Run(request.name, func(t *testing.T) {
 					target := request.target(corpus)
 					// What the read answers, before any read is measured: a measure of a wrong answer
@@ -141,9 +147,9 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 	t.Helper()
 	switch {
 	case request.v2:
-		listed := decodeBody[page[displaymodel.IssueSummary]](t, answer)
-		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
-			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
+		listed := decodeBody[logPage[displaymodel.IssueSummary]](t, answer)
+		if len(listed.Items) != priorityListPage || listed.Total == nil || *listed.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %v, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
 		}
 		return listed.Items
 	case request.paged:
@@ -230,7 +236,7 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 
 	// Once more reads than this are over the bound, the 90th percentile of 200 is over it too.
 	allowedOver := priorityListReads - int(math.Ceil(priorityListQuantile*priorityListReads))
-	callsBefore, msBefore, counted := listingStatementTime(t, corpus.database, statement.sql)
+	callsBefore, msBefore, counted := listingStatementTime(t, corpus.database, statement.sent)
 	reads := make([]priorityListRead, 0, priorityListReads)
 	over := 0
 	for len(reads) < priorityListReads && over <= allowedOver {
@@ -243,11 +249,11 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	// Where the server preloads pg_stat_statements, it must count every read: a count of none
 	// means the reading looked at no statement, and the time it prints would be no time at all.
 	database := "not read: the server does not preload pg_stat_statements"
-	if callsAfter, msAfter, _ := listingStatementTime(t, corpus.database, statement.sql); counted {
+	if callsAfter, msAfter, _ := listingStatementTime(t, corpus.database, statement.sent); counted {
 		calls := callsAfter - callsBefore
 		if calls != int64(len(reads)) {
 			t.Fatalf("pg_stat_statements counted %d calls of the listing for %d reads: its text up to the first constant, %q, names no statement it holds",
-				calls, len(reads), statementPrefix(statement.sql))
+				calls, len(reads), statementPrefix(statement.sent))
 		}
 		database = fmt.Sprintf("%.2f ms a read (pg_stat_statements, %d calls)", (msAfter-msBefore)/float64(calls), calls)
 	}

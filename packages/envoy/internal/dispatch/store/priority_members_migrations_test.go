@@ -17,10 +17,13 @@ import (
 )
 
 // The first and the last of the stored priority membership's migrations: the table with its
-// trigger on issues, then the trigger on priority_tuples, then the fill's progress row.
+// trigger on issues, then the trigger on priority_tuples, then the fill's progress row. The
+// recompute that reads the facts of the issue's ancestors alone came later, on the body of the
+// stored fields and order.
 const (
-	priorityMembersTableVersion = 20261203101732
-	priorityMembersFillVersion  = 20261203101734
+	priorityMembersTableVersion     = 20261203101732
+	priorityMembersFillVersion      = 20261203101734
+	priorityMembersRecomputeVersion = 20261214010117
 )
 
 // migrationLockSpec is one migration of a projection's set, as
@@ -41,7 +44,12 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 	{"20261203101734_priority_members_fill.up.sql", map[string][]string{}, []string{"priority_members_fill"}},
 }
 
-// TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the three
+// priorityMembersRecomputeMigrationFiles is the recompute's new body, which locks no existing table.
+var priorityMembersRecomputeMigrationFiles = []migrationLockSpec{
+	{"20261214010117_priority_members_recompute_ancestors.up.sql", map[string][]string{}, nil},
+}
+
+// TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables proves that applying the
 // priority_members migrations waits for no reader and takes no ACCESS EXCLUSIVE lock on an existing
 // table, and that each takes SHARE ROW EXCLUSIVE on one existing table at most: by reading
 // pg_locks while a reader holds the tables each migration touches.
@@ -61,6 +69,7 @@ var priorityMembersMigrationFiles = []migrationLockSpec{
 func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersTableVersion, priorityMembersMigrationFiles, nil)
+	requireMigrationsTakeNoAccessExclusiveLock(t, priorityMembersRecomputeVersion, priorityMembersRecomputeMigrationFiles, nil)
 }
 
 // requireMigrationsTakeNoAccessExclusiveLock holds specs, the migrations first to last of one

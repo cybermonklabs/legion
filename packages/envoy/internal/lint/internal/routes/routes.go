@@ -91,6 +91,7 @@ var Unmodelled = map[string]map[string]string{
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
 		"Description":             "the route's prose",
+		"DescriptionAtV1":         "the route's prose at its /api/v1 mount",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
 		"Kind":                    "what its resource is",

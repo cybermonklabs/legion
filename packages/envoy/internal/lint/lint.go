@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/eventtypes"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
+	"github.com/sjawhar/envoy/internal/lint/flusherror"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/gatenames"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
@@ -85,6 +86,7 @@ var Analyzers = []*analysis.Analyzer{
 	eventtypes.Analyzer,
 	expectsreply.Analyzer,
 	fixtureimports.Analyzer,
+	flusherror.Analyzer,
 	formgate.Analyzer,
 	gatenames.Analyzer,
 	goingauthorrule.Analyzer,

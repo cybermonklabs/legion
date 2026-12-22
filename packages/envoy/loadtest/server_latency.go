@@ -27,12 +27,14 @@ import (
 //
 // It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
 // method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
-// the count of 1 s or more, the 5xx and 503 counts and the mean of db_ms, and judges each route: p95
-// at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most the count. --routes names the routes
-// the run must cover, one `<METHOD> <route pattern>` a line, as the request line names them; a listed
-// route with no line fails the run, and a route it does not list is reported and not judged. A
-// request line that does not parse is counted and named, and fails the run. A line that is no
-// request line is skipped. It exits non-zero when the run fails.
+// the count of 1 s or more, the 5xx count (a 5xx status, or a line with aborted=true: an answer that
+// ended before its last byte, whatever status it had already sent), the 503 count and the mean of
+// db_ms, and judges each route: p95 at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most
+// the count. --routes names the routes the run must cover, one `<METHOD> <route pattern>` a line,
+// as the request line names them; a listed route with no line fails the run, and a route it does
+// not list is reported and not judged. A request line that does not parse, an aborted that is no
+// boolean among them, is counted and named, and fails the run. A line that is no request line is
+// skipped. It exits non-zero when the run fails.
 //
 // --scheduled reads the step's summary.json (routeSummary, keyed by the mix line's name
 // `<caller> GET <template>`) and needs --routes. Each mix line is credited to the one listed route
@@ -58,33 +60,45 @@ type routeKey struct{ method, route string }
 
 func (k routeKey) String() string { return k.method + " " + k.route }
 
-// requestLine is what the reduction reads of one request line.
+// requestLine is what the reduction reads of one request line; aborted is its aborted field, which
+// only a line that ended before its last byte carries.
 type requestLine struct {
 	at time.Time
 	routeKey
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 }
 
-// requestLineFields are the fields parseRequestLine reads, in the order it reads them.
-var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
+// requestLineField is a field parseRequestLine reads, and whether a request line may leave it out.
+type requestLineField struct {
+	key      string
+	optional bool
+}
+
+// requestLineFields are the fields parseRequestLine reads, in the order it reads them. Every request
+// line carries each of them but aborted, which only a line that ended before its last byte carries.
+var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {key: "route"}, {key: "status"},
+	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true}}
 
 // parseRequestLine reads the time, method, route, status, elapsed_ms and db_ms of read, a request
-// line as readServerLine read it, and readErr, the error that read answered. It returns the time
-// it read even when the line fails, so that a broken line outside the window is not counted as one
-// in it; at is zero when the time itself did not parse.
+// line as readServerLine read it, and its aborted where it carries one, and readErr, the error that
+// read answered. It returns the time it read even when the line fails, so that a broken line outside
+// the window is not counted as one in it; at is zero when the time itself did not parse.
 func parseRequestLine(read dispatchlog.Line, readErr error) (requestLine, error) {
 	var r requestLine
 	var missing []string
-	for _, key := range requestLineFields {
-		value, found := read.Field(key)
+	for _, f := range requestLineFields {
+		value, found := read.Field(f.key)
 		if !found {
-			missing = append(missing, key)
+			if !f.optional {
+				missing = append(missing, f.key)
+			}
 			continue
 		}
 		var err error
-		switch key {
+		switch f.key {
 		case "time":
 			r.at, err = time.Parse(time.RFC3339Nano, value)
 		case "method":
@@ -97,12 +111,14 @@ func parseRequestLine(read dispatchlog.Line, readErr error) (requestLine, error)
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = parseAborted(value)
 		}
 		if err != nil {
-			if key == "time" {
+			if f.key == "time" {
 				r.at = time.Time{}
 			}
-			return r, fmt.Errorf("%s=%q does not parse", key, clipField(value))
+			return r, fmt.Errorf("%s=%q does not parse", f.key, clipField(value))
 		}
 	}
 	if readErr != nil {
@@ -135,7 +151,7 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {
