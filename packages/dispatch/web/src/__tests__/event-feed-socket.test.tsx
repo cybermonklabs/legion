@@ -1064,24 +1064,25 @@ test.each(["event already queued", "event arrives after return", "incomplete rep
     const { changeFocus, stop } = agedInbox();
     try {
       const { socket, sub } = openFeed("5");
-      const opened = eventFrame(sub, {
+      const opened = {
         ...issueUpdated(6),
         payload: { id: "new-ask", kind: "question" },
         type: "ask.opened",
-      });
+      };
+      const frame = eventFrame(sub, opened);
       changeFocus(false);
       if (scenario === "incomplete replay") {
         const rotated = rotate();
         receive(rotated, { type: "events_start", sub, since: "6", replay_complete: false });
       } else if (scenario === "event already queued") {
-        receive(socket, opened);
+        receive(socket, frame);
       }
       await advance(500);
       expect(read).not.toHaveBeenCalled();
       changeFocus(true);
       if (scenario === "event arrives after return") {
         await advance(25);
-        receive(socket, opened);
+        receive(socket, frame);
       }
       await advance(500);
       expect(read).toHaveBeenCalledTimes(1);
