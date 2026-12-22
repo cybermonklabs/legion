@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // fixedClaimStore answers every boot token hash with the one claim it is given, or as unknown
@@ -1183,7 +1184,7 @@ func TestMoveHoldsSameIssueMembership(t *testing.T) {
 		_, _, admissionErr = r.sup.Create(r.ctx, supervise.Claim{Token: next, Project: r.project, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, State: supervise.StateQueued}, "")
 		return nil
 	})
-	if err != nil || !granted || admissionErr == nil {
+	if err != nil || !granted || !errors.Is(admissionErr, wait.ErrWaiting) {
 		t.Fatalf("granted=%v move=%v admission=%v", granted, err, admissionErr)
 	}
 	next, _ := claim.NewToken(r.project, "LEGION-209", claim.RoleTester)

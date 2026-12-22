@@ -172,9 +172,14 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	if status.Fork == status.Base {
 		return shimwire.WorkspaceMoved{Commit: status.Base}, nil
 	}
-	// jj reports skipped non-UTF-8 names as snapshot statistics, not carry paths.
-	// All role generations are gone; inspect even ignored directories before replacing the upper.
-	if err := movePathNames(ctx, m.dir); err != nil {
+	// jj omits some names when snapshotting. Check paths the sidecar would discard,
+	// including populated submodule and conflicted directories.
+	entries, err := m.jj(ctx, "file", "list", "--ignore-working-copy", "--color=never", "-T",
+		`if(file_type == "git-submodule" || file_type == "conflict", json(path) ++ "\n")`)
+	if err != nil {
+		return shimwire.WorkspaceMoved{}, err
+	}
+	if err := movePathNames(ctx, m.dir, status.Carry, entries); err != nil {
 		return shimwire.WorkspaceMoved{}, err
 	}
 	carry := make([][]byte, len(status.Carry))
@@ -185,10 +190,10 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	if err != nil {
 		var refused *vwsclient.Error
 		if errors.As(err, &refused) {
-			if refused.Code == vwsv1.Error_BUSY {
+			if refused.Code == vwsv1.Error_BUSY && refused.Message == filepath.Clean(m.dir)+" is in use" {
 				return shimwire.WorkspaceMoved{}, fmt.Errorf("%s: holder identity unavailable (other process namespace): %w", m.dir, err)
 			}
-			if refused.Code == vwsv1.Error_UNAVAILABLE {
+			if refused.Code == vwsv1.Error_BUSY || refused.Code == vwsv1.Error_UNAVAILABLE {
 				return shimwire.WorkspaceMoved{}, err
 			}
 		}
@@ -204,10 +209,29 @@ func (m *workspaceMover) move(ctx context.Context) (shimwire.WorkspaceMoved, err
 	return shimwire.WorkspaceMoved{Commit: status.Fork, Seconds: seconds, Carried: moved.GetCarried()}, nil
 }
 
-// A complete walk is required: ignored directories may hide names jj never reports.
-// WalkDir does not follow links. Any unreadable directory refuses the destructive move.
-func movePathNames(ctx context.Context, root string) error {
-	jjMetadata, gitMetadata := filepath.Join(root, ".jj"), filepath.Join(root, ".git")
+// WalkDir does not follow links. Only entries the sidecar carries whole can be skipped.
+func movePathNames(ctx context.Context, root string, carry []string, entries string) error {
+	preserved := map[string]struct{}{".jj": {}, ".git": {}}
+	for _, path := range carry {
+		preserved[path] = struct{}{}
+	}
+	possibleSubmodules := make(map[string]struct{})
+	dec := json.NewDecoder(strings.NewReader(entries))
+	for {
+		var path string
+		if err := dec.Decode(&path); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return fmt.Errorf("read jj submodule and conflict paths: %w", err)
+		}
+		if path == "." || !fs.ValidPath(path) || strings.ContainsRune(path, 0) {
+			return fmt.Errorf("invalid jj submodule or conflict path %q", path)
+		}
+		possibleSubmodules[path] = struct{}{}
+	}
+	root = filepath.Clean(root)
+	prefix := strings.TrimRight(root, string(filepath.Separator)) + string(filepath.Separator)
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("inspect workspace names before base move: %w", err)
@@ -215,10 +239,36 @@ func movePathNames(ctx context.Context, root string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !utf8.ValidString(entry.Name()) {
+		if path == root {
+			return nil
+		}
+		rel := strings.TrimPrefix(path, prefix)
+		if _, ok := preserved[rel]; ok {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := entry.Name()
+		if !utf8.ValidString(name) {
 			return fmt.Errorf("refuse base move: invalid UTF-8 filename %q", path)
 		}
-		if entry.IsDir() && (path == jjMetadata || path == gitMetadata) {
+		if name == ".git" || name == ".jj" {
+			return fmt.Errorf("refuse base move: nested working-copy metadata at %q", path)
+		}
+		if _, ok := possibleSubmodules[rel]; ok && entry.IsDir() {
+			f, err := os.Open(path)
+			if err != nil {
+				return fmt.Errorf("inspect submodule or conflict %q: %w", path, err)
+			}
+			children, err := f.ReadDir(1)
+			closeErr := f.Close()
+			if err != nil && !errors.Is(err, io.EOF) || closeErr != nil {
+				return fmt.Errorf("inspect submodule or conflict %q: %w", path, errors.Join(err, closeErr))
+			}
+			if len(children) != 0 {
+				return fmt.Errorf("refuse base move: populated submodule or conflict directory %q", path)
+			}
 			return filepath.SkipDir
 		}
 		return nil

@@ -157,17 +157,18 @@ It holds every role's next decision until the launcher reports `workspace_moved`
 New claims of that issue are refused during the boundary; an unanswered launcher holds no project-wide supervisor lock, so other issues can still be admitted.
 The launcher ends every role generation, giving each its full stop grace, before it runs `jj status` and then `jj workspace vws-status --json`.
 If `fork_point` equals `base_commit`, the base stays as it is.
-Otherwise, the launcher inspects every workspace filename, including inside ignored directories, without following symbolic links.
-A name with invalid UTF-8, an unreadable directory or an incomplete inspection refuses the move before vwsd replaces the mount, because jj can snapshot successfully while omitting such names from `carry`.
-The inspection skips `.jj` and `.git` directory contents because the sidecar keeps both root metadata entries.
-This full merged-tree walk adds work proportional to the workspace tree at each changed-base attempt and can exhaust the move budget; that also refuses the move without replacing the mount.
+Otherwise, the launcher lists jj's submodule and conflict paths and checks the workspace entries the sidecar would discard.
+It refuses the move if those entries contain invalid UTF-8, nested `.jj` or `.git`, a populated submodule or conflict directory, or anything it cannot inspect.
+The launcher does not follow symbolic links or check inside directories the sidecar will carry whole.
+The inspection adds work proportional to the unchecked part of the tree; it refuses the move if the time budget expires.
 After inspection, the launcher asks vwsd to move the workspace to `fork_point` with the untracked and ignored paths jj names in `carry`, and runs `jj workspace update-base --base <fork_point>` as uid 1000.
+Enable live moves only with a worker image whose vwsd preserves the workspace root's `.jj` and `.git` even when the launcher sends no carry paths.
 Every jj command runs behind the same secret and admin-socket covers as a role.
 
 A successful move writes `launcher: workspace moved to <commit> in <s>s (<n> carried)` and reports the commit, duration and carried count in `workspace_moved`.
 The daemon resumes the roles after that report, including when the base was already the fork point or vwsd refused the move with `BUSY`.
 A `BUSY` refusal leaves the mount unchanged.
-The launcher logs the workspace and `holder identity unavailable (other process namespace)` with the sidecar diagnostic.
+For a held mount, the launcher logs the workspace and `holder identity unavailable (other process namespace)` with the sidecar diagnostic.
 The kernel reports `EBUSY` without a PID or session, and the holder can be outside the sidecar's process namespace.
 If the move's outcome is unknown, or the lower layer moved but jj could not update its base, the launcher refuses new starts rather than run roles against an inconsistent workspace.
 Its log names that failure; the pod needs replacement to recover.

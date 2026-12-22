@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 var _ api.Supervisor = (*supervisor)(nil)
@@ -403,7 +404,7 @@ func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt s
 		return nil, false, errors.New("the daemon is stopping")
 	}
 	if s.moving[c.Issue] {
-		return nil, false, fmt.Errorf("workspace base move holds membership of %s", c.Issue)
+		return nil, false, wait.Errorf("admission for %s waits for its workspace base move", c.Issue)
 	}
 	if rolePrompt != "" {
 		path := rolePromptPath(s.stateDir, c.Token)

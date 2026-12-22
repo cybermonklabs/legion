@@ -166,7 +166,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A live virtual workspace moves its base only at a pod-wide generation boundary, after every role is idle and every generation has stopped with its stop grace.
   The supervisor holds role decisions and fences new membership for that issue through the launcher's completion report, without holding the project-wide supervisor lock across the callback.
   The launcher holds starts across a daemon disconnect until the mount and jj agree on the new base.
-  Working-copy metadata is an explicit carry; a complete filename inspection refuses a changed-base move if jj's string carry contract cannot represent a name or the inspection cannot finish.
+  The sidecar keeps root working-copy metadata; the launcher refuses replacement if jj omitted data that the sidecar would discard.
   A busy mount resumes the roles on its unchanged base; an unknown move outcome or a failed jj reconciliation refuses starts rather than expose inconsistent work.
 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
