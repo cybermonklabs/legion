@@ -223,7 +223,8 @@ test("a blocked judge reports its timeout rather than a verdict", async () => {
     "Judge the record.",
     50
   );
-  expect(result.failure).toBe("the judge ran past 50 ms");
+  expect(result.failure).toMatch(/ran past.*50 ms/);
+  expect(result.text).toBe("");
 });
 
 test("a killed judge is a failure even if it printed a verdict before its process died", async () => {
