@@ -955,7 +955,13 @@ func mnwClass(t *testing.T, pool *pgxpool.Pool, key string) record.MergeHistoryC
 // for each attempt, so a second report is a second fact and not a redelivery of the first.
 func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, generation uint64, attempt int) {
 	t.Helper()
-	applyFact(t, pool, admission, fmt.Sprintf("mnw-unread-%s-%d", key, attempt), intake.MergeUnread{Issue: key, Generation: generation, Cause: "no candidate answered"})
+	var id int64
+	if err := pool.QueryRow(t.Context(), `update outbox
+		set payload = jsonb_set(payload, '{progress}', coalesce(payload->'progress', '{}'::jsonb) || jsonb_build_object('state', $2::text))
+		where issue = $1 and kind = 'merge_read' returning id`, key, record.MergeReadStateUnread).Scan(&id); err != nil {
+		t.Fatalf("checkpoint the unread merge of %s: %v", key, err)
+	}
+	applyFact(t, pool, admission, fmt.Sprintf("mnw-unread-%s-%d", key, attempt), intake.MergeUnread{Issue: key, Generation: generation, ReadID: id})
 }
 
 // A closed root and a closed child at generation 1, on the repository Dispatch resolves them to,
