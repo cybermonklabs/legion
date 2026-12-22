@@ -402,19 +402,28 @@ theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
 
 /-! ## A group's entry -/
 
-/-- A member's entry at a step place writes no task. -/
-theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (hp : isStepPlace t p = true) :
-    (enterMember st t p mb c reason told fa fd).s.tasks = st.s.tasks := by
+private theorem enterMember_tasks_fresh (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
+    (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool) (hp : isStepPlace t p = true) :
+    (enterMember st t p mb c reason told fa fd fresh).s.tasks = st.s.tasks := by
   have hm := (isStepPlace_eq_true hp).2.2
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
   · repeat' split <;> simp only [id_pure, id_run, emit_tasks, tellEnded_tasks,
-      mootOwed_tasks, mootAgentMember_tasks]
+      clearSignOff_tasks, mootOwed_tasks, mootAgentMember_tasks]
   · split
     · tasks_kept
-    · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm
+    · exact enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm fresh
+
+/-- A member's entry at a step place writes no task. -/
+theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) (fa : Bool) (fd : FailedInput) (hp : isStepPlace t p = true) :
+    (enterMember st t p mb c reason told fa fd).s.tasks = st.s.tasks :=
+  enterMember_tasks_fresh st t p mb c reason told fa fd false hp
+
+private theorem clearSignOff_group (st : Stepping) (t : Task) : (clearSignOff st t).group = st.group := by
+  unfold clearSignOff
+  split <;> rfl
 
 private theorem ite_group {c : Prop} [Decidable c] (a b : Stepping) :
     (if c then a else b).group = if c then a.group else b.group := by
@@ -502,7 +511,7 @@ theorem enterMember_group (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     (told : Notice) (fa : Bool) (fd : FailedInput) : (enterMember st t p mb c reason told fa fd).group = st.group := by
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
-    tellEnded_group, waitMember_group, mootOwed_group, mootAgentMember_group, enterReady_group]
+    tellEnded_group, waitMember_group, mootOwed_group, mootAgentMember_group, clearSignOff_group, enterReady_group]
 
 /-- info: 'Workflow.Rows.enterMember_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enterMember_group
@@ -527,8 +536,8 @@ theorem handMembers_tasks (ti : Nat) (start : Owe) :
     simp only [handMembers]
     split
     · exact handMembers_tasks ti start ps st (fun q hq => h q (List.mem_cons_of_mem _ hq))
-    · have hm := enterMember_tasks st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed (h p List.mem_cons_self)
+    · have hm := enterMember_tasks_fresh st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed start.fresh (h p List.mem_cons_self)
       rw [handMembers_tasks ti start ps _ (fun q hq => by rw [hm]; exact h q (List.mem_cons_of_mem _ hq)), hm]
 
 /-- Ending old runs can remove owed steps and open runs, and can append effects. It changes no other fields. -/

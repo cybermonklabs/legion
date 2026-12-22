@@ -388,7 +388,7 @@ theorem Enters.wait {s : State} {r : Retry} {ti : Nat} {fresh : Bool} {reason : 
   unfold runsFreeAt at hfree
   rw [C5Frames.taskIndex_nodup hN h.index] at hfree
   simp only [Bool.and_eq_true, beq_iff_eq] at hfree
-  exact hfree.1.2
+  exact hfree.1.1.2
 
 /-- A lost worker owes the entry again with its point, stops at its bound with its point, or changes nothing. -/
 theorem workerLostJudge_shape (s : State) (at_ : Core.Time) (w : WorkerLost) :
@@ -501,15 +501,17 @@ private def start : Owe :=
   { (default : Owe) with task := "a", place := 1, claim := "t", role := Tester, phase := Testing }
 
 private def waiter : AgentWaiter :=
-  { (default : AgentWaiter) with task := "a", place := 1, role := Tester, claim := "t",
-    claimAgent := "t", generation := 3, episode := 1, start }
+  { (default : AgentWaiter) with
+    task := "a", place := 1, role := Tester, claim := "t", claimAgent := "t", generation := 3, episode := 1, start }
 
 private def input : State :=
-  { (default : State) with issue := "LEG-7", generation := 3, lastEffect := 1,
-    tasks := [{ (default : Task) with id := "a", «at» := 1, state := TaskRunning,
-      line := [
-        { (default : LineStep) with role := Tester, phase := Testing, claim := "t" },
-        { (default : LineStep) with role := Reviewer, phase := Reviewing, claim := "v", together := true }] }],
+  let task : Task := { (default : Task) with
+    id := "a", «at» := 1, state := TaskRunning,
+    line := [
+      { (default : LineStep) with role := Tester, phase := Testing, claim := "t" },
+      { (default : LineStep) with role := Reviewer, phase := Reviewing, claim := "v", together := true }] }
+  { (default : State) with
+    issue := "LEG-7", generation := 3, lastEffect := 1, tasks := [task],
     runs := [{ (default : Run) with task := "a", place := 1, role := Tester, claim := "t", entry := 1 }] }
 
 private def request : Retry := { (default : Retry) with task := "a", role := Tester, claim := "t" }

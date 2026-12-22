@@ -420,15 +420,16 @@ theorem rows_of_members_serial :
 private def historical (joined : Bool) : Stepping :=
   let x : LineStep := { (default : LineStep) with phase := StepPhase, role := "x", claim := "x" }
   let y : LineStep := { (default : LineStep) with phase := StepPhase, role := "y", claim := "y" }
-  let task : Task := { (default : Task) with id := "a", «at» := 3, state := TaskRunning,
-    line := [x, y, x, { y with together := joined }] }
+  let task : Task := { (default : Task) with
+    id := "a", «at» := 3, state := TaskRunning, line := [x, y, x, { y with together := joined }] }
   let rows : List Row := [
-    { (default : Row) with task := "a", place := 1, role := "x",
-      reviews := [{ claim := "x", head := "x1", entry := 1 }] },
-    { (default : Row) with task := "a", place := 2, role := "y",
-      reviews := [{ claim := "y", head := "y1", entry := 1 }] }]
-  { s := { (default : State) with issue := "L-7", generation := 1, tasks := [task],
-      planRoles := ["x", "y"], rows }, effects := [], «at» := 100 }
+    { (default : Row) with
+      task := "a", place := 1, role := "x", reviews := [{ claim := "x", head := "x1", entry := 1 }] },
+    { (default : Row) with
+      task := "a", place := 2, role := "y", reviews := [{ claim := "y", head := "y1", entry := 1 }] }]
+  let s : State := { (default : State) with
+    issue := "L-7", generation := 1, tasks := [task], planRoles := ["x", "y"], rows }
+  { s, effects := [], «at» := 100 }
 
 private def historicalEntry (joined : Bool) : Stepping :=
   let st := historical joined
