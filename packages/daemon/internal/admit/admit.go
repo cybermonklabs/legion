@@ -2884,6 +2884,10 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 
 // childrenWaits reconciles starts already saved on a task. Include a wait even
 // when the mirror names no open child: that is when a terminal start may run.
+// A start the pass's facts show still held costs no read of its own: a saved retro or
+// merge start that its open children or the work beneath it hold
+// (record.LineFacts.TerminalChildWaits), and any other start whose open children are
+// inputs of its plan. Each keeps the children that hold it on its wait (KeepWaitChildren).
 func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	held func(string) bool,
 ) (bool, error) {
@@ -2906,13 +2910,18 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 		if _, runs := running[parent.Tree]; !runs {
 			continue
 		}
-		// The pass's facts say whether a saved start other than a retro or a merge still waits, so
-		// such a parent costs no read of its own: its open children stay on its wait where they are
-		// inputs of its plan (childwait.Inputs over LineFacts.OwnerPlans). The engine judges a saved
-		// retro or merge start, and a start the facts say can go back, on its own reads.
+		// The pass's facts say whether a saved start still waits, so such a parent costs no read of
+		// its own: its open children, and for a saved retro or merge start the work beneath it, stay
+		// on its wait where they still hold it (record.LineFacts.TerminalChildWaits, and
+		// childwait.Inputs over LineFacts.OwnerPlans for any other start). The engine judges a start
+		// the facts say can go back on its own reads.
 		wait, open := parent.ChildrenWait, facts.StartedParentWaits[parent.Key].Open
-		if !childwait.TerminalPhase(string(wait.Start)) && len(open) > 0 && childwait.Inputs(facts.OwnerPlans[parent.Key]) {
-			kept, err := a.engine.KeepWaitChildren(ctx, tx, parent, open)
+		holders, waits := facts.TerminalChildWaits[parent.Key]
+		if !childwait.TerminalPhase(string(wait.Start)) {
+			holders, waits = open, len(open) > 0 && childwait.Inputs(facts.OwnerPlans[parent.Key])
+		}
+		if waits {
+			kept, err := a.engine.KeepWaitChildren(ctx, tx, parent, holders)
 			if err != nil {
 				return wrote, fmt.Errorf("keep the open children of %s's wait: %w", parent.Key, err)
 			}

@@ -846,6 +846,13 @@ type LineFacts struct {
 	// SignOffChildWaits names the children or work beneath an accepting issue that the core's
 	// sign-off hold names. Unlike a saved start, the accepting step stays open during this wait.
 	SignOffChildWaits map[string][]string
+	// TerminalChildWaits is, for each issue whose saved retro or merge start waits on its children
+	// (Issue.ChildrenWait at a phase childwait.TerminalPhase names), the open Dispatch children and
+	// the work beneath it that still hold that start, as the engine's reconcile of the wait reads
+	// them (workflow's terminalChildren), by key, and no entry where nothing holds it
+	// (readTerminalChildWaits). The admission pass keeps such a start waiting by them and reads
+	// nothing of its own for it (admit's childrenWaits).
+	TerminalChildWaits map[string][]OpenChild
 	// OwnerPlans is each parent that waits on its children (WaitsOnChildren) whose plan in force at
 	// its generation an owner gave (StoredPlan.Explicit), by key, read in the one plan read of
 	// readChildWaits: the admission pass asks childwait whether its children are still inputs of
@@ -1065,10 +1072,13 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // judgement of each one that has no recorded end, and one read of the runs of the issues a wait
 // released, where any is), one batched read of children, with the plans their judgements need,
 // for first starts and existing work (readChildWaits: no read where no issue can wait on its
-// children, and a fixed number where any can), and the plans and selected pull requests of the
+// children, and a fixed number where any can), the plans and selected pull requests of the
 // accepting parents whose sign-off their children may hold (readSignOffChildWaits: two reads, and
-// none where no such parent stands), whatever the number of trees, gates and issues involved.
-// project is the Dispatch project key and steps are the design-gate steps the deployment gates.
+// none where no such parent stands), and the selected pull requests of the parents whose saved
+// retro or merge start their children or the work beneath them still hold
+// (readTerminalChildWaits: one read, and none where no such parent stands), whatever the number of
+// trees, gates and issues involved. project is the Dispatch project key and steps are the
+// design-gate steps the deployment gates.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -1119,6 +1129,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		return LineFacts{}, err
 	}
 	if facts.SignOffChildWaits, err = readSignOffChildWaits(ctx, tx, store, facts, pass); err != nil {
+		return LineFacts{}, err
+	}
+	if facts.TerminalChildWaits, err = readTerminalChildWaits(ctx, tx, store, facts, pass); err != nil {
 		return LineFacts{}, err
 	}
 	return facts, nil
@@ -1190,6 +1203,66 @@ func readSignOffChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts Li
 		}
 	}
 	return candidates, nil
+}
+
+// readTerminalChildWaits is LineFacts.TerminalChildWaits: for each issue in the workflow whose saved
+// retro or merge start waits on its children, what holds that start as the engine's reconcile of
+// the wait reads it (workflow's terminalChildren): nothing where its children are no input of its
+// plan in force (LineFacts.OwnerPlans) or the selected pull request of the task the wait holds
+// (ChildrenWait.Owner) has merged to main (childwait.Hold), and else its open Dispatch children
+// (LineFacts.StartedParentWaits), then each issue beneath it whose work has still to happen
+// (openBeneathIn) that is not among them, the order the reconcile keeps them in (workflow's
+// completionChildren). A parent that nothing holds has no entry. It reads the selected pull
+// requests of the parents something holds in one statement, and nothing where none is.
+func readTerminalChildWaits(ctx context.Context, tx pgx.Tx, store Store, facts LineFacts, pass *passChain) (map[string][]OpenChild, error) {
+	var parents map[string]struct{}
+	var held map[string][]OpenChild
+	var tasks map[string]string
+	for _, issue := range pass.issues {
+		wait := issue.ChildrenWait
+		if wait == nil || !childwait.TerminalPhase(string(wait.Start)) || !InWorkflow(issue) ||
+			!childwait.Inputs(facts.OwnerPlans[issue.Key]) {
+			continue
+		}
+		if parents == nil {
+			parents = make(map[string]struct{})
+			for _, child := range pass.chain() {
+				if child.Parent != nil {
+					parents[*child.Parent] = struct{}{}
+				}
+			}
+		}
+		holders := slices.Clone(facts.StartedParentWaits[issue.Key].Open)
+		if _, hasRecordedChild := parents[issue.Key]; hasRecordedChild {
+			for _, key := range openBeneathIn(issue, pass.chain()) {
+				if !slices.ContainsFunc(holders, func(child OpenChild) bool { return child.Key == key }) {
+					holders = append(holders, OpenChild{Key: key})
+				}
+			}
+		}
+		if len(holders) == 0 {
+			continue
+		}
+		if held == nil {
+			held, tasks = make(map[string][]OpenChild), make(map[string]string)
+		}
+		held[issue.Key], tasks[issue.Key] = holders, wait.Owner.String()
+	}
+	if len(held) == 0 {
+		return nil, nil
+	}
+	// Each parent's own pull request is its waiting task's selected one, the one rule the core and
+	// the engine read a parent task's pull request by (Store.CurrentTaskPullRequestRows).
+	pulls, err := store.CurrentTaskPullRequestRows(ctx, tx, tasks)
+	if err != nil {
+		return nil, err
+	}
+	for key := range held {
+		if IssueMerged(pulls[key]) {
+			delete(held, key)
+		}
+	}
+	return held, nil
 }
 
 // openBeneathIn is the issues beneath issue whose work has still to happen (WorkBeneath), and

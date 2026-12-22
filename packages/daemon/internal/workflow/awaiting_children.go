@@ -591,8 +591,9 @@ func (e *Engine) returnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // any other once no open child is left or its children are no input of its plan (childwait.Inputs),
 // an owner's plan's stored wait among them. Otherwise it adds the children that hold the start to
 // the wait (KeepWaitChildren). It answers whether it wrote: the return, or a child added to the
-// wait it keeps. The admission pass calls it for a saved retro or merge start and where its facts
-// say another start can go back (admit's childrenWaits), and it judges again on its own reads.
+// wait it keeps. The admission pass calls it where its facts say the start can go back (admit's
+// childrenWaits, record.LineFacts.TerminalChildWaits for a saved retro or merge start), and it
+// judges again on its own reads.
 func (e *Engine) ReconcileChildrenWait(ctx context.Context, tx pgx.Tx, issue record.Issue, open []record.OpenChild) (bool, error) {
 	c, err := e.ownerStart(ctx, tx, issue)
 	if err != nil {
