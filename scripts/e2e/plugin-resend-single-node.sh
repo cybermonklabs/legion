@@ -222,10 +222,11 @@ person() {
 }
 
 # write_omp_wrapper: the Oh My Pi every daemon launches (LEGION_OMP_PATH), which runs the real one
-# with its standard error kept in logs/omp-stderr/<pid>.log, so an agent that exits leaves why.
+# with a copy of its standard error kept in logs/omp-stderr/<pid>.log, so an agent that exits
+# leaves why. The copy is a tee: the daemon's boot probe reads what Oh My Pi writes there.
 write_omp_wrapper() {
   mkdir -p "$evidence/logs/omp-stderr"
-  printf '#!/bin/sh\nexec %q "$@" 2>>%q/$$.log\n' "$omp_bin" "$evidence/logs/omp-stderr" >"$work/bin/omp"
+  printf '#!/bin/bash\nexec %q "$@" 2> >(tee -a %q/$$.log >&2)\n' "$omp_bin" "$evidence/logs/omp-stderr" >"$work/bin/omp"
   chmod 0755 "$work/bin/omp"
 }
 
