@@ -2135,10 +2135,10 @@ type HandoffComplete struct {
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
-	// GitHubUnread makes an implementation completion depend on the recorded pull request head.
-	// The route sets it when it cannot read GitHub or reads an open pull request. Another fact may
-	// move the stored head before the completion applies, even if the read found the correct head.
-	GitHubUnread bool
+	// RequireRecordedHead makes an implementation completion wait if the recorded open pull
+	// request is at a different commit. The route sets it after a failed read or a read of an
+	// open pull request: a webhook can change the record even after a successful read.
+	RequireRecordedHead bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
 	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's

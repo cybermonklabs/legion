@@ -145,7 +145,7 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	answeredAt := time.Now().UTC()
 	readAt := answeredAt
 	if !pull.Merged {
-		if pr, err = w.followHead(ctx, github, pr, pull); err != nil {
+		if pr, err = w.followPullRequestHead(ctx, github, pr, pull, true); err != nil {
 			if ctx.Err() != nil {
 				return pullRequestRead{}, nil
 			}

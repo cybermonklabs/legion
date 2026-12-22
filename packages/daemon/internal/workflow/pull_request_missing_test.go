@@ -175,7 +175,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 			HeadSHA: pushed, HeadUpdatedAt: opened, Failing: []string{}})
 		applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
-			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true})
+			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1, RequireRecordedHead: true})
 		assertPhase(t, pool, phase.Implementing)
 		reasons := told(t, pool)
 		if len(reasons) != 1 {

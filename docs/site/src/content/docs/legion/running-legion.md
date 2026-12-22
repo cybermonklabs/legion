@@ -398,9 +398,10 @@ a start whose `read` falls short of `listed` read only part of the record and pr
 stretch of starts shows that the start read recovers nothing only where both `recovered` and
 `failed` stay 0.
 
-The daemon queues missing pull request reads for held implementation reports in its outbox instead
-of reading them directly at startup. It keeps the retry deadlines for any reads already queued.
-Those queued reads do not count toward `boot_read_summary` and do not produce
+The daemon saves the pull request read for a held implementation report in its outbox. At startup
+it queues any missing reads and keeps the retry deadlines for reads already queued. The read does
+not need the issue's pod. If the read releases the report after an idle release, the next start
+can wake the pod. These reads do not count toward `boot_read_summary` and do not produce
 `recovered_by_boot_read` lines.
 
 The start reads nothing before the daemon's GitHub consumer has applied every event the stream

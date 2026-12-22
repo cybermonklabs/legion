@@ -194,7 +194,7 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 
 			github.opens(tc.branch, openPull{number: tc.number, base: tc.base})
 			completion(t, complete())
-			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || !fact.GitHubUnread {
+			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || !fact.RequireRecordedHead {
 				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s requiring the recorded head", fact, tc.task)
 			}
 			if opened, ok := facts.recorded()[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number ||

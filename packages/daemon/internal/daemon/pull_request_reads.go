@@ -23,7 +23,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// followHead checks an authoritative read's head against pull, GitHub's own read of it.
+// followHead is the mergeability readers' head check. A reader of the issue itself
+// (readRecordedPullRequest) can also finish recording a head it already holds.
+func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest) (record.PullRequest, error) {
+	return w.followPullRequestHead(ctx, github, pr, pull, false)
+}
+
+// followPullRequestHead checks an authoritative read's head against pull, GitHub's own read of it.
 // A synchronize webhook lost or waiting behind the GitHub
 // consumer's backlog leaves reviews and the CI verdict judged against an old head. When
 // GitHub shows the pull request open at another head than the record holds now (the read looked
@@ -47,25 +53,27 @@ import (
 // handler settles what only the push says, replaying the head run the head opened
 // (classify.ApplyPush).
 //
-// It returns the record as the read goes on with it: as it stands when the head did not move, and
-// otherwise as the synchronize left it, so the mergeability and review reads after it judge the
-// head GitHub shows. On an error, or a record no longer open, it returns the record as it last
-// read it, and the reads after it judge the pull request at that head; the next read of the issue
-// follows it.
+// A matching head can still have an open head run, for example when the completion
+// route recorded a head whose push never arrived. An issue read may recover those
+// pushes from the run's anchor without a second synchronize. The mergeability ladder
+// leaves that work to the issue read so it does not add activity requests on stable heads.
+//
+// It returns the record after the pushes and any synchronize it applied, so later reads
+// judge the head as it then stands. On error it returns the last record it read.
 //
 // GitHub's head is compared with the record's as the store would keep it (storetext.Text), since
 // the record holds what the store kept of the head the synchronize named: compared as GitHub sent
 // it, a head the store had to change would read as a move at every read.
-func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest) (record.PullRequest, error) {
+func (w *workflowRuntime) followPullRequestHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, replayMatchingHead bool) (record.PullRequest, error) {
 	head := storetext.Text(pull.Head.SHA)
-	if pull.State != "open" || head == "" || head == pr.HeadSHA {
+	if pull.State != "open" || head == "" || head == pr.HeadSHA && (!replayMatchingHead || pr.Run == nil) {
 		return pr, nil
 	}
 	current, err := w.openRecord(ctx, pr)
-	if err != nil || current.HeadSHA == head {
+	if err != nil || current.HeadSHA == head && !replayMatchingHead {
 		return current, err
 	}
-	if current.HeadSHA != pr.HeadSHA && !pull.UpdatedAt.After(current.HeadUpdatedAt) {
+	if current.HeadSHA != pr.HeadSHA && current.HeadSHA != head && !pull.UpdatedAt.After(current.HeadUpdatedAt) {
 		return current, nil
 	}
 	pr = current
@@ -73,12 +81,20 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 	if err != nil {
 		return pr, err
 	}
-	w.log.Warn("workflow: GitHub shows a pull request at a head the daemon has not recorded; applying the synchronize its webhook would",
-		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", head, "updated_at", pull.UpdatedAt, "pushes", len(pushes))
+	if head != pr.HeadSHA {
+		w.log.Warn("workflow: GitHub shows a pull request at a head the daemon has not recorded; applying the synchronize its webhook would",
+			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", head, "updated_at", pull.UpdatedAt, "pushes", len(pushes))
+	}
 	for _, push := range pushes {
 		if _, err := intake.ApplyFact(ctx, w.pool, "github", push.eventID, push.fact, w.handlers...); err != nil {
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
+	}
+	if head == pr.HeadSHA {
+		if len(pushes) == 0 {
+			return pr, nil
+		}
+		return w.openRecord(ctx, pr)
 	}
 	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
 	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
@@ -375,32 +391,35 @@ type readPush struct {
 	fact    intake.Push
 }
 
-// headPushes is the pushes followHead applies, oldest first, before the synchronize that moves pr
-// from its recorded head to head. When a recorded push already ends at head
-// (classify.HeadPushKnown) there are none: the record knows the move. When none does, its webhook
-// lost or waiting behind the GitHub consumer's backlog, they are the pushes GitHub's activity of
-// the branch shows took it there (lostPushes), with answered the repository GitHub answered the
-// pull request in; when that activity cannot be followed, which it logs, there are none either,
-// and the pushes are left to their webhooks. A rate-limit answer, or ctx ending, is an error.
+// headPushes finds missing pushes before a move to head, or for a head run waiting for its
+// pushes at the recorded head. A known push to a new head needs no activity read. When the
+// head already matches, use the open run's anchor instead of the stored head. If the branch
+// activity cannot be followed, leave the pushes to their webhooks. A rate limit or context
+// cancellation stops the read.
 func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, error) {
-	if classify.HeadPushKnown(pr, head) {
+	from := pr.HeadSHA
+	if head == from {
+		if pr.Run == nil || pr.Run.Anchor.HeadSHA == "" {
+			return nil, nil
+		}
+		from = pr.Run.Anchor.HeadSHA
+	} else if classify.HeadPushKnown(pr, head) {
 		return nil, nil
 	}
-	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, head, answered)
+	pushes, unfollowed, err := w.lostPushes(ctx, github, pr, from, head, answered)
 	if err != nil || unfollowed == "" {
 		return pushes, err
 	}
-	w.log.Warn("workflow: the read cannot rebuild from GitHub's activity the pushes that moved a pull request's head; it applies none of them, and the synchronize",
-		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "branch", pr.Branch, "recorded", pr.HeadSHA, "head", head, "reason", unfollowed)
+	w.log.Warn("workflow: the read cannot rebuild from GitHub's activity the pushes that moved a pull request's head",
+		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "branch", pr.Branch, "from", from, "head", head, "reason", unfollowed)
 	return nil, nil
 }
 
-// lostPushes is the pushes that took pr's branch from the recorded head to head, oldest first, as
-// their push webhooks would have carried them, less those the record holds already (its pushes and
-// the moves it made): GitHub's activity of the branch (githubrest.Client.BranchActivity, its newest
-// hundred entries) followed back from head to the recorded head (followActivity). Each is GitHub's
-// push, force push or branch creation, with Before and After its two commits and Pusher its
-// actor's login - an App's <slug>[bot], the form of the push webhook's pusher.name, by which the
+// lostPushes is the pushes that took pr's branch from from to head, oldest first, as their
+// webhooks would have carried them, less those the record holds already: GitHub's newest hundred
+// branch activity entries (githubrest.Client.BranchActivity) followed back from head (followActivity).
+// Each entry is a push, force push or branch creation. Its Before and After name the commits and
+// its actor's login names the pusher - an App's <slug>[bot], the form of the webhook's pusher.name, by which the
 // workflow tells the review App's pushes. Repo and Branch are the record's, the names the webhook's
 // push carries. BaseRepo is answered, the repository GitHub answered the pull request in
 // (githubPullRequest.baseRepository), where that is another repository than the record's
@@ -421,7 +440,7 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 //
 // The activity's commits are compared with the record's as the store would keep them
 // (storetext.Strings), as followHead compares the head.
-func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, head, answered string) ([]readPush, string, error) {
+func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Client, pr record.PullRequest, from, head, answered string) ([]readPush, string, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	activity, err := github.BranchActivity(read, pr.Branch)
 	cancel()
@@ -431,7 +450,7 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 		}
 		return nil, fmt.Sprintf("the read of the branch's activity failed: %v", err), nil
 	}
-	chain, unfollowed := followActivity(storetext.Strings(activity), pr.HeadSHA, head)
+	chain, unfollowed := followActivity(storetext.Strings(activity), from, head)
 	if unfollowed != "" {
 		return nil, unfollowed, nil
 	}
@@ -439,8 +458,17 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 	for _, p := range pr.Pushes {
 		recorded[[2]string{p.Before, p.SHA}] = true
 	}
+	replaying := head == pr.HeadSHA
+	if replaying {
+		for _, p := range pr.Run.Pushes {
+			recorded[[2]string{p.Before, p.SHA}] = true
+		}
+	}
 	for _, m := range pr.Moves {
-		recorded[[2]string{m.Before, m.SHA}] = true
+		// In a run, a provisional move does not establish that its push ever arrived.
+		if !replaying || m.Pushed {
+			recorded[[2]string{m.Before, m.SHA}] = true
+		}
 	}
 	baseRepo := ""
 	if answered != "" && !w.repositories.same(answered, pr.Repo) {

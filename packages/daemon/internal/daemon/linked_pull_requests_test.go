@@ -1339,7 +1339,7 @@ func TestABootLinkReadReleasesAHeldCompletionAtTheSameGitHubSecond(t *testing.T)
 			assertPull("after the webhook", 86, prior, at)
 
 			handoff := intake.HandoffComplete{Issue: issue, Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Commit: commit,
-				Summary: "implemented", HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true}
+				Summary: "implemented", HandoffRecord: "implement-1", HandoffVersion: 1, RequireRecordedHead: true}
 			if result, err := complete(t, ctx, pool, "implementer-completed", handoff, rig.w.handlers...); err != nil || result.Refusal != nil || result.Duplicate {
 				t.Fatalf("complete implementation at %s = %+v, %v; want the completion accepted and held", commit, result, err)
 			}

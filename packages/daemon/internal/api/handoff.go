@@ -642,7 +642,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// its rating leaves the key unspent, so the same completion, corrected, applies.
 	fact := intake.HandoffComplete{Generation: issue.Generation, Serving: serving, ClaimHolds: notCurrent,
 		OwnClaim: ownClaim(*issue, role, grant.Claim), Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task, Place: position.runStep(),
-		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: requireRecordedHead,
+		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, RequireRecordedHead: requireRecordedHead,
 		HandoffRecord: wrote.ID, HandoffVersion: wrote.Version, Report: req.Report, Session: recordedSession(wrote, c.Session),
 		PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof, Received: receivedAt}
@@ -967,7 +967,7 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact requires the recorded head (intake.HandoffComplete.GitHubUnread).
+//     when it finds one. The fact requires the recorded head (intake.HandoffComplete.RequireRecordedHead).
 //     The workflow moves the issue only on a recorded pull request open at the completion's
 //     commit or merged. Otherwise it holds the completion until the record names an open pull
 //     request at that commit (the workflow core's pull_request event).

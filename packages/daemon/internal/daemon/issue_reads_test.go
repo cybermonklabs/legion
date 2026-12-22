@@ -351,7 +351,7 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 				t.Helper()
 				result, err := complete(t, ctx, pool, "report-complete", intake.HandoffComplete{
 					Issue: issue, Task: task, Generation: 1, Role: claim.RoleImplementer, Claim: token,
-					Commit: head, Summary: "implemented", HandoffRecord: report, HandoffVersion: 1, GitHubUnread: true,
+					Commit: head, Summary: "implemented", HandoffRecord: report, HandoffVersion: 1, RequireRecordedHead: true,
 				}, w.handlers...)
 				if err != nil || result.Refusal != nil || result.Duplicate {
 					t.Fatalf("apply the report at %s = %+v, %v; want accepted", head, result, err)

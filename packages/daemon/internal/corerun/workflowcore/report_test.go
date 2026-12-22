@@ -21,7 +21,7 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 	t.Parallel()
 	fact := intake.HandoffComplete{Issue: issueKey, Role: claim.RoleTester, Claim: "tok-tester", Task: "a", Place: 2, Generation: 7, Serving: 6,
 		ClaimHolds: "it holds no task", OwnClaim: true,
-		Summary: "tested", Verdict: workflow.VerdictFail, Commit: "h1", GitHubUnread: true, HandoffRecord: "rec-test", HandoffVersion: 3,
+		Summary: "tested", Verdict: workflow.VerdictFail, Commit: "h1", RequireRecordedHead: true, HandoffRecord: "rec-test", HandoffVersion: 3,
 		Report: `{"head":"h1"}`, Session: "ses-tester", PlanRating: &record.PlanRating{Rating: 4, Reason: "it fit"}, MustRate: true,
 		ReturnTo: 2, Entry: 5, FailedTasks: []string{"b"}, Received: time.UnixMilli(1811840460000).UTC(),
 		AttestationRead: &intake.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1", Inputs: map[string]string{"c": "h2", "b": "h0"}}}

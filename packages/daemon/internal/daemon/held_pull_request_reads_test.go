@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,13 +16,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -88,7 +97,7 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 			prior := readRuntime(pool, github.URL, quietLogger())
 			result, err := complete(t, ctx, pool, "held-before-restart", intake.HandoffComplete{
 				Issue: issue, Task: task, Generation: 1, Role: claim.RoleImplementer, Claim: token,
-				Commit: commit, Summary: "implemented", HandoffRecord: "implement-before-restart", HandoffVersion: 1, GitHubUnread: true,
+				Commit: commit, Summary: "implemented", HandoffRecord: "implement-before-restart", HandoffVersion: 1, RequireRecordedHead: true,
 				Received: time.Now().UTC(),
 			}, prior.handlers...)
 			if err != nil || result.Refusal != nil || result.Duplicate {
@@ -161,6 +170,117 @@ func TestRestartRestoresHeldPullRequestReadsAfterAnOutage(t *testing.T) {
 	}
 }
 
+func TestTheReadAfterAHandoffRebuildsALostPushToItsRecordedHead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newIdleRig(t)
+	issue := rig.issue.Key
+	branch := "legion/" + issue
+	const parent = "1111111111111111111111111111111111111111"
+	const head = "2222222222222222222222222222222222222222"
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.issues.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: issue, Repo: rig.issue.GitHubRepo, Number: 86, Branch: branch, Base: "main",
+			State: record.PullRequestOpen, HeadSHA: parent, HeadUpdatedAt: captureHeadUpdated,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	answer := currentAnswer
+	answer.head = head
+	updated := captureHeadUpdated.Add(time.Second)
+	pull := answer.json(86, issue, updated)
+	activity := activityEntry(branch, "push", parent, head, implementerLogin, updated)
+	var activityReads atomic.Int32
+	github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls":
+			if r.URL.Query().Get("head") != "acme:"+branch || r.URL.Query().Get("state") != "open" {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			fmt.Fprint(w, "["+pull+"]")
+		case "/repos/acme/widgets/pulls/86":
+			fmt.Fprint(w, pull)
+		case "/repos/acme/widgets/activity":
+			if r.URL.Query().Get("ref") != "refs/heads/"+branch {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			activityReads.Add(1)
+			fmt.Fprint(w, "["+activity+"]")
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	w := rig.w
+	w.githubAPI, w.tokens, w.etags = github.URL, outboxTokens{}, githubrest.NewETags(etagBytes)
+	w.engine = workflow.New(w.records, workflow.Config{Project: w.projectID, Repositories: testRepositories}, w.log, w.workflowCore)
+	w.handlers = []intake.Handler{w.engine}
+	w.handedOff = newWakeSetBy(compareTaskReads)
+
+	grants := credential.New(nil)
+	worker := rig.machine.Claim()
+	if err := rig.machine.Handle(ctx, supervise.RequestRegister{
+		Claim: worker.Token, Generation: worker.Generation, Session: worker.Session, SessionFile: worker.SessionFile,
+		CapabilityHash: []byte("implementer-capability"), PluginContract: worker.PluginContract,
+	}); err != nil {
+		t.Fatalf("authenticate the implementer's existing session: %v", err)
+	}
+	worker = rig.machine.Claim()
+	grant, err := grants.Mint(worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoffs := &fleetHandoffs{handoffs: make(map[string]dispatch.Handoff)}
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Steps: config.DesignGateRootIssues.Steps(), Supervisor: rig.sup, Project: w.projectID, DispatchProject: w.dispatchProject,
+		Pool: rig.pool, Record: w.records, Controller: rig.st, Grants: grants, Dispatch: handoffs,
+		Handlers: w.handlers, Completions: completionRunner(rig.pool, w.engine),
+		Tokens: outboxTokens{}, GitHubAPI: github.URL, HandoffCompleted: w.handoffCompleted, Log: w.log,
+	}).Handler
+	request, err := json.Marshal(api.HandoffCompleteRequest{
+		GrantID: grant.ID, Commit: head, Summary: "implemented", Report: handoffs.report("implement", worker.Session),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(request)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("the implementation completed with HTTP %d: %s", response.Code, response.Body)
+	}
+	ref := pullReadOf(rig.issue.GitHubRepo, 86)
+	recorded, err := w.pullRequestRow(ctx, ref)
+	if err != nil || recorded == nil || recorded.HeadSHA != head || recorded.Run == nil || recorded.Run.Anchor.HeadSHA != parent || activityReads.Load() != 0 {
+		t.Fatalf("before the queued read, pull request = %+v, error %v, activity reads %d; want the API's head with its push still missing",
+			recorded, err, activityReads.Load())
+	}
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	reads, ok := w.handedOff.take(readCtx)
+	if !ok || len(reads) != 1 || reads[0].issue != issue {
+		t.Fatalf("the completion queued %v, open=%t; want one read of %s", reads, ok, issue)
+	}
+	read := reads[0]
+	if _, err := w.readIssuePullRequest(ctx, read.issue, read.task); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err = w.pullRequestRow(ctx, ref)
+	if err != nil || recorded == nil || recorded.HeadSHA != head || recorded.Run != nil ||
+		!slices.ContainsFunc(recorded.Moves, func(move record.Move) bool { return move.Before == parent && move.SHA == head && move.Pushed }) ||
+		activityReads.Load() != 1 {
+		t.Fatalf("after the queued read, pull request = %+v, error %v, activity reads %d; want the lost push recorded and its head run closed",
+			recorded, err, activityReads.Load())
+	}
+	if _, err := w.readIssuePullRequest(ctx, read.issue, read.task); err != nil {
+		t.Fatal(err)
+	}
+	if got := activityReads.Load(); got != 1 {
+		t.Fatalf("a later read with no move left waiting read activity %d times in total, want just the recovery read", got)
+	}
+}
+
 func TestAHeldPullRequestReadCanStartTheTesterAfterIdleRelease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -202,7 +322,7 @@ func TestAHeldPullRequestReadCanStartTheTesterAfterIdleRelease(t *testing.T) {
 	w.handlers = []intake.Handler{w.engine}
 	result, err := complete(t, ctx, rig.pool, "held-before-release", intake.HandoffComplete{
 		Issue: issue, Task: "default", Generation: rig.issue.Generation, Role: claim.RoleImplementer, Claim: rig.token,
-		Commit: head, Summary: "implemented", HandoffRecord: "implement-before-release", HandoffVersion: 1, GitHubUnread: true,
+		Commit: head, Summary: "implemented", HandoffRecord: "implement-before-release", HandoffVersion: 1, RequireRecordedHead: true,
 		Received: time.Now().UTC(),
 	}, w.handlers...)
 	if err != nil || result.Refusal != nil || result.Duplicate {

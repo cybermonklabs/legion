@@ -82,7 +82,7 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 		apply := applyFacts(t, pool, engine)
 
 		fact := completedBy(t, root.Key, claim.RoleImplementer, "implementer-2", "b", "")
-		fact.GitHubUnread = true
+		fact.RequireRecordedHead = true
 		fact.Commit = "head-b-handoff"
 		mustTake(t, "implementer-2's unread completion", complete(t, pool, engine, "b-implemented", fact))
 		tasks := tasksOf(t, pool, engine, root.Key)
