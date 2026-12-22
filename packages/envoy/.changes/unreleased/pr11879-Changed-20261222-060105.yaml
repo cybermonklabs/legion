@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The event store's `events.issue_facts` keeps the whole body of an `Affected at merge <commit>:`
+  comment, as it keeps a stage comment's or a return's, so a reader gets the prover issues the
+  record lists after its first line. Migration `20261222055928_issue_facts_repair_bodies`, which
+  Dispatch applies at boot, changes the body's DEFAULT alone: every other comment still keeps its
+  first line, at most 200 characters, and a row stored before the migration keeps its first line
+  until an agent fills the table again with the statements REFERENCE.md gives.
+time: 2026-12-22T06:01:05Z
+custom:
+  Issue: pr11879

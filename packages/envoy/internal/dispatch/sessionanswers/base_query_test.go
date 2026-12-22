@@ -1,11 +1,12 @@
 package sessionanswers
 
-// baseQuery is the whole text that query sent at commit e2eadf3e4b091fbf7b32652ddb5ab0e146e395bd,
+// baseQuery is the whole text that query sent at commit 19382d1464ba06b9f9a9f6f5474ad90bf513e447,
 // when the read tested the session's one old-form topic (published_destinations @> array[$3])
-// rather than every form of it, with the package's constants written out as they were at that
-// commit. TestStatementTimings holds the read's time to it on the seeded database, so the forms
-// cost the read no more than the bound benchtime.PairWithin allows. It is held letter for letter: a
-// text built from the package's own constants would move with them.
+// rather than every form of it, and gated each item by what the caller $4 may read, with the
+// package's constants written out as they were at that commit. TestStatementTimings holds the
+// read's time to it on the seeded database, so the forms cost the read no more than the bound
+// benchtime.PairWithin allows. It is held letter for letter: a text built from the package's own
+// constants would move with them.
 const baseQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
@@ -92,6 +93,8 @@ const baseQuery = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
+	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
+		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end)
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -110,6 +113,8 @@ const baseQuery = `
 	left join issues i on i.key = c.issue_key
 	left join artifacts ar on ar.id = c.artifact_id
 	where c.author->>'kind' = 'user' and c.created_at >= $2
+	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
+		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end)
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -237,6 +242,7 @@ const baseQuery = `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
+	  and (m.issue_key is null or /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (i.project_key)), false))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -257,4 +263,5 @@ const baseQuery = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id
 	where (x.resolution->>'at')::timestamptz >= $2
-	 order by at desc, id desc`
+	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
+		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end) order by at desc, id desc`

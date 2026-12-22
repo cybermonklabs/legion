@@ -28,7 +28,9 @@ import (
 // the fewest deliveries in the window. Each side is bound as its reader binds it: the session, the
 // start of the seed's answers window, read from the database by its one rule, and the session's
 // one old-form topic for the base's and main's texts (mainArguments), where the read takes every
-// form of the session's topic, as List binds it (readArguments).
+// form of the session's topic, as List binds it (readArguments); the base's text and the read,
+// which gate each item by what the caller may read, also take the server's visibility
+// (serverVisibility), which reads every project.
 //
 // For each session, the read and main's text must answer the same rows, at least one, compared as
 // TestTheAnswersReadAnswersMainsRows compares them (requireTheSameAnswerRows); the read's median
@@ -50,11 +52,11 @@ func TestStatementTimings(t *testing.T) {
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
-		reading, err := readArguments(database, session.Session, subjects.AnswersSince)
+		reading, err := readArguments(database, session.Session, subjects.AnswersSince, serverVisibility)
 		if err != nil {
 			t.Fatal(err)
 		}
-		bases := benchtime.Statement{SQL: baseQuery, Args: mainArguments(session.Session, subjects.AnswersSince)}
+		bases := benchtime.Statement{SQL: baseQuery, Args: append(mainArguments(session.Session, subjects.AnswersSince), serverVisibility)}
 		mains := benchtime.Statement{SQL: mainQuery, Args: mainArguments(session.Session, subjects.AnswersSince)}
 		reads := benchtime.Statement{SQL: query, Args: reading}
 		t.Run(name+", its rows", func(t *testing.T) {
@@ -107,7 +109,7 @@ func readsNoEventsBySequentialScan(t *testing.T, plan json.RawMessage, subject s
 func requireTheSameAnswerRows(t *testing.T, database *store.Store, session benchtime.AnswerSession, since time.Time) {
 	t.Helper()
 	want := readAnswerRows(t, database, mainQuery, mainArguments(session.Session, since))
-	reading, err := readArguments(database, session.Session, since)
+	reading, err := readArguments(database, session.Session, since, serverVisibility)
 	if err != nil {
 		t.Fatal(err)
 	}
