@@ -39,6 +39,9 @@
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
 #
+#   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
+#                    mode in a build action, then runs the binaries without the Go compiler.
+#
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
@@ -63,12 +66,13 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-compile <dir>] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
+output=""
 drops=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -93,6 +97,12 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
+      shift 2
+      ;;
+    -compile)
+      [ $# -ge 2 ] || usage
+      [ -n "$2" ] || die "-compile names no output directory"
+      output="$(realpath -m -- "$2")"
       shift 2
       ;;
     -h | --help) usage ;;
@@ -236,6 +246,12 @@ else
   go mod edit -replace="$nats_server=$copy" "$work/go.mod"
 fi
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+
+if [ -n "$output" ]; then
+  mkdir -p "$output"
+  "${go_cmd[@]}" test "${flags[@]}" -c -trimpath -buildvcs=false -o "$output/" "$@"
+  exit
+fi
 
 # Every package named must declare a forced-order test: go test -list prints each matching name,
 # then the package's own `ok` line, or a `?` line for a package with no test files.
