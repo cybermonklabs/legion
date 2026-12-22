@@ -46,9 +46,9 @@ Any other failed assertion is a run that could not start, exit 2.
 
 ## The driver
 
-The script runs `bun install --frozen-lockfile` in its checkout of the serving commit, since the driver runs `compare-controls.ts` from it, and keeps the output in `install.log`.
-It then runs that checkout's `scripts/e2e/structural-witness-job.sh` with `--commit <serving>` and `--out <out>/witness`, passing every other argument through unchanged and in its order.
+The script runs its checkout's `scripts/e2e/structural-witness-job.sh` with `--commit <serving>` and `--out <out>/witness`, passing every other argument through unchanged and in its order.
 The driver refuses to run unless its checkout's HEAD is `--commit`, so it runs the serving commit's bytes too, and its `summary.json` records its own provenance and each file's that it and its Jobs run.
+The driver runs `compare-controls.ts` from a worktree of the serving commit that it makes and installs itself, so the script installs nothing in its checkout.
 Once the driver ends, the script holds that `summary.json` to the serving commit: a record whose `commit` or driver commit is not the serving commit, or whose driver blob or hash is not the serving commit's blob of the driver, fails the run.
 It then requires the record to say that the run was a check run (`check_run` true): every row on both sides, the commit and its merge base.
 A record that does not say so proves nothing, whatever the driver exited: the check could not run, exit 2.
@@ -72,8 +72,8 @@ A driver that wrote no `summary.json` proves nothing either, whatever it exited,
   So are `--cache` and `--cache-pin`: `c-production` runs once, at the serving commit, so its Jobs fetch every dependency themselves and read nothing another run wrote.
   With `--dry-run` the driver renders and validates its manifests and creates nothing.
 
-It needs `curl`, `jq`, `git` that reaches GitHub, and `bun` at the serving commit's `.bun-version`, which reaches the npm registry for the install.
-It needs the script run unchanged from a checkout of this repository whose file is the serving commit's, and everything the driver needs, whose inputs it passes through.
+It needs `curl`, `jq` and `git` that reaches GitHub.
+It needs the script run unchanged from a checkout of this repository whose file is the serving commit's, and everything the driver needs, whose inputs it passes through, among them `bun` at the serving commit's `.bun-version`, which reaches the npm registry for the driver's install.
 It starts the driver's Jobs, 18 gVisor Jobs by default, each up to three hours, and nothing of its own.
 Like the driver, it runs for as long as the slowest Job, so a role runs it detached, and stops it by signalling its process group, which the driver's clean-up trap also hears.
 
@@ -96,9 +96,7 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
   - `driver_exit`, `check_run` (whether the driver's `summary.json` says the run was a check run, `null` where no `summary.json` was read), `dry_run`, `witness_summary` (the driver's `summary.json`), `started_at` and `ended_at`.
 
-- `install.log`: the output of `bun install --frozen-lockfile`.
-
-- `witness/`: the driver's `--out`, with its `summary.json`, each Job's results and `verdict.json`, and each comparison.
+- `witness/`: the driver's `--out`, with its `summary.json`, each Job's results and `verdict.json`, each comparison, and the log of the driver's install.
 
 ## Exit statuses
 
@@ -106,7 +104,7 @@ Like the driver, it runs for as long as the slowest Job, so a role runs it detac
 
 - 1: the driver exited 1 in a check run, or its `summary.json` names another commit or other driver bytes.
 
-- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, a merge base that is not an ancestor of the merge commit or that holds it, the file not the serving commit's blob, a failed install, a driver that wrote no `summary.json`, whatever it exited, a `summary.json` that does not say `check_run` true, or the driver's own 2.
+- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, a merge base that is not an ancestor of the merge commit or that holds it, the file not the serving commit's blob, a driver that wrote no `summary.json`, whatever it exited, a `summary.json` that does not say `check_run` true, or the driver's own 2.
 
 - 3: the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its harness's wait to start ran out.
 

@@ -25,11 +25,11 @@
 #     (`git rev-parse <serving>:<path>`), so the bytes that read production and judge the ancestry
 #     are the serving commit's.
 #
-# It then runs `bun install --frozen-lockfile` in that checkout, since the driver runs
-# compare-controls.ts from it, and runs that checkout's scripts/e2e/structural-witness-job.sh with
-# --commit <serving> and --out <out>/witness, passing every other argument through unchanged. The
-# driver refuses to run unless its checkout's HEAD is --commit, so it runs the serving commit's bytes
-# too, and its summary.json records its own provenance and each file's that it and its Jobs run.
+# It then runs that checkout's scripts/e2e/structural-witness-job.sh with --commit <serving> and
+# --out <out>/witness, passing every other argument through unchanged. The driver refuses to run
+# unless its checkout's HEAD is --commit, so it runs the serving commit's bytes too, and it runs
+# compare-controls.ts from a worktree of that commit with an install of its own; its summary.json
+# records its own provenance and each file's that it and its Jobs run.
 # Once the driver ends, this script holds that record to the serving commit: a summary.json whose
 # commit or driver commit is not the serving commit, or whose driver blob or hash is not the serving
 # commit's blob of the driver, fails the run. It then requires the record to say that the run was a
@@ -45,7 +45,7 @@
 #                        not hold it; the driver takes it too. The serving commit is on the default
 #                        branch, so the driver has no merge base of its own to take.
 #   --out <directory>    required: absent or empty, and outside this checkout; production.json
-#                        and install.log go there, and the driver's results under witness/.
+#                        goes there, and the driver's results under witness/.
 #   every other argument goes to structural-witness-job.sh unchanged, in its order. --commit is this
 #   script's own, the serving commit, and is refused. So are --grep, which narrows the rows, and a
 #   --sides other than head,base, which runs one side alone: neither run is a check run. So are
@@ -61,18 +61,18 @@
 # to its blob there, and the checkout's HEAD before that; the blob at that commit; the hash of the
 # file that ran; and the checkout's HEAD), the driver's path, blob and command, its exit status,
 # whether its summary.json says the run was a check run (check_run, null where no summary.json was
-# read), whether it was a dry run, and the start and end times; install.log, the install's output;
-# and witness/, the driver's --out, with its summary.json.
+# read), whether it was a dry run, and the start and end times; and witness/, the driver's --out,
+# with its summary.json.
 #
 # Needs: the production health URL (--health-url), the pull request's merge commit (--merge) and
-# its merge base (--base); curl, jq, git that reaches GitHub, and bun at the serving commit's
-# .bun-version for the checkout's install, which reaches the npm registry; the script run unchanged
-# from a checkout of this repository whose file is the serving commit's; and everything
+# its merge base (--base); curl, jq and git that reaches GitHub; the script run unchanged from a
+# checkout of this repository whose file is the serving commit's; and everything
 # scripts/e2e/structural-witness-job.sh needs, whose inputs it passes through: a kubeconfig whose
 # identity may create, read and delete Jobs in the namespace, kubectl, gcloud with read access to
-# the results bucket, tar, sha256sum, setsid, the image by digest and the deployment's compute
-# class, labels and annotations; it starts the driver's Jobs, 18 gVisor Jobs by default, each up to
-# three hours, and nothing of its own.
+# the results bucket, tar, sha256sum, setsid, timeout, bun at the serving commit's .bun-version for
+# the driver's install, which reaches the npm registry, the image by digest and the deployment's
+# compute class, labels and annotations; it starts the driver's Jobs, 18 gVisor Jobs by default,
+# each up to three hours, and nothing of its own.
 #
 # Exit statuses:
 #
@@ -84,9 +84,9 @@
 #      head,base, this file not committed at its checkout's HEAD or changed, a health read that
 #      failed or named no commit, a fetch that failed, a merge commit not on the default branch, a
 #      merge base that is not an ancestor of the merge commit or that holds it, a serving commit
-#      not on the default branch, this file not the serving commit's blob, a failed install, a
-#      driver that wrote no summary.json, whatever it exited, a summary.json that does not say
-#      check_run true, or the driver's own 2. Nothing is proved either way.
+#      not on the default branch, this file not the serving commit's blob, a driver that wrote no
+#      summary.json, whatever it exited, a summary.json that does not say check_run true, or the
+#      driver's own 2. Nothing is proved either way.
 #   3  the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its
 #      harness's wait to start ran out.
 #   4  pending: the serving commit does not hold the merge commit, so nothing ran.
@@ -118,8 +118,8 @@ usage: scripts/e2e/structural-witness-production.sh --health-url <url> --merge <
                 request this script makes to production is a GET of it.
   --merge       the pull request's merge commit, on the default branch.
   --base        the pull request's merge base: an ancestor of --merge that does not hold it.
-  --out         where production.json, install.log and the driver's results (witness/) go: absent
-                or empty, outside this checkout.
+  --out         where production.json and the driver's results (witness/) go: absent or empty,
+                outside this checkout.
   --dry-run     passed to the driver, which renders and validates its manifests and creates nothing.
 
 Every other argument goes to structural-witness-job.sh unchanged, and --base too; the driver runs
@@ -179,7 +179,7 @@ done
 [ -n "$base" ] || structural_production_refuse "no --base: name the merge base of the pull request, which the serving commit, being on the default branch, cannot give the driver"
 [[ $base =~ $sha_shape ]] || structural_production_refuse "--base $base is not 40 lowercase hex digits"
 [ -n "$out" ] || structural_production_refuse "no --out: name the directory production.json and the driver's results go to"
-for tool in curl git jq bun; do
+for tool in curl git jq; do
   command -v "$tool" > /dev/null 2>&1 || structural_production_refuse "no $tool on PATH"
 done
 
@@ -414,12 +414,6 @@ driver_blob=$(git -C "$checkout" rev-parse --verify --quiet "$serving:$driver_pa
 # ---------------------------------------------------------------------------------------------
 # The driver, from the checkout at the serving commit.
 # ---------------------------------------------------------------------------------------------
-echo "== bun install --frozen-lockfile in the checkout of $serving"
-if ! (cd "$checkout" && bun install --frozen-lockfile) > "$out/install.log" 2>&1; then
-  tail -n 40 "$out/install.log" >&2
-  structural_production_cannot "bun install --frozen-lockfile failed in the checkout of $serving; $out/install.log holds its output"
-fi
-
 driver_command=(bash "$checkout/$driver_path" --commit "$serving" "${passthrough[@]}" --out "$out/witness")
 echo "== ${driver_command[*]}"
 driver_exit=0

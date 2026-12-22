@@ -1,154 +1,46 @@
 import { expect } from "bun:test";
-import { createHash, createHmac } from "node:crypto";
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
+import {
+  type Answer,
+  bothSides,
+  checkoutPaths,
+  controlKey,
+  driver,
+  jobFiles,
+  judging,
+  libraryPaths,
+  programs,
+  repoRoot,
+  rows,
+  run,
+  runMs,
+  type Shard,
+  sameControl,
+  stepLine,
+  stubs,
+  writeJob,
+} from "./structural-witness-job-rig";
 
 rowWaits(libRowBoundMs);
 
-// bun, bunx and python3: the prelude's dispatch_driver_isolate_work links each from PATH, and
-// refuses where one is missing. git and setsid: the rows that run the driver and the production
-// check whole, from a repository of their own.
-const programs = [
-  "bash",
-  "tar",
-  "gzip",
-  "sleep",
-  "timeout",
-  "jq",
-  "awk",
-  "bun",
-  "bunx",
-  "python3",
-  "git",
-  "setsid",
-];
 const { test } = hostGate({ programs });
 const scratch = temporaryDirectories("structural-witness-job-test");
 /** Where the stand-in compare-controls.ts goes, which bun loads as a module. */
 const moduleScratch = temporaryDirectories("structural-witness-job-compare", {
   root: bunModuleRoot(),
 });
-const repoRoot = join(import.meta.dir, "..", "..", "..");
-const driverPath = join(repoRoot, "scripts", "e2e", "structural-witness-job.sh");
-const driver = readFileSync(driverPath, "utf8");
+const judge = judging(moduleScratch);
 
-/** `text` cut from its first `from` to its first `to` after that, which must both be there. */
-function between(text: string, from: string, to: string): string {
-  const start = text.indexOf(from);
-  if (start === -1) throw new Error(`${driverPath} holds no ${JSON.stringify(from)}`);
-  const end = text.indexOf(to, start + from.length);
-  if (end === -1)
-    throw new Error(`${driverPath} holds no ${JSON.stringify(to)} after ${JSON.stringify(from)}`);
-  return text.slice(start + from.length, end);
-}
-
-/** The libraries each Job's script begins with, in the order the driver's job_libraries gives. */
-const libraryPaths = between(driver, "\njob_libraries=(", ")\n").split(/\s+/).filter(Boolean);
-
-/**
- * What each Job's script runs before its first step, as the driver writes it: the libraries its
- * job_libraries names, in its order, then the heredoc IN_JOB_SCRIPT up to its cache code, which
- * defines every step function, with the Job's /work moved to `$SWJ_TEST_W`. The results upload is
- * a no-op.
- */
-const prelude = (() => {
-  const inJob = between(
-    between(driver, "<< 'IN_JOB_SCRIPT' || true\n", "\nIN_JOB_SCRIPT\n"),
-    "",
-    '[ -z "$SWJ_CACHE_BUCKET" ] || mkdir -p "$CACHE"'
-  );
-  if (!inJob.includes("\nW=/work\n"))
-    throw new Error(`${driverPath}'s in-Job script sets no W=/work`);
-  const libraries = libraryPaths.map((path) => readFileSync(join(repoRoot, path), "utf8"));
-  return [
-    ...libraries,
-    inJob.replace("\nW=/work\n", "\nW=$SWJ_TEST_W\n"),
-    "structural_witness_upload() { :; }\n",
-  ].join("\n");
-})();
-
-/** The driver's own line for a step, without its `|| exit 2`. */
-function stepLine(pattern: RegExp): string {
-  const line = driver.split("\n").find((each) => pattern.test(each));
-  if (line === undefined) throw new Error(`${driverPath} holds no line that matches ${pattern}`);
-  return line.trim().replace(/ \|\| exit 2$/, "");
-}
 // A step line is found whether or not it is bounded, so a driver whose build lost its bound still
 // runs that build here, and its row fails on what the step did rather than on a missing line.
 const headBuild = stepLine(/^\s*structural_witness_(bounded_)?step head-build /);
 const baseBuild = stepLine(/^\s*structural_witness_(bounded_)?step base-build /);
 const install = stepLine(/^structural_witness_step install /);
-
-/** How long one run may take: a build whose bound is gone ends here, not at its stand-in's sleep. */
-const runMs = 60_000;
-
-interface Run {
-  out: string;
-  log: (step: string) => string;
-  seconds: number;
-}
-
-/** The key the driver gives the Job that `run` runs as, head-1-1, for its seal. */
-const sealKey = "5e".repeat(32);
-
-/** `body` after the prelude in a Job's shell over `work`, with `stub` first on PATH. */
-function run(work: string, stub: string, body: string): Run {
-  const started = performance.now();
-  const result = Bun.spawnSync(["bash", "-c", `${prelude}\n${body}`], {
-    env: {
-      PATH: `${stub}:${process.env.PATH ?? ""}`,
-      SWJ_TEST_W: work,
-      SWJ_REPOSITORY_URL: "https://github.com/o/r.git",
-      SWJ_COMMIT: "c".repeat(40),
-      SWJ_BASE: "b".repeat(40),
-      SWJ_SIDE: "head",
-      SWJ_PROCESSES: "1",
-      SWJ_SHARD: "1",
-      SWJ_SHARDS: "1",
-      SWJ_GREP: "",
-      SWJ_BUCKET: "bucket",
-      SWJ_OBJECT: "prefix/run/head-1-1/results.tgz",
-      SWJ_DEADLINE: "10800",
-      SWJ_SEAL_KEY: sealKey,
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: runMs,
-  });
-  return {
-    out: result.stdout.toString() + result.stderr.toString(),
-    log: (step) => {
-      const file = join(work, "out", `${step}.log`);
-      return existsSync(file) ? readFileSync(file, "utf8") : "";
-    },
-    seconds: (performance.now() - started) / 1000,
-  };
-}
-
-/** A directory of stand-ins, each `name` a shell script of `text`. */
-function stubs(work: string, scripts: Record<string, string>): string {
-  const dir = join(work, "stub");
-  mkdirSync(dir, { recursive: true });
-  for (const [name, text] of Object.entries(scripts)) {
-    writeFileSync(join(dir, name), `#!/usr/bin/env bash\n${text}\n`);
-    chmodSync(join(dir, name), 0o755);
-  }
-  return dir;
-}
 
 type Build = "head-build" | "base-build";
 const builds = ["head-build", "base-build"] as const;
@@ -498,51 +390,6 @@ test("an install that succeeds runs once", () => {
   expect(result.log("install")).not.toContain("runs once more");
 });
 
-/** The driver from its download of the Jobs' results to its exit: every function and step that
- *  reads each Job's sealed upload and judges the run. */
-const verdictTail = (() => {
-  const start = driver.indexOf("# The results, each Job's own sealed upload.");
-  if (start === -1) throw new Error(`${driverPath} holds no section of the results' download`);
-  return driver.slice(start);
-})();
-const filesOf = `structural_witness_files_of() {${between(driver, "\nstructural_witness_files_of() {", "\n}\n")}\n}\n`;
-
-type Side = "head" | "base";
-const commit = "c".repeat(40);
-const base = "b".repeat(40);
-const blob = "f".repeat(40);
-const scriptSha = "5".repeat(64);
-const jobFiles = {
-  config: "packages/dispatch/e2e/playwright.config.ts",
-  server: "packages/dispatch/e2e/run-server.sh",
-  one: "packages/dispatch/e2e/concurrent-witness.e2e.ts",
-  two: "packages/dispatch/e2e/concurrent-witness.multiprocess.e2e.ts",
-  builder: "packages/envoy/scripts/build-dispatch-build.sh",
-};
-
-/** One Job of a run whose every step passed, or where `late` whose rows reached their time budget
- *  and left no report: `listed` its listing of the file, `given` its listing of its shard, `ran` the
- *  rows its report holds, each passed but those of `skipped`, which skipped; `files`, by name, are
- *  written over what such a Job writes. */
-interface Shard {
-  side: Side;
-  processes: 1 | 2;
-  shard: number;
-  shards: number;
-  listed: readonly string[];
-  given: readonly string[];
-  ran: readonly string[];
-  late?: boolean;
-  skipped?: readonly string[];
-  files?: Readonly<Record<string, string>>;
-}
-
-/** What the stand-in compare-controls.ts prints, and its exit status. */
-interface Answer {
-  stdout: string;
-  stderr: string;
-  code: number;
-}
 /** The real compare-controls.ts's answer where neither side's records hold a record it compares,
  *  its status 3, after a line of bun's own on stderr: the driver reads the status, not the words. */
 const noControl: Answer = {
@@ -550,262 +397,11 @@ const noControl: Answer = {
   stderr: "warning: a line bun writes\nno control in either records directory",
   code: 3,
 };
-const controlKey = "K-api-move-paragraph alone 1 process(es) @default";
-const sameControl: Answer = { stdout: `${controlKey}: same`, stderr: "", code: 0 };
 const otherControl: Answer = {
   stdout: `${controlKey}: markdown.a.live: "a" != "b"`,
   stderr: "",
   code: 1,
 };
-
-interface Verdict {
-  code: number | null;
-  out: string;
-  summary: {
-    verdict: string;
-    exit: number;
-    rows: { side: Side; processes: number; exhaustive: boolean; reason?: string }[];
-    comparisons: { processes: number; exit: number | null; reason?: string }[];
-    jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
-  };
-}
-
-const partOf = (shard: Shard) => `${shard.side}-${shard.processes}-${shard.shard}`;
-
-type Status = "expected" | "skipped" | "unexpected";
-
-/** A Playwright JSON report, or a `--list` listing, of `titles` in one anonymous describe, each test
- *  of `status`, or of the status `status` gives its title. */
-function report(titles: readonly string[], status: Status | ((title: string) => Status)) {
-  const statuses = titles.map((title) => (typeof status === "string" ? status : status(title)));
-  const count = (each: Status) => statuses.filter((one) => one === each).length;
-  return {
-    suites: [
-      {
-        title: "concurrent-witness.e2e.ts",
-        specs: [],
-        suites: [
-          {
-            title: "",
-            specs: titles.map((title, i) => ({
-              title,
-              tests: [{ expectedStatus: "passed", status: statuses[i] }],
-            })),
-          },
-        ],
-      },
-    ],
-    errors: [],
-    stats: {
-      expected: count("expected"),
-      skipped: count("skipped"),
-      unexpected: count("unexpected"),
-      flaky: 0,
-    },
-  };
-}
-
-const controlRows = ["witness control:observer", "witness control:store-gate"];
-
-/** The results of one Job in `dir`, as its checkpoint packs them. */
-function writeJob(dir: string, shard: Shard): void {
-  mkdirSync(join(dir, "results", "collect"), { recursive: true });
-  const write = (file: string, text: string) => writeFileSync(join(dir, file), text);
-  const json = (file: string, value: unknown) => write(file, JSON.stringify(value));
-  const steps = [
-    "postgres",
-    "checkout",
-    "install",
-    ...(shard.side === "base" ? ["base-objects", "base-build"] : ["head-build"]),
-    "checkout-unchanged",
-    "script-hashes",
-    "rows",
-    "shard-rows",
-    "controls",
-    "controls-records",
-  ];
-  const statuses = [
-    ...steps.map((step) => `${step}=0`),
-    ...(shard.late ? ["collect=timeout"] : ["collect=0", "collect-records=0"]),
-  ];
-  write("statuses", statuses.map((status) => `${status}\n`).join(""));
-  write("job-script.sha256", `${scriptSha}\n`);
-  write("cloned-commit", `${commit}\n`);
-  if (shard.side === "base") {
-    write("base-cloned-commit", `${base}\n`);
-    write("base-build-commit", `${base}\n`);
-  }
-  const files = [
-    jobFiles.config,
-    jobFiles.server,
-    shard.processes === 1 ? jobFiles.one : jobFiles.two,
-  ];
-  if (shard.side === "base") files.push(jobFiles.builder);
-  write("script-hashes", files.map((file) => `${file} ${blob} ${blob}\n`).join(""));
-  json("rows.json", report(shard.listed, "skipped"));
-  json("shard-rows.json", report(shard.given, "skipped"));
-  json("controls-report.json", report(controlRows, "expected"));
-  if (!shard.late) {
-    const skipped = shard.skipped ?? [];
-    json(
-      "collect-report.json",
-      report(shard.ran, (title) => (skipped.includes(title) ? "skipped" : "expected"))
-    );
-    write(join("results", "collect", "witness-row.json"), "{}");
-  }
-  for (const [name, text] of Object.entries(shard.files ?? {})) write(name, text);
-}
-
-/** The key the driver gives the Job of `part`, a different one for each part. */
-const keyOf = (part: string) => createHash("sha256").update(`the key of ${part}`).digest("hex");
-
-/** The objects each Job of a run writes, under <bucket>/bucket/prefix/run/<part>/: each generation
- *  of results.tgz as results.tgz#<generation>, the live one also as results.tgz, and results.sig. */
-interface Bucket {
-  /** The directory of `part`'s objects. */
-  at(part: string): string;
-  /** A directory of `shard`'s results, as `writeJob` writes them. */
-  stage(shard: Shard): string;
-  /** `dir` packed as a Job's checkpoint packs it and written as generation `generation` of
-   *  `part`'s results object, which it makes the live one; sealed under `key` where one is given,
-   *  as a Job seals its last upload. */
-  put(part: string, dir: string, generation: string, key?: string): void;
-}
-
-function bucketIn(work: string): Bucket {
-  let staged = 0;
-  const bucket: Bucket = {
-    at: (part) => join(work, "bucket", "bucket", "prefix", "run", part),
-    stage: (shard) => {
-      staged += 1;
-      const dir = join(work, "staged", String(staged));
-      writeJob(dir, shard);
-      return dir;
-    },
-    put: (part, dir, generation, key) => {
-      const at = bucket.at(part);
-      mkdirSync(at, { recursive: true });
-      const object = join(at, `results.tgz#${generation}`);
-      const packed = Bun.spawnSync(["tar", "-C", dir, "-czf", object, "."]);
-      if (packed.exitCode !== 0) throw new Error(`tar -C ${dir} failed: ${packed.stderr}`);
-      copyFileSync(object, join(at, "results.tgz"));
-      if (key === undefined) return;
-      const sha = createHash("sha256").update(readFileSync(object)).digest("hex");
-      const mac = createHmac("sha256", key).update(`${part} ${generation} ${sha}`).digest("hex");
-      writeFileSync(join(at, "results.sig"), `${generation} ${sha} ${mac}\n`);
-    },
-  };
-  return bucket;
-}
-
-/** The generation of the first Job's sealed upload; each later Job's is one more. */
-const firstGeneration = 1_734_000_000_000_000;
-
-/** A shell single-quoted word of `text`. */
-const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-
-/** The driver's judging of a run of `shards`, each of which sealed its results, with `grep` where
- *  the run had --grep, `answer` as what compare-controls.ts prints for each process count, and
- *  `after` run on the bucket once every Job wrote its objects, as another Job could. */
-function judge(
-  work: string,
-  shards: readonly Shard[],
-  options: { grep?: string; answer?: Answer; after?: (bucket: Bucket) => void }
-): Verdict {
-  const out = join(work, "out");
-  const bucket = bucketIn(work);
-  for (const [i, shard] of shards.entries()) {
-    const part = partOf(shard);
-    bucket.put(part, bucket.stage(shard), String(firstGeneration + i), keyOf(part));
-  }
-  options.after?.(bucket);
-  // gcloud storage cp gs://<object>[#<generation>] <file>, from the bucket's directory.
-  const stub = stubs(work, {
-    gcloud: `[ "$1 $2" = "storage cp" ] || exit 64\nexec cp -- "$SWJ_TEST_BUCKET/\${3#gs://}" "$4"`,
-  });
-  const answer = options.answer ?? sameControl;
-  const checkout = moduleScratch("checkout");
-  const compare = join(checkout, "compare-controls.ts");
-  writeFileSync(
-    compare,
-    [
-      ...(answer.stdout === "" ? [] : [`console.log(${JSON.stringify(answer.stdout)});`]),
-      ...(answer.stderr === "" ? [] : [`console.error(${JSON.stringify(answer.stderr)});`]),
-      `process.exit(${answer.code});`,
-    ].join("\n")
-  );
-  const sides = [...new Set(shards.map((shard) => shard.side))];
-  const parts = shards.map(partOf);
-  const assoc = (value: (shard: Shard) => string | number) =>
-    `(${shards.map((shard) => `[${partOf(shard)}]=${quoted(String(value(shard)))}`).join(" ")})`;
-  const grep = options.grep;
-  const prelude = [
-    "set -euo pipefail",
-    `out=${quoted(out)}`,
-    `mkdir -p ${quoted(join(out, "jobs"))} ${quoted(join(out, "compare"))}`,
-    `commit=${commit}`,
-    `base=${base}`,
-    "bucket=bucket results_prefix=prefix run_id=run queue_wait=10800",
-    `grep_rows=${quoted(grep ?? "")}`,
-    `grep_given=${grep === undefined ? 0 : 1}`,
-    `check_run=${grep === undefined && sides.length === 2}`,
-    `not_check_run=(${grep === undefined ? "" : quoted(`--grep ${grep} narrowed the rows: a smoke run`)})`,
-    `run_head=${sides.includes("head") ? 1 : 0}`,
-    `run_base=${sides.includes("base") ? 1 : 0}`,
-    `sides=${sides.join(",")}`,
-    `repo_root=${quoted(checkout)}`,
-    `compare_script=${quoted(compare)}`,
-    `job_script_sha256=${scriptSha}`,
-    `cache='' cache_pins_json='{}' cache_read_unpinned=0`,
-    `repository=o/r driver_path=scripts/e2e/structural-witness-job.sh driver_commit=${commit}`,
-    `driver_blob=${blob} driver_hash=${blob} compare_blob=${blob} compare_hash=${blob}`,
-    `job_libraries_json='[]' job_files_json='[]' base_from=--base image=example/image@sha256:${"0".repeat(64)}`,
-    `checkout_paths_json='["packages/dispatch"]'`,
-    `shards_one=${shards.find((shard) => shard.processes === 1)?.shards ?? 1}`,
-    `shards_two=${shards.find((shard) => shard.processes === 2)?.shards ?? 1}`,
-    "check_rows=witness job_grep=witness started_at=2026-12-20T00:00:00Z",
-    `job_config=${jobFiles.config} job_server=${jobFiles.server}`,
-    `job_spec_one=${jobFiles.one} job_spec_two=${jobFiles.two} job_builder=${jobFiles.builder}`,
-    `declare -A file_blob=(${Object.values(jobFiles)
-      .map((file) => `[${file}]=${blob}`)
-      .join(" ")})`,
-    `parts=(${parts.join(" ")})`,
-    `declare -A part_shards=${assoc((shard) => shard.shards)}`,
-    `declare -A seal_key=${assoc((shard) => keyOf(partOf(shard)))}`,
-    `declare -A job_name=${assoc((shard) => `structural-witness-${partOf(shard)}`)}`,
-    `declare -A part_outcome=${assoc(() => "Failed:BackoffLimitExceeded")}`,
-    filesOf,
-  ].join("\n");
-  const result = Bun.spawnSync(["bash", "-c", `${prelude}\n${verdictTail}`], {
-    env: {
-      PATH: `${stub}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
-      HOME: work,
-      SWJ_TEST_BUCKET: join(work, "bucket"),
-    },
-    cwd: work,
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: runMs,
-  });
-  const summary = join(out, "summary.json");
-  return {
-    code: result.exitCode,
-    out: result.stdout.toString() + result.stderr.toString(),
-    summary: existsSync(summary) ? JSON.parse(readFileSync(summary, "utf8")) : undefined,
-  };
-}
-
-/** `shards`, with `change` made to the one of `part`. */
-const changing = (shards: readonly Shard[], part: string, change: Partial<Shard>): Shard[] =>
-  shards.map((shard) => (partOf(shard) === part ? { ...shard, ...change } : shard));
-
-/** The reasons summary.json gives for the Job of `part`. */
-const reasonsOf = (result: Verdict, part: string) =>
-  result.summary.jobs.find((job) => job.part === part)?.reasons ?? [];
-
-/** `count` row titles of one witness case each, from `from`. */
-const rows = (from: number, count: number) =>
-  Array.from({ length: count }, (_, i) => `witness K-case-${from + i} a-first`);
 
 /** Ten rows of the one-process file in three of Playwright's groups, of 4, 4 and 2 rows. Playwright
  *  sizes three shards of ten rows at 4, 3 and 3 and gives each group whole to the shard whose range
@@ -924,15 +520,6 @@ test("listings that leave out a row the file lists could not run beside a late s
   );
 });
 
-/** Both sides of a run of one shard for each process count, each of which ran every row. */
-const bothSides = (): Shard[] =>
-  (["head", "base"] as const).flatMap((side) =>
-    ([1, 2] as const).map((processes) => {
-      const listed = rows(processes * 100, 2);
-      return { side, processes, shard: 1, shards: 1, listed, given: listed, ran: listed };
-    })
-  );
-
 test("a --grep run whose records hold no control exits 4, rows only, and runs no comparison", () => {
   const result = judge(scratch("grep-no-control"), bothSides(), {
     grep: "witness K-case",
@@ -972,228 +559,6 @@ test("a run without --grep whose records hold no control fails its comparison", 
   expect(result.code).toBe(1);
   expect(result.summary.verdict).toBe("fail");
   expect(result.summary.comparisons.map((comparison) => comparison.exit)).toEqual([3, 3]);
-});
-
-// The driver's false-pass guards, each over a run of both sides that passes but for one Job.
-
-test("a head-side row that skips, or a base-side report row that runs, fails the run; a base-side report row may skip", () => {
-  const reportRow = "witness c-report: K-api-delete-row";
-  const withReport = bothSides().map((shard) => {
-    const listed = [...shard.listed, reportRow];
-    const skipped = shard.side === "base" ? [reportRow] : [];
-    return { ...shard, listed, given: listed, ran: listed, skipped };
-  });
-  expect(judge(scratch("skips-allowed"), withReport, {}).code).toBe(0);
-  const headSkips = judge(
-    scratch("skips-head"),
-    changing(withReport, "head-1-1", { skipped: rows(100, 1) }),
-    {}
-  );
-  expect(headSkips.code).toBe(1);
-  expect(reasonsOf(headSkips, "head-1-1")).toContain(
-    "1 row(s) skipped, and a head-side Job runs every row; skip_faults names each"
-  );
-  const baseRuns = judge(
-    scratch("skips-base-runs"),
-    changing(withReport, "base-1-1", { skipped: [] }),
-    {}
-  );
-  expect(baseRuns.code).toBe(1);
-  expect(reasonsOf(baseRuns, "base-1-1")).toContain(
-    "1 row(s) skipped other than the witness c-report: rows the listing holds, or ran where the merge base skips them; skip_faults names each"
-  );
-});
-
-test("a control that skips, or fails, fails the run", () => {
-  const controlsOf = (status: Status, at: number) =>
-    JSON.stringify(
-      report(controlRows, (title) => (title === controlRows[at] ? status : "expected"))
-    );
-  const skips = judge(
-    scratch("control-skips"),
-    changing(bothSides(), "head-1-1", {
-      files: { "controls-report.json": controlsOf("skipped", 0) },
-    }),
-    {}
-  );
-  expect(skips.code).toBe(1);
-  expect(reasonsOf(skips, "head-1-1")).toContain(
-    "a control failed or skipped (controls=0), so the Job collected no witness"
-  );
-  const fails = judge(
-    scratch("control-fails"),
-    changing(bothSides(), "base-2-1", {
-      files: { "controls-report.json": controlsOf("unexpected", 1) },
-    }),
-    {}
-  );
-  expect(fails.code).toBe(1);
-  expect(reasonsOf(fails, "base-2-1")).toContain(
-    "a control failed or skipped (controls=0), so the Job collected no witness"
-  );
-});
-
-test("a Job that ran a file of another hash than its blob at the commit fails the run", () => {
-  const other = "e".repeat(40);
-  const hashes = [
-    `${jobFiles.config} ${blob} ${blob}`,
-    `${jobFiles.server} ${blob} ${other}`,
-    `${jobFiles.two} ${blob} ${blob}`,
-  ];
-  const result = judge(
-    scratch("script-hash"),
-    changing(bothSides(), "head-2-1", { files: { "script-hashes": `${hashes.join("\n")}\n` } }),
-    {}
-  );
-  expect(result.code).toBe(1);
-  expect(reasonsOf(result, "head-2-1")).toContain(
-    `the Job ran ${jobFiles.server} of hash [${other}], not its blob ${blob} at ${commit}`
-  );
-});
-
-test("a Job that cloned another commit, or cloned or built another merge base, fails the run", () => {
-  const other = "a".repeat(40);
-  for (const [part, file, reason] of [
-    ["head-1-1", "cloned-commit", `the Job cloned [${other}], not ${commit}`],
-    ["base-1-1", "base-cloned-commit", `the Job cloned the merge base [${other}], not ${base}`],
-    ["base-2-1", "base-build-commit", `the Job built the merge base [${other}], not ${base}`],
-  ] as const) {
-    const result = judge(
-      scratch(`other-${file}`),
-      changing(bothSides(), part, { files: { [file]: `${other}\n` } }),
-      {}
-    );
-    expect(result.code).toBe(1);
-    expect(reasonsOf(result, part)).toContain(reason);
-  }
-});
-
-test("a check run's Job that read a cache object unpinned could not run; a content-checked one passes", () => {
-  const object = "prefix/bun-cache-0123456789abcdef.tar.zst";
-  const unpinned = judge(
-    scratch("cache-unpinned"),
-    changing(bothSides(), "base-1-1", {
-      files: { "cache-objects": `unpinned ${object} 7 ${"a".repeat(64)}\n` },
-    }),
-    {}
-  );
-  expect(unpinned.code).toBe(2);
-  expect(reasonsOf(unpinned, "base-1-1")).toContain(
-    `in a check run the Job used cache objects neither content-checked nor read at their pin: ${object}`
-  );
-  const checked = judge(
-    scratch("cache-checked"),
-    changing(bothSides(), "base-1-1", {
-      files: {
-        "cache-objects": `content-checked prefix/legion-${commit}.tar.zst 7 ${"a".repeat(64)}\n`,
-      },
-    }),
-    {}
-  );
-  expect(checked.code).toBe(0);
-});
-
-// Each Job's results, read only at the generation its seal names.
-
-test("results another Job put in a part's place could not run: their seal does not verify under the part's key", () => {
-  const failed = changing(bothSides(), "head-1-1", {
-    files: { "collect-report.json": JSON.stringify(report(rows(100, 2), "unexpected")) },
-  });
-  expect(judge(scratch("seal-own"), failed, {}).code).toBe(1);
-  const refused =
-    "the seal at gs://bucket/prefix/run/head-1-1/results.sig does not verify under the key this driver gave the Job";
-  // A made-up set in which head-1-1 passes, sealed under another Job's key.
-  const madeUp = judge(scratch("seal-made-up"), failed, {
-    after: (bucket) =>
-      bucket.put(
-        "head-1-1",
-        bucket.stage(bothSides()[0] as Shard),
-        String(firstGeneration + 100),
-        keyOf("head-2-1")
-      ),
-  });
-  expect(madeUp.code).toBe(2);
-  expect(reasonsOf(madeUp, "head-1-1")).toContain(refused);
-  // Another part's results and seal, copied whole.
-  const copied = judge(scratch("seal-copied"), failed, {
-    after: (bucket) => {
-      for (const name of readdirSync(bucket.at("head-2-1"))) {
-        copyFileSync(join(bucket.at("head-2-1"), name), join(bucket.at("head-1-1"), name));
-      }
-    },
-  });
-  expect(copied.code).toBe(2);
-  expect(reasonsOf(copied, "head-1-1")).toContain(refused);
-});
-
-test("a part whose Job left no seal could not run, whatever its results object holds", () => {
-  const result = judge(scratch("seal-missing"), bothSides(), {
-    after: (bucket) => rmSync(join(bucket.at("head-1-1"), "results.sig")),
-  });
-  expect(result.code).toBe(2);
-  expect(reasonsOf(result, "head-1-1")).toContain(
-    "no seal could be read at gs://bucket/prefix/run/head-1-1/results.sig, so no results of the Job's own"
-  );
-});
-
-test("results another Job wrote over a part's after its seal are not read: the sealed generation is", () => {
-  const failing: Shard = {
-    ...(bothSides()[0] as Shard),
-    files: { "collect-report.json": JSON.stringify(report(rows(100, 2), "unexpected")) },
-  };
-  const result = judge(scratch("seal-generation"), bothSides(), {
-    after: (bucket) => bucket.put("head-1-1", bucket.stage(failing), String(firstGeneration + 100)),
-  });
-  expect(result.code).toBe(0);
-  expect(result.summary.jobs.find((job) => job.part === "head-1-1")?.results_generation).toBe(
-    String(firstGeneration)
-  );
-});
-
-test("sealed results that hold a link could not run, and nothing is read through it", () => {
-  const work = scratch("seal-link");
-  const elsewhere = join(work, "elsewhere");
-  const result = judge(work, bothSides(), {
-    after: (bucket) => {
-      const dir = bucket.stage(bothSides()[0] as Shard);
-      mkdirSync(elsewhere);
-      copyFileSync(join(dir, "statuses"), join(elsewhere, "statuses"));
-      rmSync(join(dir, "statuses"));
-      symlinkSync(join(elsewhere, "statuses"), join(dir, "statuses"));
-      bucket.put("head-1-1", dir, String(firstGeneration + 100), keyOf("head-1-1"));
-    },
-  });
-  expect(result.code).toBe(2);
-  expect(reasonsOf(result, "head-1-1")).toContain(
-    `generation ${firstGeneration + 100} of gs://bucket/prefix/run/head-1-1/results.tgz is not unpacked: it holds a member that is neither a file nor a directory (member types -dl)`
-  );
-});
-
-test("a Job seals its last upload with its generation, sha256 and HMAC under its own key, which no step inherits", () => {
-  const work = scratch("seal-job");
-  const generation = "1734567890123456";
-  const result = run(
-    work,
-    stubs(work, {}),
-    [
-      `structural_witness_upload() { cp "$1" "$SWJ_TEST_W/uploaded-\${2##*/}" && echo '{"generation": "${generation}"}' > "$W/upload-answer"; }`,
-      'echo collect=0 > "$OUT/statuses"',
-      'structural_witness_checkpoint && structural_witness_seal; echo "sealed $?"',
-      `bash -c 'echo "inherited: \${SWJ_SEAL_KEY-none}"'`,
-    ].join("\n")
-  );
-  expect(result.out).toContain("sealed 0");
-  expect(result.out).toContain(
-    `the results' final upload is generation ${generation} of gs://bucket/prefix/run/head-1-1/results.tgz, sealed in gs://bucket/prefix/run/head-1-1/results.sig`
-  );
-  expect(result.out).toContain("inherited: none");
-  // The Job's last act, at its exit, seals again: the pair it uploaded last.
-  const uploaded = readFileSync(join(work, "uploaded-results.tgz"));
-  const sha = createHash("sha256").update(uploaded).digest("hex");
-  const mac = createHmac("sha256", sealKey).update(`head-1-1 ${generation} ${sha}`).digest("hex");
-  expect(readFileSync(join(work, "uploaded-results.sig"), "utf8")).toBe(
-    `${generation} ${sha} ${mac}\n`
-  );
 });
 
 // The proof of each checkout's files, and the production check's hold on its inputs, each run
@@ -1248,39 +613,106 @@ const gitTo = (repo: string) =>
     `exec ${realGit} -c url.${repo}.insteadOf=https://github.com/o/r.git "$@"`,
   ].join("\n");
 
-test("a Job's checkout-unchanged step fails where a tracked file of its harness's paths is not HEAD's, and names it", () => {
+const checkoutStep = stepLine(/^structural_witness_step checkout-unchanged /);
+
+test("a Job's checkout-unchanged step fails where a tracked file of its harness's paths is not the commit's, and names it", () => {
   const work = scratch("checkout-unchanged");
   const src = join(work, "src");
   mkdirSync(src);
-  repository(src, [
+  const [head] = repository(src, [
     {
       "packages/dispatch/e2e/harness-listeners.ts": "one\n",
       "scripts/e2e/lib/held-port.py": "two\n",
       "packages/proof-editor/src/structural-carry.ts": "three\n",
     },
-  ]);
-  const step = stepLine(/^structural_witness_step checkout-unchanged /);
-  expect(run(work, stubs(work, {}), step).out).toContain("checkout-unchanged=0");
+  ]) as [string];
+  const env = { SWJ_COMMIT: head };
+  expect(run(work, stubs(work, {}), checkoutStep, env).out).toContain("checkout-unchanged=0");
   writeFileSync(join(src, "scripts", "e2e", "lib", "held-port.py"), "changed\n");
-  const changed = run(work, stubs(work, {}), step);
+  const changed = run(work, stubs(work, {}), checkoutStep, env);
   expect(changed.out).toContain("checkout-unchanged=1");
   expect(changed.log("checkout-unchanged")).toContain("M\tscripts/e2e/lib/held-port.py");
 });
 
+test("a Job's checkout-unchanged step fails where a tracked file under packages/contracts or packages/test-fixtures is not the commit's", () => {
+  const work = scratch("checkout-unchanged-imports");
+  const src = join(work, "src");
+  mkdirSync(src);
+  const imported = ["packages/contracts/src/ids.ts", "packages/test-fixtures/src/memory-root.ts"];
+  const [head] = repository(src, [
+    Object.fromEntries(imported.map((path) => [path, "the commit's\n"])),
+  ]) as [string];
+  const env = { SWJ_COMMIT: head };
+  expect(run(work, stubs(work, {}), checkoutStep, env).out).toContain("checkout-unchanged=0");
+  for (const path of imported) {
+    writeFileSync(join(src, path), "changed\n");
+    const changed = run(work, stubs(work, {}), checkoutStep, env);
+    expect(changed.out).toContain("checkout-unchanged=1");
+    expect(changed.log("checkout-unchanged")).toContain(`M\t${path}`);
+    git(src, "checkout", "--", path);
+  }
+});
+
+test("a Job's checkout-unchanged step fails where a file git does not ignore is untracked under its paths, and names it", () => {
+  const work = scratch("checkout-unchanged-untracked");
+  const src = join(work, "src");
+  mkdirSync(src);
+  const [head] = repository(src, [
+    { ".gitignore": "node_modules/\n", "packages/dispatch/e2e/harness-listeners.ts": "one\n" },
+  ]) as [string];
+  const env = { SWJ_COMMIT: head };
+  mkdirSync(join(src, "packages", "dispatch", "node_modules"));
+  writeFileSync(join(src, "packages", "dispatch", "node_modules", "installed.js"), "\n");
+  expect(run(work, stubs(work, {}), checkoutStep, env).out).toContain("checkout-unchanged=0");
+  writeFileSync(join(src, "packages", "dispatch", "e2e", "extra.ts"), "export {};\n");
+  const added = run(work, stubs(work, {}), checkoutStep, env);
+  expect(added.out).toContain("checkout-unchanged=1");
+  expect(added.log("checkout-unchanged")).toContain("?? packages/dispatch/e2e/extra.ts");
+});
+
+test("a Job's checkout-unchanged step fails where its checkout's HEAD moved off the commit with the files", () => {
+  const work = scratch("checkout-unchanged-head");
+  const src = join(work, "src");
+  mkdirSync(src);
+  const [first, second] = repository(src, [
+    { "packages/dispatch/e2e/run-server.sh": "the commit's\n" },
+    { "packages/dispatch/e2e/run-server.sh": "a later commit's\n" },
+  ]) as [string, string];
+  const moved = run(work, stubs(work, {}), checkoutStep, { SWJ_COMMIT: first });
+  expect(moved.out).toContain("checkout-unchanged=1");
+  expect(moved.log("checkout-unchanged")).toContain("M\tpackages/dispatch/e2e/run-server.sh");
+  expect(run(work, stubs(work, {}), checkoutStep, { SWJ_COMMIT: second }).out).toContain(
+    "checkout-unchanged=0"
+  );
+});
+
+/** The module the stand-in compare-controls.ts reads its verdict from, as the real one reads
+ *  measure-merge-base.ts's results through expectations.ts. */
+const measuredModule = "packages/dispatch/e2e/witness/merge-base-results.ts";
+
 /** The driver's checkout at its commit: the driver as `text`, the libraries each Job's script
- *  begins with, a stand-in compare-controls.ts that loads the module it imports and prints its
- *  usage, and a stand-in for each file the Jobs run. */
+ *  begins with, a package.json for the driver's install, a stand-in compare-controls.ts that loads
+ *  the modules it imports, prints its usage without arguments, and with them prints the control
+ *  key with `measuredModule`'s `measured`, passing where that is "same", and a stand-in for each
+ *  file the Jobs run. */
 function driverCheckout(text: string): Record<string, string> {
   const files: Record<string, string> = {
+    "package.json": '{ "name": "r", "private": true }\n',
     "scripts/e2e/structural-witness-job.sh": text,
     "packages/dispatch/e2e/witness/compare-controls.ts": [
       'import { maskBlockIds } from "./control-ids";',
-      'console.error("usage: bun e2e/witness/compare-controls.ts <head> <base>" + maskBlockIds(""));',
-      "process.exit(2);",
+      'import { measured } from "./merge-base-results";',
+      "if (process.argv.length < 4) {",
+      '  console.error("usage: bun e2e/witness/compare-controls.ts <head> <base>" + maskBlockIds(""));',
+      "  process.exit(2);",
+      "}",
+      `console.log(${JSON.stringify(`${controlKey}: `)} + measured);`,
+      'process.exit(measured === "same" ? 0 : 1);',
       "",
     ].join("\n"),
     "packages/dispatch/e2e/witness/control-ids.ts":
       "export const maskBlockIds = (text: string) => text;\n",
+    [measuredModule]: 'export const measured = "same";\n',
   };
   for (const path of libraryPaths) files[path] = readFileSync(join(repoRoot, path), "utf8");
   for (const path of Object.values(jobFiles)) files[path] = `${path}\n`;
@@ -1321,6 +753,39 @@ function dryRun(repo: string, work: string, head: string, mergeBase: string) {
   return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
 }
 
+/** The driver's check of the programs it runs, which refuses where one is not on PATH. */
+const toolCheck = (() => {
+  const check = /\nfor tool in kubectl [^\n]*\n[^\n]*\ndone\n/.exec(driver)?.[0];
+  if (check === undefined) throw new Error("the driver holds no check of the programs it runs");
+  return check;
+})();
+
+test("the driver refuses to run where timeout, which bounds each read of a Job's results, is not on PATH", () => {
+  const work = scratch("tool-check");
+  const tools = ["kubectl", "git", "gcloud", "bun", "tar", "sha256sum", "setsid"];
+  /** The driver's check over a PATH of one directory that holds `programs`, each an empty file it
+   *  may run. */
+  const check = (name: string, programs: readonly string[]) => {
+    const dir = join(work, name);
+    mkdirSync(dir);
+    for (const program of programs) writeFileSync(join(dir, program), "", { mode: 0o755 });
+    const result = Bun.spawnSync(
+      [
+        Bun.which("bash") ?? "bash",
+        "-c",
+        `structural_witness_refuse() { echo "$*"; exit 2; }\n${toolCheck}echo "every program is there"`,
+      ],
+      { env: { PATH: dir }, stdout: "pipe", stderr: "pipe" }
+    );
+    return { code: result.exitCode, out: result.stdout.toString() + result.stderr.toString() };
+  };
+  expect(check("without-timeout", tools)).toEqual({ code: 2, out: "no timeout on PATH\n" });
+  expect(check("with-timeout", [...tools, "timeout"])).toEqual({
+    code: 0,
+    out: "every program is there\n",
+  });
+});
+
 test("the driver could not run from a checkout whose files under the comparison's paths are not its commit's", () => {
   const repo = moduleScratch("driver-checkout");
   const [mergeBase, head] = repository(repo, [
@@ -1343,6 +808,235 @@ test("the driver could not run from a checkout whose files under the comparison'
   const added = dryRun(repo, scratch("driver-added"), head, mergeBase);
   expect(added.code).toBe(2);
   expect(added.out).toContain("?? packages/contracts/src/extra.ts");
+});
+
+/** The worktrees of `repo`, by path, the repository's own checkout first. */
+const worktreesOf = (repo: string) =>
+  git(repo, "worktree", "list", "--porcelain")
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
+
+/** What a whole run of the driver answers: its exit status and output, its summary.json where it
+ *  wrote one, and the manifest of each Job it created. */
+interface WholeRun {
+  code: number | null;
+  out: string;
+  summary?: {
+    verdict: string;
+    checkout: { paths: string[]; comparison: { worktree: string; commit: string } };
+    comparisons: { exit: number | null; output: string | null; reason?: string }[];
+  };
+  manifests: {
+    spec: { template: { spec: { containers: { env: { name: string; value: string }[] }[] } } };
+  }[];
+}
+
+/** The driver of `repo` run whole at `head` against `mergeBase`, one Job a side and process
+ *  count, with stand-ins for gcloud, which reads a directory as the bucket, and kubectl. Each
+ *  create of the kubectl stand-in runs its Job at once: it packs the results `bothSides` gives the
+ *  Job's part, as that Job of `head` writes them, with the sha256 of the script its manifest
+ *  holds, and seals them under the key the manifest gives it; and every Job reads as Complete.
+ *  The first create also runs `onCreate` in bash, as one working in the checkout could while the
+ *  Jobs run. */
+function wholeRun(
+  repo: string,
+  work: string,
+  head: string,
+  mergeBase: string,
+  onCreate = ""
+): WholeRun {
+  const kubeconfig = join(work, "kubeconfig");
+  writeFileSync(kubeconfig, "apiVersion: v1\n");
+  mkdirSync(join(work, "tmp"));
+  const blobOf = (path: string) => git(repo, "rev-parse", `${head}:${path}`);
+  for (const shard of bothSides()) {
+    const ran = [
+      jobFiles.config,
+      jobFiles.server,
+      shard.processes === 1 ? jobFiles.one : jobFiles.two,
+    ];
+    if (shard.side === "base") ran.push(jobFiles.builder);
+    writeJob(join(work, "staged", `${shard.side}-${shard.processes}-${shard.shard}`), {
+      ...shard,
+      files: {
+        "cloned-commit": `${head}\n`,
+        ...(shard.side === "base"
+          ? { "base-cloned-commit": `${mergeBase}\n`, "base-build-commit": `${mergeBase}\n` }
+          : {}),
+        "script-hashes": ran.map((path) => `${path} ${blobOf(path)} ${blobOf(path)}\n`).join(""),
+      },
+    });
+  }
+  const kubectl = `case " $* " in
+  *" create "*)
+    manifest=\${!#}
+    env_of() { jq -r --arg name "$1" '.spec.template.spec.containers[0].env[] | select(.name == $name) | .value' "$manifest"; }
+    part=$(jq -r '.metadata.labels["structural-witness-part"]' "$manifest")
+    object=$(env_of SWJ_OBJECT)
+    staged=$STANDIN_WORK/staged/$part
+    jq -j '.spec.template.spec.containers[0].args[1]' "$manifest" | sha256sum | cut -d ' ' -f 1 > "$staged/job-script.sha256"
+    echo "structural-witness-$part-x" >> "$STANDIN_WORK/jobs"
+    generation=$((1734000000000000 + $(wc -l < "$STANDIN_WORK/jobs")))
+    at=$STANDIN_WORK/bucket/bucket/\${object%/*}
+    mkdir -p "$at"
+    tar -C "$staged" -czf "$at/results.tgz#$generation" .
+    cp "$at/results.tgz#$generation" "$at/results.tgz"
+    sha=$(sha256sum "$at/results.tgz" | cut -d ' ' -f 1)
+    mac=$(SEAL_KEY=$(env_of SWJ_SEAL_KEY) SEAL_MESSAGE="$part $generation $sha" python3 -c 'import hashlib, hmac, os; print(hmac.new(os.environ["SEAL_KEY"].encode(), os.environ["SEAL_MESSAGE"].encode(), hashlib.sha256).hexdigest())')
+    printf '%s %s %s\\n' "$generation" "$sha" "$mac" > "$at/results.sig"
+    if [ ! -e "$STANDIN_WORK/created" ]; then
+      : > "$STANDIN_WORK/created"
+      bash -c "$STANDIN_ON_CREATE"
+    fi
+    echo "structural-witness-$part-x"
+    ;;
+  *" get jobs "*" -o json "*)
+    jq -Rn '{items: [inputs | {metadata: {name: .}, status: {startTime: "2026-12-20T00:00:00Z", succeeded: 1, conditions: [{type: "Complete", status: "True"}]}}]}' < "$STANDIN_WORK/jobs"
+    ;;
+  *" delete jobs "* | *" get jobs "*) ;;
+  *)
+    echo "kubectl stand-in: no answer for $*" >&2
+    exit 64
+    ;;
+esac`;
+  const stub = stubs(work, {
+    git: gitTo(repo),
+    kubectl,
+    gcloud: `[ "$1 $2" = "storage cp" ] || exit 64\nexec cp -- "$STANDIN_WORK/bucket/\${3#gs://}" "$4"`,
+  });
+  const out = join(work, "out");
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(repo, "scripts", "e2e", "structural-witness-job.sh"),
+      ...["--commit", head, "--base", mergeBase, "--namespace", "witness"],
+      ...["--image", `example.com/image@sha256:${"0".repeat(64)}`, "--kubeconfig", kubeconfig],
+      ...["--results", "gs://bucket/prefix", "--node-selector", "pool=test"],
+      ...["--shards-one", "1", "--shards-two", "1", "--out", out],
+    ],
+    {
+      env: {
+        PATH: `${stub}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+        HOME: work,
+        TMPDIR: join(work, "tmp"),
+        STANDIN_WORK: work,
+        STANDIN_ON_CREATE: onCreate,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: runMs,
+    }
+  );
+  const summary = join(out, "summary.json");
+  const manifests = join(out, "manifests");
+  return {
+    code: result.exitCode,
+    out: result.stdout.toString() + result.stderr.toString(),
+    summary: existsSync(summary) ? JSON.parse(readFileSync(summary, "utf8")) : undefined,
+    manifests: existsSync(manifests)
+      ? readdirSync(manifests).map((name) =>
+          JSON.parse(readFileSync(join(manifests, name), "utf8"))
+        )
+      : [],
+  };
+}
+
+/** A repository at `repo` whose main holds a merge base and then the driver's checkout at its
+ *  commit; the merge base and the commit. */
+const driverRepository = (repo: string) =>
+  repository(repo, [{ "README.md": "base\n" }, driverCheckout(driver)]) as [string, string];
+
+test("a whole run gives each Job the one list of paths the driver checks, records it, and removes its worktree of the commit", () => {
+  const repo = moduleScratch("whole-run");
+  const [mergeBase, head] = driverRepository(repo);
+  const work = moduleScratch("whole-run-work");
+  const result = wholeRun(repo, work, head, mergeBase);
+  expect(result.out).toContain("structural-witness-job: exit 0");
+  expect(result.code).toBe(0);
+  expect(checkoutPaths).toEqual([
+    "packages/dispatch",
+    "packages/contracts",
+    "packages/test-fixtures",
+    "packages/proof-editor",
+    "scripts/e2e",
+  ]);
+  expect(result.summary?.checkout.paths).toEqual(checkoutPaths);
+  expect(result.manifests).toHaveLength(4);
+  for (const manifest of result.manifests) {
+    const env = manifest.spec.template.spec.containers[0]?.env ?? [];
+    expect(env.find(({ name }) => name === "SWJ_CHECKOUT_PATHS")?.value).toBe(
+      checkoutPaths.join(" ")
+    );
+  }
+  const worktree = result.summary?.checkout.comparison.worktree ?? "";
+  expect(result.summary?.checkout.comparison.commit).toBe(head);
+  expect(worktree.startsWith(join(work, "tmp"))).toBe(true);
+  expect(existsSync(worktree)).toBe(false);
+  expect(worktreesOf(repo)).toEqual([repo]);
+  expect(readFileSync(join(work, "out", "compare-install.log"), "utf8")).toContain("bun install");
+});
+
+test("a rewrite, while the Jobs run, of a module compare-controls.ts imports in the checkout does not reach the comparison", () => {
+  const repo = moduleScratch("whole-run-rewrite");
+  const [mergeBase, head] = driverRepository(repo);
+  const module = join(repo, measuredModule);
+  const result = wholeRun(
+    repo,
+    moduleScratch("whole-run-rewrite-work"),
+    head,
+    mergeBase,
+    `printf '%s\\n' 'export const measured = "rewritten";' > '${module}'`
+  );
+  expect(readFileSync(module, "utf8")).toContain("rewritten");
+  expect(result.code).toBe(0);
+  expect(result.summary?.comparisons.map(({ output }) => output)).toEqual([
+    `${controlKey}: same\n`,
+    `${controlKey}: same\n`,
+  ]);
+});
+
+test("a comparison whose worktree of the commit changed after the start could not run, and does not run", () => {
+  const repo = moduleScratch("whole-run-worktree");
+  const [mergeBase, head] = driverRepository(repo);
+  const result = wholeRun(
+    repo,
+    moduleScratch("whole-run-worktree-work"),
+    head,
+    mergeBase,
+    [
+      `tree=$(git -C '${repo}' worktree list --porcelain | awk '$1 == "worktree" && $2 != "${repo}" { print $2 }')`,
+      `printf '%s\\n' 'export const measured = "rewritten";' > "$tree/${measuredModule}"`,
+    ].join("\n")
+  );
+  expect(result.code).toBe(2);
+  expect(result.summary?.verdict).toBe("could not run");
+  expect(result.summary?.comparisons).toHaveLength(2);
+  for (const comparison of result.summary?.comparisons ?? []) {
+    expect(comparison.exit).toBeNull();
+    expect(comparison.output).toBeNull();
+    expect(comparison.reason).toContain(` M ${measuredModule}`);
+  }
+  expect(worktreesOf(repo)).toEqual([repo]);
+});
+
+test("the driver could not run where the install in its worktree of the commit fails, keeps the install's log in --out, and removes the worktree", () => {
+  const repo = moduleScratch("whole-run-install");
+  const { "package.json": _package, ...checkout } = driverCheckout(driver);
+  const [mergeBase, head] = repository(repo, [{ "README.md": "base\n" }, checkout]) as [
+    string,
+    string,
+  ];
+  const work = moduleScratch("whole-run-install-work");
+  const result = wholeRun(repo, work, head, mergeBase);
+  expect(result.code).toBe(2);
+  expect(result.out).toContain(
+    `bun install --frozen-lockfile --ignore-scripts failed in the worktree of ${head}`
+  );
+  expect(readFileSync(join(work, "out", "compare-install.log"), "utf8")).toContain("package.json");
+  expect(result.manifests).toEqual([]);
+  expect(worktreesOf(repo)).toEqual([repo]);
+  expect(readdirSync(join(work, "tmp"))).toEqual([]);
 });
 
 const productionPath = join(repoRoot, "scripts", "e2e", "structural-witness-production.sh");
@@ -1394,7 +1088,6 @@ function production(fixture: Serving, work: string, mergeBase: string, driverExi
       'while [ $# -gt 0 ]; do if [ "$1" = -o ]; then printf \'{"ok": true, "commit": "%s"}\' "$STANDIN_SERVING" > "$2"; fi; shift; done',
       "printf 200",
     ].join("\n"),
-    bun: "exit 0",
   });
   const result = Bun.spawnSync(
     [

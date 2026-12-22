@@ -59,41 +59,61 @@
 # its listing holds.
 # After both sides of a process count have run, this driver runs `bun
 # packages/dispatch/e2e/witness/compare-controls.ts <head records> <merge-base records>` from its
-# own checkout over the records the Jobs uploaded. Where neither side's records of a --grep run
-# hold a record compare-controls.ts compares, the run counts that comparison as not run, which
-# neither passes nor fails it (exit 4 below).
+# worktree of the commit (below) over the records the Jobs uploaded. Where neither side's records
+# of a --grep run hold a record compare-controls.ts compares, the run counts that comparison as not
+# run, which neither passes nor fails it (exit 4 below).
 #
 # Every result depends on this file's bytes, so it runs only from a checkout of the commit it
 # builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
 # that runs is not committed there, or when its `git hash-object` differs from its blob there, and
 # summary.json records the repository (the checkout's origin, as <owner>/<name>), the path, the
-# commit, the blob and the hash of the file that ran. It refuses compare-controls.ts, which it runs
-# from the same checkout, on the same terms, and scripts/e2e/lib/host-tools.sh,
-# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh too. It also
-# refuses a checkout where `git status --porcelain --untracked-files=all` lists a file, tracked or
-# not, under packages/dispatch, packages/contracts, packages/proof-editor or scripts/e2e: the
-# modules compare-controls.ts imports run from there, and in a jj workspace git's HEAD is the
-# working copy's parent while the working copy can hold edits. summary.json records that proof
-# under checkout. A Job holds no checkout of this file: the script each Job runs is the text of
-# those three libraries followed by the heredoc IN_JOB_SCRIPT below. The second's
-# dispatch_driver_isolate_work puts every home, cache and temporary file of the Job on its own
-# volume before its first step, and links the image's bun, bunx and python3 with the first's
-# host_tools; the third holds the cache's functions. This driver writes them all into the Job's
-# command, and the Job clones the commit from that same repository on GitHub. The driver records
-# the sha256 of the text it wrote, each Job records the sha256 of the text it ran and the commits
-# it cloned and built, and a Job whose record differs fails the run. After its builds and before
-# its first `playwright test`, each Job proves that no tracked file of packages/dispatch,
-# packages/proof-editor or scripts/e2e in its checkout differs from the commit's (`git update-index
-# -q --really-refresh`, then `git diff-index --quiet HEAD`), a step of its own in its statuses
-# (checkout-unchanged) that ends the Job, as could not run, where one does: the harness, the
-# spec's modules and the scripts they start come from there, and the Job's installs and builds
-# run code that could write them. It then records the `git hash-object` of the files of its
-# checkout it names (script-hashes): the Playwright config, e2e/run-server.sh, which starts each
-# Dispatch process, its witness file and, on the base side, build-dispatch-build.sh. A Job whose
-# hash of one of them differs from that file's blob at --commit fails the run. summary.json lists,
-# under scripts, each of these files with its repository, path, commit, blob and the hash of the
-# file that ran: this driver's for compare-controls.ts and the libraries, and each Job's for the
-# files it names.
+# commit, the blob and the hash of the file that ran. It refuses scripts/e2e/lib/host-tools.sh,
+# scripts/e2e/lib/dispatch-driver.sh and scripts/e2e/lib/structural-witness-cache.sh on the same
+# terms. It also refuses a checkout where `git status --porcelain --untracked-files=all` lists a
+# file, tracked or not, under the paths of checkout_paths below (packages/dispatch,
+# packages/contracts, packages/test-fixtures, packages/proof-editor and scripts/e2e), from which the
+# harness, the spec's modules, the scripts they start, compare-controls.ts and the modules it
+# imports come; in a jj workspace git's HEAD is the working copy's parent while the working copy can
+# hold edits. summary.json records that list once, under checkout, as the paths of both that proof
+# and each Job's.
+#
+# compare-controls.ts runs from no checkout that anyone works in. At its start, before any Job, the
+# driver makes a worktree of --commit in its own temporary directory (`git worktree add --detach`,
+# with the repository's hooks off, so a post-checkout hook writes nothing into it),
+# runs `bun install --frozen-lockfile --ignore-scripts` there, whose output it keeps in --out as
+# compare-install.log, and runs compare-controls.ts from it alone; it removes the worktree at its
+# exit, whatever the exit. So an edit of the checkout while the Jobs run, a `jj new` or `jj rebase`
+# that moves its HEAD, measure-merge-base.ts writing witness/merge-base-results.ts, which
+# expectations.ts imports, an untracked file of the checkout, such as a root bunfig.toml whose
+# preload bun would run, and a file its index marks assume-unchanged or skip-worktree reach no
+# comparison. It refuses to run where the worktree cannot be made, the install fails, or
+# compare-controls.ts does not load there. Right before each comparison it checks the worktree
+# again: its HEAD must be --commit, compare-controls.ts's `git hash-object` its blob there, and
+# `git status --porcelain --untracked-files=all` must list no file of it; where one of these does
+# not hold, that comparison could not run. summary.json records the worktree's path and commit and,
+# for each comparison, when the worktree was checked and, where the check failed, why.
+#
+# A Job holds no checkout of this file: the script each Job runs is the text of those three
+# libraries followed by the heredoc IN_JOB_SCRIPT below. The second's dispatch_driver_isolate_work
+# puts every home, cache and temporary file of the Job on its own volume before its first step, and
+# links the image's bun, bunx and python3 with the first's host_tools; the third holds the cache's
+# functions. This driver writes them all into the Job's command, and the Job clones the commit from
+# that same repository on GitHub. The driver records the sha256 of the text it wrote, each Job
+# records the sha256 of the text it ran and the commits it cloned and built, and a Job whose record
+# differs fails the run. After its builds and before its first `playwright test`, each Job proves
+# that no file of its checkout under the paths of checkout_paths, which the driver gives it as
+# SWJ_CHECKOUT_PATHS, is other than the commit's (`git update-index -q --really-refresh`, then
+# `git diff-index --quiet <commit>` for tracked files and `git ls-files --others
+# --exclude-standard` for untracked ones), a step of its own in its statuses (checkout-unchanged)
+# that ends the Job, as could not run, where one is: the harness, the spec's modules and the scripts
+# they start come from there, and the Job's installs and builds run code that could write them.
+# Files git ignores, as node_modules and the builds' output are, are not in that proof. It then
+# records the `git hash-object` of the files of its checkout it names (script-hashes): the
+# Playwright config, e2e/run-server.sh, which starts each Dispatch process, its witness file and, on
+# the base side, build-dispatch-build.sh. A Job whose hash of one of them differs from that file's
+# blob at --commit fails the run. summary.json lists, under scripts, each of these files with its
+# repository, path, commit, blob and the hash of the file that ran: this driver's for
+# compare-controls.ts, in its worktree, and the libraries, and each Job's for the files it names.
 #
 # Each Job's last act seals its results: beside the results object it uploads results.sig, the
 # generation of its final upload, that upload's sha256 and an HMAC-SHA256 of its part, that
@@ -230,7 +250,8 @@
 # controls-report.json and collect-report.json from Playwright's JSON reporter, the witness records
 # under results/, the script it ran, the commits it cloned, script-hashes, postgres-preload and,
 # with --cache, cache-objects) beside verdict.json, this driver's reading of them;
-# compare/<processes>.txt, compare-controls.ts's output; and summary.json: the commit, the base,
+# compare/<processes>.txt, compare-controls.ts's output; compare-install.log, the output of the
+# install in the worktree compare-controls.ts runs from; and summary.json: the commit, the base,
 # this driver's and the in-Job script's provenance, each file's provenance under scripts, the proof
 # of each checkout under checkout, the image and its postgres step, every Job's name, results
 # object and its sealed generation, each shard's counts and failing and skipped titles and the
@@ -240,9 +261,12 @@
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
-# results bucket, tar, sha256sum, setsid, and bun with this checkout's node_modules for
-# compare-controls.ts; the script run unchanged from a checkout of this repository at --commit; the
-# image by digest (--image), holding bash, git, curl 8.4.0 or later (an older one lets a body of
+# results bucket, tar, sha256sum, setsid, timeout, and bun at the commit's .bun-version, which
+# installs every workspace of the commit in the driver's worktree of it for compare-controls.ts and
+# reaches the npm registry for what its install cache lacks, with room in TMPDIR for that worktree
+# and its node_modules (about 0.55 GB and 1.45 GB, as du counted them in a Legion pod); the script
+# run unchanged from a checkout of this repository at --commit; the image by digest (--image),
+# holding bash, git, curl 8.4.0 or later (an older one lets a body of
 # unknown length past --max-filesize), jq, tar, bun, bunx, python3, go, PostgreSQL 18 in
 # /usr/lib/postgresql/18 and /usr/share/postgresql/18 with pg_textsearch's library and extension
 # files (each Job adds the preload in a copy of it, as above) and Chromium's libraries, and, with
@@ -268,28 +292,33 @@
 #      is never one: it says the harness did not start, which is a 2 or, where each of its errors
 #      is a wait that ran out, a 3.
 #   2  the harness could not run: a usage error, a missing input, a checkout whose HEAD is not
-#      --commit, this file, compare-controls.ts or one of the libraries each Job's script begins
-#      with (job_libraries below) not committed there or changed, a checkout whose git status lists
-#      a file under the paths compare-controls.ts and the harness come from, a manifest the
-#      namespace refused, a Job that started no pod, a Job that stopped before its controls or its
-#      rows other than at its deadline or its time budget (a build that did not end within its own
-#      bound, or whose module fetch ran out of every attempt, or whose installs or builds changed a
-#      tracked file of its checkout, among them), a Job whose controls or rows wrote no report, or a
-#      report that ran no test and holds an error other than a wait that ran out, a Job whose
-#      listing of its rows or of its shard failed, a Job that could not keep its witness records, a
-#      base-side Job that listed no rows, a shard whose rows finished other than the rows
-#      Playwright's listing of its shard gives it, shards whose listings of their shards do not hold
-#      the file's rows, a check run's Job whose record names a cache object it used neither
-#      content-checked nor at its pin, missing results, results whose seal is missing or does not
-#      verify under the Job's key, or whose sealed generation could not be read, differs from the
-#      sha256 its seal names or holds a member that is neither a file nor a directory, or shards
-#      that together did not run every row or a comparison without every shard's records, for a
-#      cause other than a Job that reached no verdict. Nothing is proved either way.
-#   3  a Job reached no verdict: its controls or its rows had not finished by its deadline, one of
-#      its steps reached its time budget, or the harness of its controls or rows did not start
-#      within its own wait, so their report ran no test and holds no other error. The rows such
-#      Jobs did not run, and a comparison their records are missing from, count here too where
-#      every other shard ran exactly the rows Playwright gave it. Nothing is proved either way.
+#      --commit, this file or one of the libraries each Job's script begins with (job_libraries
+#      below) not committed there or changed, compare-controls.ts not committed there, a checkout
+#      whose git status lists a file under the paths compare-controls.ts and the harness come from,
+#      a worktree of --commit that could not be made, whose install failed or from which
+#      compare-controls.ts does not load, a comparison whose worktree was no longer --commit's when
+#      it would have run, a manifest the namespace refused, a Job that started no pod, a Job that
+#      stopped before its controls or its rows other than at its deadline or its time budget (a
+#      build that did not end within its own bound, or whose module fetch ran out of every attempt,
+#      or whose installs or builds changed a file of its checkout under those paths, among them), a
+#      Job whose controls or rows wrote no report, or a report that ran no test and holds an error
+#      other than a wait that ran out, a Job whose listing of its rows or of its shard failed, a Job
+#      that could not keep its witness records, a base-side Job that listed no rows, a shard whose
+#      rows finished other than the rows Playwright's listing of its shard gives it, shards whose
+#      listings of their shards do not hold the file's rows, a check run's Job whose record names a
+#      cache object it used neither content-checked nor at its pin, missing results, or results
+#      whose seal is missing or does not verify under the Job's key, or whose sealed generation
+#      could not be read, differs from the sha256 its seal names or holds a member that is neither a
+#      file nor a directory, whatever the Job's deadline: none of a Job's own records can be read
+#      without its seal, so a Job stopped at its deadline before it sealed its results is a 2, not a
+#      3; or shards that together did not run every row or a comparison without every shard's
+#      records, for a cause other than a Job that reached no verdict. Nothing is proved either way.
+#   3  a Job reached no verdict, as its sealed results say: its controls or its rows had not
+#      finished by its deadline, one of its steps reached its time budget, or the harness of its
+#      controls or rows did not start within its own wait, so their report ran no test and holds
+#      no other error. The rows such Jobs did not run, and a comparison their records are missing
+#      from, count here too where every other shard ran exactly the rows Playwright gave it.
+#      Nothing is proved either way.
 #   4  a --grep run whose rows, controls and Jobs all passed as for 0, and whose comparisons that
 #      ran passed, but where neither side's records of a process count hold a record
 #      compare-controls.ts compares, so that comparison counts as not run (exit null in
@@ -620,7 +649,7 @@ for pair in "${annotations[@]}"; do
   annotations_json=$(structural_witness_map_add "$annotations_json" "$key" "${pair#*=}")
 done
 
-for tool in kubectl git gcloud bun tar sha256sum setsid; do
+for tool in kubectl git gcloud bun tar sha256sum setsid timeout; do
   command -v "$tool" > /dev/null 2>&1 || structural_witness_refuse "no $tool on PATH"
 done
 
@@ -661,12 +690,8 @@ if [ -e "$out" ]; then
 fi
 
 compare_script=packages/dispatch/e2e/witness/compare-controls.ts
-[ -f "$repo_root/$compare_script" ] || structural_witness_refuse "this checkout has no $compare_script, which compares the two sides' controls"
 compare_blob=$(git -C "$repo_root" rev-parse --verify --quiet "$commit:$compare_script") ||
   structural_witness_refuse "$compare_script is not committed at $commit, so no commit holds the comparison this driver runs"
-compare_hash=$(git -C "$repo_root" hash-object -- "$repo_root/$compare_script")
-[ "$compare_hash" = "$compare_blob" ] ||
-  structural_witness_refuse "$repo_root/$compare_script hashes to $compare_hash, not to its blob $compare_blob at $commit: run it unchanged from the commit"
 
 # The libraries each Job's script begins with, in this order, before its checkout could hold them:
 # host_tools, with which the drivers' one isolation of homes, caches and inherited settings
@@ -708,20 +733,22 @@ structural_witness_files_of() {
   [ "$1" != base ] || printf '%s\n' "$job_builder"
 }
 
-# compare-controls.ts runs from this checkout with every module it imports, and in a jj workspace
-# git's HEAD is the working copy's parent while the working copy can hold edits, so no file of the
-# paths the comparison and the harness come from, tracked or not, may differ from HEAD's.
-checkout_paths=(packages/dispatch packages/contracts packages/proof-editor scripts/e2e)
+# The paths the harness, the spec's modules, the scripts they start, compare-controls.ts and the
+# modules it imports come from. In a jj workspace git's HEAD is the working copy's parent while the
+# working copy can hold edits, so no file of this checkout under them, tracked or not, may differ
+# from HEAD's, and each Job holds its own checkout to the same list (SWJ_CHECKOUT_PATHS).
+checkout_paths=(packages/dispatch packages/contracts packages/test-fixtures packages/proof-editor scripts/e2e)
 checkout_status=$(git -C "$repo_root" status --porcelain --untracked-files=all -- "${checkout_paths[@]}") ||
   structural_witness_refuse "git status failed in $repo_root, so whether its files are $commit's is unknown"
 [ -z "$checkout_status" ] ||
-  structural_witness_refuse "git status lists files under ${checkout_paths[*]} in $repo_root that are not $commit's:"$'\n'"$(head -n 20 <<< "$checkout_status")"$'\n'"compare-controls.ts and the modules it imports run from this checkout: run the driver from one with none"
+  structural_witness_refuse "git status lists files under ${checkout_paths[*]} in $repo_root that are not $commit's:"$'\n'"$(head -n 20 <<< "$checkout_status")"$'\n'"run the driver from a checkout with none"
 checkout_paths_json=$(printf '%s\n' "${checkout_paths[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/structural-witness-job.XXXXXX")
 # Outside the checkout on purpose, as --out is.
 run_id=""
 created_any=0
+compare_tree=""
 
 # shellcheck disable=SC2317,SC2329 # the EXIT trap below is what runs it
 structural_witness_cleanup() {
@@ -741,6 +768,10 @@ structural_witness_cleanup() {
       }
     setsid -w kubectl --kubeconfig "$kubeconfig" -n "$namespace" get jobs -l "$run_selector"
   fi
+  if [ -n "$compare_tree" ] && [ -e "$compare_tree" ]; then
+    git -C "$repo_root" worktree remove --force "$compare_tree" ||
+      echo "cleanup: git worktree remove --force $compare_tree failed; once it is gone, git -C $repo_root worktree prune drops its record"
+  fi
   rm -rf -- "$work"
   echo "structural-witness-job: exit $status"
   exit "$status"
@@ -750,14 +781,61 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+# compare-controls.ts and every module it imports run from a worktree of the commit that this
+# driver makes in its own directory and removes at its exit, never from the checkout, which may
+# change in the hours the Jobs run (the header says how). The install runs no install script: the
+# comparison imports no dependency's module, only the workspace's own, which the install links.
+# A dry run writes nothing to --out, so its install's output goes to the driver's own directory.
+compare_tree=$work/commit
+compare_install_log=$work/compare-install.log
+if [ "$dry_run" -eq 0 ]; then
+  mkdir -p -- "$out" || structural_witness_refuse "--out $out could not be made"
+  compare_install_log=$out/compare-install.log
+fi
+git -C "$repo_root" -c core.hooksPath=/dev/null worktree add -q --detach "$compare_tree" "$commit" > "$work/worktree-add.log" 2>&1 || {
+  cat "$work/worktree-add.log" >&2
+  structural_witness_refuse "git worktree add --detach of $commit failed in $repo_root, so compare-controls.ts has no tree of the commit to run from"
+}
+compare_tree_at=$(date -u +%FT%TZ)
+if ! (cd "$compare_tree" && bun install --frozen-lockfile --ignore-scripts) > "$compare_install_log" 2>&1; then
+  tail -n 40 "$compare_install_log" >&2
+  structural_witness_refuse "bun install --frozen-lockfile --ignore-scripts failed in the worktree of $commit; $compare_install_log holds its output"
+fi
+
 # compare-controls.ts with no arguments loads every module it imports and then prints its usage
-# and exits 2, so a checkout that cannot run it (no `bun install`) is refused before any Job starts.
+# and exits 2, so a worktree that cannot run it is refused before any Job starts.
 compare_rc=0
-(cd "$repo_root" && bun "$compare_script") > "$work/compare-usage" 2>&1 || compare_rc=$?
+(cd "$compare_tree" && bun "$compare_script") > "$work/compare-usage" 2>&1 || compare_rc=$?
 if [ "$compare_rc" -ne 2 ] || ! grep -q '^usage: bun e2e/witness/compare-controls.ts' "$work/compare-usage"; then
   cat "$work/compare-usage" >&2
-  structural_witness_refuse "bun $compare_script does not load in $repo_root (exit $compare_rc); run bun install there first"
+  structural_witness_refuse "bun $compare_script does not load in the worktree of $commit (exit $compare_rc)"
 fi
+
+# structural_witness_tree_fault: why the worktree is no longer the commit's tree for the comparison
+# to run from, or nothing: its HEAD is another commit, compare-controls.ts is not its blob there, or
+# git status lists a file of it; the install's node_modules are files git ignores.
+structural_witness_tree_fault() {
+  local head hash status
+  head=$(git -C "$compare_tree" rev-parse --verify --quiet HEAD) || head=""
+  if [ "$head" != "$commit" ]; then
+    echo "the worktree $compare_tree has HEAD [$head], not $commit"
+    return 0
+  fi
+  hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$compare_script" 2> /dev/null) || hash=""
+  if [ "$hash" != "$compare_blob" ]; then
+    echo "$compare_script in the worktree $compare_tree hashes to [$hash], not to its blob $compare_blob at $commit"
+    return 0
+  fi
+  status=$(git -C "$compare_tree" status --porcelain --untracked-files=all 2>&1) || {
+    echo "git status failed in the worktree $compare_tree: ${status//$'\n'/; }"
+    return 0
+  }
+  status=$(head -n 20 <<< "$status")
+  [ -z "$status" ] || echo "git status lists files of the worktree $compare_tree that are not $commit's: ${status//$'\n'/; }"
+}
+tree_fault=$(structural_witness_tree_fault)
+[ -z "$tree_fault" ] || structural_witness_refuse "after its install, $tree_fault"
+compare_hash=$(git -C "$compare_tree" hash-object -- "$compare_tree/$compare_script")
 
 # ---------------------------------------------------------------------------------------------
 # The in-Job script. Each Job's command writes this text to /work/job.sh and runs it, after the text
@@ -778,6 +856,8 @@ IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
+# The paths checkout-unchanged holds to the commit, the driver's checkout_paths.
+read -r -a CHECKOUT_PATHS <<< "${SWJ_CHECKOUT_PATHS:?}"
 # The key of this Job's seal, out of the environment its steps inherit, so that no step's log or
 # report can carry it into the results, which every other Job may read.
 SEAL_KEY=${SWJ_SEAL_KEY:?}
@@ -1099,12 +1179,22 @@ structural_witness_hash_files() {
     printf '%s %s %s\n' "$path" "$blob" "$hash" >> "$OUT/script-hashes" || return 1
   done
 }
-# structural_witness_checkout_unchanged <path>...: whether every tracked file of the checkout under
-# the paths is HEAD's; where one is not, the log names each.
+# structural_witness_checkout_unchanged <path>...: whether every file of the checkout under the
+# paths is the commit's, SWJ_COMMIT's and not HEAD's, which a step could move: no tracked file
+# differs from it and no file is untracked but those git ignores. Where one is not, the log names
+# each.
 structural_witness_checkout_unchanged() {
-  git -C "$SRC" update-index -q --really-refresh && git -C "$SRC" diff-index --quiet HEAD -- "$@" && return 0
-  echo "tracked files under $* that are not HEAD's ($(git -C "$SRC" rev-parse HEAD)):" >&2
-  git -C "$SRC" diff-index --name-status HEAD -- "$@" >&2
+  local untracked="" path
+  if git -C "$SRC" update-index -q --really-refresh &&
+    untracked=$(git -C "$SRC" ls-files --others --exclude-standard -- "$@") && [ -z "$untracked" ] &&
+    git -C "$SRC" diff-index --quiet "$SWJ_COMMIT" -- "$@"; then
+    return 0
+  fi
+  echo "files under $* that are not $SWJ_COMMIT's (the checkout's HEAD is $(git -C "$SRC" rev-parse HEAD)):" >&2
+  git -C "$SRC" diff-index --name-status "$SWJ_COMMIT" -- "$@" >&2
+  while IFS= read -r path; do
+    [ -z "$path" ] || echo "?? $path" >&2
+  done <<< "$untracked"
   return 1
 }
 # structural_witness_keep_results <label> <output directory, from packages/dispatch>: copies the
@@ -1281,7 +1371,7 @@ shard_selection=("${rows_selection[@]}" --fully-parallel --shard "$SWJ_SHARD/$SW
 # After every build and before the first `playwright test`, so each check is of the bytes that run:
 # the harness, the spec's modules and the scripts they start come from these paths, and the
 # installs and builds ran code that could write them.
-structural_witness_step checkout-unchanged structural_witness_checkout_unchanged packages/dispatch scripts/e2e packages/proof-editor || exit 2
+structural_witness_step checkout-unchanged structural_witness_checkout_unchanged "${CHECKOUT_PATHS[@]}" || exit 2
 job_files=(packages/dispatch/e2e/playwright.config.ts packages/dispatch/e2e/run-server.sh "packages/dispatch/$spec")
 [ "$SWJ_SIDE" != base ] || job_files+=("$BUILDER")
 structural_witness_step script-hashes structural_witness_hash_files "${job_files[@]}" || exit 2
@@ -1414,6 +1504,7 @@ structural_witness_render_manifest() {
     --arg repository_url "$repository_url" --arg commit "$commit" --arg base "$base" \
     --arg side "$side" --arg processes "$processes" --arg shard "$shard" --arg shards "${part_shards[$part]}" \
     --arg grep "$job_grep" --arg bucket "$bucket" --arg object "$results_prefix/$run_id/$part/results.tgz" \
+    --arg checkout_paths "${checkout_paths[*]}" \
     --arg cache_bucket "$cache_bucket" --arg cache_prefix "$cache_prefix" \
     --arg cache_pins "$cache_pins_env" --arg cache_read_unpinned "$cache_read_unpinned" \
     '($labels + {($run_key): $run, ($part_key): $part}) as $all_labels
@@ -1461,6 +1552,7 @@ structural_witness_render_manifest() {
                   {name: "SWJ_BUCKET", value: $bucket},
                   {name: "SWJ_OBJECT", value: $object},
                   {name: "SWJ_DEADLINE", value: ($deadline | tostring)},
+                  {name: "SWJ_CHECKOUT_PATHS", value: $checkout_paths},
                   {name: "SWJ_SEAL_KEY", value: $ENV.SWJ_SEAL_KEY}
                 ] + (if $cache_bucket == "" then [] else [
                   {name: "SWJ_CACHE_BUCKET", value: $cache_bucket},
@@ -2180,7 +2272,7 @@ done
 comparisons=()
 if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
-  echo "== compare-controls.ts, from $repo_root"
+  echo "== compare-controls.ts, from the worktree $compare_tree of $commit"
   for processes in 1 2; do
     missing_late=0
     missing_other=0
@@ -2211,8 +2303,18 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
         '{processes: $processes, exit: null, output: null, reason: $reason}')")
       continue
     fi
+    # A change of the worktree since the start would reach the comparison, so it is checked now.
+    checked_at=$(date -u +%FT%TZ)
+    tree_fault=$(structural_witness_tree_fault)
+    if [ -n "$tree_fault" ]; then
+      any_cannot=1
+      echo "  $processes process(es): not run, since $tree_fault"
+      comparisons+=("$(jq -cn --argjson processes "$processes" --arg reason "$tree_fault" --arg checked_at "$checked_at" \
+        '{processes: $processes, exit: null, output: null, reason: $reason, worktree_checked_at: $checked_at}')")
+      continue
+    fi
     compare_exit=0
-    (cd "$repo_root" && bun "$compare_script" "$out/compare/head-$processes" "$out/compare/base-$processes") \
+    (cd "$compare_tree" && bun "$compare_script" "$out/compare/head-$processes" "$out/compare/base-$processes") \
       > "$out/compare/$processes.txt" 2>&1 || compare_exit=$?
     # compare-controls.ts exits 3 where neither side's records hold a record it compares, as where
     # a --grep run selects no control row; that comparison then proves nothing either way. A check
@@ -2223,16 +2325,18 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
       echo "  $processes process(es): not run, since $comparison_reason"
       comparisons+=("$(jq -cn --argjson processes "$processes" --arg reason "$comparison_reason" \
         --arg head "$out/compare/head-$processes" --arg base "$out/compare/base-$processes" \
-        --rawfile output "$out/compare/$processes.txt" \
-        '{processes: $processes, head: $head, base: $base, exit: null, output: $output, reason: $reason}')")
+        --rawfile output "$out/compare/$processes.txt" --arg checked_at "$checked_at" \
+        '{processes: $processes, head: $head, base: $base, exit: null, output: $output, reason: $reason,
+          worktree_checked_at: $checked_at}')")
       continue
     fi
     [ "$compare_exit" -eq 0 ] || any_fail=1
     echo "  $processes process(es): exit $compare_exit, $(grep -vc ': same$' "$out/compare/$processes.txt" || true) line(s) not same; $out/compare/$processes.txt"
     comparisons+=("$(jq -cn --argjson processes "$processes" --argjson exit "$compare_exit" \
       --arg head "$out/compare/head-$processes" --arg base "$out/compare/base-$processes" \
-      --rawfile output "$out/compare/$processes.txt" \
-      '{processes: $processes, head: $head, base: $base, exit: $exit, output: $output}')")
+      --rawfile output "$out/compare/$processes.txt" --arg checked_at "$checked_at" \
+      '{processes: $processes, head: $head, base: $base, exit: $exit, output: $output,
+        worktree_checked_at: $checked_at}')")
   done
 fi
 
@@ -2248,6 +2352,7 @@ jq -n \
   --arg driver_blob "$driver_blob" --arg driver_hash "$driver_hash" --arg script_sha "$job_script_sha256" \
   --arg compare_script "$compare_script" --arg compare_blob "$compare_blob" --arg compare_hash "$compare_hash" \
   --argjson job_libraries "$job_libraries_json" \
+  --arg compare_tree "$compare_tree" --arg compare_tree_at "$compare_tree_at" --arg compare_install_log "$compare_install_log" \
   --argjson job_files "$job_files_json" --argjson checkout_paths "$checkout_paths_json" \
   --arg commit "$commit" --arg base "$base" --arg base_from "$base_from" --arg image "$image" \
   --arg postgres "each Job's postgres step copies the image's PostgreSQL 18 (/usr/lib/postgresql/18 and /usr/share/postgresql/18) to /work/pg, appends shared_preload_libraries = 'pg_textsearch' to the copy's postgresql.conf.sample where the image's lacked it, and runs the harness's Postgres from the copy's bin; each Job's postgres_preload in its verdict says appended or present, or is null where the step wrote neither" \
@@ -2270,18 +2375,19 @@ jq -n \
     in_job_script: {repository: $repository, path: $driver_path, commit: $driver_commit,
                     within: "the heredoc IN_JOB_SCRIPT, after the text of \($job_libraries | map(.path) | join(", "))", sha256_written: $script_sha},
     scripts: ([{repository: $repository, path: $compare_script, commit: $commit, blob: $compare_blob,
-                ran_in: "the checkout this driver runs from", hash_of_the_file_that_ran: $compare_hash}]
+                ran_in: "the worktree of the commit this driver made at its start (checkout.comparison)", hash_of_the_file_that_ran: $compare_hash}]
               + [$job_libraries[] | {repository: $repository, path, commit: $commit, blob,
                   ran_in: "the script each Job runs, which begins with the text of the libraries", hash_of_the_file_that_ran: .hash}]
               + [$job_files[] as $file | {repository: $repository, path: $file.path, commit: $commit, blob: $file.blob,
                   ran_in: "the checkout of each Job that runs it",
                   hash_of_the_file_that_ran: ([$jobs[] | .part as $part | (.scripts // [])[] | select(.path == $file.path)
                     | {($part): .hash_of_the_file_that_ran}] | add // {})}]),
-    checkout: {commit: $commit,
-               driver: {paths: $checkout_paths,
-                        proof: "git status --porcelain --untracked-files=all printed nothing for these paths in the checkout this driver and compare-controls.ts ran from"},
+    checkout: {commit: $commit, paths: $checkout_paths,
+               driver: {proof: "at the start of the driver, git status --porcelain --untracked-files=all printed nothing for checkout.paths in the checkout it ran from, whose HEAD was the commit"},
+               comparison: {worktree: $compare_tree, commit: $commit, made_at: $compare_tree_at, install_log: $compare_install_log,
+                            proof: "compare-controls.ts and every module it imports ran from this worktree alone, which git worktree add --detach made of the commit at the start of the driver and bun install --frozen-lockfile --ignore-scripts installed (install_log); right before each comparison (its worktree_checked_at) the worktree had the commit as its HEAD, compare-controls.ts hashed to its blob there and git status --porcelain --untracked-files=all printed nothing for it, or the comparison did not run and its reason says which of these failed"},
                jobs: {step: "checkout-unchanged",
-                      proof: "after its builds and before its first playwright test, git diff-index --quiet HEAD found no tracked file of packages/dispatch, scripts/e2e or packages/proof-editor in the checkout of the Job that differs from the commit; null where the Job recorded no such step",
+                      proof: "the driver gave each Job checkout.paths as SWJ_CHECKOUT_PATHS; after its builds and before its first playwright test, git diff-index --quiet <commit> found no tracked file that differs from the commit, and git ls-files --others --exclude-standard no untracked file, under checkout.paths in the checkout of the Job; null where the Job recorded no such step",
                       unchanged: [$jobs[] | {part, unchanged: .checkout_unchanged}]}},
     image: $image, run: $run, results: $results, sides: ($sides | split(",")),
     postgres: {step: "postgres", description: $postgres, copy: "/work/pg"},
