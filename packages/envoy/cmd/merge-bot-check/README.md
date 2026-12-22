@@ -35,8 +35,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   checker reads invocation options only, or `empty-part` for a leg that ran no test. Each
   invocation must name a remote cache and enable
   `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
-  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
-  endpoints retain only scheme and host, not credentials or URL suffixes.
+  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. An archive can also hold
+  the leg's test logs, so the checker downloads each to a temporary file that it unlinks at once,
+  and reads only `ordinary/bep.json` from it. An archive over 2 GiB is UNKNOWN: the refusal names
+  the size GitHub declares, or says the download passed 2 GiB. Recorded cache endpoints retain only
+  scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks that ruleset 12331919 is active and requires `ci-ok`
   and `pr-title` from App 15368 and `merge-bot` from App 5341240. It accepts
