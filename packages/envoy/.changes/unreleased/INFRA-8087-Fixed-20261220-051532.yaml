@@ -14,9 +14,10 @@ body: |-
   fallback. A search at a past time runs its settings in one pipeline, with no round trip between
   their executions, each right after a setting of what is left of its deadline; a batch whose
   statements the connection has not described yet first describes them in a round trip of its own.
-  Each statement of the progress read runs the same way but its `ROLLBACK TO`, which goes alone,
+  Each statement of the progress read runs the same way, except its `ROLLBACK TO`, which runs alone
   under the setting before it. The search sends two such settings before its meaning or keyword
-  statement. A search of the present is unchanged.
+  statement. A search of the present is unchanged. A read of a document's blocks no longer reads
+  the document's versions, reviews and open approval asks, which its answer does not carry.
 time: 2026-12-20T05:15:32Z
 custom:
   Issue: INFRA-8087

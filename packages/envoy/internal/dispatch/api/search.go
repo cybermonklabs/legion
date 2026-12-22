@@ -1387,7 +1387,7 @@ var errSearchTimedOut = errors.New("the search statement ran past its statement_
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
 // endedSearchStatement is a search statement Postgres ended (searchStatementEnded), or one the
-// search's own deadline at a cut ended, labelled with the bound in force when it ended, under
+// search's own deadline at a cut ended, labelled, in under, with the bound in force when it ended
 // (searchEndedUnder). The 503 SEARCH_TIMEOUT a statement its bound ended is answered with names
 // that bound (searchAnswer). A fallback that fails after a meaning timeout answers the meaning
 // statement's own error (runMeaningSearchWithFallback), so that 503 names the meaning statement's

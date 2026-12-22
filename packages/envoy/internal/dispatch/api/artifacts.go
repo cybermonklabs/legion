@@ -1693,7 +1693,9 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
+	// The answer is the document's blocks, which carry none of its versions and none of its
+	// approval, so the read takes the artifact's row alone.
+	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2881,8 +2883,8 @@ func (s *server) loadArtifactOfPath(ctx context.Context, q queryer, r *http.Requ
 
 // loadArtifactRowForRequest is loadArtifactForRequest's artifact as its row alone, without its
 // versions and its approval (loadArtifactRowAtSlug, loadArtifactRowByID), for a read that answers
-// neither: the text routes (getArtifactText) and the version routes (getArtifactVersion). It
-// refuses a deleted document as loadArtifactForRequest does.
+// neither: the text routes (getArtifactText), the version routes (getArtifactVersion) and the
+// blocks routes (getArtifactBlocks). It refuses a deleted document as loadArtifactForRequest does.
 func (s *server) loadArtifactRowForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
 	return liveArtifact(s.artifactForRequest(ctx, q, r, loadArtifactRowAtSlug, loadArtifactRowByID,
 		func(matched model.Artifact) (model.Artifact, error) { return matched, nil }))
@@ -3250,8 +3252,9 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 // loadArtifactRowByID reads one artifact's own row by id, without the versions and the approval
 // loadArtifactRow carries: a write to one artifact reads neither, before its owner's lock or
 // under it (beginArtifactWrite), so each of its two reads costs one round trip rather than two;
-// nor does a read that answers one version or the live text (loadArtifactRowForRequest), and a
-// /api/v2 row reads the artifact's head in place of its versions (loadArtifactHeads).
+// nor does a read that answers one version, the live text or the blocks
+// (loadArtifactRowForRequest), and a /api/v2 row reads the artifact's head in place of its
+// versions (loadArtifactHeads).
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
 // there for anything that is no uuid. It answers that 404 too, reading nothing, for the document

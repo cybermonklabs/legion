@@ -1781,7 +1781,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 //   - the stand-in (boundEndsOneStatementTx) answers a `set`, the savepoint, the lock bound's set
 //     or a statement that ends the savepoint with the bound's 57014, unsent;
 //   - the stand-in sends, in place of the progress read, a statement that cancels its own backend
-//     (progressReadCancellingItself), so Postgres raises a real 57014 on that one statement
+//     (statementCancellingItself), so Postgres raises a real 57014 on that one statement
 //     inside the savepoint, and the row requires the read itself to have got that 57014;
 //   - the meaning and the keyword statement wait on a table the row locks, which nothing else
 //     the search runs reads, and the row cancels their backend once it is queued behind that lock;
@@ -1864,7 +1864,7 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 	}
 	progressReadCancelsItself := func(ctx context.Context) func(*testing.T, string) statementEnded {
 		return func(t *testing.T, statement string) statementEnded {
-			standIn := &boundEndsOneStatementTx{statement: statement, substitute: progressReadCancellingItself}
+			standIn := &boundEndsOneStatementTx{statement: statement, substitute: statementCancellingItself}
 			got := readProgress(t, ctx, standIn)
 			if read := store.ReadSQLState(standIn.got); !read.Is(pgerrcode.QueryCanceled) || read.PgError().Message != "canceling statement due to user request" {
 				t.Fatalf("the progress read got %v, want the 57014 of its own cancel (canceling statement due to user request)", standIn.got)
@@ -2081,7 +2081,7 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 	// own backend, so the statement fails as it runs, after the pipeline's setting.
 	t.Run("at a cut, a statement that failed in its pipeline answers that pipeline's setting", func(t *testing.T) {
 		const statement, inForce = `select 'the statement'`, `extract(epoch from current_setting('statement_timeout')::interval) * 1000`
-		standIn := &boundEndsOneStatementTx{Tx: beginRead(t, atCut), statement: statement, substitute: progressReadCancellingItself}
+		standIn := &boundEndsOneStatementTx{Tx: beginRead(t, atCut), statement: statement, substitute: statementCancellingItself}
 		var before float64
 		if err := standIn.QueryRow(atCut, "select "+inForce).Scan(&before); err != nil {
 			t.Fatalf("read the statement_timeout in force: %v", err)
@@ -2161,10 +2161,11 @@ type statementEnded struct {
 	filled bool
 }
 
-// progressReadCancellingItself stands in for the progress read (embeddingProjectKeysFilledQuery):
-// its backend cancels itself before it sleeps, so Postgres ends this one statement with 57014 as
-// it would end the read, and the sleep only bounds a cancel that never came.
-const progressReadCancellingItself = `select case when pg_cancel_backend(pg_backend_pid()) then pg_sleep(5) end`
+// statementCancellingItself stands in for one statement of a search's transaction, the progress
+// read (embeddingProjectKeysFilledQuery) or the statement of a pipeline (queryWithin): its backend
+// cancels itself before it sleeps, so Postgres ends this one statement with 57014 as it would end
+// the statement at its bound, and the sleep only bounds a cancel that never came.
+const statementCancellingItself = `select case when pg_cancel_backend(pg_backend_pid()) then pg_sleep(5) end`
 
 // holdLockOn is holdLock answering the transaction that holds lock, which a wait for a backend
 // queued behind it reads (backendQueuedBehind).

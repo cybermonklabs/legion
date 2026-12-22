@@ -28,7 +28,9 @@ import (
 // and commit are statements of their own. A batch counts each of its queries. A wait for a
 // connection runs from the start of the pool's Acquire to the connection it hands over, so it
 // takes in the time to open one when the pool opens one for it. The overwrite that
-// argumentReleaser runs at a release runs on a context of its own and is counted nowhere.
+// argumentReleaser runs at a release runs on a context of its own and is counted nowhere, and so
+// are the explicit Prepare and Deallocate of a pipeline at a cut (cutTx.pipeline): pgx traces a
+// Prepare only to a PrepareTracer, which requestTimer is not, and a Deallocate to no tracer.
 //
 // Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
 // a copy of that configuration has it too (Pool.separate, processes.Register). A test pool that

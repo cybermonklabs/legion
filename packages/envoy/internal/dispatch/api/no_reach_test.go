@@ -1817,8 +1817,10 @@ func (w *answerWalk) object(path string, object map[string]any, schema openAPISc
 	}
 }
 
-// statementRecorder keeps the statements one request issued. It records on the request's own
-// context alone, so the background work of a running server is no part of the record.
+// statementRecorder keeps the statements one request issued, each statement of a batch among
+// them: pgx hands a batch's statements to a BatchTracer alone, never to TraceQueryStart. It
+// records on the request's own context alone, so the background work of a running server is no
+// part of the record.
 type statementRecorder struct {
 	mu         sync.Mutex
 	statements []recordedStatement
@@ -1833,16 +1835,31 @@ type recordedStatement struct {
 type recordingKey struct{}
 
 func (r *statementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(recordingKey{}) == nil {
-		return ctx
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.statements = append(r.statements, recordedStatement{SQL: data.SQL, Args: data.Args})
+	r.recordOn(ctx, data.SQL, data.Args)
 	return ctx
 }
 
 func (r *statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *statementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *statementRecorder) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.recordOn(ctx, data.SQL, data.Args)
+}
+
+func (r *statementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// recordOn keeps sql and args where ctx is the recorded request's (recordingKey).
+func (r *statementRecorder) recordOn(ctx context.Context, sql string, args []any) {
+	if ctx.Value(recordingKey{}) == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statements = append(r.statements, recordedStatement{SQL: sql, Args: args})
+}
 
 // record runs read and answers the statements it issued.
 func (r *statementRecorder) record(read func()) []recordedStatement {
