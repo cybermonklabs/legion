@@ -40,7 +40,7 @@ func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t 
 		{"none", nil, "ci-ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{SuccessfulChecks: tc.successful, PassedChecks: required}, required)
+			name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{SuccessfulChecks: tc.successful, PassedChecks: required}, required, nil)
 			if name != tc.want || failed != (tc.want != "") {
 				t.Fatalf("first unsuccessful = %q %t, want %q", name, failed, tc.want)
 			}

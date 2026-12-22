@@ -17,6 +17,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// workflowSteps is the YAML prefix for the Bash test's workflow run blocks.
+const workflowSteps = "jobs:\n  spec:\n    steps:\n"
+
 // The forms of the claim, from which the test builds its scripts: the command's name, the white
 // space between it and the subcommand, the subcommand (each quote form around it or inside it, a
 // $ quote, an escaped letter, and a backslash and a line break inside it), the text before the
@@ -42,8 +45,7 @@ var (
 // TestCIFilesThatCompareNamesEachComparisonThatBashRuns writes in each shape of bashShapeList. It
 // leaves out a command where a backslash and a line break right after the command's name, with
 // blanks after them, meet another backslash and line break in the name or in the subcommand: one
-// reading of the rule keeps the blanks and the other removes them, and neither reads both
-// (TestCIFilesThatCompareLeavesAFormOutsideTheClaim).
+// reading of the rule keeps the blanks and the other removes them, and neither reads both.
 func bashCommands() []string {
 	var commands []string
 	for _, name := range bashNames {
@@ -152,7 +154,7 @@ func TestCIFilesThatCompareNamesEachComparisonThatBashRuns(t *testing.T) {
 // names too: a part is a text before the command, a form writes the command, with {w} the
 // subcommand and {h} and {t} its two halves, and a word is a subcommand, in the order of the
 // scripts. The forms that only that reader named are left out, since they are outside the text
-// rule's claim (TestCIFilesThatCompareLeavesAFormOutsideTheClaim): a $ and an ANSI-C escape that a
+// rule's claim: a $ and an ANSI-C escape that a
 // line continuation splits, and a redirection or a here-document between the two words.
 var (
 	bashEarlierParts = []string{

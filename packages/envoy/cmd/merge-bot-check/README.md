@@ -7,6 +7,7 @@ go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
 go run ./cmd/merge-bot-check required-set
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -33,23 +34,30 @@ Both help forms accept `-h` and exit successfully without reading an API.
   checker reads invocation options only, or `empty-part` for a leg that ran no test. Each
   invocation must name a remote cache and enable
   `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
-  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
-  endpoints retain only scheme and host, not credentials or URL suffixes.
+  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. An archive can also hold
+  the leg's test logs, so the checker downloads each to a temporary file that it unlinks at once,
+  and reads only `ordinary/bep.json` from it. An archive over 2 GiB is UNKNOWN: the refusal names
+  the size GitHub declares, or says the download passed 2 GiB. Recorded cache endpoints retain only
+  scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and requires exactly
-  `ci-ok`, `pr-title` and `private-names` from App 15368 and `merge-bot` from
-  App 5341240, with `Legion verification` from App 5341240 once it is
-  required. Another ruleset, any enforcement but `active`, any other required
-  check, a check pinned to another App and a check that names no App fail; a
-  record with no enforcement, no rules or no required checks gives UNKNOWN.
+- `required-set` checks that ruleset 12331919 is active and requires `ci-ok`
+  and `pr-title` from App 15368 and `merge-bot` from App 5341240. It accepts
+  `Dispatch verification` from App 5341305, the App named by `DISPATCH_APP_ID`.
+  Another ruleset, any enforcement but `active`,
+  any other required check, a check pinned to another App and a check that
+  names no App fail. A record with no enforcement, no rules or no required
+  checks gives UNKNOWN.
   The ruleset must hold no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
-  rule's `allowed_merge_methods`. That rule's `required_approving_review_count`
-  must be at least 1 while `Legion verification` is not required, since the
-  approving review goes only when that check becomes required. A ruleset with
-  no `pull_request` rule fails, and a record that lacks the policy, the merge
-  methods or the review count gives UNKNOWN. The
+  rule's `allowed_merge_methods`. The ruleset must require one approving review
+  with or without `Dispatch verification`, or zero approving reviews with
+  `Dispatch verification`. With zero approving reviews, both the ruleset and the
+  rules GitHub applies to `main` must require the check from App 5341305.
+  The `pull_request` rule must set `require_code_owner_review` to true even
+  when it requires zero approving reviews. A missing `pull_request` rule or
+  an explicit false fails. A record that lacks the policy, the merge methods,
+  the review count or the code-owner review setting gives UNKNOWN. The
   ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
   `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
@@ -143,16 +151,16 @@ Both help forms accept `-h` and exit successfully without reading an API.
   pull request's head, one call or more for each.
 - `goal` checks R10 over `--days` days (7) from `--from`, the cutover's time in RFC 3339
   (`2026-12-09T05:00:00Z`): the windows start at that time, not at a day boundary. A pull
-  request is ready at a time when the latest recorded group at or before it lists the pull
-  request as a member or leaves it out `beyond_size`, or
-  when it is a member of a staging in flight then. The latest group at or before a time is, in the
+  request is ready when the latest recorded group lists it as a member, leaves it out
+  `beyond_size`, or leaves it out `stack_not_proven` with `own_readiness: "ready"`. A staging in
+  flight also makes each of its members ready. The latest group at or before a time is, in the
   order Dispatch's own lookup orders groups, the highest of the groups whose `pass_at` is at or
   before it: the highest `judgement`, then the latest `pass_at` and the highest id, since `pass_at`
-  is a pod's clock; a group with no judgement gives UNKNOWN. Where no staging in flight holds a pull
-  request and the latest group leaves it out `fact_not_read`, `not_judged` or `stack_not_proven`
-  (given before the bot judges any readiness fact), that group made no readiness judgement of the
-  pull request, so its readiness then is unknown, never "not ready". Every other reason, a window
-  wait such as `waits_for_cap` among them, makes it not ready. A
+  is a pod's clock. A group with no judgement gives UNKNOWN. If no staging in flight holds the
+  pull request, `fact_not_read` and `not_judged` mean its readiness is unknown. For a
+  `stack_not_proven` row, apply that distinction to `own_readiness`: a failed readiness check
+  means not ready, but an unread fact or an absent field means unknown. Other reasons, including
+  a window wait such as `waits_for_cap`, mean not ready. A
   pull request ready at no time in the window whose readiness is unknown at one gives UNKNOWN, and
   so does one with a record of unknown readiness before its first ready record. An hourly reading
   is UNKNOWN when one of the
@@ -294,6 +302,212 @@ Both help forms accept `-h` and exit successfully without reading an API.
   search's total, so no count request is sent. A search waits for that budget's reset when the last
   search response said no call was left, and a search GitHub refuses because another session spent
   the budget is sent again after the reset.
+- `verdict-time` checks that Dispatch decides each event that can change a pull request's
+  verdict within 30 seconds at the 95th percentile. It reads each event of the UTC day from its
+  own source: GitHub's repository activity (and a fork's, for a pull request whose head is in
+  one), each pull request's issue events (a move in GitHub's merge queue is no such event),
+  reviews (approvals and requests for changes) and the runs of the checks `main`'s rulesets
+  required at each run's time, at the heads it held, and
+  Dispatch's event log, its writes of issues' plans and acceptance runs
+  (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
+  Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
+  or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
+  Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
+  since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
+  labels, a changed verdict that `merge-window:held` does not match needs that label's write by
+  App 5341240 after the decision. The labels route is read every day, and its writes are judged
+  whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
+  writer: where #11123 had not merged when the day ended, no label write is judged; where it
+  merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
+  An unread source, a fork that no longer exists or a day with no event gives
+  UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
+  source it could not read. A Dispatch change of an issue is checked for the one pull request
+  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
+  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
+  a pull request only its links name, the journal's rows of those go unchecked. The required
+  checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
+  written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
+  GitHub App token may read. A ruleset written later is read from its history
+  (`GET .../rulesets/{id}/history`), which GitHub keeps for 180 days and gives only to a token that
+  can read the administration of the ruleset's source, the repository's or the organization's: a
+  GitHub App token without it was refused (HTTP 403, 2026-12-20), and such a run reads the day as
+  UNKNOWN. A ruleset read as it stands is read through the repository's endpoint, which answers an
+  organization's ruleset that applies to it. A ruleset deleted since the day, or an
+  organization's ruleset that no longer applies to the repository, is in no list, so the check
+  cannot see it. A pattern with `**` reads as UNKNOWN, since GitHub matches it across path
+  segments. A plan or acceptance write's time comes from Dispatch's process and its row's time
+  from the database's clock, so a skew between them larger than the write itself reads as a row on
+  another clock. The
+  design-gate and workflow reads leave out projects the caller does not see, so run the check with
+  a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
+
+## Measure how the bot lands a stack
+
+`github-stack` writes. It lands a group of one plain pull request and a native GitHub stack the
+way the merge bot does, and runs three negative cases. It needs a scratch repository whose `main`
+rules hold linear history, squash as the one merge method, no `merge_queue` rule, no requirement
+that branches be up to date (`strict_required_status_checks_policy` false: the plain squash moves
+`main` before the stack merges), and `merge-bot` required from App 5341240. GitHub sends only the
+rules of an active ruleset in `main`'s rules, so a disabled or evaluate-only ruleset leaves them
+unmet. Other required checks may stand: the run waits for each of them at every head before it
+posts. Its `pull_request` rule must require exactly one approving review with a code owner's review
+(`required_approving_review_count` 1 and `require_code_owner_review` true), as legion's ruleset
+12331919 does: the run approves every pull request it merges, once, as App 5341240, and under a rule
+that needs no approval GitHub merges without one, so a pass would not show that the approval
+counts. Any other count, a rule that records none, or a rule without the code owner's review
+refuses the run before its first write. Rules that the three identities cannot meet refuse it too:
+reviewers required by name (`required_reviewers`), or another required check pinned to App 5341240,
+which posts only `merge-bot` in the run. A required-checks rule that records no
+`strict_required_status_checks_policy` gives UNKNOWN.
+
+The code owner's review stands only while no code owner owns the run's files, which all sit under
+`merge-bot-stack-<nonce>/`. A code owner is a user or a team, never an App, so App 5341240's
+approval cannot be a code owner's review, and GitHub would refuse every merge. So the run reads
+CODEOWNERS at `main`'s head before its first write, from `.github/CODEOWNERS`, `CODEOWNERS` and
+`docs/CODEOWNERS` in that order, and judges the first one GitHub finds, as GitHub does. A line owns
+a file when it is the last line whose pattern matches that file and it names an owner; a later line
+with no owner leaves the file unowned. The patterns follow gitignore's rules as GitHub keeps them:
+`*` and `/` match every file, a pattern ending in `/*` matches only the files directly in its
+directory, and `!`, `[ ]` and `\` are plain characters. A line that owns any of the run's files
+refuses the run before its first write, naming the file and the pattern, and so does a CODEOWNERS
+place it cannot read. The record keeps the read: `main`'s head, the files the run writes, and each
+place's HTTP status and text. legion's `.github/CODEOWNERS` owns none of those paths.
+
+It acts as three identities, as production's common case does, and reads each one's token from the
+environment; no flag takes a token, and none reaches the record:
+
+- `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
+  request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
+  broker, `GITHUB_APP_SJAWHAR_AGENT` releases such a token.
+- `GH_REVIEWER_TOKEN`, App 5341240's token from its `GITHUB_LEGION_REVIEWER` profile, approves each
+  pull request. GitHub refuses an author's approval of its own pull request, and counts this one
+  because App 5341240 is not the author.
+- `GH_TOKEN`, App 5341240's installation token, posts `merge-bot`, commits the staging ref and
+  merges.
+
+The run refuses before any write when one of the three is empty.
+
+```sh
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
+go run ./cmd/merge-bot-check github-stack --from-file stack.json --layers 3
+```
+
+The command refuses `cybermonklabs/legion` and a `--repo` left to its default before it sends a
+request. Before it reads anything else, it reads the repository and refuses it when GitHub answers
+it as `cybermonklabs/legion`, by full name or by id, under another name than `--repo`, or with a
+default branch other than `main`: GitHub answers a renamed repository's old name with the repository
+it names now, and sends writes there too. It follows no redirect of a write, since a 307 re-sends
+the write, its token and its body to where it points. It then reads the rules GitHub applies to
+`main` (`GET /repos/<repo>/rules/branches/main`) and records them; a rule above that is not met
+refuses the run before its first write, and so does CODEOWNERS that owns the run's files; a record
+of such rules or such a read gives UNKNOWN. Every read of a pull request asks API version
+`2022-11-28`: GitHub's default version, `2026-03-10`, answers no `merge_commit_sha`.
+
+Before its first write it also reads, with `GH_TOKEN`, each ruleset that applies one of those rules
+to `main`: every `ruleset_id` that the linear-history, `pull_request` and required-check rules name
+(`GET /repos/<repo>/rulesets/<id>`). Each must answer `current_user_can_bypass` `never`. A bot token
+that may bypass a ruleset (`always`, or `pull_requests_only`, which covers a pull request's merge)
+merges past its rules, so the plain pull request's `PUT .../merge` would not show that `merge-bot`
+and the approval gated it. Any other value, or a ruleset the token cannot read, refuses the run
+before its first write and names the ruleset and the value. The record keeps each read under
+`ruleset_bypass`, and a replay judges it again.
+
+The group: it reads `main` (the tested main), and with the author's token opens one plain one-file
+pull request on `main` and `--layers` one-file layers (2 through 30), each on the one below it and
+the first on `main`, makes the layers a native stack (`POST /repos/<repo>/stacks`) and reads each
+layer's stack object and author back. With the bot's token it commits the staging tree, `main`'s
+tree with every file of the group, on the tested main, and pushes it to a staging ref. With
+`GH_REVIEWER_TOKEN` it approves the plain pull request and every layer at its tested head
+(`POST /repos/<repo>/pulls/<n>/reviews`, `event` `APPROVE`, `commit_id` the head), and records each
+review's id, login, `commit_id` and time. It then reads `main` and posts `merge-bot` success on the
+plain pull request's head, and squash-merges it with `PUT /repos/<repo>/pulls/<n>/merge` and `sha`
+pinned. It posts `merge-bot` on every layer's head, each after a read of `main` that finds the plain
+pull request's squash, and calls `PUT /repos/<repo>/pulls/<top layer>/merge-async` once, with
+`merge_method` `squash` and `sha` at the top layer's tested head. It reads the request's result
+until it reads `merged` or `failed`, for at most 5 minutes. A read of `main` that finds another
+commit stops the run. GitHub keeps a `merge-bot` success valid after `main` moves, so each post
+follows its read.
+
+It passes when `main` took the plain pull request's squash commit and then one squash commit per
+layer in stack order, each with one parent and the first on the tested main; every pull request was
+opened by a login other than App 5341240's, reads merged by that App (`merged_by` is `<slug>[bot]`,
+the slug read from the App's own check run), and has an approval from that same login at its merged
+head, submitted no later than its merge call (compared in whole seconds, as GitHub gives
+`submitted_at`); each pull request has App 5341240's `merge-bot` success at its head, posted before
+its merge call and after a read of `main` that found the main it was tested on (the tested main for
+the plain pull request, the plain pull request's squash for each layer); the plain merge named its
+tested head and `squash`; GitHub closed the stack (`GET /repos/<repo>/stacks/<n>` answers
+`open: false`); and `main`'s tree is the staging tree. It fails a pull request opened by App
+5341240, left open, merged by another login or merged with no such approval, a `merge-bot` post
+from another App or not a success, a stack left open, the plain pull request merged after a layer,
+squash commits out of stack order, a merge commit with two parents, a tree that differs, a group
+call not on the top layer at its tested head or without `squash`, more or fewer than one recorded
+`merge-async` call on the top layer or `PUT .../merge` of the plain pull request, a recorded merge
+call for any layer, a write that names one of the group's pull requests (under `/pulls/<n>` or
+`/issues/<n>`) other than its approval and its one merge call, any write that names the group's
+stack, an unstack call or a GraphQL write, and a record of `cybermonklabs/legion`.
+
+The negative cases each run on their own fresh two-layer stack, with pull requests and a stack number
+of their own, and the check needs all three. Each approves both layers at their tested heads first, so
+that a missing approval refuses none of them:
+
+- `no-merge-method` posts on every layer and calls `merge-async` with no `merge_method`. GitHub must
+  refuse it, or leave no merge commit; a merge commit on `main` fails.
+- `lower-layer-unchecked` posts on the top layer only and calls with `squash`. GitHub must refuse
+  the stack whole, for the missing `merge-bot`: a refusal that does not name `merge-bot` is UNKNOWN,
+  and a layer that merges fails.
+- `moved-head` pushes one commit to the top layer's branch after its test, reads the pull request
+  until GitHub answers the moved head (GitHub's read of a pull request can lag a push), approves the
+  moved head, posts on every layer's current head, the moved top included, and calls with `sha` at
+  the tested top head. GitHub must refuse it by the pinned `sha`: the refusal counts only when its
+  text names the head or its sha (`Head branch was modified`, `head sha`, or one of the two heads)
+  and names neither `merge-bot` nor an approval, whether it comes as an HTTP 4xx, 400 and 409
+  included, or as a result that reads `failed`. Any other refusal is UNKNOWN, and a merge fails.
+  Without the read, a call made while GitHub still answered the tested head would be refused for
+  its missing `merge-bot`, and the check could not tell that refusal from the pin's.
+
+A refusal is an answer to the call that GitHub judged (an HTTP 4xx other than 401, 403, 404 or 429,
+and for `merge-async` other than 400 and 409 too, except in `moved-head` and a `--moved-layer` run)
+or a result that reads `failed`, and the record keeps GitHub's message. For `merge-async`, GitHub
+answers 400 after only its basic pull request checks, with no rule run, and 409 when another request
+is already pending, so neither speaks to the other cases. GitHub answers `PUT .../merge` at a sha
+that is not the head with 409 `Head branch was modified`, and may answer `merge-async` the same way,
+so in `moved-head` the text decides, and in a `--moved-layer` run, whose group calls at the stale
+sha, a 400 or 409 refuses the group's call and fails the run. After a refused call, or a result that
+reads `failed`, the run posts `merge-bot` failure on each head where it posted success, so no
+success stands on a head it did not merge.
+
+It gives UNKNOWN for unreadable stack state (a stack object, the stack's `open`) or `main` history
+(a merge commit, its parents, `main`'s tree), an author or a review it cannot read, a missing
+`merge-bot` post or read of `main`, a request whose result never ended, an answer GitHub did not
+judge (none, 401, 403, 404, 429 or 5xx, and for `merge-async` 400 and 409) to the plain merge or to
+`merge-async`, a stack number or pull request number that appears twice, a negative case whose
+outcome cannot be read or that did not test what it names (its approvals, each submitted no later
+than its call; its posts, each App 5341240's success posted before its call and right after a read
+of the case's tested main; its call; and for `moved-head` the read of the moved head before the
+first post), a record with no writes, a missing read of `current_user_can_bypass` on a ruleset of
+the route's rules or one that is not `never`, and a missing or unreadable read of CODEOWNERS or one
+whose file owns the run's files. A replay needs the record's `--layers`.
+On every exit the command keeps the pull requests and refs as evidence.
+
+A live run's control plants one fault in its group, alone, with one flag, and opens no negative
+case; the check must then fail:
+
+- `--no-merge-method`: the group's `merge-async` call names no `merge_method`.
+- `--lower-unposted`: the lowest layer gets no `merge-bot` post before the call.
+- `--moved-layer`: after the posts, one commit moves the top layer's head, and the run reads the
+  pull request until GitHub answers it, then calls with `sha` at the tested head.
+- `--wrong-staging`: the staging holds one file that no pull request holds.
+
+```sh
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --moved-layer --record moved-layer.json
+go run ./cmd/merge-bot-check github-stack --from-file moved-layer.json --layers 3
+```
+
+The record names its fault, so a replay takes no fault flag. A fault record that does not show its
+fault (the group's call with a merge method, a post on the lowest layer, no moved head that GitHub
+answered before the call, or no file only the staging holds) gives UNKNOWN, and so does one that
+holds a negative case.
 
 ## In ci.yaml: a failure the group did not cause
 
@@ -364,6 +578,6 @@ every workflow file that runs on more than `workflow_call`. It holds each name o
 required-check list in force (the ruleset's, `cutoverChecks`, with `ci-ok`) to the jobs it
 pins by file, job id, `name:` and `if:`. It fails a second
 job that can carry one of those names, by its id or a literal of its `name:`; any job of a
-name an App posts (`merge-bot`, `Legion verification`); a carrier whose `name:` or `if:`
+name an App posts (`merge-bot`, `Dispatch verification`); a carrier whose `name:` or `if:`
 differs from its pin; a carrier that is gone; and a workflow it cannot read. A change to a
 carrier changes its pin in the same pull request.

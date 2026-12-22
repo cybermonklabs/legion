@@ -3,6 +3,8 @@ package outbox
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -204,6 +206,90 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 	}
 	if payload["issue_key"] != "T-1" {
 		t.Fatalf("the stand-in dropped the issue key, a short field: %v", payload)
+	}
+}
+
+// A plan.recorded past the server's maximum payload, here a plan of 25,000 tasks, goes out as
+// a stand-in too, on its record subject, which is what lets a reader of the stream (a reader of
+// the event store) tell that it holds the plan's event and not the plan: the payload keeps
+// the plan's id, issue, generation and source, says payload_omitted, and leaves the tasks out,
+// and the event keeps its id, its issue and project, and seq 0. The reader reads the whole event
+// by that id from GET /api/v1/events/log, which serves every row whatever owns it: a record is a
+// row no issue owns, so the issue's events list does not hold it.
+func TestRunPublishesAStandInForAPlanNATSRefuses(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
+	recordTopic := contracts.DispatchRecordSubject("TT", "T-1", "plan.recorded")
+	received := subscribe(t, subscriber, recordTopic)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	const planID = "0f6b6a0e-3c8e-4f55-9d3a-6f3e7a1b2c4d"
+	tasks := make([]model.PlanTask, 25_000)
+	for index := range tasks {
+		tasks[index] = model.PlanTask{ID: fmt.Sprintf("task-%05d", index), Steps: []string{"implement", "test", "review"}}
+	}
+	plan := model.PlanRecordedEventPayload{
+		PlanRecord: model.PlanRecord{ID: planID, Issue: "T-1", Generation: 1, Source: "default", Tasks: tasks},
+		Changed:    []string{"issue", "generation", "source", "tasks"},
+	}
+	if encoded, err := json.Marshal(plan); err != nil {
+		t.Fatal(err)
+	} else if int64(len(encoded)) <= subscriber.MaxPayload() {
+		t.Fatalf("a plan of %d bytes fits the server's maximum payload of %d, so it is not refused",
+			len(encoded), subscriber.MaxPayload())
+	}
+	event := appendEvent(t, database, broker, model.Event{
+		Type: "plan.recorded", Actor: model.Actor{Kind: "session", ID: "legion-daemon:T"}, Payload: plan,
+	})
+	stop := run(t, database, client, broker)
+	defer stop()
+
+	waitFor(t, "the event marked published", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	envelope, payload := eventPayload(t, received, recordTopic)
+	if envelope.Topic != recordTopic {
+		t.Fatalf("the stand-in arrived on %s, want %s", envelope.Topic, recordTopic)
+	}
+	if want := "dispatch-" + strconv.FormatInt(event.ID, 10); envelope.EventID != want {
+		t.Fatalf("the stand-in's event id is %q, want %q", envelope.EventID, want)
+	}
+	if payload["payload_omitted"] != true {
+		t.Fatalf("the stand-in does not say its payload was left out: %v", payload)
+	}
+	if payload["id"] != planID || payload["issue"] != "T-1" || payload["source"] != "default" || payload["generation"] != float64(1) {
+		t.Fatalf("the stand-in dropped a short field of the plan, so a reader cannot tell which plan it is: %v", payload)
+	}
+	if _, kept := payload["tasks"]; kept {
+		t.Fatalf("the stand-in kept the tasks NATS refused, so it is refused too")
+	}
+	var stored struct {
+		ID       int64   `json:"id"`
+		IssueKey *string `json:"issue_key"`
+		Project  string  `json:"project"`
+		Seq      int64   `json:"seq"`
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.ID != event.ID || stored.IssueKey == nil || *stored.IssueKey != "T-1" || stored.Project != "TT" || stored.Seq != 0 {
+		t.Fatalf("the stand-in's event is %+v, want event %d of issue T-1 in project TT at seq 0", stored, event.ID)
+	}
+	request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", stored.ID-1), nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	answerRoute(t, database, broker).ServeHTTP(response, request)
+	var logged []struct {
+		ID      int64                          `json:"id"`
+		Payload model.PlanRecordedEventPayload `json:"payload"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &logged) != nil {
+		t.Fatalf("read event %d from the event log: status=%d body=%.200s", stored.ID, response.Code, response.Body.String())
+	}
+	if len(logged) != 1 || logged[0].ID != event.ID || logged[0].Payload.ID != planID || len(logged[0].Payload.Tasks) != len(tasks) {
+		t.Fatalf("the event log's read after %d holds %d events, want event %d with plan %s and its %d tasks whole",
+			stored.ID-1, len(logged), event.ID, planID, len(tasks))
 	}
 }
 

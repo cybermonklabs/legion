@@ -789,7 +789,7 @@ go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/test
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
-  go -C "$root/packages/envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
+  go -C "$root/packages/envoy" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
     fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from this checkout"
   dispatch_identity_start

@@ -31,10 +31,11 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci-job-targets.md#the-comparison-base). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
-#   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging): the merge
-#     base of HEAD with main, as for a merge_group event. A staging is built on main or on the
-#     staged commit of the group chained ahead of it, so from main it checks that group's entries
-#     too, as a merge group checks every entry ahead of it.
+#   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging), or of its
+#     refs/heads/automation/merge-bot-run/ branch (a staging its runner tests): the merge base of
+#     HEAD with main, as for a merge_group event. A staging is built on main or on the staged
+#     commit of the group chained ahead of it, so from main it checks that group's entries too, as
+#     a merge group checks every entry ahead of it.
 #   * another workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -116,7 +117,8 @@ is_ancestor() {
 }
 
 staging_push=false
-if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then
+if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ||
+  ${GITHUB_REF:-} == refs/heads/automation/merge-bot-run/* ]]; then
   staging_push=true
 fi
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ] && [ "$staging_push" = false ]; then

@@ -2,7 +2,7 @@
 // Writes Legion's configuration reference, <content dir>/legion/reference/config.md, in two
 // halves. The keys of `legion.yaml`: the loader's key table (packages/daemon/internal/config/
 // keytable.go), read through `legion config reference --json`, which prints it from the binary
-// scripts/build-binaries.sh built and reads no file and no daemon. The example files: every
+// without reading any file or daemon. The example files: every
 // example the repository tracks under deploy/kubernetes - the daemon's legion.yaml, the
 // operator-side controller.yaml, the operator's model route - rendered whole, comments included,
 // since the comments are the documentation. Only tracked files are read (`git ls-files`), so

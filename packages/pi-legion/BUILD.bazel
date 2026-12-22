@@ -160,7 +160,6 @@ _RIG_DATA = _PLUGIN_DATA + [
     # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
     # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
     "//:.omp-pin",
-    "//docs/site:src/content/docs/legion/concepts.md",
     "//packages/dispatch:e2e_files",
     # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
     "//packages/daemon:docker/worker.Dockerfile",
@@ -185,7 +184,7 @@ _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
@@ -222,7 +221,7 @@ _RIG_ENV = dict(
 # runs them only under SKILL_SCENARIOS_PREBUILT_KEY, which controller-p0-run.test.ts alone sets,
 # so bun_test's rig rows build theirs with go.
 _ROW_PROGRAMS = {
-    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch",
+    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
     "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",
@@ -305,19 +304,22 @@ served_parsers(
     },
 )
 
-# This checkout's builds the replay tests read, and whose parser bun_test reads (_ROW_PROGRAMS): the
-# tests' Dispatch parser, the same with the document-text glue's undeclared form
-# (replay-write-contracts.test.ts calls the upload handler through it) and the captured-ask tests'
-# oracle in its nodes form, built once by an action Bazel caches (served-parsers.ts) from the
-# declared Go sources of what they import and //:go_work, with @go_module_proxy's modules, and no
-# network. They name no commit (served-checkout.ts REPOSITORY_BUILD), so their bytes change only
-# with the sources they are built from.
+# This checkout's parser and captured-ask oracle in its nodes form, built offline by
+# served-parsers.ts. The action takes Go sources through Dispatch's compile dependencies and
+# module versions from //:go_work and @go_module_proxy. The binaries name no checkout commit
+# (served-checkout.ts REPOSITORY_BUILD).
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + [
-        "//:go_work",
-        "//packages/envoy:pi_legion_parser_go_srcs",
-    ],
+    srcs = _PARSER_SRCS + ["//:go_work"],
+    deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# captured-asks.test.ts reads the docs package's Go declarations to check glue selection.
+filegroup(
+    name = "repository_parser_docs_sources",
+    testonly = True,
+    srcs = [":repository_parsers"],
+    output_group = "docs_sources",
 )
 
 _ROW_PROGRAMS_ENV = dict(
@@ -348,7 +350,7 @@ bun_test(
     bun_args = ["--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 1800,
-    git_index = True,
+    git_index = "objects",
     output_files = ["test-timings.json"],
     script = "test:main",
     services = [
@@ -390,7 +392,7 @@ bun_test(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
     ),
-    git_index = True,
+    git_index = "objects",
     output_files = ["test-timings.json"],
     overlay = API_GENERATED,
     script = "test:main",
@@ -418,7 +420,7 @@ bun_test(
     data = _GO_DATA + _RIG_BINARIES.values(),
     deadline = 1200,
     env = _RIG_ENV,
-    git_index = True,
+    git_index = "objects",
     overlay = API_GENERATED,
     script = None,
     services = [
@@ -429,20 +431,18 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-# The replay tests, in the sandbox under block-network, in four workers, which cpu:4 reserves as it
-# does for bun_test: each reads the built parser, ask oracle and kept sources of the commit Dispatch
-# served its cases (:served_parsers), and this checkout's parsers and oracle (:repository_parsers),
-# so no row fetches a commit or builds one, and the lane holds no go. Of this checkout's Go it reads
-# the docs package's sources alone, whose ask glue a captured-ask row selects.
+# The replay tests run offline and read the built parsers and oracles from :served_parsers and
+# :repository_parsers. The latter also supplies the docs sources for the glue-selection check;
+# the replay does not need the pmdoc sources that the rest of the rig receives.
 bun_test(
     name = "bun_test_replay",
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
-    data = _RIG_DATA + [
+    data = [label for label in _RIG_DATA if label != "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion"] + [
+        ":repository_parser_docs_sources",
         ":repository_parsers",
         ":served_parsers",
-        "//packages/envoy/internal/dispatch/docs:go_files",
     ],
     deadline = 1800,
     env = {
@@ -451,7 +451,7 @@ bun_test(
         "SKILL_SCENARIOS_REPOSITORY_PARSERS": "$(rlocationpath :repository_parsers)",
         "SKILL_SCENARIOS_SERVED_PARSERS": "$(rlocationpath :served_parsers)",
     },
-    git_index = True,
+    git_index = "objects",
     overlay = API_GENERATED,
     script = None,
     tags = [
@@ -475,7 +475,7 @@ bun_test(
     data = _RIG_DATA,
     deadline = 1200,
     env = {"SKILL_SCENARIOS_JUDGE_IMAGE": IMAGE_TAGS["//bazel/images:ci_ubuntu_24_04"]},
-    git_index = True,
+    git_index = "objects",
     images = ["//bazel/images:ci_ubuntu_24_04"],
     overlay = API_GENERATED,
     script = None,
@@ -497,7 +497,7 @@ bun_test(
     before = _LANES_BEFORE,
     data = _RIG_DATA,
     deadline = 3600,
-    git_index = True,
+    git_index = "objects",
     script = "test:score",
     tags = [
         "block-network",
@@ -657,8 +657,9 @@ harness_test(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
