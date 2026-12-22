@@ -360,19 +360,23 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
     await expect(unversionedPicture.locator("img")).toHaveCount(0);
 
     // A picture on another website is the schema's own `<img>`; its host does not exist, so only
-    // the source is asserted.
-    await expect(editor.getByRole("img", { name: "logo" })).toHaveAttribute(
-      "src",
-      "https://example.invalid/logo.png"
-    );
+    // the source is asserted, and then that its load has ended. When the load fails, the browser
+    // draws the broken picture 25 px taller than it drew the picture while the load was open, and
+    // it stands above the paragraph the drag below drops onto.
+    const logo = editor.getByRole("img", { name: "logo" });
+    await expect(logo).toHaveAttribute("src", "https://example.invalid/logo.png");
+    await expect(logo).toHaveJSProperty("complete", true);
 
     // A drag that starts on the link moves the picture node, as one on an `<img>` does, and the
     // link's own words never reach the document: dropped onto the last paragraph, the versioned
     // picture now follows the unversioned one, still written as it was, and once. The paragraph
-    // is brought into view first, with the link still in it: `dragTo` scrolls its target into
-    // view only as it moves there, after the press, and Chromium begins no drag when the page
-    // scrolled between the press and the move (the desktop viewport puts the paragraph below the
-    // fold).
+    // is brought into view first (the desktop viewport opens the page with it below the fold),
+    // with the link still in it, and only once the logo above it has its final height: `dragTo`
+    // scrolls its target into view only as it moves there, after the press, and Chromium takes
+    // the drag's source from whatever stands at the press's place on the screen when the drag
+    // begins. A logo that failed after this scroll pushed the paragraph out of view again, so
+    // `dragTo` scrolled after the press, and the drag moved the unversioned picture that its
+    // scroll had brought under the press.
     const below = editor.getByText("Below the pictures.");
     await below.evaluate((paragraph) => paragraph.scrollIntoView({ block: "nearest" }));
     await expect(versionedLink).toBeInViewport();

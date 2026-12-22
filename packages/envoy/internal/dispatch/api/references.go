@@ -896,6 +896,10 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // any, from the record the index holds of the version it pins: a pin at the owed version itself,
 // which the index has not recorded, is its 404 of a version with no record of its blocks until an
 // index pass records that version.
+//
+// It reads the document first (documentAtAddress), before it reads a block's text or its pin, so
+// a document the caller (who) may not see, or that no row stands for at its address, answers its
+// 404 ahead of every pinned-block answer above.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -1395,11 +1399,11 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 // than running it: with JIT on, which compiled 451 functions for each call, it took 136.5 ms a
 // call, and with JIT off 21.6 to 27.8 ms (the root's c-read-cost). Production's
 // database is Cloud SQL, which runs no JIT, so the setting makes the read on a deployment with its
-// own Postgres what it is in production. No statement of this read carries a tag, so the setting
-// carries none either. The read has no budget: referencesClosureBound is the closure's alone, and
-// the statement of whole texts, the read's last, runs under a statement_timeout of its own
-// (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff holds the route's read to
-// it on a session that starts at jit = on.
+// own Postgres what it is in production. Its statement over graph_edges opens with `select` and
+// then refs.EdgesTag; the setting carries no tag. The read has no budget: referencesClosureBound is
+// the closure's alone, and the statement of whole texts, the read's last, runs under a
+// statement_timeout of its own (graphExcerptTextsTimeout). TestTheReferencesListReadRunsWithJITOff
+// holds the route's read to it on a session that starts at jit = on.
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {

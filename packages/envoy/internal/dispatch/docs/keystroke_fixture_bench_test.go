@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -138,8 +139,11 @@ type keystrokeFixtureRoom struct {
 // openKeystrokeFixtureRoom seeds document number of database with markdown, whose live state is
 // state (encodeDocumentTree), owing no settlement, serves it from a service of its own whose
 // settlements wait an hour, and connects the writer and the watcher to its room, each holding the
-// document. When the row ends, the room makes the writer's edits durable before the browsers leave
-// and the service shuts down.
+// document. A socket joins its room read-only, and the room applies nothing it sends until the
+// answer to its token makes it writable (Service.authorizeSchemaVersion), so the writer sends its
+// token as the dashboard's provider does and the row fails unless the room grants it read-write;
+// the watcher only receives, so it sends none. When the row ends, the room makes the writer's
+// edits durable before the browsers leave and the service shuts down.
 func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, markdown string, state []byte) *keystrokeFixtureRoom {
 	b.Helper()
 	ctx := context.Background()
@@ -168,6 +172,13 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 	room := &keystrokeFixtureRoom{service: service, artifactID: artifactID, changed: make(chan struct{})}
 	room.writer = docstest.Dial(b, socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
 	testwait.Receive(b, "the room's document to reach the writer", room.writer.Answers)
+	scope, err := room.writer.AwaitAuthentication(b, strconv.Itoa(pmdoc.SchemaVersion()))
+	if err != nil {
+		b.Fatalf("authenticate the writer's browser: %v", err)
+	}
+	if scope != "read-write" {
+		b.Fatalf("the room granted the writer's browser %q, want read-write", scope)
+	}
 	room.watcher = docstest.Dial(b, socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
 	testwait.Receive(b, "the room's document to reach the watcher", room.watcher.Answers)
 	testcleanup.Add(b, room.watcher.Doc.OnUpdate(func([]byte, any) {

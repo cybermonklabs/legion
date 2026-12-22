@@ -598,13 +598,14 @@ test("a plan role's header names the role, its block's id, beside the block's ty
     .dom as HTMLElement;
   const header = drawn.querySelector("[data-proof-block-summary]");
 
-  // The block's type, then the role's name as the header's own text, then its attributes.
+  // The block's type in plain words, then the role's name as the header's own text, then its
+  // attributes.
   expect(Array.from(header?.children ?? [], (child) => child.tagName.toLowerCase())).toEqual([
     "span",
     "span",
     "dl",
   ]);
-  expect(header?.children[0]?.textContent).toBe("plan_role");
+  expect(header?.children[0]?.textContent).toBe("plan role");
   expect(header?.children[1]?.textContent).toBe("prober");
   expect(header?.children[1]?.hasAttribute("data-proof-block-title")).toBe(true);
   expect(header?.querySelector('dd[data-proof-block-attribute="type"]')?.textContent).toBe(

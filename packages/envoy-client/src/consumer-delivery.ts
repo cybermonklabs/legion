@@ -1,4 +1,9 @@
-import { legacyAgentSubject, topicForms } from "@legion/contracts";
+import {
+  isGithubCIKindSubject,
+  legacyAgentSubject,
+  topicForms,
+  topicNamesGithubCIKind,
+} from "@legion/contracts";
 import { z } from "zod";
 import {
   type DedupeIdentity,
@@ -100,12 +105,12 @@ export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
  * give-up nobody heard of leaves the message on the stream (`failed`).
  *
  * The count is of this host's own failures of that frame, kept here per frame across its
- * deliveries (`troubled`), and deliberately not the frame's `delivered`, which is JetStream's
- * cumulative count and rises for reasons that are no failure at all: a claim the session
- * released, a frame that arrived while the host was switching or shutting down, every restart of
- * the relay at the ack floor, and each nak this give-up itself answers. Counting those would give
- * a returning session one attempt rather than three, and would make each give-up raise the number
- * that decides the next one.
+ * deliveries (`troubled`), and deliberately not the frame's `delivered`, which rises for reasons
+ * that are no failure at all: a claim the session released, a frame that arrived while the host
+ * was switching or shutting down, and each nak this give-up itself answers. `delivered` is also
+ * counted per consumer: an ack-floor restart of the relay creates the consumer again, which counts
+ * from 1. Counting those would give a returning session one attempt rather than three, and would
+ * make each give-up raise the number that decides the next one.
  */
 const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
@@ -149,7 +154,8 @@ export interface ConsumerFrame extends RelayFrame {
   /** The first arrival of this held frame on the host's monotonic clock, before the queue. */
   readonly receivedAtMonotonicMs: number;
   /**
-   * Delivered before (`delivered` > 1) or stored before the current epoch began: a late side
+   * Handed over before (`delivered` > 1, or a copy of a frame this client holds unwritten, which
+   * an ack-floor restart counts 1 again) or stored before the current epoch began: a late side
    * question never starts a side turn, it is shown as a card.
    */
   readonly late: boolean;
@@ -314,8 +320,17 @@ function parseIdentity(data: string) {
  * follow in, and this client is the last reader of it. Comparing the spellings as they stand
  * would drop every such frame, and drop it in silence (`receive` answers `done` and the resume
  * point passes it). Until the old form is refused only.
+ *
+ * A frame on a subject under the CI kind of GitHub's lane (`ciSubject`, which the caller reads once
+ * per frame with `isGithubCIKindSubject`) is reached only by a topic of GitHub's lane that holds the
+ * kind itself in the kind's place (`topicNamesGithubCIKind`): a `*` there or before the owner's
+ * place, or a `>` at or before the kind's place, does not.
+ * The listener's subject index hands such a frame to no other session, and
+ * `packages/contracts/fixtures/github-ci-follow.json` is one table both run, so the two cannot
+ * drift into a frame the listener delivered and this drops in silence.
  */
-function reaches(topic: string, forms: readonly string[]): boolean {
+function reaches(topic: string, forms: readonly string[], ciSubject: boolean): boolean {
+  if (ciSubject && !topicNamesGithubCIKind(topic)) return false;
   const patterns = topicForms(topic).flatMap((form) => expandSubscriptionTopics([form]));
   return forms.some((form) => patterns.some((pattern) => subjectsOverlap(pattern, form)));
 }
@@ -385,9 +400,11 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // (`answered`), undefined only before either. One field holds both because `restore` puts a
   // persisted resume point straight back here, so a floor kept beside it would not survive a
   // restart and the two would mean the same thing from the first resume on. A `nak` leaves its
-  // frame held: it comes again and is not written yet.
+  // frame held: it comes again and is not written yet. Each held sequence keeps its frame's stored
+  // time, which tells a copy of that message from a new one the stream stored at the same sequence
+  // after its sequences went back under the same identity.
   let streamID: string | undefined;
-  let held = new Set<number>();
+  let held = new Map<number, string>();
   let written: number | undefined;
   // The resume the last `registration()` sent: what the answer's stream is compared with
   // (`answered`).
@@ -481,7 +498,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const switchStream = (id: string) => {
     if (streamID === id) return;
     streamID = id;
-    held = new Set();
+    held = new Map();
     written = undefined;
     gapFloor = undefined;
     // The frames those keys named are gone with the stream.
@@ -502,9 +519,10 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const followedAt = (subject: string): number | undefined => {
     if (ownsSubject(subject)) return Number.NEGATIVE_INFINITY;
     const forms = topicForms(subject);
+    const ciSubject = forms.some(isGithubCIKindSubject);
     let earliest: number | undefined;
     for (const [topic, at] of follows) {
-      if (!reaches(topic, forms)) continue;
+      if (!reaches(topic, forms, ciSubject)) continue;
       if (earliest === undefined || at < earliest) earliest = at;
     }
     return earliest;
@@ -747,16 +765,23 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
+      held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
       return;
     }
 
-    held.add(frame.streamSeq);
+    // A copy of a frame this client already holds unwritten was handed over before, though an
+    // ack-floor restart of the relay, which creates the consumer again, counts it 1 again.
+    const late =
+      frame.delivered > 1 ||
+      held.get(frame.streamSeq) === frame.storedAt ||
+      frame.storedAtMs < currentEpoch.startedAt;
+    held.set(frame.streamSeq, frame.storedAt);
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
       identity,
-      late: frame.delivered > 1 || frame.storedAtMs < currentEpoch.startedAt,
+      late,
       replies: [frame.reply],
       key,
       stopProgress: () => undefined,
@@ -781,7 +806,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // point at all, and its next consumer would start at the stream's end.
   const resumePoint = (): ResumePoint | undefined => {
     if (streamID === undefined) return undefined;
-    if (held.size > 0) return { stream_id: streamID, seq: Math.min(...held) - 1 };
+    if (held.size > 0) return { stream_id: streamID, seq: Math.min(...held.keys()) - 1 };
     return written === undefined ? undefined : { stream_id: streamID, seq: written };
   };
 
@@ -897,7 +922,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       for (const [topic, at] of follows) if (!merged.has(topic)) merged.set(topic, at);
       follows = merged;
       streamID = restored.resume?.stream_id;
-      held = new Set();
+      held = new Map();
       written = restored.resume?.seq;
       gapFloor = undefined;
       // What a host restored is already stored: only a change after it is written.

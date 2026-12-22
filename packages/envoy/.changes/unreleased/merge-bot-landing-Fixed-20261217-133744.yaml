@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An unknown or stalled ending no longer ends a staging that has already
+  passed, so it cannot end a landing in flight.
+time: 2026-12-17T13:37:44Z
+custom:
+  Issue: merge-bot-landing

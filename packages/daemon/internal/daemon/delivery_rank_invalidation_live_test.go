@@ -17,21 +17,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// linkDuringRead is c-unread's link step: X of B, above both of A's waiting issues in the one board
+// order, comes to wait on N2 while A's answer for its line is held. A must not take that answer as
+// current: it reads again, so N2 ranks first by X's place and takes the slot that frees.
 func (p *deliveryRankProof) linkDuringRead() {
 	board := p.board()
-	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	a, b := board.project("A", 1), board.project("B", 1)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	b.boot()
 	holder := a.putHolder("Occupied slot")
 	n1, n2 := a.file("Earlier board place", 2, nil), a.file("Later board place", 2, nil)
-	x := b.file("Initially unrelated P1 lender", 1, nil)
+	x := b.file("Initially unrelated lender above both", 2, nil)
+	board.order(x, n1, n2)
 	a.todo(n1, n2)
-	a.line(rankPriority, n1, n2)
+	a.line(n1, n2)
 
 	held := proxy.hold(p.t)
-	a.before(n1.Key, holder.Key) // Trigger a read without changing the order or the line's keys.
+	// Trigger a read without changing who waits or the order by board rank.
+	a.patch(n1.Key, asPerson, map[string]any{"priority": 1})
 	stale := p.rankDecision(p.snapshot(held, n1.Key, n2.Key))
 	if _, found := stale.ReadSet.Issues[x.Key]; found {
 		p.t.Fatalf("held answer already names the lender %s", x.Key)
@@ -68,13 +73,13 @@ func (p *deliveryRankProof) linkDuringRead() {
 		rank := p.rankFromCLI(a)
 		line := after.Issues[n2.Key].WaitingLine
 		reread := p.rankAt(proxy, readAt)
-		if rank.Setting != record.PriorityFirst || rank.ReadAt == nil || !rank.ReadAt.Equal(readAt) || rank.Unread != nil ||
+		if rank.Setting != record.BoardRankAlone || rank.ReadAt == nil || !rank.ReadAt.Equal(readAt) || rank.Unread != nil ||
 			!slices.Equal(rank.Order, []string{n2.Key, n1.Key}) ||
-			line == nil || line.Priority == nil || record.Priority(*line.Priority) != record.P1 ||
+			line == nil || line.Priority != nil ||
 			reread.ReadSet.Issues[x.Key] < event.Seq {
-			p.t.Fatalf("reread did not put N2 first in P1 by X's rank: CLI %+v, line %+v, read set %+v", rank, line, reread.ReadSet)
+			p.t.Fatalf("reread did not put N2 first by X's place: CLI %+v, line %+v, read set %+v", rank, line, reread.ReadSet)
 		}
-		p.note("legion state shows N2 first in P1 at %s; Dispatch read X at sequence %d", readAt, reread.ReadSet.Issues[x.Key])
+		p.note("legion state shows N2 first under board rank alone at %s; Dispatch read X at sequence %d", readAt, reread.ReadSet.Issues[x.Key])
 	}
 	// Even if the stale answer stood as current, free the slot to see which issue starts.
 	a.free(holder, "backlog")
@@ -95,15 +100,15 @@ func (p *deliveryRankProof) linkDuringRead() {
 
 func (p *deliveryRankProof) holderDuringRead() {
 	board := p.board()
-	a := board.project("A", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	a := board.project("A", 1)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	g := a.putHolder("G: only slot holder")
 	n1 := a.file("N1: first issue waiting for a slot", 2, nil)
 	a.before(n1.Key, g.Key)
 	a.todo(n1)
-	a.line(rankBoard, n1)
+	a.line(n1)
 	p.checkHolderSlots(a, n1.Key, 1, g.Key)
 
 	held := proxy.hold(p.t)
@@ -120,7 +125,7 @@ func (p *deliveryRankProof) holderDuringRead() {
 
 	// Inspect the first current answer: the held answer itself must not pass this check.
 	after := a.wait("a current answer after release of the pre-move read", func(s api.State) bool {
-		return rankCurrent(s, rankBoard, n1.Key) && !s.Admission.Rank.ReadAt.Before(stale.ReadAt)
+		return rankCurrent(s, n1.Key) && !s.Admission.Rank.ReadAt.Before(stale.ReadAt)
 	})
 	readAt := *after.Admission.Rank.ReadAt
 	slots := after.Admission.Slots
@@ -145,8 +150,8 @@ func (p *deliveryRankProof) holderDuringRead() {
 // keeps the reread back, so the state shows the held answer taken without that count.
 func (p *deliveryRankProof) waitingDuringRead() {
 	board := p.board()
-	a := board.project("A", rankBoard, 1)
-	proxy := newRankProxy(p.t, board.server.base, nil)
+	a := board.project("A", 1)
+	proxy := board.dispatchProxy(nil)
 	a.cfg.DispatchURL = proxy.url
 	a.boot()
 	g := a.putHolder("G: sole slot occupant")
@@ -157,7 +162,7 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	a.before(n2.Key, g.Key)
 	a.before(n1.Key, n2.Key)
 	a.todo(n1, n2)
-	a.line(rankBoard, n1, n2)
+	a.line(n1, n2)
 	before := p.checkHolderSlots(a, n2.Key, 1, g.Key)
 	if !slices.Equal(blockedBy(before, n1.Key), []string{prereq.Key}) {
 		p.t.Fatalf("N1 (%s) does not wait on P (%s): %v", n1.Key, prereq.Key, before.Admission.Blocked)
@@ -205,7 +210,7 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	next.open()
 
 	a.wait("a current answer after the reread", func(s api.State) bool {
-		return rankCurrent(s, rankBoard, n1.Key, n2.Key) && s.Admission.Rank.ReadAt.After(stale.ReadAt)
+		return rankCurrent(s, n1.Key, n2.Key) && s.Admission.Rank.ReadAt.After(stale.ReadAt)
 	})
 	if rank := p.rankFromCLI(a); rank.Unread != nil || rank.ReadAt == nil || !rank.ReadAt.After(stale.ReadAt) {
 		p.t.Fatalf("legion state's rank after the reread: %+v, want no unread reason and a readAt after %s", rank, stale.ReadAt)
@@ -213,23 +218,33 @@ func (p *deliveryRankProof) waitingDuringRead() {
 	p.checkHolderSlots(a, n1.Key, 1, g.Key)
 }
 
+// scopeExpiry is c-scope's expiry step. The branch's Dispatch takes no input that the caller
+// cannot read and always answers hidden_inputs false, but during a roll a daemon of this change can
+// still read from the earlier release, which ranks with such inputs and says so. So the step runs
+// that release itself (earlierServer), which ranks a new project priority first: its decision for
+// A, read with a credential that names A alone, lets the private P1 lender lift D above E and sets
+// hidden_inputs. A's daemon must read again 55 to 75 s later and get the same read set, while B's
+// decision, which has no hidden input, is never read again.
 func (p *deliveryRankProof) scopeExpiry() {
-	board, credential := p.scopedRankBoard()
-	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)
-	private := board.project("P", rankPriority, 1)
+	board, credentials := p.scopedRankBoard(p.earlierServer())
+	board.note("the earlier release %s serves the step's database at %s", p.builds.commit, board.server.base)
+	a, b := board.project("A", 1), board.project("B", 1)
+	private := board.project("P", 1)
 	d, e := a.file("Borrowing start", 2, nil), a.file("Independent start", 2, nil)
-	a.before(e.Key, d.Key)
-	private.file("Private P1 lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	lender := private.file("Private P1 lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	board.order(lender, e, d)
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, private.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}
-	token, sign := credential(a.cfg.Project)
+	token, sign := credentials.scoped(a.cfg.Project)
 	aProxy := newRankProxy(p.t, a.baseURL, func(req *http.Request) {
 		if req.Header.Get("Authorization") == "Bearer "+token {
 			sign(req)
 		}
 	})
-	a.cfg.DispatchTokenFile = writeSecret(p.t, "scoped-token", token)
+	// A's daemon trades for its own project's token and signs each proof for the proxy's URL, as
+	// B's does for its own proxy; aProxy signs only the test's own requests, which carry token.
+	board.server.acceptProofsAt(aProxy.url)
 	a.cfg.DispatchURL = aProxy.url
 	var bReads atomic.Int64
 	bProxy := newRankProxy(p.t, b.baseURL, func(req *http.Request) {
@@ -237,12 +252,13 @@ func (p *deliveryRankProof) scopeExpiry() {
 			bReads.Add(1)
 		}
 	})
+	board.server.acceptProofsAt(bProxy.url)
 	b.cfg.DispatchURL = bProxy.url
 	b.boot()
 	b.putHolder("Visible line occupant")
 	visible := b.file("Visible waiting start", 2, nil)
 	b.todo(visible)
-	visibleAt := *b.line(rankPriority, visible).Admission.Rank.ReadAt
+	visibleAt := *b.priorityLine(visible).Admission.Rank.ReadAt
 	if p.rankAt(bProxy, visibleAt).HiddenInputs {
 		p.t.Fatal("B's comparison decision has hidden inputs")
 	}
@@ -251,7 +267,7 @@ func (p *deliveryRankProof) scopeExpiry() {
 	a.boot()
 	a.putHolder("Hidden line occupant")
 	a.todo(d, e)
-	initial := p.rankAt(aProxy, *a.line(rankPriority, d, e).Admission.Rank.ReadAt)
+	initial := p.rankAt(aProxy, *a.priorityLine(d, e).Admission.Rank.ReadAt)
 	if !initial.HiddenInputs {
 		p.t.Fatal("A's initial decision does not set hidden_inputs")
 	}
@@ -285,7 +301,8 @@ func (p *deliveryRankProof) scopeExpiry() {
 		p.t.Fatalf("A's rank inputs changed between the two reads: before %+v, after %+v", initial.ReadSet, next.ReadSet)
 	}
 	a.wait("A to apply the expiry reread", func(s api.State) bool {
-		return rankCurrent(s, rankPriority, d.Key, e.Key) && s.Admission.Rank.ReadAt.Equal(refreshed)
+		rank := s.Admission.Rank
+		return rank != nil && rank.Setting == record.PriorityFirst && rank.Unread == nil && slices.Equal(rank.Order, []string{d.Key, e.Key}) && rank.ReadAt != nil && rank.ReadAt.Equal(refreshed)
 	})
 	rank := p.rankFromCLI(a)
 	if rank.ReadAt == nil || !rank.ReadAt.Equal(refreshed) || rank.Unread != nil {

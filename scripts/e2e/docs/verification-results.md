@@ -63,17 +63,17 @@ Each item below names an input and its default, then what it means.
   A name that is no case of the driver fails the run, and the summary names it.
   It is the negative control's way to run one case alone
 
-- `VERIFICATION_RESULTS_E2E_DISPATCH_PORT` — `19061`
+- `VERIFICATION_RESULTS_E2E_DISPATCH_PORT` — unset: the server serves on a socket [`lib/held-port.py`](lib/held-port.md) opened on a port the kernel chose (`DISPATCH_LISTEN_FD`)
 
-  the server's port; refused when something already answers on it
+  the server's port when set, used as given; refused when something already answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](lib/port-range.md); a gVisor pod's is 16000–65535), where a client socket of the run itself can hold it
 
-- `VERIFICATION_RESULTS_E2E_ENVOY_PORT` — `19063`
+- `VERIFICATION_RESULTS_E2E_ENVOY_PORT` — unset: the fake Envoy binds port 0 and reports the port it got
 
-  the fake Envoy listener's port; refused the same way
+  the fake Envoy listener's port when set; refused the same way
 
-- `VERIFICATION_RESULTS_E2E_GITHUB_PORT` — `19065`
+- `VERIFICATION_RESULTS_E2E_GITHUB_PORT` — unset: the fake GitHub binds port 0 and reports the port it got
 
-  the fake GitHub's port; refused the same way, and the three must differ
+  the fake GitHub's port when set; refused the same way, and the ports given must differ
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), the harness's fake GitHub (`packages/dispatch/e2e/fake-github.ts`, which the server reads as `DISPATCH_GITHUB_API_BASE`), and the server with NATS on, dev sign-in, an insecure cookie, an agent token minted for the run and a throwaway RSA App key, in an environment holding nothing else.
@@ -241,7 +241,7 @@ Built from the pull request's base commit, `cd99d1b266d7`, which serves no `POST
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/verification-results.sh
 # → FAIL the-results-route-is-served: the record route answers 404 NOT_FOUND, no other case run,
 #   exit 1
@@ -285,7 +285,7 @@ For `live-subject`, the input is a binary built from `2326c5d65772`, which reads
 ```sh
 mkdir -p "$TMPDIR/schema6-src"
 git --git-dir=<the checkout's git directory> archive 2326c5d65772 packages/envoy | tar -x -C "$TMPDIR/schema6-src"
-go -C "$TMPDIR/schema6-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-schema6" ./cmd/dispatch
+go -C "$TMPDIR/schema6-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-schema6" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-schema6" VERIFICATION_RESULTS_E2E_CASES=live-subject \
   bash scripts/e2e/verification-results.sh
 # → FAIL live-subject: step 2: dispatch artifact … exited 1, want 0: the check's
@@ -423,7 +423,7 @@ Build each server from a separate isolated source copy off-pod; do not mutate th
 For example, after preparing each source copy under `TMPDIR`, build its binary with:
 
 ```sh
-go -C "$TMPDIR/<control-source>/packages/envoy" build \
+go -C "$TMPDIR/<control-source>/packages/envoy" build -tags testhooks \
   -o "$TMPDIR/<control-name>" ./cmd/dispatch
 ```
 

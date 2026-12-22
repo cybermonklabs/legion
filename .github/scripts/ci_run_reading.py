@@ -32,9 +32,10 @@ Each run, in the order given:
   of the pull request that branch names. A merge-train group run's entry is a line on the train's
   issue, which this reading does not read; it prints "not read". Any other run is no merge-queue
   run. Either way its time from creation is printed.
-- `ci-ok`: the verdict job, `ci-ok` or `ci-ok (<suffix>)` (ci.yaml names it `ci-ok (dispatch)` in a
-  dispatch on a branch other than main). Its latest successful completion, as the window reading
-  takes `ci-ok`'s; with none, its first failed completion, named as such.
+- `ci-ok`: the verdict job, `ci-ok` or `ci-ok (dispatch)` (ci.yaml's name for it in a dispatch on a
+  branch other than main; a name the gate gives it, such as `ci-ok (not tested: …)`, is no verdict).
+  Its latest successful completion, as the window reading takes `ci-ok`'s; with none, its first
+  failed completion, named as such.
 - Jobs started: the jobs that got a runner. Runner-minutes: each job's seconds rounded up to a whole
   minute, re-run copies dropped (job_minutes and jobs_of). UNKNOWN when GitHub's pages of the jobs
   hold fewer than the total it counts.
@@ -230,7 +231,7 @@ def minutes(seconds):
 
 
 def is_verdict(name):
-    return name == "ci-ok" or name.startswith("ci-ok (")
+    return name in ("ci-ok", "ci-ok (dispatch)")
 
 
 # ---------------------------------------------------------------------------------------------- a job's log

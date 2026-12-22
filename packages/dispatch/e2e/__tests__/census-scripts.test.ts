@@ -17,14 +17,18 @@
  *  gives.
  */
 
-import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, test } from "bun:test";
+import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -35,15 +39,21 @@ const groupFile = fileURLToPath(
 const runnerFile = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const groupsDirectory = fileURLToPath(new URL("../../web/scripts/census/groups", import.meta.url));
 const scratch = temporaryDirectories("census-scripts");
-// The programs themselves, never a mise shim, which fails under the rows' own homes: git for the
-// fixtures and, first on the children's PATH, for the group's own `git ls-files`, and this Bun.
-const git = hostTool("git") as string;
+// The git binary `git` on PATH runs, never a wrapper or a mise shim (docs/testing/bun-tests.md),
+// linked as `git` into a directory of this file's own: the rows run it by that path for their
+// fixtures, and the directory goes first on the children's PATH for the group's own
+// `git ls-files`. And this Bun.
 const withoutGit = skipWithout("git");
+const gitDirectory = temporaryDirectory("census-scripts-git");
+const git = join(gitDirectory, "git");
+beforeAll(async () => {
+  if (!withoutGit) symlinkSync(await gitBinary(gitDirectory), git);
+});
 const bun = process.execPath;
 
 /** The environment of every child a row starts: a home of the row's own with no git configuration
  *  in it (`versionControlEnvironment`), no Bun transpiler cache written into that home
- *  (`bunCacheOff`), and this process's `PATH` behind git's own directory. Call it from a row, so
+ *  (`bunCacheOff`), and this process's `PATH` behind the directory of the linked git. Call it from a row, so
  *  `scratch` removes the home after that row. */
 function rowEnvironment(): Record<string, string> {
   return {
@@ -247,11 +257,13 @@ test.skipIf(withoutGit)(
         "packages/dispatch/scripts/build.sh": "#!/usr/bin/env bash\nbun run check:sizes\n",
         "packages/dispatch/scripts/sizes.ts": "export const ok = true;\n",
         "packages/dispatch/scripts/manual.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/e2e/tools/check-planted-fault.sh": "#!/usr/bin/env bash\nexit 0\n",
         "packages/dispatch/BUILD.bazel": [
           'load("//bazel/bun:defs.bzl", "bun_script_test")',
           "",
           'bun_script_test(\n    name = "typecheck",\n    data = glob(["**"]),\n)',
           'bun_script_test(\n    name = "build",\n    command = ["bash", "scripts/build.sh"],\n)',
+          'planted_fault_tests(\n    name = "e2e_planted_faults_apply",\n    command = ["bash", "packages/dispatch/e2e/tools/check-planted-fault.sh"],\n    directory = ".",\n)',
           'bun_script_test(\n    name = "manual",\n    command = ["bash", "scripts/manual.sh"],\n    tags = ["manual"],\n)',
           "",
         ].join("\n"),
@@ -267,7 +279,7 @@ test.skipIf(withoutGit)(
           "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
       },
     ]);
-    expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
+    expect(result.counts).toEqual({ items: 6, placed: 5, unplaced: 1 });
   },
   rowLimit("short", "short", "short")
 );

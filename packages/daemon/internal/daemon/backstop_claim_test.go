@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // openBackstopTokens is the claim each open backstop of issue wakes, sorted: the claim its row
@@ -91,7 +92,7 @@ func TestAWakeOrAStopOfAnotherClaimOfTheRoleLeavesTheWorkersBackstop(t *testing.
 			worker := other
 			worker.Token = mustClaimToken(t, key, claim.RoleTester)
 			worker.Session = "ses-worker"
-			if _, _, err := sup.Create(ctx, worker, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, ctx, worker, ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := st.PutClaim(ctx, worker); err != nil {
@@ -163,7 +164,7 @@ func TestTheRolesBackstopIsTheStepWorkersAndASuspendOfTheOtherClaimKeepsIt(t *te
 	// The entry belongs to the numbered agent's stored run.
 	seedStepWorker(t, r.pool, pauseIssue, claim.RoleImplementer, numbered)
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	issue, err := runner.issue(r.ctx, pauseIssue)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", pauseIssue, err)
@@ -245,7 +246,7 @@ func TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim(t *testing.
 		t.Fatal(err)
 	}
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: quietLogger()}
-	w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger())}
+	w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour}, quietLogger(), workflowtest.Core)}
 
 	w.fireDueBackstops(ctx, time.Now().UTC())
 

@@ -130,6 +130,7 @@ func runAwait(args []string) error {
 	signalName := flags.String("signal", "", "signal to send pid when the line appears: STOP, CONT, KILL or TERM")
 	pid := flags.Int("pid", 0, "process to signal")
 	contAfter := flags.Duration("cont-after", 0, "with -signal STOP, send pid SIGCONT this long after the stop")
+	readyFile := flags.String("ready-file", "", "create this file once the log is open and positioned")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -153,6 +154,11 @@ func runAwait(args []string) error {
 	defer file.Close()
 	if _, err := file.Seek(*offset, io.SeekStart); err != nil {
 		return err
+	}
+	if *readyFile != "" {
+		if err := os.WriteFile(*readyFile, nil, 0600); err != nil {
+			return fmt.Errorf("write ready file: %w", err)
+		}
 	}
 	deadline := time.Now().Add(*timeout)
 	position := *offset

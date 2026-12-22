@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -70,11 +69,10 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 	}
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
-	tag, err = tx.Exec(ctx, `update plan_tasks task set rounds = 0, conflict_rounds = 0,
-		backward_moves = '{}'::jsonb, cap_told = 0 from issues member
+	tag, err = tx.Exec(ctx, `update plan_tasks task set backward_moves = '{}'::jsonb from issues member
 		where task.legacy_phase_counts and member.tree = $1 and member.key <> $1
 		and task.issue = member.key and task.generation = member.generation
-		and (task.rounds <> 0 or task.conflict_rounds <> 0 or task.backward_moves <> '{}'::jsonb or task.cap_told <> 0)`, tree)
+		and task.backward_moves <> '{}'::jsonb`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
@@ -234,9 +232,11 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of
 // every clear's, with the issue whose row the latest clear deleted and the moment of the clear's
-// transaction (clearPullRequests): GitHub can deliver an opened or a reopen of it after the clear,
-// late or replayed from a message the intake gave up on, however late, and the workflow records
-// such an event only when it is newer than that clock (workflow's pullRequestOpened,
+// transaction (clearPullRequests). A row whose close or merge was written on it alone while its
+// issue worked on another repository stays, with its mark and no clock (notOpen). GitHub can
+// deliver an opened or a reopen of a deleted row after the clear, late or replayed from a message
+// the intake gave up on, however late, and the workflow records such an event only when it is
+// newer than that clock (workflow's pullRequestOpened,
 // ClearedPullRequestClock). The merge task's merged row, where present, is saved as the issue's
 // snapshot before the rows go, so the merge outlives them (clearPullRequests, which chooses that
 // row in generation for issue key, the current generation for every other issue).
@@ -324,7 +324,7 @@ func runClearStatements(ctx context.Context, tx pgx.Tx, statements []string, key
 
 // runStatements are the statements that empty the facts one run owns: the last run's reading of a
 // pull request still open and the task of each run's entry, over the issues where selects, and the
-// handoffs, rounds and counts of the phases rows phases selects, and the step each ran, with the
+// handoffs and counts of the phases rows phases selects, and the step each ran, with the
 // rows of one role among them folded first into its row now (rowNowOrder), each run with the key
 // as $1. The two predicates are the same for
 // a whole generation's clear and differ for the clear a next change makes, which keeps a tree
@@ -343,8 +343,8 @@ func runStatements(where, phases string) []string {
 		// does conflicting_head, the head the daemon last judged conflicting with its base: like
 		// mergeability beside it, it is GitHub's answer about that head and that base, which a new
 		// generation of the issue's work does not make false. A head that still does not merge
-		// still does not merge, and the count it excuses starts again with the rounds below, so
-		// nothing of the old generation's counting survives it. conflict_read, a first conflicting
+		// still does not merge, and the moves back it excuses are counted again from the clear of
+		// the counts below, so nothing of the old generation's counting survives it. conflict_read, a first conflicting
 		// read still waiting for its second (PullRequest.ConflictRead), stays for the same reason:
 		// it is GitHub's answer, and the second read that confirms or releases it is still owed.
 		// merge_forward goes (PullRequest.MergeForward): it is the old run's ask that a role - the
@@ -385,7 +385,7 @@ func runStatements(where, phases string) []string {
 		// role was given for it (RunEntry.Given): they were the old run's. The generation alone would
 		// not retire them on a member of a re-admitted tree, which keeps its own generation while its
 		// root takes a new one. That the number is never reset is also what keeps a review of the
-		// old entry from moving the reviewer's commit after that run begins: its footer names a
+		// old entry from moving the reviewer's commit after that run begins: the daemon recorded it at a
 		// number the reviewer's run has left (PhaseRow.ReviewedHead), and until then the run holds
 		// no entry's task. The number the run's start raised stays, and so do the moment, the move
 		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes
@@ -395,13 +395,12 @@ func runStatements(where, phases string) []string {
 		// The architect's row keeps its own entry the same way: its task goes, and so does the wait
 		// a resume kept on the entry, with the task it was about, and the step each row ran
 		// (step_task, step_place), a step of the last generation's plan, whose task ids the new
-		// generation's plan need not share. The counts go with the rounds: the new generation counts
-		// its moves back from nothing, and the cap mark goes with them, so the architect is told
-		// again at the new generation's own first crossing of the cap. Every agent's reviewed
+		// generation's plan need not share. The counts go too: the new generation counts its moves
+		// back from nothing. Every agent's reviewed
 		// commit and history go with the step's report: the new generation reads the whole change.
 		// Legacy worker-entry columns are cleared as the release that wrote them cleared them.
-		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, rounds = 0, conflict_rounds = 0, " +
-			"backward_moves = '{}'::jsonb, cap_told = 0, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
+		"update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, handoff_report = '', handoff_session = '', " +
+			"backward_moves = '{}'::jsonb, verdict = '', summary = '', decision = null, reviewed_head = '', reviewed_heads = '{}'::jsonb, " +
 			"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where " + phases,
 	}
 }
@@ -436,17 +435,23 @@ func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe
 }
 
 // notOpen is where, a clear's predicate over its issues' rows, narrowed to the pull requests that
-// are not open: a clear keeps an open pull request across a new generation, and clears its own
-// stale reading of it beside the generation's other facts (clearGeneration).
+// are not open and carry no end written while their issue worked on another repository: a clear
+// keeps an open pull request across a new generation, and clears its own stale reading of it beside
+// the generation's other facts (clearGeneration). It keeps a row whose close or merge was written
+// on the row alone while its issue worked elsewhere (ended_while_left, MarkPullRequestEndedWhileLeft)
+// too: that end is no fact of the issue's work, so its merge is never the issue's snapshot and its
+// clock fences nothing, and the row and its mark must stand until a return or a link reopens it and
+// a read applies the end in full (ReopenPullRequestsEndedWhileLeft, ReopenPullRequestEndedWhileLeft).
 func notOpen(where string) string {
-	return where + " and state <> 'open'"
+	return where + " and state <> 'open' and not ended_while_left"
 }
 
 // clearPullRequests deletes the pull requests where selects, with args from $1, and keeps each
 // deleted row's clock, in the caller's transaction. It is the one writer of a clear's clocks, so
 // the clock of a deleted row is recorded one way whichever writer deleted it: the clear of a whole
 // generation and the clear a next change makes (ClearChangeGeneration), which take every row of
-// the issues they cover that is not open (notOpen), whichever task's branch it is on, the
+// the issues they cover that is not open, whichever task's branch it is on, but a row whose end
+// was written on it alone while its issue worked on another repository (notOpen), the
 // rename pass's delete of each row a configured rename would hold twice, the issue's row on the
 // old name and that row's branch alone (RenameIssueRepository), which takes the row whatever its
 // state, and the delete of one open row of an issue whose pull request a read of its link or its
@@ -667,18 +672,45 @@ func compareTrue(a, b bool) int {
 // issue it covers, so an issue that held no gate row — the ordinary child of a re-entry, and
 // every member of a re-admitted tree whose architect registered nothing — costs no Dispatch
 // write. A row comes back for each step, so an issue gated on several steps is answered once.
+//
+// The delete takes each step's answer away too. It returns each row it deleted, as scanGate reads
+// it, and the transaction's own time, and with the state events on (PublishState) queues one state
+// change for each issue it emptied, naming each step's designGate from its answer to null
+// (gateChange), in step order (DesignSteps) and due at that time. The switch decides the queue
+// alone, so the delete is one statement either way. This store queues that change itself, as
+// PutGate does, since the state lane is the project's and its wake is the one PublishState was
+// handed.
 func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning issue", key)
+	rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning "+gateColumns+", now()", key)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	emptied, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var due time.Time
+	cleared, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DesignGate, error) { return scanGate(row, &due) })
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	if len(emptied) > 0 {
+	if len(cleared) > 0 {
 		noteRecordWrite(ctx)
 	}
-	slices.Sort(emptied)
-	return slices.Compact(emptied), nil
+	slices.SortFunc(cleared, func(a, b DesignGate) int {
+		return cmp.Or(strings.Compare(a.Issue, b.Issue), cmp.Compare(slices.Index(DesignSteps, a.Step), slices.Index(DesignSteps, b.Step)))
+	})
+	state := s.state.Load()
+	emptied := make([]string, 0, len(cleared))
+	for at := 0; at < len(cleared); {
+		issue := cleared[at].Issue
+		var changes []StateFieldChange
+		for ; at < len(cleared) && cleared[at].Issue == issue; at++ {
+			changes = append(changes, gateChange(cleared[at].Step, &cleared[at], nil)...)
+		}
+		emptied = append(emptied, issue)
+		if state == nil {
+			continue
+		}
+		if err := s.queueStateChange(ctx, tx, state, keyProject(issue), issue, changes, due); err != nil {
+			return nil, fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	return emptied, nil
 }

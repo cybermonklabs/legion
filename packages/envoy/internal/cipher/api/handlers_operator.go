@@ -3,8 +3,9 @@
 // POST /v1/operator/grants/{id}/revoke — a person's own machine logins and live grants, listed and
 // ended from their machine under its machine login (launcherAuth). The grant routes answer as
 // Dispatch's Live grants page does through the UI routes; the machine routes cover the person's
-// own logins alone, their machines' logins and the token logins of the accounts
-// BROKER_POD_OPERATORS maps to them (enroll.Service.OwnLiveCredentials), a subset of Dispatch's
+// own logins alone, their machines' logins, the token logins of the accounts
+// BROKER_POD_OPERATORS maps to them and those of their pods of a role namespace
+// (enroll.Service.OwnLiveCredentials), a subset of Dispatch's
 // machine-logins page, which also lists every service's login, so ending the Legion daemon's
 // login stays a Dispatch sign-in's. Each acts for the calling credential's operator, and each
 // revoke records that machine login as its actor, since its launcher proof, not a Dispatch
@@ -49,8 +50,9 @@ func (s *server) operatorOf(w http.ResponseWriter, cred enroll.Credential) (stri
 
 // listOperatorMachines lists the calling credential's operator's own logins, as
 // GET /v1/launcher-credentials lists them for that person but without any service's login: their
-// machines' logins and the token logins of the accounts BROKER_POD_OPERATORS maps to them
-// (enroll.Service.OwnLiveCredentials), each not revoked, and unexpired or expired with a session
+// machines' logins, the token logins of the accounts BROKER_POD_OPERATORS maps to them and those
+// of their pods of a role namespace (enroll.Service.OwnLiveCredentials), each not revoked, and
+// unexpired or expired with a session
 // still running.
 func (s *server) listOperatorMachines(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	operator, ok := s.operatorOf(w, cred)
