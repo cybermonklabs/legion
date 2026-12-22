@@ -170,14 +170,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	if s.Lingers {
-		// The close of the issue's last merge waits for no merger's completion (R22), so the
-		// merger of a task whose merge still owes it can report after the close: its completion
-		// of the run its task's debt names is answered as already recorded, recording nothing
-		// and changing nothing (lateMergerCompletion). Any other report of a lingering tree is
-		// refused.
-		if lateMergerCompletion(s, t, r, entry, current) {
-			return st.refuse(409, "HANDOFF_ALREADY_RECORDED", alreadyRecordedWords(s.Issue, s.Generation))
-		}
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if r.ReturnTo > 0 {

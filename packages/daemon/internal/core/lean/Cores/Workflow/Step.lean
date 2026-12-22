@@ -1188,8 +1188,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if writesAcceptance s t row then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
   if s.lingers then
-    if lateMergerCompletion s t r entry current then
-      return refuse st 409 "HANDOFF_ALREADY_RECORDED" (alreadyRecordedWords s.issue s.generation)
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
     let words := returnRefusal s.issue t place reported r.returnTo

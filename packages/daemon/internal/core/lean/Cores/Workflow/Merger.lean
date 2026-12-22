@@ -9,11 +9,6 @@ namespace Workflow
 def dropMergerDebt (debts : List MergerDebt) (task : String) : List MergerDebt :=
   debts.filter (fun d => d.task != task)
 
-/-- The exact entry still owed may complete after the last merge closes
-(`workflow/merger.go`, `5a03e5a6`). -/
-def lateMergerCompletion (s : State) (t : Task) (r : Report) (entry : Run) (current : Bool) : Bool :=
-  !current && r.role == Merger && s.mergerOwed.any (fun d => d.task == t.id && d.entry == entry.entry)
-
 def mergerCompleted (st : Stepping) (t : Task) (r : Report) (entry : Run) : Stepping :=
   let receipt : MergerReceipt :=
     { claim := r.claim, commit := r.commit, generation := st.s.generation, entry := entry.entry, task := t.id }
