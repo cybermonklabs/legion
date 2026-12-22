@@ -47,10 +47,13 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 	if err != nil {
 		return 0, err
 	}
+	// Under a watch, the git's process group is the read's while it runs (joined).
+	left := joined(ctx, cmd.Process.Pid)
 	waited := make(chan struct{})
 	var waitErr error
 	go func() {
 		waitErr = cmd.Wait()
+		left()
 		close(waited)
 	}()
 	reader, stop := newPipeReader(ctx, out)
@@ -65,10 +68,19 @@ func (g *Guard) readOutput(ctx context.Context, c child, read func(io.Reader) er
 	// next write fails and it ends, rather than holding up the wait below.
 	_ = out.Close()
 	<-waited
+	// Under a watch (watchProgress) the child's exit is progress, as each read of its output is
+	// (pipeReader.Read).
+	progressed(ctx)
 	if g.onWait != nil {
 		g.onWait(c.argv, waitErr)
 	}
 	switch {
+	// A read a watch stopped (watchProgress) while the reader waited on a git of its own, the
+	// cat-file batch a listing's reader asks for each file, answers that git's stop, which the
+	// reader has said with the file it waited for: the listing's own git is not the read that
+	// went unanswered.
+	case stalledFor(readErr) > 0:
+		return 0, readErr
 	// A read the context's end stopped is a stop like the group's: the child may have exited
 	// before the context ended, and exec then runs no Cancel, so killed alone would not see it.
 	case killed(), readErr != nil && ctx.Err() != nil:
@@ -133,7 +145,17 @@ type pipeReader struct {
 	left    int
 }
 
+// Read is one read of the pipe (pipeReader.read), which under a watch (watchProgress) is progress
+// where it read any byte.
 func (r *pipeReader) Read(p []byte) (int, error) {
+	n, err := r.read(p)
+	if n > 0 {
+		progressed(r.ctx)
+	}
+	return n, err
+}
+
+func (r *pipeReader) read(p []byte) (int, error) {
 	if !r.exited.Load() {
 		n, err := r.file.Read(p)
 		if !errors.Is(err, os.ErrDeadlineExceeded) || r.ctx.Err() != nil || !r.exited.Load() {
