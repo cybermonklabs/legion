@@ -419,7 +419,10 @@ func deref(value *string) string {
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
 // left it, at the sequence of the last event the write made on the issue (issue.updated, or
 // issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
-// for every status it is sent, the issue's own status included.
+// for every status it is sent, the issue's own status included, but one: an undo of the daemon's
+// own acceptance close that a person's later close of an ancestor supersedes, which Dispatch takes
+// and answers with the issue as it stands, writing nothing. That answer names another status than
+// the write's, and returns, beside the issue, a *StatusKept.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	return c.setStatus(ctx, issue, status, "")
 }
@@ -442,7 +445,11 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	}, &response); err != nil {
 		return Issue{}, err
 	}
-	return response.issue(), nil
+	answered := response.issue()
+	if answered.Status != status {
+		return answered, &StatusKept{Asked: status, Issue: answered}
+	}
+	return answered, nil
 }
 
 // SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off

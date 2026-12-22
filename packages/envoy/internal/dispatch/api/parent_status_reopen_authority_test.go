@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -271,12 +272,15 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		setIssueStatus(t, rig.handler, key, "done")
 		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "ISSUE_CLOSED")
 	})
-	// A person's close of an ancestor after the acceptance close keeps the ancestor closed, whatever
-	// credential the person writes with: a cookie records a user actor, and both bearers record a
-	// session actor.
+	// A person's close of an ancestor after the acceptance close supersedes the daemon's undo,
+	// whatever credential the person writes with: a cookie records a user actor, and both bearers
+	// record a session actor that closed_by_person marks. The undo, through either PATCH version,
+	// is an accepted no-change: 200 with the child as it stands, done, and no event on the child or
+	// the ancestor, so nothing that reads them starts work again. A person's reopen of the child
+	// afterwards is a fresh reopen, which repairs the closed ancestor to in_progress.
 	t.Run("superseded-by-a-persons-later-close", func(t *testing.T) {
 		personal := personalTokenHolding(t, rig.database, model.ScopePerson)
-		for _, closer := range []struct {
+		closers := []struct {
 			name  string
 			close func(t *testing.T, key string) *httptest.ResponseRecorder
 		}{
@@ -290,17 +294,34 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 				body := map[string]any{"status": "done", "actor": map[string]any{"kind": "session", "id": "ses_undo_personal"}}
 				return rig.serve(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+key, body, "Bearer "+personal, ""))
 			}},
-		} {
-			t.Run(closer.name, func(t *testing.T) {
-				ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person closes, "+closer.name, "in_progress", "")
-				key := issues.fileIn(t, brokerTestProject, "Acceptance below it, "+closer.name, "in_progress", ancestor)
-				body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
-				requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
-				requireTaken(t, "the person's close of the ancestor", closer.close(t, ancestor), http.StatusOK)
-				requireRefused(t, write(t, key, ownDaemon, fenced(t, key, "in_progress")), http.StatusConflict, "ACCEPTANCE_UNDO_SUPERSEDED")
-				issues.requireIssue(t, key, "done", ancestor)
-				issues.requireIssue(t, ancestor, "done", "")
-			})
+		}
+		for _, version := range []string{"v1", "v2"} {
+			for _, closer := range closers {
+				t.Run(version+"/"+closer.name, func(t *testing.T) {
+					ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person closes, "+version+", "+closer.name, "in_progress", "")
+					key := issues.fileIn(t, brokerTestProject, "Acceptance below it, "+version+", "+closer.name, "in_progress", ancestor)
+					body := map[string]any{"status": "done", "expected_sequence": issueLastSeq(t, rig.database, key), "refuse_open_foreign_children": true}
+					requireTaken(t, "write the daemon's acceptance", write(t, key, ownDaemon, body), http.StatusOK)
+					requireTaken(t, "the person's close of the ancestor", closer.close(t, ancestor), http.StatusOK)
+					before := issueLastSeqs(t, rig.database, key, ancestor)
+
+					undone := rig.serve(agent.presenting(t, http.MethodPatch, "/api/"+version+"/issues/"+key, ownDaemon, fenced(t, key, "in_progress")))
+					requireTaken(t, "the superseded undo", undone, http.StatusOK)
+					if answered := decodeBody[model.Issue](t, undone); answered.Status != "done" || answered.LastSeq != before[key] {
+						t.Errorf("the superseded undo answered %s at sequence %d, want the child as it stands: done at %d", answered.Status, answered.LastSeq, before[key])
+					}
+					if after := issueLastSeqs(t, rig.database, key, ancestor); !maps.Equal(after, before) {
+						t.Errorf("the superseded undo moved the sequences %v to %v, want no event on the child or the ancestor", before, after)
+					}
+					issues.requireIssue(t, key, "done", ancestor)
+					issues.requireIssue(t, ancestor, "done", "")
+
+					reopened := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]string{"status": "todo"}, "alice")
+					requireTaken(t, "a person's fresh reopen of the child", reopened, http.StatusOK)
+					issues.requireIssue(t, key, "todo", ancestor)
+					issues.requireIssue(t, ancestor, "in_progress", "")
+				})
+			}
 		}
 	})
 }

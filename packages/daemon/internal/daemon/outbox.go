@@ -2045,8 +2045,8 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	if err == nil {
 		return false, nil
 	}
-	if payload.Kind == record.ReassertStatusRow && dispatch.AcceptanceUndoSuperseded(err) {
-		r.log.Info("outbox set-back finished without writing: a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
+	if payload.Kind == record.ReassertStatusRow && dispatch.Kept(err) {
+		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
 		return false, r.finishUnwrittenReading(ctx, row, payload)
 	}
 	var refusal *dispatch.Error

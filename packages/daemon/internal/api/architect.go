@@ -2530,8 +2530,8 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 	})
 	var unsettled *ownWriteUnsettled
 	switch {
-	case dispatch.AcceptanceUndoSuperseded(err):
-		s.log.Info("api: acceptance undo wrote nothing: a person later closed an ancestor", "issue", a.issue, "act", a.act)
+	case dispatch.Kept(err):
+		s.log.Info("api: acceptance undo wrote nothing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "issue", a.issue, "act", a.act, "dispatch", back.Status)
 		return ""
 	case errors.Is(err, errStatusMoved):
 		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",

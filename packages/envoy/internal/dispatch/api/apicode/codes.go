@@ -126,7 +126,6 @@ var (
 	AcceptStale                = both("ACCEPT_STALE", http.StatusConflict)
 	AcceptSuperseded           = both("ACCEPT_SUPERSEDED", http.StatusConflict)
 	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict)
-	AcceptanceUndoSuperseded   = both("ACCEPTANCE_UNDO_SUPERSEDED", http.StatusConflict)
 	ActorKind                  = both("ACTOR_KIND", http.StatusBadRequest)
 	ActorSessionMismatch       = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden)
 	// AdvancesInput refuses an `advances` input no relation can be written from, as

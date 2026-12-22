@@ -14,9 +14,10 @@ body: |-
   or the child's project controller can request new work by reopening a closed child in or below a
   listed project. The project's proven Legion daemon can undo its own acceptance close through a
   status-only PATCH with `expected_sequence`. The `issue.closed` event records the status it can
-  restore as `acceptance_previous_status`. A person's later close of an ancestor supersedes that
-  undo (`409 ACCEPTANCE_UNDO_SUPERSEDED`), with a cookie or with a bearer whose credential holds the
-  person scope, whose close event records `closed_by_person`. An authorized reopen moves each closed listed ancestor to
+  restore as `acceptance_previous_status`. Once a person has closed an ancestor after that close,
+  with a cookie or with a bearer whose credential holds the person scope, whose close event records
+  `closed_by_person`, the undo writes nothing and answers `200` with the issue as it stands, so the
+  person's close stays. An authorized reopen moves each closed listed ancestor to
   `in_progress` in the same transaction. A parent can stay in Triage, Icebox or Backlog while its
   children are in work. Repair and ancestor comments name no issue from another project.
   A close of an issue of a listed project now takes the deployment's dependency lock first, as

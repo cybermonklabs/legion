@@ -494,13 +494,12 @@ var (
 	ExternalLinkHeld       = Condition{"external link held by another issue"}
 	// IssueStatusInvalid is an issue status a patch or a search names that is none of the
 	// statuses.
-	IssueStatusInvalid             = Condition{"issue status invalid"}
-	ExternalURLInvalid             = Condition{"external url invalid"}
-	IssueSequenceMoved             = Condition{"issue sequence moved"}
-	ParentLockContended            = Condition{"parent lock contended"}
-	ParentStatusRuleBroken         = Condition{"parent status would be out of line with child status"}
-	AcceptanceUndoAfterPersonClose = Condition{"a person closed an ancestor after the acceptance close"}
-	StatusChangeOptionsInvalid     = Condition{"status change options or fields invalid"}
+	IssueStatusInvalid         = Condition{"issue status invalid"}
+	ExternalURLInvalid         = Condition{"external url invalid"}
+	IssueSequenceMoved         = Condition{"issue sequence moved"}
+	ParentLockContended        = Condition{"parent lock contended"}
+	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
+	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the

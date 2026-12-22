@@ -135,7 +135,6 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
-			apicode.Refusal{Condition: apicode.AcceptanceUndoAfterPersonClose, Code: apicode.AcceptanceUndoSuperseded},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
