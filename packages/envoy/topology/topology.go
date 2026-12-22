@@ -2,7 +2,7 @@
 // source of its settings (Declared). A serving program makes three of them for itself where the
 // hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the webhook listener the CI events
 // stream with ClickHouse's durable and the merge-state bucket, and Dispatch the webhook redelivery
-// bucket.
+// bucket. Each call to Declared returns fresh values that callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -34,6 +34,8 @@ const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
+	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
+	PrivateProjectsBucket = "envoy_private_projects"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -281,10 +283,11 @@ func ciEventsLimit() *ByteLimit {
 	}
 }
 
-// Declared returns the hub's ordered topology: intake's stream and body store after the CI events
-// stream, then the merge-state and webhook redelivery buckets and the presence bucket's stream
-// (presenceStream). The merge-state and webhook redelivery rows take the settings their owning
-// code gives the bucket, so an apply over a bucket that code made changes no more than its copies.
+// Declared returns the hub's ordered topology: the private-projects bucket, intake's stream and
+// body store after the CI events stream, then the merge-state and webhook redelivery buckets and
+// the presence bucket's stream (presenceStream). The merge-state and webhook redelivery rows take
+// the settings their owning code gives the bucket, so an apply over a bucket that code made changes
+// no more than its copies. Each call returns fresh values callers may change.
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
 	return []Store{
@@ -349,6 +352,16 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   PrivateProjectsBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9386",
+			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
 		},
 		{
 			Stream: &nats.StreamConfig{
