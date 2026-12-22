@@ -350,7 +350,9 @@ export async function heightOf(locator: Locator): Promise<number> {
 
 const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
-const PHONE_ASK_BODY_TOP = 56;
+const PHONE_ASK_HEAD_TOP = 56;
+const PHONE_ASK_BODY_TOP = 92;
+const PHONE_ASK_BODY_INSET = 8;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -400,13 +402,24 @@ async function expectPhoneWords(locator: Locator, where: string): Promise<void> 
   expect(top, `${where}: first words at ${top}px`).toBeLessThanOrEqual(PHONE_WORDS_TOP);
 }
 
-/** The opened card starts with its author line; check the question separately. */
+/** The shared card starts just below the one reading strip. Its body follows its own head. */
 async function expectPhoneAskBody(card: Locator, question: string, where: string): Promise<void> {
   await expect(card.getByText(question, { exact: true }), where).toBeVisible();
+  const head = card.locator("[data-ask-card-head]").first();
+  await expect(head, where).toBeVisible();
+  const headBox = await head.boundingBox();
+  if (headBox === null) throw new Error(`${where}: the card head has no box`);
+  expect(headBox.y, `${where}: card head top`).toBeGreaterThanOrEqual(0);
+  expect(headBox.y, `${where}: card head top`).toBeLessThanOrEqual(PHONE_ASK_HEAD_TOP);
   const body = card.locator("[data-ask-body]").first();
   await expect(body, where).toBeVisible();
   const top = await topOf(body);
   expect(top, `${where}: card body at ${top}px`).toBeGreaterThanOrEqual(0);
+  const gap = top - (headBox.y + headBox.height);
+  expect(gap, `${where}: the body does not overlap the card head`).toBeGreaterThanOrEqual(-1);
+  expect(gap, `${where}: only the card's normal body inset follows the head`).toBeLessThanOrEqual(
+    PHONE_ASK_BODY_INSET + 1
+  );
   expect(top, `${where}: card body at ${top}px`).toBeLessThanOrEqual(PHONE_ASK_BODY_TOP);
 }
 
