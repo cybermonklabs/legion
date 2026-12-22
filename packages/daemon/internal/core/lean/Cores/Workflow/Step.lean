@@ -1176,7 +1176,7 @@ verifies, `rejoinAttester` holds the task instead. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    !implements t && (unreadable s t || gateReadLacksHead s t)
+    !implements t && unreadable s t
 
 /-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
 its id, and as main's `returnLacking` words its start (`workflow/attestation.go:787-808` at cybermonklabs/legion#9982's
