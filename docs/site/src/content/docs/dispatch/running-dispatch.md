@@ -879,7 +879,7 @@ names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requ
 else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
 on every transport of the installation, the reading sends nothing with the installation's token
 either, and its line carries that hold as its `error`: a secondary limit another server met, or a
-limit a release before migration `20261222141451` recorded, whose kind no server can tell. A
+limit a release before migration `20261222194400` recorded, whose kind no server can tell. A
 reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read

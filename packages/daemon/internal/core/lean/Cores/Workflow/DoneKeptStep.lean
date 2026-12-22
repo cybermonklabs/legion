@@ -312,7 +312,8 @@ theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.ta
     exact pastOut_keeps (KeepsPast.emit (KeepsPast.keepLost hk))
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact pastOut_keeps (KeepsPast.awaitChildren hk (hk.task ti))
+    exact pastOut_keeps (KeepsPast.awaitChildren
+      (KeepsPast.forgetRunningAgent (task := (s.tasks.getD ti default).id) hk) (hk.task ti))
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
