@@ -732,10 +732,13 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, h⟩ | ⟨ti, stp, since, -, -, h⟩ <;>
-    rw [h]
+  have hE : ∀ ti, Rf s.openRuns s.generation { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } :=
+    fun _ => ⟨List.Sublist.refl _, rfl⟩
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, -, -, -, h⟩ |
+      ⟨ti, stp, since, -, -, h⟩ <;> rw [h]
   · exact runsKept_same s
-  · exact runsKept_of (Rf.enterReady h0)
+  · exact ⟨List.Sublist.refl _, rfl⟩
+  · exact runsKept_of (Rf.enterReady (hE ti))
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=

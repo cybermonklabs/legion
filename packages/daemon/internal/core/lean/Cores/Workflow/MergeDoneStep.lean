@@ -513,8 +513,10 @@ theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine mainOut_of (t := at_) ?_
          repeat' kmn_step)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
-`AwaitAgentRepeat.awaitAgent_cases`. -/
+/-- An `AwaitAgent` changes nothing; or, its agent free, ends the task's wait (`clearHandoffWait`) and, where the core
+does not owe the start yet, owes it at once from the task so cleared (`enterReady`); or holds it in a wait
+(`waitAgent`): `AwaitAgentRepeat.awaitAgent_cases`. The clear writes one task, its wait alone, and a task that waits
+for nothing waits neither for its attestation nor for a verifying (`TaskMain.waitOff`). -/
 theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.Contract s) (hm : MergeContract s) :
     MainOut s (awaitAgent s t start) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
@@ -523,10 +525,22 @@ theorem mainOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hc : Rows.
       EnterMain { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := KeepsMain.fresh_id hk start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  have hw : ∀ ti, (AwaitAgentRepeat.clearedHandoffTask s ti).wait ≠ WaitAttestation ∧
+      (AwaitAgentRepeat.clearedHandoffTask s ti).wait ≠ WaitVerifying := fun ti =>
+    ⟨fun h => absurd (show ("" : String) = WaitAttestation from h) (by decide),
+      fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)⟩
+  have hC : ∀ ti, KeepsMain { s, effects := [], «at» := t }
+      { s := AwaitAgentRepeat.clearHandoffWait s ti, effects := [], «at» := t } := fun ti => by
+    rw [AwaitAgentRepeat.clearHandoffWait_put]
+    exact KeepsMain.put (i := ti) (T := AwaitAgentRepeat.clearedHandoffTask s ti) hk rfl
+      (TaskMain.waitOff (hk.task ti) rfl rfl rfl rfl (hw ti))
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact mainOut_same hc hm []
-  · exact mainOut_of (KeepsMain.enterReady hk (hE ti hT.1))
+  · exact mainOut_of (X := { s := AwaitAgentRepeat.clearHandoffWait s ti, effects := [], «at» := t }) (hC ti)
+  · have hEC : EnterMain { s, effects := [], «at» := t } (AwaitAgentRepeat.clearedHandoffTask s ti) :=
+      EnterMain.waitOff (hE ti hT.1) rfl rfl rfl rfl (hw ti)
+    exact mainOut_of (KeepsMain.enterReady (hC ti) hEC)
   · exact mainOut_of (KeepsMain.waitAgent (KeepsMain.forgetRunningAgent (KeepsMain.mootOwed hk)) (hE ti hT.1))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that

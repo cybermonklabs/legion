@@ -21,17 +21,22 @@ open AwaitAgentRepeat StartAgent StartAgentStep
 verifying), or sets the task's wait. -/
 theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runningAgentsKnown = true) :
     (awaitAgent s at_ start).1.tasks.map (·.id) = s.tasks.map (·.id) := by
-  rcases awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  rcases awaitAgent_cases s at_ start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  · exact endWait_ids s ti
   · by_cases hstp : stp.phase = Merging
     · rcases (owes_merge_fields s at_ start ti stp hstp).2.2.2.1 with h' | h'
-      · rw [h']
-      · have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by
-          have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
-          rw [hT.1] at hf
-          rw [hf.2.2, hT.1]
-        rw [h', hidx]
-        exact C5Frames.map_id_set rfl
-    · rw [(owes_fields s at_ start ti stp hstp).1]
+      · rw [h', endWait_ids]
+      · have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+        rw [hT.1] at hf
+        have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by rw [hf.2.2, hT.1]
+        rw [h']
+        try rw [C5Frames.taskIndex_ids (endWait_ids s ti)]
+        rw [hidx]
+        refine (C5Frames.map_id_set ?_).trans (endWait_ids s ti)
+        unfold endWait putTask
+        rw [C5Frames.getD_set_self hf.1]
+    · rw [(owes_fields s at_ start ti stp hstp).1, endWait_ids]
   · rw [(held_fields s at_ start ti stp since hT hk).1, List.map_set]
     have hti : ti < s.tasks.length := by
       have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])

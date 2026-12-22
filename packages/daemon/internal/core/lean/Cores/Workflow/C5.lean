@@ -3585,6 +3585,7 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
   have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
+  simp only [clearHandoffWait_put]
   generalize hti : taskIndex s.tasks e.agentStart.task = p
   obtain ⟨ti, ok⟩ := p
   dsimp only
@@ -3619,12 +3620,18 @@ theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
     subst hrs
     exact good_nil
   split
-  · -- The agent is free: the start is owed at once, or nothing where the core owes it already.
+  · -- The agent is free: the task's wait ends, and the start is owed at once, or nothing more where the core owes
+    -- it already.
+    have hlink := C5Frames.linked_of_fields (C5Frames.linked_getD (C5Frames.lines_refl s) ti)
+      (u := { s.tasks.getD ti default with wait := "" }) rfl rfl
     split
     · exact good_nil
-    · refine (Ok.enterReady (ok_initAt t hpr) (C5Frames.linked_getD (C5Frames.lines_refl s) ti) ?_ ?_).good
-      · rw [hat, hst]
-      · intro _
+    · refine (Ok.enterReady (ok_update (ok_initAt t hpr) (C5Frames.lines_putTask (C5Frames.lines_refl s) hlink))
+        hlink ?_ ?_).good
+      · show step = (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1
+        rw [hat, hst]
+      · show MergeEntered s e (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
+        intro _
         exact Or.inr (Or.inr (Or.inr (Or.inl ⟨he, hid, hat, _, hmem, rfl, rfl, hrun,
           by rw [hat, hst]; simpa using hok2, by rw [hat, hst]; exact hrole, by rw [hat, hst]; exact hph,
           by rw [hat]; exact hcl⟩)))
@@ -4272,6 +4279,7 @@ theorem await_agent_opens_at_most_one {s : State} {e : Event} (he : e.kind = Eve
   rw [step_awaitAgent_eq he]
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
+  simp only [clearHandoffWait_put]
   generalize hti : taskIndex s.tasks e.agentStart.task = p
   obtain ⟨ti, ok⟩ := p
   dsimp only
@@ -4300,7 +4308,9 @@ theorem await_agent_opens_at_most_one {s : State} {e : Event} (he : e.kind = Eve
   split
   · split
     · simp
-    · have h := Rows.opens_enterReady { s, effects := [], «at» := e.«at» } (s.tasks.getD ti default) step'
+    · have h := Rows.opens_enterReady
+        { s := { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } }, effects := [],
+          «at» := e.«at» } { s.tasks.getD ti default with wait := "" } step'
         e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason default true
         e.agentStart.failed
       simp only [Rows.opens, Rows.count] at h
@@ -4314,6 +4324,7 @@ theorem await_agent_held_changes_nothing : AwaitAgentHeldChangesNothing step := 
   rw [step_awaitAgent_eq he]
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
+  simp only [clearHandoffWait_put]
   generalize hti : taskIndex s.tasks e.agentStart.task = p
   obtain ⟨ti, ok⟩ := p
   dsimp only

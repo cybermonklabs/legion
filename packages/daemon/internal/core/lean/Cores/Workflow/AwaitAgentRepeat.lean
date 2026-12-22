@@ -31,11 +31,24 @@ def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep
         o.role == step.role) Core.EntrySuperseded) (s.tasks.getD ti default).id)
     (s.tasks.getD ti default) step start since
 
-/-- The copy's path of an `AwaitAgent` whose agent is free: the start owed at once, by the call the release of its
-wait makes (`agentAvailable`'s `enterReady`, `fromAgentWait` true). -/
+/-- The free branch's wait-only update, written as a list update for the frame proofs. -/
+def endWait (s : State) (ti : Nat) : State :=
+  { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } }
+
+abbrev clearHandoffWait := endWait
+
+abbrev clearedHandoffTask (s : State) (ti : Nat) : Task :=
+  { s.tasks.getD ti default with wait := "" }
+
+theorem clearHandoffWait_put (s : State) (ti : Nat) :
+    clearHandoffWait s ti = { s with tasks := putTask s.tasks ti (clearedHandoffTask s ti) } := rfl
+
+/-- The copy's path of an `AwaitAgent` whose agent is free and whose start the core does not owe yet: the task's wait
+ended (`endWait`), then the start owed at once, by the call the release of its wait makes (`agentAvailable`'s
+`enterReady`, `fromAgentWait` true). -/
 def owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
-  enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-    start.report start.reason default true start.failed
+  enterReady { s := endWait s ti, effects := [], «at» := at_ } { s.tasks.getD ti default with wait := "" } step
+    start.claim start.movedBack start.report start.reason default true start.failed
 
 /-- No claim of the step's agent holds it and no earlier waiter does: the copy's `startBusy` is false. -/
 def Free (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
@@ -90,13 +103,59 @@ theorem pass_none (s : State) (t : Task) :
       simp only [hg, ht, hp, bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ↓reduceIte, h2]
       split <;> exact hl _ hr
 
+/-- `l.set i` of the element `l.getD i` holds there is `l`. -/
+theorem set_getD_self (l : List Task) (i : Nat) : l.set i (l.getD i default) = l := by
+  by_cases h : i < l.length
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some]
+    exact List.set_getElem_self h
+  · exact List.set_eq_of_length_le (by omega)
+
+/-- `endWait` changes no task's id. -/
+theorem endWait_ids (s : State) (ti : Nat) : (endWait s ti).tasks.map (·.id) = s.tasks.map (·.id) := by
+  unfold endWait putTask
+  rw [List.map_set]
+  have h := congrArg (List.map (·.id)) (set_getD_self s.tasks ti)
+  rw [List.map_set] at h
+  exact h
+
+/-- Where the task at `ti` waits for nothing already, `endWait` changes nothing. -/
+theorem endWait_idle (s : State) (ti : Nat) (h : (s.tasks.getD ti default).wait = "") : endWait s ti = s := by
+  have hx : ∀ x : Task, x.wait = "" → { x with wait := "" } = x := by
+    intro x hx
+    cases x
+    simp_all
+  unfold endWait putTask
+  rw [hx _ h, set_getD_self]
+
+section endWaitFields
+variable (s : State) (ti : Nat)
+@[simp] theorem endWait_runningAgentsKnown : (endWait s ti).runningAgentsKnown = s.runningAgentsKnown := rfl
+@[simp] theorem endWait_runningAgents : (endWait s ti).runningAgents = s.runningAgents := rfl
+@[simp] theorem endWait_ownArchitect : (endWait s ti).ownArchitect = s.ownArchitect := rfl
+@[simp] theorem endWait_owed : (endWait s ti).owed = s.owed := rfl
+@[simp] theorem endWait_agentWaiters : (endWait s ti).agentWaiters = s.agentWaiters := rfl
+@[simp] theorem endWait_generation : (endWait s ti).generation = s.generation := rfl
+@[simp] theorem endWait_lastEffect : (endWait s ti).lastEffect = s.lastEffect := rfl
+@[simp] theorem endWait_openRuns : (endWait s ti).openRuns = s.openRuns := rfl
+@[simp] theorem endWait_runs : (endWait s ti).runs = s.runs := rfl
+@[simp] theorem endWait_issue : (endWait s ti).issue = s.issue := rfl
+@[simp] theorem endWait_owner : (endWait s ti).owner = s.owner := rfl
+end endWaitFields
+
+/-- A task of `endWait s ti` is a task of `s`, or the task at `ti` with its wait ended. -/
+theorem mem_endWait {s : State} {ti : Nat} {u : Task} (hu : u ∈ (endWait s ti).tasks) :
+    u ∈ s.tasks ∨ u = { s.tasks.getD ti default with wait := "" } := by
+  unfold endWait putTask at hu
+  exact List.mem_or_eq_of_mem_set hu
+
 /-- Where the core owes the start already, an `AwaitAgent` whose guard passes and whose agent is free changes
-nothing: the owe is the live start. -/
+nothing but the task's wait, which it ends (`endWait`): the owe is the live start, and a task whose start is owed
+waits for nothing (LEGION's rule of 2026-12-18 08:34Z, the free branch ends the wait, applied to the whole branch). -/
 theorem awaitAgent_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hT : Takes s start ti step) (hf : Free s start ti step) (hO : Owing s start ti step)
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
       w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
-    awaitAgent s at_ start = (s, []) := by
+    awaitAgent s at_ start = (endWait s ti, []) := by
   obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
@@ -122,21 +181,37 @@ theorem awaitAgent_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   rw [← hL'] at hP
   rw [hP]
   dsimp only
+  simp only [Workflow.clearHandoffWait_put]
   have hfree : startBusy s (s.tasks.getD ti default) step start.claim = false := hf
   have howed : (s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
       o.place == (s.tasks.getD ti default).«at» && o.role == step.role && o.claim == start.claim) = true := hO
-  simp only [hfree, Bool.not_false, ↓reduceIte, howed, ↓reduceIte]
+  simp only [hfree, Bool.not_false, ↓reduceIte]
+  simp only [howed, ↓reduceIte]
+  rfl
 
-/-- An `AwaitAgent` changes nothing, owes its start at once where the agent is free and the core owes it no start
-there, or holds it in a wait where the agent is busy; the last two with the guard passed. -/
+/-- Where the core owes the start already and the task waits for nothing, an `AwaitAgent` whose guard passes and
+whose agent is free changes nothing. -/
+theorem awaitAgent_owing_idle (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
+    (hT : Takes s start ti step) (hf : Free s start ti step) (hO : Owing s start ti step)
+    (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
+      w.episode ≠ 0 → invalidAgentWait s w ≠ "") (hidle : (s.tasks.getD ti default).wait = "") :
+    awaitAgent s at_ start = (s, []) := by
+  rw [awaitAgent_owing s at_ start ti step hT hf hO hn, endWait_idle s ti hidle]
+
+/-- An `AwaitAgent` changes nothing; or, the guard passed and the agent free, ends the task's wait and changes nothing
+else where the core owes the start already, else ends the wait and owes its start at once; or, the guard passed and
+the agent busy, holds the start in a wait. -/
 theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
     awaitAgent s at_ start = (s, []) ∨
+      (∃ (ti : Nat) (step : LineStep), Takes s start ti step ∧ Free s start ti step ∧ Owing s start ti step ∧
+        awaitAgent s at_ start = (endWait s ti, [])) ∨
       (∃ (ti : Nat) (step : LineStep), Takes s start ti step ∧ Free s start ti step ∧ ¬ Owing s start ti step ∧
         awaitAgent s at_ start = ((owes s at_ start ti step).s, (owes s at_ start ti step).effects)) ∨
       (∃ (ti : Nat) (step : LineStep) (since : Core.Time), Takes s start ti step ∧ ¬ Free s start ti step ∧
         awaitAgent s at_ start = ((held s at_ start ti step since).s, (held s at_ start ti step since).effects)) := by
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
+  simp only [Workflow.clearHandoffWait_put]
   generalize hti : taskIndex s.tasks start.task = p
   obtain ⟨ti, ok⟩ := p
   dsimp only
@@ -166,7 +241,7 @@ theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
   · rw [h]
     dsimp only
     by_cases hb : startBusy s (s.tasks.getD ti default) step start.claim = true
-    · refine Or.inr (Or.inr ⟨ti, step, L.2, hT, ?_, ?_⟩)
+    · refine Or.inr (Or.inr (Or.inr ⟨ti, step, L.2, hT, ?_, ?_⟩))
       · unfold Free; rw [hb]; exact Bool.noConfusion
       · simp only [hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
         rfl
@@ -174,10 +249,11 @@ theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
       simp only [hb, Bool.not_false, ↓reduceIte]
       by_cases ho : (s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
           o.place == (s.tasks.getD ti default).«at» && o.role == step.role && o.claim == start.claim) = true
-      · simp only [ho, ↓reduceIte]
-        exact Or.inl trivial
+      · refine Or.inr (Or.inl ⟨ti, step, hT, hb, ho, ?_⟩)
+        simp only [ho, ↓reduceIte]
+        rfl
       · simp only [Bool.not_eq_true] at ho
-        refine Or.inr (Or.inl ⟨ti, step, hT, hb, ?_, ?_⟩)
+        refine Or.inr (Or.inr (Or.inl ⟨ti, step, hT, hb, ?_, ?_⟩))
         · unfold Owing; rw [ho]; exact Bool.noConfusion
         · simp only [ho, Bool.false_eq_true, ↓reduceIte]
           rfl
@@ -260,6 +336,7 @@ theorem awaitAgent_owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (
   rw [← hL'] at hP
   rw [hP]
   dsimp only
+  simp only [Workflow.clearHandoffWait_put]
   simp only [hfree, Bool.not_false, ↓reduceIte, howed, Bool.false_eq_true]
   rfl
 
@@ -461,11 +538,11 @@ def AwaitAgentAgainChangesNothing (stepFn : State → Event → State × List Ef
     (∃ f ∈ (stepFn s e).2, f.kind = EffectAwaitAgent) →
     stepFn (stepFn s e).1 e = ((stepFn s e).1, [])
 
-/-- The entry a free agent's start makes leaves the start owed, and leaves the tasks and the held starts as they
-were, so the same hand-off again finds it owed. -/
+/-- The entry a free agent's start makes leaves the start owed, the tasks as `endWait` left them (the task's wait
+ended) and the held starts as they were, so the same hand-off again finds it owed. -/
 theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hm : step.phase ≠ Merging) :
-    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∧
+    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = (endWait s ti).tasks ∧
     (AwaitAgentRepeat.owes s at_ start ti step).s.agentWaiters = s.agentWaiters ∧
     ((AwaitAgentRepeat.owes s at_ start ti step).s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
       o.place == (s.tasks.getD ti default).«at» && o.role == step.role &&
@@ -478,8 +555,9 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     intro x u st' c; unfold rememberRunningAgent; split <;> rfl
   refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
   unfold AwaitAgentRepeat.owes
-  rw [enterReady_agent_owe { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
+  rw [enterReady_agent_owe { s := endWait s ti, effects := [], «at» := at_ } { s.tasks.getD ti default with wait := "" }
+    step start.claim start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl)
+    (by rw [hm']; rfl)]
   simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   rw [hte, hre]
   simp [List.any_append]
@@ -487,8 +565,9 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
 /-- The entry a free agent's start makes writes no `await_agent`: it owes the start, it does not hold it. -/
 theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) :
     ∀ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind ≠ EffectAwaitAgent := by
-  have h := Rows.awaits_enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed
+  have h := Rows.awaits_enterReady { s := endWait s ti, effects := [], «at» := at_ }
+    { s.tasks.getD ti default with wait := "" } step start.claim start.movedBack start.report start.reason default true
+    start.failed
   simp only [Rows.count] at h
   intro g hg hk
   have hz : ((AwaitAgentRepeat.owes s at_ start ti step).effects.countP fun e => e.kind == EffectAwaitAgent) = 0 := by
@@ -510,8 +589,9 @@ theorem not_free_not_merging {s : State} {start : Owe} {ti : Nat} {step : LineSt
 theorem owes_owe_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hm : step.phase ≠ Merging) :
     ∃ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind = EffectOweTask := by
-  have h := Rows.owes_enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed hm
+  have h := Rows.owes_enterReady { s := endWait s ti, effects := [], «at» := at_ }
+    { s.tasks.getD ti default with wait := "" } step start.claim start.movedBack start.report start.reason default true
+    start.failed hm
   simp only [Rows.count] at h
   have hpos : 0 < (AwaitAgentRepeat.owes s at_ start ti step).effects.countP
       (fun e => e.kind == EffectOweTask) := by
@@ -534,9 +614,15 @@ theorem await_agent_again_changes_nothing : AwaitAgentAgainChangesNothing step :
   intro s e he hId hw0
   rw [step_awaitAgent_eq he, step_awaitAgent_eq he]
   rw [step_awaitAgent_eq he] at hw0
-  rcases awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hF, hO, h⟩ | ⟨ti, stp, since, hT, hb, h⟩
+  rcases awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, -, -, -, h⟩ | ⟨ti, stp, hT, hF, hO, h⟩ |
+      ⟨ti, stp, since, hT, hb, h⟩
   · rw [h]
     exact h
+  · -- The agent was free and the start owed already: the step only ended the wait and wrote no `await_agent`.
+    exfalso
+    rw [h] at hw0
+    obtain ⟨f, hfm, -⟩ := hw0
+    simp at hfm
   · -- The agent was free: the step owed the start and wrote no `await_agent`, so `hw0` cannot hold.
     exfalso
     rw [h] at hw0
@@ -574,7 +660,11 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
     (h0 : ∃ f ∈ (step s e).2, f.kind = EffectAwaitAgent ∧ f.id = 0) :
     ∃ f ∈ (step (step s e).1 e).2, f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask := by
   rw [step_awaitAgent_eq (s := s) he] at h0 ⊢
-  rcases awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hF, hO, h⟩ | ⟨ti, stp, since, hT, hb, h⟩
+  rcases awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, -, -, -, h⟩ | ⟨ti, stp, hT, hF, hO, h⟩ |
+      ⟨ti, stp, since, hT, hb, h⟩
+  · rw [h] at h0
+    obtain ⟨f, hf, -⟩ := h0
+    simp at hf
   · rw [h] at h0
     obtain ⟨f, hf, -⟩ := h0
     simp at hf
