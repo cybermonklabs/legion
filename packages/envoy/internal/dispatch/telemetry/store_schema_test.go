@@ -263,19 +263,21 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // public projects and private repositories those views read; githubUseEngine, which it reads
 // through github_use_hourly and github_refused_hourly; the deployment's repository list,
 // code_repositories, which can name private projects and repositories and has no view; the
-// timeline's tables and views, each view of which it reads through its public view; and the views
+// timeline's tables and views, each view of which it reads through its public view; the views
 // of the versions, prompts and blockers migration, of the acceptance and edges migration and of the
-// project deploys migration, each of which it reads through its public view; and the prerequisite
+// project deploys migration, each of which it reads through its public view; the prerequisite
 // edges migration's records and waits, which it reads only as edges through
-// issue_blocked_by_edges_public. events.github_rate's malformed count, events.github_rate_malformed,
-// names no project, and legion_reader reads it.
+// issue_blocked_by_edges_public; and the step and repository CI views, each of which it reads
+// through its public view, and their inputs. events.github_rate's malformed count,
+// events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths"}, timelineViews, versionsBlockersViews, acceptanceEdgesViews,
-	projectDeploysViews, prerequisiteEdgesObjects)
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths",
+	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves"}, timelineViews,
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews)
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, and the visit versions of
@@ -304,10 +306,17 @@ var projectDeploysViews = []string{"project_deploys"}
 // pull requests of projects not marked public.
 var prerequisiteEdgesObjects = []string{"pull_request_prerequisite_records", "pull_request_prerequisites"}
 
+// repositoryCIViews are the repository CI views of 20261222110830_repository_ci; each has a public
+// view, <name>_public, that legion_reader reads.
+var repositoryCIViews = []string{"repository_ci_runs", "repository_ci_jobs", "repository_ci_job_times", "repository_ci_queue_times",
+	"repository_ci_queue_removals", "repository_ci_rework", "repository_ci_rework_summary", "repository_ci_runner_minutes",
+	"repository_ci_merges", "repository_ci_waits", "repository_ci_wait_summary", "repository_ci_wait_parts",
+	"repository_ci_wait_part_ranks", "repository_ci_r5_counts", "repository_ci_ceilings", "repository_ci_completeness"}
+
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
-// them reads no issue, as no project is named NONE.
+// them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
-	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'"}
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
 
 // sampleArguments gives each parameterized view of the store the argument list a read of it takes,
 // with a sample value (sampleValues) for each parameter system.tables lists for it
@@ -365,7 +374,8 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		made = append(made, lane.view)
 	}
 	made = append(made, repositoryViews...)
-	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews) {
+	made = append(made, "ci_job_steps_public")
+	for _, view := range slices.Concat(timelineViews, versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, repositoryCIViews) {
 		made = append(made, view+"_public")
 	}
 	for _, want := range made {
