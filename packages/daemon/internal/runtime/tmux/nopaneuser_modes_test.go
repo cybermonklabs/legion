@@ -24,8 +24,9 @@ import (
 // os.MkdirAll alone, as it always was, and one that stands keeps the mode and the owner it has:
 // a directory an operator widened on purpose stays widened, and one another user owns fails no
 // launch. A directory made fresh is 0700 less the umask either way, which the row sets itself.
+//
+//nolint:paralleltest // it sets the process umask, which every file and directory made beside it would take.
 func TestWithNoPaneUserEachDirectoryKeepsTheModeItsWriterAlwaysLeft(t *testing.T) {
-	// Not parallel: it sets the process umask, which every file and directory made beside it would take.
 	previous := syscall.Umask(0o022)
 	t.Cleanup(func() { syscall.Umask(previous) })
 	var modes paneuser.Modes
