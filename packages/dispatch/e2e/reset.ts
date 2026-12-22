@@ -34,7 +34,7 @@ const tables = [
   "legion_reads",
   "legion_settings",
   "delivery_settings",
-  // The search bar's new-issue label and session (migration 20261222155211), which overrides the
+  // The search bar's new-issue label and session (migration 20261222194901), which overrides the
   // server's environment once a row is stored: a row a scenario left would route the next
   // scenario's new issues to its session.
   "new_issue_settings",
