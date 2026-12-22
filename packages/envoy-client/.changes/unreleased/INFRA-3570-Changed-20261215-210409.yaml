@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A `409 PARENT_STATUS_CONFLICT` prints what to do next under Dispatch's one rule, a closed issue
+  has no open issue below it. A create or a reparent refused for a closed parent says to reopen
+  that parent first with `dispatch issue-update --issue <PARENT> --status in_progress`, which also
+  moves each closed issue above it to `in_progress`, then to run the call again, or to file the
+  issue under an open parent or none. A close refused for an open child names `--unlink-children`
+  and `--include-children`; one refused for an open issue below a closed child (relation
+  `descendant`) names `--include-children` and says `--unlink-children` leaves that issue. A
+  reparent refused beside a close is told to run the reparent first, since a closed issue takes no
+  parent, and the close after it. The advice for a status change refused for its parent, and for a
+  fenced call split in two, is gone: Dispatch no longer refuses those calls.
+time: 2026-12-15T21:04:09Z
+custom:
+  Issue: INFRA-3570
