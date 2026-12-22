@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -155,12 +156,12 @@ func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T)
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			closedChild(t, rig, true)
-			applyStatus := func(rig *waitRig, issue record.Issue, typ, status, login string) {
+			applyStatus := func(rig *waitRig, issue record.Issue, typ, status, actorKind, actorID string) {
 				t.Helper()
 				seq := issue.LastDispatchSeq + 1
 				raw, err := json.Marshal(map[string]any{
 					"id": seq, "issue_key": issue.Key, "seq": seq, "type": typ, "notify": true,
-					"actor": map[string]string{"kind": "user", "id": login},
+					"actor": map[string]string{"kind": actorKind, "id": actorID},
 					"payload": map[string]any{"key": issue.Key, "status": status, "title": issue.Title,
 						"parent": issue.Parent, "rank": issue.Rank, "resolved_repo": issue.Repo,
 						"claim": nil, "changed": []string{"status"}},
@@ -170,11 +171,11 @@ func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T)
 				}
 				fact, _, err := intake.DecodeDispatchEvent(issue.Project, issue.Key, raw)
 				if err != nil || fact == nil {
-					t.Fatalf("decode %s by %q: got %T, error %v", typ, login, fact, err)
+					t.Fatalf("decode %s by %q: got %T, error %v", typ, actorID, fact, err)
 				}
 				rig.fact(fact)
 			}
-			applyStatus(rig, rig.issue(waitChild), "issue.updated", "todo", tc.todoLogin)
+			applyStatus(rig, rig.issue(waitChild), "issue.updated", "todo", "user", tc.todoLogin)
 			started := rig.started(waitChild, changeGeneration, 1)
 			requests := rig.requests(waitChild)
 			if len(requests) != 1 || requests[0].id != started.NextChangeRequestID {
@@ -189,12 +190,21 @@ func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T)
 			}
 			restarted := newWaitRigOn(t, rig.pool, "")
 			restarted.now, restarted.facts = rig.now, rig.facts
-			applyStatus(restarted, started, "issue.closed", "done", "requeſter")
+			applyStatus(restarted, started, "issue.closed", "done", "user", "requeſter")
 			held := restarted.issue(waitChild)
 			if got := restarted.requests(waitChild); held.NextChange != changeGeneration || len(got) != 1 || got[0].withdrawn != "" {
 				t.Fatalf("different person's close left change %d, requests %+v; want the change and its request open", held.NextChange, got)
 			}
-			applyStatus(restarted, held, "issue.closed", "done", tc.doneLogin)
+			// Dispatch must restore todo before another person's done can change its status.
+			if held.DispatchStatus != "done" || restarted.reassertions(waitChild, "todo") != 1 {
+				t.Fatalf("the refused close left Dispatch at %s with %d restores to todo; want done with one restore", held.DispatchStatus, restarted.reassertions(waitChild, "todo"))
+			}
+			applyStatus(restarted, held, "issue.updated", "todo", "session", dispatch.DaemonSession(waitChild))
+			restored := restarted.issue(waitChild)
+			if restored.DispatchStatus != "todo" || restored.NextChange != changeGeneration {
+				t.Fatalf("the daemon's restore left Dispatch at %s with change %d; want todo and unchanged generation", restored.DispatchStatus, restored.NextChange)
+			}
+			applyStatus(restarted, restored, "issue.closed", "done", "user", tc.doneLogin)
 			if got := restarted.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
 				t.Fatalf("the initiator's close left phase %s, change %d; want done and no open change", got.Phase, got.NextChange)
 			}
