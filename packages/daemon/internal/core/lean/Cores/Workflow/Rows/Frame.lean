@@ -405,7 +405,7 @@ private theorem markApprovalRerunUnavailable_tasks (st : Stepping) :
   split <;> rfl
 
 private theorem carryLegacyApproval_tasks_noSite (st : Stepping) (ti : Nat) (head : String) (discarded : Bool)
-    (h : (legacyReviewPlace (st.s.tasks.getD ti default) (mergePlace (st.s.tasks.getD ti default))).1 = 0) :
+    (h : legacyReviewPlace (st.s.tasks.getD ti default) (mergePlace (st.s.tasks.getD ti default)) = (0, false)) :
     (carryLegacyApproval st ti head discarded).s.tasks = st.s.tasks := by
   unfold carryLegacyApproval
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, h, beq_self_eq_true, Bool.true_or, ↓reduceIte]
@@ -419,18 +419,30 @@ theorem carryLegacyApproval_tasks (st : Stepping) (ti : Nat) (head : String) (di
   dsimp only
   let t := st.s.tasks.getD ti default
   cases h : !isStepPlace t (rolePlace t Reviewer) || rolePlace t Reviewer >= t.«at»
-  · have hp : (legacyReviewPlace t (mergePlace t)).1 = rolePlace t Reviewer := by
+  · have hp : legacyReviewPlace t (mergePlace t) =
+        (rolePlace t Reviewer, rolePlace t Reviewer < mergePlace t && typedStaleStep (stepAt t (rolePlace t Reviewer)).1 false) := by
       simp only [legacyReviewPlace, h, Bool.false_eq_true, ↓reduceIte]
     unfold carryLegacyApproval
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hp]
-    repeat' first
-      | exact Or.inl rfl
-      | exact Or.inl (markApprovalRerunUnavailable_tasks _)
-      | (rw [rerunAgain_tasks]; exact Or.inr rfl)
-      | split
+    split
+    · exact Or.inl rfl
+    split
+    · exact Or.inl rfl
+    split
+    · exact Or.inl (markApprovalRerunUnavailable_tasks _)
+    split
+    · exact Or.inl rfl
+    split
+    · exact Or.inl rfl
+    split
+    · exact Or.inl rfl
+    split
+    · rw [rerunAgain_tasks]
+      exact Or.inr rfl
+    · exact Or.inl rfl
   · apply Or.inl
     apply carryLegacyApproval_tasks_noSite
-    change (legacyReviewPlace t (mergePlace t)).1 = 0
+    change legacyReviewPlace t (mergePlace t) = (0, false)
     simp only [legacyReviewPlace, h, ↓reduceIte]
 
 theorem discardUnbackedApproval_tasks (st : Stepping) (task : Task) :
@@ -479,11 +491,11 @@ theorem carryLegacyApproval_changed_site (st : Stepping) (ti : Nat) (head : Stri
   let t := st.s.tasks.getD ti default
   cases h : !isStepPlace t (rolePlace t Reviewer) || rolePlace t Reviewer >= t.«at»
   · obtain ⟨hstep, hbefore⟩ := Bool.or_eq_false_iff.mp h
-    refine ⟨by simpa using hstep, ?_⟩
-    have hn : ¬ t.«at» ≤ rolePlace t Reviewer := by simpa using hbefore
-    omega
+    change isStepPlace t (rolePlace t Reviewer) = true ∧ rolePlace t Reviewer < t.«at»
+    have hn : ¬ t.«at» ≤ rolePlace t Reviewer := of_decide_eq_false hbefore
+    exact ⟨by simpa only [Bool.not_eq_false'] using hstep, Int64.not_le.mp hn⟩
   · apply (changed (carryLegacyApproval_tasks_noSite st ti head discarded ?_)).elim
-    change (legacyReviewPlace t (mergePlace t)).1 = 0
+    change legacyReviewPlace t (mergePlace t) = (0, false)
     simp only [legacyReviewPlace, h, ↓reduceIte]
 
 theorem checkMergerApproval_changed_site (st : Stepping) (ti : Nat)
@@ -805,6 +817,20 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
     tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
+private theorem prepareDeferredApprovalRerun_frame (st : Stepping) (i : Nat) :
+    let t := st.s.tasks.getD i default
+    let p := prepareDeferredApprovalRerun st i t
+    key p.1 = key t ∧ Frame i st.s.tasks p.2.s.tasks := by
+  unfold prepareDeferredApprovalRerun
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  split
+  · exact ⟨rfl, Frame.refl _ _⟩
+  split
+  · exact ⟨rfl, Frame.refl _ _⟩
+  split
+  · exact ⟨rfl, Frame.of_eq (markApprovalRerunUnavailable_tasks _)⟩
+  · exact ⟨rfl, Frame.put rfl⟩
+
 /-- `enter` writes at most the task at its id's index, keeping its key. -/
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
@@ -833,24 +859,29 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
           simp only [tellEnded_tasks, waitAgent_tasks, mootOwed_tasks]
           rw [hself]
           exact Frame.put rfl
-      · have := enterReady_frame st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
-          (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
-          mb c reason ended false default (by rw [hself])
-        rw [hself] at this
-        have hpost := afterEntry_frame
-          (enterReady st2 (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-              (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
-            (claimOf st2.s (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-              (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
-            mb c reason ended false default)
-          (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-          (stepAt (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)
-            (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»).1
-        rw [this.taskIndex, hself] at hpost
-        exact this.trans hpost
+      · let i := (taskIndex st.s.tasks t.id).1
+        let u := st2.s.tasks.getD i default
+        let line := (stepAt u u.«at»).1
+        let claim := claimOf st2.s u u.«at»
+        let p := if line.phase == Merging then prepareDeferredApprovalRerun st2 i u else (u, st2)
+        have hp : key p.1 = key u ∧ Frame i st2.s.tasks p.2.s.tasks := by
+          unfold p
+          split
+          · exact prepareDeferredApprovalRerun_frame st2 i
+          · exact ⟨rfl, Frame.refl _ _⟩
+        have hid : p.1.id = u.id := congrArg Prod.fst hp.1
+        have hindex : (taskIndex p.2.s.tasks p.1.id).1 = i := by
+          rw [hid, hp.2.taskIndex]
+          exact hself
+        have hkey : key p.1 = key (p.2.s.tasks.getD (taskIndex p.2.s.tasks p.1.id).1 default) := by
+          rw [hindex]
+          exact hp.1.trans (hp.2.key_eq i).symm
+        let ready := enterReady p.2 p.1 line claim mb c reason ended false default
+        have hready : Frame i p.2.s.tasks ready.s.tasks := by
+          simpa only [hindex] using enterReady_frame p.2 p.1 line claim mb c reason ended false default hkey
+        have hpost := afterEntry_frame ready p.1 line
+        rw [hready.taskIndex, hindex] at hpost
+        change Frame i st2.s.tasks (afterEntry ready p.1 line).s.tasks
+        exact hp.2.trans (hready.trans hpost)
 
 end Workflow.Rows
