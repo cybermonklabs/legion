@@ -269,7 +269,8 @@ This release refuses every join written with `+`, through the same plan check us
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
 
 A plan can name several tasks and their `needs`.
-A task starts after the tasks it needs pass their steps.
+A task starts after the tasks it needs pass their steps, except for a need that merges by itself.
+A task that attests such a need starts after its steps pass; any other task starts only after that merge.
 It takes `legion/<KEY>` for `default` if no other task holds that branch, or `legion/<KEY>.<task slug>` otherwise, so a check can name the branch before the task starts.
 A task keeps its recorded branch, including the branch of an existing pull request.
 A later task can join the work of its needed tasks for testing and review.
@@ -280,7 +281,7 @@ For example, a test task that needs `api` and `ui` can list only `api` in `attes
 Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
 A testing or review step attests its own task once the task's last implementation step is behind it, then each other implementing task listed in `attests`.
 Before that implementation step, it attests only the listed tasks.
-Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need.
+Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
 A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
 Reordering an `attests` list does not count as changing the task.
 A later plan version cannot add or remove an attester of a running, held, or passed task.

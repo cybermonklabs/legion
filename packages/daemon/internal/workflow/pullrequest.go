@@ -1373,8 +1373,9 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 }
 
 // openStackedChecks advances the waits a merge may carry (stackedBasesCarriedBy). A wait
-// on the merged branch follows that merge through any later bases (carryWait). For a wait
-// on another task branch, GitHub must show that the merging task's head contains the
+// on the merged branch follows that merge through later bases (carryWait). A merge that strands
+// the change on a join branch spends the wait instead and tells the architect (strandedNotice).
+// For a wait on another task branch, GitHub must show that the merging task's head contains the
 // change (readStackedCarry). Each wait belongs to one merged pull request, identified by
 // StackedCheckWait.Branch.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {

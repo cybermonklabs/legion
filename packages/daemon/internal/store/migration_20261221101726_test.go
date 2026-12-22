@@ -51,6 +51,13 @@ func TestPlanTaskAttestsMigrationKeepsTheOldImplementationInputs(t *testing.T) {
 		from plan_tasks order by generation, task`); !slices.Equal(got, want) {
 		t.Fatalf("legacy selections = %q, want %q", got, want)
 	}
+	// The backfill above runs on the old schema. The current reader also needs these later
+	// columns to read the migrated plan.
+	applyVersion(t, st, carriedTaskAttestationsVersion)
+	applyVersion(t, st, startFreshVersion)
+	applyVersion(t, st, taskMergerDebtsVersion)
+	applyVersion(t, st, planNeedsRecordedVersion)
+	applyVersion(t, st, taskStartedBaseVersion)
 	if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		planned, err := record.NewStore().Plan(ctx, tx, "LEGION-208", 1)
 		if err != nil {

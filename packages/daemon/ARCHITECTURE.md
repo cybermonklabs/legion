@@ -88,7 +88,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
-  It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
+  It may hold several tasks. A task with `merges="true"`, or one no other task needs, merges its own pull request.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
   A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
@@ -108,7 +108,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.
   A testing or review step attests its own task when it follows that task's last implementation step. It also attests each other task with an implementation step listed in its task's `attests`.
   A need alone adds no wait for an attester.
-  The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need.
+  The workflow refuses a plan whose `attests` names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
