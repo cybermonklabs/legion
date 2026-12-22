@@ -85,8 +85,10 @@ go_srcs(
 # The models command validates the whole manifest, so the copy also holds every other model's code
 # paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
 # internal/dispatch/githubapp, cmd/listener and cmd/dispatch), the revocation model's directory,
-# the ciphertoken package with ciphertokentest below it, and the delivery-promise models'
-# listenerwire/native with its replay package, modelreplay/deliverypromise.
+# the ciphertoken package with ciphertokentest below it, the delivery-promise models'
+# listenerwire/native with its replay package, modelreplay/deliverypromise, the role-epoch model's
+# internal/store with its replay package, modelreplay/roleepoch, and the fixture model's replay
+# package, modelreplay/fixturelock.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
