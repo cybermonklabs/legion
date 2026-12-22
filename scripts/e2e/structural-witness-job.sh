@@ -73,11 +73,14 @@
 # each; a row of the merge base that matches no row of the head is printed as `  unmatched row:
 # <processes> process(es): <title> is <status> at the merge base, and the head has no row of that
 # title`, then `  unmatched rows: <count>`, recorded in summary.json as unmatched, and makes the
-# run one that could not run. The controls, the row coverage, the comparisons and every other guard
-# hold as in a run of the check's rows, and it reads pinned cache objects alone as a check run does,
-# but it is no check run: it holds no row to its expectation, so c-structural counts none. Its
-# verdict line reads `<verdict> (not c-structural's run: --rows all judges each row against the
-# merge base; regressions: <count>)`. It takes both sides.
+# run one that could not run. A process count is judged only where every shard of both sides ran
+# its rows and left their report; otherwise it prints `  <processes> process(es): not judged,
+# since ...`, and the row coverage gives the run its verdict, 3 where such a shard reached no
+# verdict. The controls, the row coverage, the comparisons and every other guard hold as in a run
+# of the check's rows, and it reads pinned cache objects alone as a check run does, but it is no
+# check run: it holds no row to its expectation, so c-structural counts none. Its verdict line
+# reads `<verdict> (not c-structural's run: --rows all judges each row against the merge base;
+# regressions: <count>)` where it has no --grep. It takes both sides.
 #
 # Every result depends on this file's bytes, so it runs only from a checkout of the commit it
 # builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
@@ -362,11 +365,12 @@
 #      from, count here too where every other shard ran exactly the rows Playwright gave it.
 #      Nothing is proved either way.
 #   4  a --grep run whose rows, controls and Jobs all passed as for 0, and whose comparisons that
-#      ran passed, but where neither side's records of a process count hold a record
-#      compare-controls.ts compares, so that comparison counts as not run (exit null in
-#      summary.json, with the reason "neither side's records hold a record compare-controls
-#      compares"). The run proves its rows alone, and summary.json's verdict is "rows only", never
-#      "pass". Without --grep such records are a failed comparison, a 1.
+#      ran passed, but where compare-controls.ts compares no record of a process count, since
+#      neither side's records hold one it compares or each they hold is a row main cannot produce,
+#      so that comparison counts as not run (exit null in summary.json, with the reason
+#      "compare-controls compares no record of either side: they hold none it compares, or only
+#      rows main cannot produce"). The run proves its rows alone, and summary.json's verdict is
+#      "rows only", never "pass". Without --grep such records are a failed comparison, a 1.
 #
 # A run with more than one of these exits 1 where anything failed, else 2 where anything could not
 # run, else 3 where a Job reached no verdict, else 4; summary.json gives each Job's own verdict and
@@ -1660,16 +1664,19 @@ if [ $((run_head + run_base)) -ne 2 ]; then
   check_run=false
   not_check_run+=("only the $sides side ran, so no control was compared with the other side")
 fi
+# A run of every row holds no row of the check to its expectation, only to the merge base's, so it
+# is c-ordinary's run and none of c-structural's.
+every_row_reason="not c-structural's run: --rows all judges each row against the merge base"
+if [ "$row_selection" = all ]; then
+  check_run=false
+  not_check_run+=("$every_row_reason")
+fi
 # Every build account can replace a cache object, so a run of both sides with no --grep, a check
 # run or a run of every row, reads a bun or Chromium object only where --cache-pin names its
 # generation and sha256; each Job checks every checkout object's content, in any run.
 cache_read_unpinned=0
-[ "$check_run" = true ] || cache_read_unpinned=1
-# A run of every row holds no row of the check to its expectation, only to the merge base's, so it
-# is c-ordinary's run and none of c-structural's.
-if [ "$row_selection" = all ]; then
-  check_run=false
-  not_check_run+=("not c-structural's run: --rows all judges each row against the merge base")
+if [ "$grep_given" -eq 1 ] || [ $((run_head + run_base)) -ne 2 ]; then
+  cache_read_unpinned=1
 fi
 
 echo "== structural-witness-job"
@@ -1687,9 +1694,9 @@ if [ -n "$cache" ]; then
   echo "cache:         $cache"
   echo "cache pins:    ${cache_pins_env:-none}"
   if [ "$cache_read_unpinned" -eq 1 ]; then
-    echo "cache reads:   checkout objects once their content is checked, pinned objects, and unpinned ones, since this is no check run"
+    echo "cache reads:   checkout objects once their content is checked, pinned objects, and unpinned ones, since the run has --grep or one side alone"
   else
-    echo "cache reads:   checkout objects once their content is checked, and pinned objects alone, since this is a check run"
+    echo "cache reads:   checkout objects once their content is checked, and pinned objects alone, since the run has both sides and no --grep"
   fi
 fi
 echo "resources:     $cpu CPU requested, $cpu_limit CPU limit, $memory memory, deadline $deadline s, queue wait $queue_wait s"
@@ -1950,8 +1957,9 @@ cache_record_filter='[inputs | select(length > 0) | split(" ")
 structural_witness_cache_record_of() {
   if [ -f "$1" ]; then jq -Rnc "$cache_record_filter" < "$1"; else echo null; fi
 }
-# structural_witness_cache_strays_of <record> <pins>: the objects of a cache record that a check run
-# may not use, comma-separated: each read unpinned, or read pinned at other than its pin.
+# structural_witness_cache_strays_of <record> <pins>: the objects of a cache record that a run that
+# reads pinned objects alone may not use, comma-separated: each read unpinned, or read pinned at
+# other than its pin.
 # shellcheck disable=SC2016 # $pins is jq's own variable
 cache_strays_filter='[.[] | select(.use == "unpinned"
   or (.use == "pinned" and $pins[.object | sub("^.*/"; "")] != {generation, sha256})) | .object] | join(", ")'
@@ -2386,13 +2394,28 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
   for processes in 1 2; do
     head_reports=()
     base_reports=()
+    short_late=0
+    short_other=0
     for part in "${parts[@]}"; do
-      [ -n "${ran_part[$part]:-}" ] || continue
+      [[ $part == "head-$processes-"* || $part == "base-$processes-"* ]] || continue
+      if [ -z "${ran_part[$part]:-}" ]; then
+        if [ -n "${late_part[$part]:-}" ]; then short_late=1; else short_other=1; fi
+        continue
+      fi
       case "$part" in
-        "head-$processes-"*) head_reports+=("$out/jobs/$part/collect-report.json") ;;
-        "base-$processes-"*) base_reports+=("$out/jobs/$part/collect-report.json") ;;
+        head-*) head_reports+=("$out/jobs/$part/collect-report.json") ;;
+        base-*) base_reports+=("$out/jobs/$part/collect-report.json") ;;
       esac
     done
+    # Without every shard's report, the other side's rows of a missing shard would read as
+    # unmatched; the row coverage above already gives such a count its verdict.
+    if [ "$short_other" -eq 1 ]; then
+      echo "  $processes process(es): not judged, since a shard of either side left no report of its rows"
+      continue
+    elif [ "$short_late" -eq 1 ]; then
+      echo "  $processes process(es): not judged, since a shard of either side reached no verdict"
+      continue
+    fi
     found=$(jq -nc --argjson processes "$processes" --slurpfile head <(cat -- "${head_reports[@]}" /dev/null) \
       --slurpfile base <(cat -- "${base_reports[@]}" /dev/null) "$regressions_filter")
     regressions=$(jq -c --argjson found "$found" '. + $found.regressions' <<< "$regressions")
@@ -2467,18 +2490,20 @@ if [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
     compare_exit=0
     (cd "$compare_tree" && bun "$compare_script" "$out/compare/head-$processes" "$out/compare/base-$processes") \
       > "$out/compare/$processes.txt" 2>&1 || compare_exit=$?
-    # compare-controls.ts exits 3 where neither side's records hold a record it compares, as where
-    # a --grep run selects no control row; that comparison then proves nothing either way. A check
-    # run selects every control, so there such records are a failure.
+    # compare-controls.ts exits 3 where it compares no record: neither side's records hold one it
+    # compares, as where a --grep run selects no control row, or each they hold is a row main cannot
+    # produce; that comparison then proves nothing either way. A run without --grep selects every
+    # control, so there such records are a failure.
     if [ "$grep_given" -eq 1 ] && [ "$compare_exit" -eq 3 ]; then
       any_rows_only=1
-      comparison_reason="neither side's records hold a record compare-controls compares"
+      comparison_reason="compare-controls compares no record of either side: they hold none it compares, or only rows main cannot produce"
       echo "  $processes process(es): not run, since $comparison_reason"
       comparisons+=("$(structural_witness_comparison "$processes" "" "$comparison_reason" "$checked_at")")
       continue
     fi
     [ "$compare_exit" -eq 0 ] || any_fail=1
-    echo "  $processes process(es): exit $compare_exit, $(grep -vc ': same$' "$out/compare/$processes.txt" || true) line(s) not same; $out/compare/$processes.txt"
+    # A row main cannot produce is listed as not compared, which is no difference.
+    echo "  $processes process(es): exit $compare_exit, $(grep -vc -e ': same$' -e ': not compared, ' "$out/compare/$processes.txt" || true) line(s) not same; $out/compare/$processes.txt"
     comparisons+=("$(structural_witness_comparison "$processes" "$compare_exit" "" "$checked_at")")
   done
 fi
@@ -2555,8 +2580,8 @@ echo "======== the verdict"
 echo "summary: $out/summary.json"
 if [ "$check_run" = true ]; then
   echo "$run_verdict (a check run)"
-elif [ "$row_selection" = all ] && [ "${#not_check_run[@]}" -eq 1 ]; then
-  echo "$run_verdict (${not_check_run[0]}; regressions: $(jq length <<< "$regressions"))"
+elif [ "$row_selection" = all ] && [ "$grep_given" -eq 0 ]; then
+  echo "$run_verdict ($every_row_reason; regressions: $(jq length <<< "$regressions"))"
 else
   echo "$run_verdict (no check run: ${not_check_run[*]})"
 fi

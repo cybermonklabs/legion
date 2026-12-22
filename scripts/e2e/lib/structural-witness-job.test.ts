@@ -557,7 +557,7 @@ test("a --grep run whose records hold no control exits 4, rows only, and runs no
   for (const comparison of result.summary.comparisons) {
     expect(comparison.exit).toBeNull();
     expect(comparison.reason).toBe(
-      "neither side's records hold a record compare-controls compares"
+      "compare-controls compares no record of either side: they hold none it compares, or only rows main cannot produce"
     );
   }
 });
@@ -577,6 +577,20 @@ test("a --grep run whose records hold a control compares it: the same passes, a 
   expect(other.code).toBe(1);
   expect(other.summary.verdict).toBe("fail");
   expect(other.summary.comparisons.map((comparison) => comparison.exit)).toEqual([1, 1]);
+});
+
+/** The real compare-controls.ts's answer where one control is the same on both sides and another
+ *  is a row main cannot produce, which it lists as not compared. */
+const notProducible: Answer = {
+  stdout: `${controlKey}: same\ncontrol:C-programmatic:A-alone: not compared, main cannot produce its step`,
+  stderr: "",
+  code: 0,
+};
+
+test("a comparison counts no row main cannot produce among the lines not the same", () => {
+  const result = judge(scratch("not-producible"), bothSides(), { answer: notProducible });
+  expect(result.out).toContain("  1 process(es): exit 0, 0 line(s) not same;");
+  expect(result.code).toBe(0);
 });
 
 test("a run without --grep whose records hold no control fails its comparison", () => {

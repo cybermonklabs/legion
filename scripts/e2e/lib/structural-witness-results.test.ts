@@ -431,6 +431,30 @@ test("a run of every row could not run where a row of the merge base has no row 
   expect(result.code).toBe(2);
 });
 
+test("a run of every row judges no row of a process count where a shard of either side ran no whole set of rows, and leaves the verdict to the row coverage", () => {
+  const late = judge(scratch("all-rows-late"), changing(bothSides(), "head-1-1", { late: true }), {
+    rows: "all",
+  });
+  expect(late.out).toContain(
+    "  1 process(es): not judged, since a shard of either side reached no verdict"
+  );
+  expect(late.out).not.toContain("unmatched row:");
+  expect(late.summary.unmatched).toEqual([]);
+  expect(late.summary.verdict).toBe("no verdict");
+  expect(late.code).toBe(3);
+  const unreported = judge(
+    scratch("all-rows-unreported"),
+    changing(bothSides(), "head-1-1", { files: { "collect-report.json": "" } }),
+    { rows: "all" }
+  );
+  expect(unreported.out).toContain(
+    "  1 process(es): not judged, since a shard of either side left no report of its rows"
+  );
+  expect(unreported.out).not.toContain("unmatched row:");
+  expect(unreported.summary.unmatched).toEqual([]);
+  expect(unreported.code).toBe(2);
+});
+
 test("a run of every row, though no check run, could not run where a Job read a cache object unpinned", () => {
   const object = "prefix/bun-cache-0123456789abcdef.tar.zst";
   const result = judge(

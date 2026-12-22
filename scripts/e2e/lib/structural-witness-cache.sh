@@ -145,7 +145,7 @@ structural_witness_cache_restore() {
     use=pinned generation=${pin%%:*} sha256=${pin#*:}
     echo "$name is pinned at generation $generation, sha256 $sha256"
   elif [ "$SWJ_CACHE_READ_UNPINNED" != 1 ]; then
-    echo "$name is not read: a check run reads it only where --cache-pin pins it, so the Job fetches from the network"
+    echo "$name is not read: a run of both sides with no --grep reads it only where --cache-pin pins it, so the Job fetches from the network"
     : > "$marker"
     return 0
   fi

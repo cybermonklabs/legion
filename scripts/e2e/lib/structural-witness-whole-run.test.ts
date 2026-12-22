@@ -448,6 +448,26 @@ test("the driver refuses a run of every row on one side, which has no merge base
   expect(result.code).toBe(2);
 });
 
+test("a run of every row with a cache reads pinned objects alone, though it is no check run", () => {
+  const repo = moduleScratch("driver-all-rows-cache");
+  const [mergeBase, head] = driverRepository(repo);
+  const result = runDriver(
+    repo,
+    scratch("driver-all-rows-cache"),
+    head,
+    mergeBase,
+    ["--rows", "all", "--cache", "gs://cache/prefix", "--dry-run"],
+    { kubectl: 'echo "job.batch/structural-witness created (server dry run)"', gcloud: "exit 0" }
+  );
+  expect(result.out).toContain(
+    "cache reads:   checkout objects once their content is checked, and pinned objects alone, since the run has both sides and no --grep"
+  );
+  expect(result.out).toContain(
+    "check run:     false (not c-structural's run: --rows all judges each row against the merge base)"
+  );
+  expect(result.code).toBe(0);
+});
+
 const productionPath = join(repoRoot, "scripts", "e2e", "structural-witness-production.sh");
 
 /** A stand-in driver: it runs STANDIN_ON_RUN in bash, then exits STANDIN_EXIT and writes nothing,

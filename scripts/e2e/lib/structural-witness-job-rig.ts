@@ -190,6 +190,9 @@ const verdictTail = (() => {
   return driver.slice(start, /\n\}\n*$/.exec(driver)?.index ?? driver.length);
 })();
 const filesOf = `structural_witness_files_of() {${between(driver, "\nstructural_witness_files_of() {", "\n}\n")}\n}\n`;
+/** The driver's account of the run its inputs make: whether it is a check run and why not, and
+ *  whether its Jobs read unpinned cache objects. */
+const runKind = `check_run=true\n${between(driver, "\ncheck_run=true\n", '\n\necho "== structural-witness-job"\n')}`;
 
 type Side = "head" | "base";
 export const commit = "c".repeat(40);
@@ -434,15 +437,6 @@ export const judging =
       "bucket=bucket results_prefix=prefix run_id=run queue_wait=10800",
       `grep_rows=${quoted(grep ?? "")}`,
       `grep_given=${grep === undefined ? 0 : 1}`,
-      `check_run=${grep === undefined && sides.length === 2 && options.rows === undefined}`,
-      `not_check_run=(${[
-        ...(grep === undefined ? [] : [`--grep ${grep} narrowed the rows: a smoke run`]),
-        ...(options.rows === undefined
-          ? []
-          : ["not c-structural's run: --rows all judges each row against the merge base"]),
-      ]
-        .map(quoted)
-        .join(" ")})`,
       `run_head=${sides.includes("head") ? 1 : 0}`,
       `run_base=${sides.includes("base") ? 1 : 0}`,
       `sides=${sides.join(",")}`,
@@ -451,7 +445,7 @@ export const judging =
       `mkdir -p "$work"`,
       `compare_script=${quoted(compare)}`,
       `job_script_sha256=${scriptSha}`,
-      `cache='' cache_pins_json='{}' cache_read_unpinned=${grep === undefined && sides.length === 2 ? 0 : 1}`,
+      "cache='' cache_pins_json='{}'",
       `repository=o/r driver_path=scripts/e2e/structural-witness-job.sh driver_commit=${commit}`,
       `driver_blob=${blob} driver_hash=${blob} compare_blob=${blob} compare_hash=${blob}`,
       `job_libraries_json='[]' job_files_json='[]' base_from=--base image=example/image@sha256:${"0".repeat(64)}`,
@@ -470,6 +464,7 @@ export const judging =
       `declare -A job_name=${assoc((shard) => `structural-witness-${partOf(shard)}`)}`,
       `declare -A part_outcome=${assoc((shard) => options.ended?.[partOf(shard)] ?? "Failed:BackoffLimitExceeded")}`,
       `row_selection=${options.rows ?? "check"}`,
+      runKind,
       filesOf,
       // The check of the worktree before each comparison, which the whole runs of
       // structural-witness-whole-run.test.ts hold, finds nothing here.
