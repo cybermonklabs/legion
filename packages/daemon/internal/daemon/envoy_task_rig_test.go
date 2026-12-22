@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -53,11 +54,8 @@ func taskOf(topic, message string, payload []byte, dedupeKey string) (rigTask, b
 	return rigTask{Claim: claim.Token(role), DeliveryID: fields.DeliveryID, Message: message, DedupeKey: dedupeKey, Replaces: fields.Replaces}, true
 }
 
-// taskLedger is what a stand-in for the listener records of the tasks published to it: every
-// publish in order, and the event id of the message stored under each key for each holder. A
-// first publish of a key to a holder stores a message under a fresh event id; a repeat stores
-// nothing and is answered, as the listener answers a sender that names no session of its own,
-// with a fresh event id no stored message carries and the repeat mark (notify.Stored.Duplicate).
+// taskLedger records each publish attempt and the event ID stored under each key for each holder.
+// The repeat answer identifies the standing card, as PublishStored requests with Envoy-Reads: key-taken.
 type taskLedger struct {
 	mu        sync.Mutex
 	published []rigTask
@@ -78,21 +76,38 @@ func (l *taskLedger) refuse(task rigTask) {
 func (l *taskLedger) store(task rigTask, holder string) (rigTask, string, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	task.Holder = holder
+	key := holder + "\x00" + task.DedupeKey
+	if event, repeat := l.stored[key]; repeat {
+		l.published = append(l.published, task)
+		return task, event, true
+	}
 	if l.stored == nil {
 		l.stored = map[string]string{}
 	}
 	l.minted++
 	event := fmt.Sprintf("event-%d", l.minted)
-	task.Holder = holder
-	key := holder + "\x00" + task.DedupeKey
-	if _, repeat := l.stored[key]; repeat {
-		l.published = append(l.published, task)
-		return task, event, true
-	}
 	l.stored[key] = event
 	task.EventID = event
 	l.published = append(l.published, task)
 	return task, event, false
+}
+
+func TestTaskLedgerRepeatsAnswerWithTheStoredEventID(t *testing.T) {
+	t.Parallel()
+
+	var ledger taskLedger
+	task := rigTask{DeliveryID: "row-1", DedupeKey: "row-1"}
+	first, event, duplicate := ledger.store(task, "holder")
+	if duplicate || event == "" || first.EventID != event {
+		t.Fatalf("first publish = %+v, answer %q, duplicate %t; want a newly stored event", first, event, duplicate)
+	}
+
+	repeat, answer, duplicate := ledger.store(task, "holder")
+	attempts := ledger.all()
+	if !duplicate || answer != event || repeat.EventID != "" || len(attempts) != 2 || attempts[1] != repeat {
+		t.Fatalf("repeat publish = %+v, answer %q, duplicate %t, ledger %+v; want answer %q and an attempt with no new event", repeat, answer, duplicate, attempts, event)
+	}
 }
 
 // to is every task published to token's role, refused or not, in order.

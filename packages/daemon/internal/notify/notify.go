@@ -219,14 +219,13 @@ type TaskPublisher interface {
 	PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error)
 }
 
-// ErrUnreadAnswer means the listener answered PublishStored with a 200 whose body could not be
-// read in full or decoded. The publish may have been stored, so the caller keeps the task's
-// outcome unknown.
+// ErrUnreadAnswer means a PublishStored 200 does not identify the stored task. The listener
+// may have stored it, so the caller keeps the outcome unknown.
 var ErrUnreadAnswer = errors.New("unread task publish answer")
 
 // PublishStored sends Envoy-Reads: key-taken so the caller can match the answer to the holder's
-// card even after retrying the publish. If the 200 body cannot be read in full or decoded,
-// it returns a zero Stored and an error wrapping ErrUnreadAnswer.
+// card even after retrying the publish. An unreadable 200 or one without a holder or event ID
+// returns a zero Stored and an error wrapping ErrUnreadAnswer.
 func (p *HTTPPublisher) PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error) {
 	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, publishStored)
 	return answer.stored, err
@@ -322,8 +321,18 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	switch answer {
 	case fault.EnvoyWithBody:
 		stored, err := storedFor(response.Body)
-		if err != nil && mode == publishStored {
-			return published{}, fmt.Errorf("publish task to %s: %w: %w", topic, ErrUnreadAnswer, err)
+		if mode == publishStored {
+			if err == nil {
+				switch {
+				case stored.Holder == "":
+					err = errors.New("missing holder")
+				case stored.EventID == "":
+					err = errors.New("missing event_id")
+				}
+			}
+			if err != nil {
+				return published{}, fmt.Errorf("publish task to %s: %w: %w", topic, ErrUnreadAnswer, err)
+			}
 		}
 		return published{stored: stored}, nil
 	case fault.EnvoyKept:

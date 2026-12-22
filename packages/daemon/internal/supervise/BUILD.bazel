@@ -97,6 +97,7 @@ go_test(
         "design_news_test.go",
         "displaced_test.go",
         "endedwork_test.go",
+        "envoy_task_publish_test.go",
         "envoy_task_relaunch_test.go",
         "envoy_task_test.go",
         "eviction_test.go",
