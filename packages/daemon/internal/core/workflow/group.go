@@ -320,7 +320,7 @@ func (st *stepping) handGroup(ti int, start Owe) {
 	})
 	if t.Wait != "" {
 		// When two members can still answer, one can clear the hold while the other is
-		// skipped. Ignore a stale head wait or obsolete owed role only at this boundary.
+		// skipped. Ignore stale member waits and obsolete owed roles only at this boundary.
 		untaken := 0
 		for _, p := range places {
 			if !tookReport(t, p) {
@@ -328,14 +328,12 @@ func (st *stepping) handGroup(ti int, start Owe) {
 			}
 		}
 		if untaken >= 2 {
-			if !tookReport(t, t.At) {
-				idle := t
-				idle.Wait = ""
-				st.mootAgentWaits(func(w AgentWaiter) bool {
-					return w.Task == t.ID && w.Place == t.At && w.Generation == st.s.Generation && w.Episode != 0 &&
-						invalidAgentWaitAt(st.s, idle, w) != ""
-				}, core.EntrySuperseded)
-			}
+			idle := t
+			idle.Wait = ""
+			st.mootAgentWaits(func(w AgentWaiter) bool {
+				return w.Task == t.ID && slices.Contains(places, w.Place) && !tookReport(t, w.Place) &&
+					w.Generation == st.s.Generation && w.Episode != 0 && invalidAgentWaitAt(st.s, idle, w) != ""
+			}, core.EntrySuperseded)
 			st.mootOwed(func(o Owed) bool {
 				if o.Task != t.ID || !slices.Contains(places, o.Place) || tookReport(t, o.Place) {
 					return false

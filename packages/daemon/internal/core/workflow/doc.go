@@ -428,8 +428,8 @@
 // obligation stays open under its kind, subject and episode. A task in a join wait does not take
 // the hand-off. For a joined group, first end runs already over at its active places, using the
 // run-over rule of SettleStart without forcing a standing sibling to restart. If the task waits
-// and at least two active members have no taken report, moot a current owned head wait whose
-// report is untaken and whose wait would be invalid without the task wait. Then moot owes
+// and at least two active members have no taken report, moot current owned waits at untaken
+// active members if they would be invalid without the task wait. Then moot owes
 // at untaken active members that name a different role than their planned step. Both withdrawals
 // are entry superseded. If the task waits, then moot matching-role owes as entry superseded
 // at members that otherwise re-enter. A taken report, current owned wait, surviving run or
