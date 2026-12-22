@@ -14,8 +14,9 @@ import (
 // (store.ExecLockWait): a refresh of the same project ahead holds the row through its whole
 // transaction (storetest.RequireLockWaitsPastTheRolesDefault). The row is the one that release's
 // claim makes for a project the test writes first.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheTermStatisticsRowLockWaitsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('WAIT', 'Wait', 'alice')`); err != nil {

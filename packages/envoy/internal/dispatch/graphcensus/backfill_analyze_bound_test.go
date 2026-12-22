@@ -24,8 +24,9 @@ import (
 // default can end it before the test's poll of the queue runs on a loaded runner.
 // analyzeWalkedColumns must queue behind the hold and then answer no error, and its session read
 // the role's default again; with no bound of its own it fails either way, early or after the wait.
+//
+//nolint:paralleltest // every statement around the wait runs under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheBackfillsAnalyzeRunsPastTheRolesDefault(t *testing.T) {
-	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)

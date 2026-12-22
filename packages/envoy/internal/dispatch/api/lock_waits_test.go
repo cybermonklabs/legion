@@ -22,8 +22,9 @@ import (
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
 // The row locks take the rows of one message of a conversation and the caller's Inbox rows of its
 // thread, which the test writes first.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	const login = "marks@example.test"
@@ -92,9 +93,9 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 // default, a held issue owner lock ends the mark-all's request with SQLSTATE 57014 at that bound
 // while the holder still holds the lock, and a holder let go before a longer bound lets the same
 // request succeed and mark the thread.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault), and holds the mark-all to ending within 500 ms (pastBound) of queuing under its 200 ms inboxStatementBound, a wall-clock bound parallel tests' load could push past.
 func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
-	// Not parallel: swaps the default logger (captureLog) and measures a wall-clock wait against a
-	// 200 ms statement bound.
 	ctx := context.Background()
 	const (
 		shortBound  = 200 * time.Millisecond

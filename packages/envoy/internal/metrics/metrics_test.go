@@ -260,6 +260,8 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 // scrape on, as a counter: a series bound and never added to reads 0.000, 1500 milliseconds read
 // 1.500, a negative add is dropped, and an add to a bound series allocates nothing. A nil series
 // takes an add and counts nothing, as a nil counter does.
+//
+//nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every allocation of the process and panics during a parallel test.
 func TestASecondsCounterRendersItsSeriesInSecondsAsACounter(t *testing.T) {
 	r := New()
 	charged := r.NewSecondsCounter("envoy_test_charged_seconds_total", "Seconds the test charges")

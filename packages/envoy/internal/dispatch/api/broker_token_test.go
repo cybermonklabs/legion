@@ -2277,8 +2277,9 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 // TestABrokerTokensReadsNameTheSessionItProves: a broker token's GET of an issue and of a list
 // write caller_kind=session caller=<the token's session> credential=broker-token:<the writer>, as
 // its writes already do (TestAJobBrokerTokenWritesAsItsSessionForItsService).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestABrokerTokensReadsNameTheSessionItProves(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newBrokerTokenRig(t)
 	seedProject(t, rig, brokerTestProject, "Broker")
 	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{

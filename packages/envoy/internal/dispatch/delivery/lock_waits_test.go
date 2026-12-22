@@ -16,8 +16,9 @@ import (
 // ahead holds it to its commit (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the
 // link read's lock of each pull request it parks, the same lock a head write of that pull request
 // takes, so a park waits behind a head write.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
-	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
 	database := storetest.Open(t)
 	// The facts lock is a row lock: the row it locks must be there.
 	if _, err := database.Pool.Exec(t.Context(), `

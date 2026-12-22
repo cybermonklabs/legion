@@ -27,8 +27,9 @@ const callersStatementTimeout = 7 * time.Second
 // statement_timeout in force inside each statement that appends; each writer runs in a caller's
 // transaction that set a bound of its own, which the transaction reads again once the write has
 // run.
+//
+//nolint:paralleltest // it sets the package variable appendCut, which every append of this package reads (cutAppendsAt).
 func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
-	// Not parallel: it writes appendCut, which every append of this package reads.
 	cutAppendsAt(t, 4)
 	at := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}

@@ -29,8 +29,9 @@ const auditRunnerPIDQuery = `select pid from pg_stat_activity where datname = cu
 //	psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv -c 'SET TRANSACTION READ ONLY' -v comment=00000000-0000-4000-8000-000000000000 -f trace.sql > testdata/trace-psql.csv
 //
 // So the set local writes nothing in either form: each output is the script's headers alone.
+//
+//nolint:paralleltest // each subtest runs every statement around the wait under the 200 ms role default storetest.SetRoleDefault sets (storetest.LockWaitRoleDefault), a wall-clock bound parallel tests' load could push one past.
 func TestTheScriptsAnswerPastTheRolesDefaultAndWriteWhatPsqlWrites(t *testing.T) {
-	// Not parallel: every statement around the wait runs under the role's 200 ms default.
 	ctx := context.Background()
 	staleDatabase := storetest.Open(t)
 	staleURL := staleDatabase.Pool.Config().ConnString()

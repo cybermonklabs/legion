@@ -183,9 +183,9 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 // as the line names it: a signed-in person by the login, and a request whose
 // credential names no caller by the line's address, which behind a trusted proxy is the client its
 // X-Forwarded-For names. The charge is the line's own db_ms.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// captureAccessLog).
 	const person = "sami@d.example"
 	trustLoopback := func(options *AppContextOptions) {
 		options.TrustedProxyRanges = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
