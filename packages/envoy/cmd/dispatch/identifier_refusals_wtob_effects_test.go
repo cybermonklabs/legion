@@ -27,6 +27,8 @@ import (
 // names, by entry. In a W-to-B or a W-to-H comparison row pairing sets these members aside
 // (rowSignature), so a row B or H writes as W does but for them pairs with W's and binds its id;
 // each such member that differs is still a difference, which only its entry's path rule may judge.
+// In a W-to-H comparison the scope rule keeps a member whose value holds one of the case's lone-CR
+// identifiers (identifierLoneCRHeld), so such a row pairs only where that member is equal too.
 // text_trees.version is a key column of its table, so the pairing also resolves the row's key
 // across it.
 var identifierWToBListedMembers = []identifierWToBListedMember{

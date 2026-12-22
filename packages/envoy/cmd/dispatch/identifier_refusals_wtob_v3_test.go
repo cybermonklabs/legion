@@ -804,12 +804,14 @@ func wtobWB24URINames(text string, _ int) bool {
 // members in name order. Each build words a failed request as its method and request URI before
 // the failure: a 408, a 5xx, a 401 or a limit GitHub answered as a failedAnswer, which the request's
 // read attempt notes as its cause (failedAnswer.Error, githubapp/client.go:1662-1667 at B and
-// :1770-1775 at W; noted by B's REST transport, githubapp/rest.go:140-144,163-167, whose result
-// hands such an answer back with no error, :410-415, and by W's sendPartial, client.go:1722-1724,
-// and requestVia's keepAnsweredLimit, :1410-1416,1424-1429), and a transport, read or size failure
-// as the request's own error (githubapp/rest.go:431-447 at B, client.go:1700-1714 at W). B builds a
-// page's URI with url.Values.Encode (pageTarget and walkPages, githubapp/pages.go:59-80 at B) where
-// W writes created, per_page and page in that order (delivery/github_runs.go:265-266 at W). Where
+// :1770-1775 at W; noted by B's REST transport, githubapp/rest.go:140-144,163-167, and by W's
+// sendPartial, client.go:1722-1724, and requestVia's keepAnsweredLimit, :1410-1416,1424-1429), and
+// a transport, read or size failure as the request's own error (githubapp/rest.go:431-447 at B,
+// client.go:1700-1714 at W). B's result then hands a 5xx or 401 answer back with no error and a
+// limit as its RateLimitError where the call is not raw (rest.go:410-415), as the runs walk's
+// calls are not (listActionsPages, githubapp/pages.go:350). B builds a page's URI with
+// url.Values.Encode (pageTarget and walkPages, githubapp/pages.go:59-80 at B) where W writes
+// created, per_page and page in that order (delivery/github_runs.go:265-266 at W). Where
 // B's text prints as many URIs as W's, each URI of B's whose path is W's at the same place takes W's
 // order with B's values (wtobFxTargetInNameOrder), and the window bindings and WB-36's words judge
 // the rest of the text; a query twice, a member W does not send or another order fails, named.
