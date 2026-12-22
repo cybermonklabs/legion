@@ -149,7 +149,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	current.createProject(t, project, "Two builds, one leaving")
 	_, artifactID := createDocument(t, current, project, "The fleet changes under an open page", transitionRender)
 
-	socket := openDocumentSocket(t, current, artifactID, page)
+	socket := openDocumentSocket(t, t, current, artifactID, page)
 	if socket.scope != whileLive {
 		t.Fatalf("with the %s live, the current build admits a socket of its own page (%s) as %q, want %q",
 			builds.previousName(), page, socket.scope, whileLive)
@@ -181,7 +181,7 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	t.Logf("the %s left the fleet %s after its stop, inside the bound of %s (a live window, a heartbeat and %s of slack)",
 		builds.previousName(), waited.Round(time.Millisecond), fleetDepartureBound(), fleetDepartureSlack)
 
-	reloaded := openDocumentSocket(t, current, artifactID, page)
+	reloaded := openDocumentSocket(t, t, current, artifactID, page)
 	if reloaded.scope != writableScope {
 		t.Fatalf("once the %s had left the fleet, the current build admits a socket of the same page (%s) as %q, want %q",
 			builds.previousName(), page, reloaded.scope, writableScope)

@@ -385,7 +385,7 @@ type documentSocket struct {
 
 // openDocumentSocket opens server's socket for the document with page's parameters, authenticates
 // as the page's provider does, and returns once the server has answered with the socket's scope.
-func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
+func openDocumentSocket(t, lifetime *testing.T, server *dispatchProcess, artifactID string, page pageParameters) *documentSocket {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
 	connection, response, err := gws.DefaultDialer.Dial(address, http.Header{"X-Dispatch-User": {dispatchTestLogin}})
@@ -399,7 +399,7 @@ func openDocumentSocket(t *testing.T, server *dispatchProcess, artifactID string
 		t.Fatalf("open the document socket %s: status %d %s: %v", address, status, body, err)
 	}
 	socket := &documentSocket{artifactID: artifactID, connection: connection, answered: make(chan bool, 1), ended: make(chan struct{})}
-	t.Cleanup(func() {
+	lifetime.Cleanup(func() {
 		_ = connection.Close()
 		<-socket.ended
 	})
@@ -722,44 +722,63 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		_, artifactID := createDocument(t, writer.process, project, "Corpus "+file, string(markdown))
 		created = append(created, corpusDocument{file: file, artifactID: artifactID})
 	}
-	for _, document := range created {
-		waitForSettlementOwed(t, builds.database, document.artifactID, false)
+	ids := make([]string, len(created))
+	for i := range created {
+		ids[i] = created[i].artifactID
 	}
-	var sockets []*documentSocket
-	for _, document := range created {
-		file, artifactID := document.file, document.artifactID
-		first := writer.process.documentText(t, artifactID)
-		reader.process.documentText(t, artifactID)
-
-		paragraph := "Appended on the " + reader.name + " to " + file + "."
-		appendParagraph(t, reader.process, artifactID, paragraph)
-		if got, want := writer.process.documentText(t, artifactID), withParagraph(first, paragraph); got != want {
-			t.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
-				file, reader.name, writer.name, got, want)
+	if len(ids) == 0 {
+		t.Fatalf("no corpus documents were created from %s", writer.corpus)
+	}
+	testwait.Until(t, "every corpus document to settle (pending settlements)", func() (int, bool) {
+		var pending int
+		if err := builds.database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
+		`, ids).Scan(&pending); err != nil {
+			t.Fatalf("count corpus documents still owed a settlement: %v", err)
 		}
+		return pending, pending == 0
+	})
+	// Documents are independent. Bound the reads and edits in flight, and keep all admitted
+	// sockets open until the whole corpus has answered, not just one worker's share of it.
+	const workers = 4
+	sockets := make([]*documentSocket, len(created))
+	var corpus sync.WaitGroup
+	for worker := range workers {
+		corpus.Go(func() {
+			t.Run(fmt.Sprintf("document group %d", worker+1), func(row *testing.T) {
+				for i := worker; i < len(created); i += workers {
+					file, artifactID := created[i].file, created[i].artifactID
+					first := writer.process.documentText(row, artifactID)
+					reader.process.documentText(row, artifactID)
 
-		socket := openDocumentSocket(t, reader.process, artifactID, writer.page)
-		if want := admittedScope(writer, reader, fleet); socket.scope != want {
-			t.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
-				file, reader.name, writer.name, writer.page, socket.scope, want)
-		}
-		sockets = append(sockets, socket)
+					paragraph := "Appended on the " + reader.name + " to " + file + "."
+					appendParagraph(row, reader.process, artifactID, paragraph)
+					if got, want := writer.process.documentText(row, artifactID), withParagraph(first, paragraph); got != want {
+						row.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
+							file, reader.name, writer.name, got, want)
+					}
+
+					socket := openDocumentSocket(row, t, reader.process, artifactID, writer.page)
+					if want := admittedScope(writer, reader, fleet); socket.scope != want {
+						row.Errorf("%s: the %s admits a socket with the %s page's parameters (%s) as %q, want %q",
+							file, reader.name, writer.name, writer.page, socket.scope, want)
+					}
+					socket.awaitRoomAnswer(row)
+					sockets[i] = socket
+				}
+			})
+		})
 	}
-	// A close the server makes as it loads a socket's room, or as it takes the socket's first
-	// frames, comes before the room's answer to the socket's sync step 1, so once every room has
-	// answered, a socket still open was not closed on its admission. A close on a server timer after
-	// that (the re-check of the writable sockets against the live fleet, every
-	// processes.LiveWindow) is twobuild_transition_test.go's row, which waits a whole re-check out.
+	corpus.Wait()
+	// Admission closes come before sync step 2. A later live-fleet re-check close is covered
+	// by twobuild_transition_test.go, whose row waits for that re-check separately.
 	for _, socket := range sockets {
-		socket.awaitRoomAnswer(t)
-	}
-	for _, socket := range sockets {
-		if socket.closed() {
+		if socket != nil && socket.closed() {
 			t.Errorf("the %s closed the socket it admitted for document %s: %v", reader.name, socket.artifactID, socket.endErr)
 		}
 	}
 	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
-		len(files), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
 }
 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.

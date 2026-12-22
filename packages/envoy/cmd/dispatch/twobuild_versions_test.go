@@ -1038,7 +1038,7 @@ type writtenVersion struct {
 func settleThroughTheSocket(t *testing.T, builds *twoBuilds, writer documentSide, artifactID, held, paragraph string) (int, bool) {
 	t.Helper()
 	if scope := admittedScope(writer, writer, builds.fleet(t)); scope != writableScope {
-		socket := openDocumentSocket(t, writer.process, artifactID, writer.page)
+		socket := openDocumentSocket(t, t, writer.process, artifactID, writer.page)
 		if socket.scope != scope {
 			t.Fatalf("the %s admits its own page's socket (%s) as %q while both builds serve, want %q", writer.name, writer.page, socket.scope, scope)
 		}
