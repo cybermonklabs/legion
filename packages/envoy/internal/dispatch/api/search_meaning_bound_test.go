@@ -220,24 +220,25 @@ func holdMeaningStatements(t *testing.T, database *store.Store) (release func())
 }
 
 // holdKeywordStatements is holdMeaningStatements for the keyword statement: it locks
-// message_blocks, which the statement's read of its page's texts names for every set of kinds
-// (searchPageAndTailReading's text of a message's block), whether or not the set asks for
-// messages, at the present and at a cut alike, and Postgres locks every table a statement names
-// before it plans or runs it. Nothing else on a keyword search's path reads message_blocks:
-// search's own key and numnode reads read issues or nothing, the drain before a search of the
-// present reads the items' own rows, not their blocks, the bm25 read reads search_items and the
-// posts' own rows, and attachAskStates runs only once the statement has answered. The hold is not
-// on messages, which the keyword statement names as well, since the bm25 read, which a search of
-// the present runs before its keyword statement and before its meaning statement alike
-// (readBM25), names messages too, to leave out the posts a delete has marked
-// (searchBM25OwnerFilter): a hold on messages holds that read, and a hedged search would wait on
-// its read, not on its keyword statement. The meaning statement's page read names message_blocks
-// too, so the hold holds that statement as well, which no test that takes it depends on being
-// otherwise: each lets the meaning statement end first, holds it on embeddings as well, or ends
-// the search before either statement answers.
+// comment_block_texts, which the statement's read of its page's texts names for every set of
+// kinds (searchPageAndTailReading's covered block of a comment hit), whether or not the set asks
+// for comments, at the present and at a cut alike, and Postgres locks every table a statement
+// names before it plans or runs it. Nothing else on a keyword search's path reads
+// comment_block_texts before the statement answers: search's own key and numnode reads read
+// issues or nothing, the drain before a search of the present reads the items' own rows, not
+// their blocks, the bm25 read reads search_items and the posts' own rows, and attachAskStates and
+// the pick of a comment's covered block again (pickCoveredCommentBlocks) run only once the
+// statement has answered. The hold is not on comments, which the keyword statement names as well,
+// since the bm25 read, which a search of the present runs before its keyword statement and before
+// its meaning statement alike (readBM25), names comments too, to leave out the posts a delete has
+// marked (searchBM25OwnerFilter): a hold on comments holds that read, and a hedged search would
+// wait on its read, not on its keyword statement. The meaning statement's page read names
+// comment_block_texts too, so the hold holds that statement as well, which no test that takes it
+// depends on being otherwise: each lets the meaning statement end first, holds it on embeddings
+// as well, or ends the search before either statement answers.
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
-	return holdLock(t, database, "lock table message_blocks in access exclusive mode")
+	return holdLock(t, database, "lock table comment_block_texts in access exclusive mode")
 }
 
 // A meaning search of the present needs the BM25 plan settings before its first read, which
@@ -521,7 +522,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 // its own set of kinds (searchKinds.statements). Each search is first answered on this server, so
 // the 503 after it is the statement the server ended and not a broken fixture.
 //
-// The bounded search runs while message_blocks is held (holdKeywordStatements), so its keyword
+// The bounded search runs while comment_block_texts is held (holdKeywordStatements), so its keyword
 // statement cannot answer before the shortened bound ends it. A server that held no bound on the
 // statement would wait for that lock until the shared wait (searchBeforeTheBinaryDeadline) fails
 // the case by name, before the test binary's deadline.
@@ -1331,7 +1332,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // author), and for a search naming the issue's kind. Each search is first answered at the cut on
 // this server, so the 503 after it is the statement the server ended and not a broken fixture.
 //
-// The bounded search runs while a table its statement reads is held: message_blocks for the
+// The bounded search runs while a table its statement reads is held: comment_block_texts for the
 // keyword statement at a cut, whose page read names it (searchPageAndTailReading) as the present
 // one's does (holdKeywordStatements), and embeddings for the meaning one (holdMeaningStatements).
 // Nothing a search at a cut reads before its statement reads either: the reach of the keyword
@@ -1480,9 +1481,9 @@ const keywordStatementAtACutHeld = 3 * time.Second
 //
 // The keyword statement is made slow by a lock rather than by data. Each row holds embeddings
 // (holdMeaningStatements), so its meaning statement waits until its 100 ms end it, and
-// message_blocks (holdKeywordStatements), which the keyword statement at a cut names in its page
+// comment_block_texts (holdKeywordStatements), which the keyword statement at a cut names in its page
 // read (searchPageAndTailReading), so the fallback's statement waits too. Once Postgres shows the
-// backend that runs that statement waiting on a lock, the row holds message_blocks
+// backend that runs that statement waiting on a lock, the row holds comment_block_texts
 // keywordStatementAtACutHeld longer, or until the search answers, and then lets it go. The
 // statement is told by its text, bound to the cut as the store sends it, and its backend by the
 // tracer (statementTrace); a keywords-only search at the cut shows the text is the one the
@@ -1561,7 +1562,9 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 // is sql, among the statements trace recorded from mark on, waits on a lock (searchBackendState,
 // read in this test's own database), and answers that backend; or until the search answers on
 // answered first, as one whose fallback a short budget ended may before the wait is read, and
-// answers its answer.
+// answers its answer. A statement held by the lock cannot answer while the lock is held, so one
+// the trace shows answered reads no table the hold locks: the wait fails then and there, rather
+// than at the test binary's deadline, since the statement can no longer wait.
 func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *statementTrace, mark int,
 	sql string, answered <-chan *httptest.ResponseRecorder,
 ) (uint32, *httptest.ResponseRecorder) {
@@ -1580,6 +1583,10 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 			return "it has not begun", false
 		}
 		pid = events[at].pid
+		if ended := statementTraceAt(events, sql, true); ended >= 0 && events[ended].err == nil {
+			t.Fatalf("the statement answered on backend %d while the hold was held, never waiting on its lock: "+
+				"the hold locks no table the statement reads", pid)
+		}
 		state, waiting := searchBackendState(t, database, pid)
 		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting
 	})
@@ -1668,7 +1675,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	textAt := make([][]string, sets)
 	for set := range searchKinds(sets) {
 		for _, of := range readings {
-			meaning := of.meaning && set|searchMeaningUnindexedKinds != searchNoKind
+			meaning := of.meaning && set.hasMeaningArm()
 			statement := searchAsOfKeywordQuery(versions, of.ranksFirst, set, of.meaning)
 			if meaning {
 				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set)
@@ -2128,7 +2135,7 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // The meaning statement's answer is held from the search (statementTrace.holdRollbackAfter) once
 // Postgres has run it and rolled its transaction back, so the search waits for it as for a slow
 // statement while Postgres holds nothing of it. The keyword statement is held at its start
-// (statementTrace.holdStart) until message_blocks, which its page read names, is held
+// (statementTrace.holdStart) until comment_block_texts, which its page read names, is held
 // (holdKeywordStatements), and then waits on that lock, which is how the test sees in Postgres
 // that the hedge started it. The meaning answer is then let go. The bound is an hour, so no bound
 // ends either statement however long a loaded machine takes over these steps.
@@ -2207,7 +2214,7 @@ const keywordStatementHeldPastTheFallback = 2 * time.Second
 // outlasts a keyword statement that takes seconds; the fallback after the bound gives it 1 s.
 // Both rows run the same search with its meaning statement held past its bound
 // (holdMeaningStatements) and its keyword statement held, once Postgres shows it waiting on
-// message_blocks (holdKeywordStatements), keywordStatementHeldPastTheFallback longer or until the
+// comment_block_texts (holdKeywordStatements), keywordStatementHeldPastTheFallback longer or until the
 // search answers. The bound is the hedge plus 3 s. The hedged search answers the keyword hits
 // marked meaning_timeout; the control, a server with no hedge (Deps.SearchHedgeAfter unset), cuts
 // its 1 s fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.

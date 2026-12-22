@@ -226,7 +226,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters,
 			// without the caller's viewer or the snippet-origin flag and cut.
 			oracle:          mainAt4975SearchQueryMeaningScoped,
-			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
+			arguments:       withMovedArguments(presentSearchArguments(t, ctx, f.database, subject, meaningArguments)),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
 			present:         &subject,
 			holds:           documents,
@@ -243,7 +243,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			name:            "the related-item check's meaning stage",
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
-			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
+			arguments:       slices.Concat(relatedMeaning, documentSearchSeen(), movedCommentArguments(nil)),
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
@@ -313,7 +313,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 			// project (relatedMeaningStatementFor).
 			name:      "the related-item check's meaning stage, excluding its own issue",
 			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
+			arguments: slices.Concat(meaning, owners, documentSearchSeen(), movedCommentArguments(nil)),
 		},
 	}
 }
@@ -434,11 +434,11 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
 				}
 			} else {
-				// This build's page carries total_capped last (searchPageAndTailReading), which
-				// main's text predates, so its rows are compared without it.
-				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
-				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
-				want, got = wantAnswer.rows, gotAnswer.uncapped
+				// This build's page carries total_capped last and the covered-block pick's columns
+				// (searchPageAndTailReading), which main's text predates, so its rows are compared
+				// without them (pageRowsAsMain).
+				want = readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil).rows
+				got = pageRowsAsMain(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
 				if !slices.Equal(got, want) {
 					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
 				}
@@ -527,6 +527,30 @@ func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store
 			return err
 		}
 		read = append(read, fmt.Sprint(values...))
+		return nil
+	})
+	return read
+}
+
+// pageRowsAsMain is documentSearchRows for this build's page read as main's frozen page writes
+// it: each row without the columns this page adds (searchPageAddedColumns) and without
+// total_capped, its last column, which main's text predates.
+func pageRowsAsMain(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) []string {
+	t.Helper()
+	read := []string{}
+	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
+		values, err := row.Values()
+		if err != nil {
+			return err
+		}
+		fields := row.FieldDescriptions()
+		kept := make([]any, 0, len(values))
+		for at := range len(values) - 1 {
+			if !slices.Contains(searchPageAddedColumns, fields[at].Name) {
+				kept = append(kept, values[at])
+			}
+		}
+		read = append(read, fmt.Sprint(kept...))
 		return nil
 	})
 	return read
