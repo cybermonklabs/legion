@@ -341,6 +341,7 @@ theorem return_listed_rule : ListedReturnRule returnWork := by
   constructor
   · intro ho
     simp only [ho, Bool.not_false, ↓reduceIte, Id.run]
+    split <;> rfl
   · intro ho
     simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run]
     split <;> rfl

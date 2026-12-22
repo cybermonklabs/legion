@@ -222,16 +222,26 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place)
 
-/-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
-that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
-join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
-report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+/-- The listed retry branch of a pass reads the task from its `finishAttested` snapshot. The chosen snapshot row is
+linked to the event's input task by id and line. Its current place is valid, its listed failure still belongs to
+the current run, and its inputs are ready; these are the guards of the rejoin at `Step.lean:585–591`. -/
+def ListedRetryJoin (original : Task) : Prop :=
+  ∃ pass : Stepping, ∃ i < (finishAttested pass).s.tasks.length,
+    let snapshot := (finishAttested pass).s
+    let t := snapshot.tasks.getD i default
+    t.id = original.id ∧ t.line = original.line ∧ implements t = true ∧
+      t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ (joinInputs snapshot.tasks t).2 = true ∧
+      (stepAt t t.«at»).2 = true ∧ retriesListedInput snapshot t (stepAt t t.«at»).1.role = true ∧
+      (completionInputs snapshot t t.«at»).2 = true
+
+/-- Only a taken report or a settle on an attesting, non-lingering plan runs the rejoin pass. On the
+loaded input's distinct ids, the rejoin is either of a non-implementer at its first attesting step,
+or of an implementing task through the ready listed-retry branch. A raw duplicate-id state can select
+one snapshot row's branch and rejoin a different row found by its id. -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
   (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
-    ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
+    ∃ t ∈ s.tasks, t.id = task ∧
+      (DistinctTasks s → (implements t = false ∧ (stepAt t (firstAttesting t)).2 = true) ∨ ListedRetryJoin t)
 
 /-! ## The task of an id -/
 
