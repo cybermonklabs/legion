@@ -292,9 +292,14 @@ func socketTestSubject(session string) string {
 
 func (rig *relaySocketRig) register(t *testing.T, session, token string, topics ...string) {
 	t.Helper()
+	rig.registerEpoch(t, session, token, "epoch-1", topics...)
+}
+
+func (rig *relaySocketRig) registerEpoch(t *testing.T, session, token, epoch string, topics ...string) {
+	t.Helper()
 	route := apiAuth(listenerAPIAuth{edgeTokens: rig.sockets.tokens, logger: rig.owner.relays.logger}, rig.owner.mux)
 	rr := httptest.NewRecorder()
-	route.ServeHTTP(rr, edgeAgentRequest(http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)))
+	route.ServeHTTP(rr, edgeAgentRequest(http.MethodPost, token, "/v1/interests/subscribe", consumerRegistration(session, epoch, topics...)))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("register %s: %d %s", session, rr.Code, rr.Body.String())
 	}

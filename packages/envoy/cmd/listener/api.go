@@ -4585,7 +4585,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		if err != nil {
-			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			writeStoreError(ctx, w, fmt.Errorf("session registry unavailable: %w", err), http.StatusServiceUnavailable)
 			return
 		}
 		// A registration as another principal than the session's known-session record names is

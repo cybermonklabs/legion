@@ -1097,13 +1097,14 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 	t.Parallel()
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session, backlog = "ses_edge_backlog", 300
-	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	token := rig.dispatch.mint(session, relaySocketPerson, relaySocketProject)
+	rig.registerEpoch(t, session, token, "epoch-1")
 	stored := map[string]bool{}
 	for range backlog {
 		item, _ := rig.owner.storeEvent(t, contracts.LegacyAgentSubject(session))
 		stored[item.EventID] = true
 	}
-	client, _ := rig.open(t, session)
+	client := rig.openWith(t, session, token)
 	client.subscribeOwn(session)
 	// The relay sent the first relayEdgeInFlight frames to no socket, and the registration below
 	// restarts it at the floor, which deletes the consumer holding them and creates it again, so
@@ -1111,7 +1112,7 @@ func TestARelaySocketOfAPromptClientTakesABacklogPastItsPendingLimits(t *testing
 	// (awaitSessionConsumerStored).
 	awaitAckState(t, rig.owner.consumers, session, relayEdgeInFlight, 0)
 	awaitSessionConsumerStored(t, rig.owner.harness.client.Conn, session)
-	rig.owner.subscribe(t, consumerRegistration(session, "epoch-2"))
+	rig.registerEpoch(t, session, token, "epoch-2")
 	seen := map[string]bool{}
 	deadline := time.After(listenerWaitBound(t))
 	for len(seen) < backlog {

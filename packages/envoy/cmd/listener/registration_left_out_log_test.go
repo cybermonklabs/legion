@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -113,6 +114,11 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 	stored, _, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)
 	if err != nil || !slices.Contains(stored.Topics, leftOut) {
 		t.Fatalf("control: the row before the registration holds %v (%v), want %s among its topics", stored.Topics, err, leftOut)
+	}
+	// An existing shared registration needs no first-registration reservation.
+	// Keep the injected refusal on the final session write, after the row changed.
+	if err := rig.harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine"}); err != nil {
+		t.Fatalf("store the earlier build's session entry: %v", err)
 	}
 	// A stopped watcher's handle is the one swapSessionBucket swaps (its own comment).
 	rig.harness.sessions.StopWatch()
