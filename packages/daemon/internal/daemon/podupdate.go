@@ -3680,7 +3680,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 // it after this reading (recordLaunchTakes), and that record reads the store's stopped rows again
 // in its own transaction, so a stop that commits after this reading and before the record still
 // keeps the pod. A stop whose decision begins after the launch's last reading and whose write fails
-// is read by neither: docs/kubernetes.md names that window.
+// is read by neither: docs/kubernetes/pausing-a-project.md names that window.
 func (s *supervision) pauseStopCovers(ctx context.Context, token claim.Token, issue, podUID string) (runtime.PauseStopAnswer, error) {
 	machines, deciding := s.decidingSiblingWhilePaused(token, issue)
 	if deciding {
@@ -3822,9 +3822,9 @@ func (s *supervision) decidingSiblingWhilePaused(token claim.Token, issue string
 // write that fails leaves no row for any record to read. The machines are read before the pause:
 // deciding before the call, and the pause in it. A pause's stop seen deciding began while its
 // pause was in force, so a pause read after the machines finds it in force unless it ended since,
-// the window docs/kubernetes.md names. In the other order, a pause that began between the two
-// reads would read as no pause while a sibling's stop of it was already deciding, and the relabel,
-// which reads the stops once, would never see that stop.
+// the window docs/kubernetes/pausing-a-project.md names. In the other order, a pause that began
+// between the two reads would read as no pause while a sibling's stop of it was already deciding,
+// and the relabel, which reads the stops once, would never see that stop.
 func (s *supervision) decidingWhilePaused(deciding decidingClaim) bool {
 	return deciding.token != "" && s.pauseInForce()
 }
