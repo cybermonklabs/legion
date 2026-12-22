@@ -24,11 +24,6 @@ case "${1-} ${2-}" in
     [[ $# = 9 && $3 =~ ^[0-9]+$ && $4 = --repo && $5 = "$GITHUB_REPOSITORY" &&
        $6 = -n && $7 = event-fields && $8 = -D && -n $9 ]] || reject "unrecorded command: $request"
     key="fields:$3" dir=$9 ;;
-  'run list')
-    for ((i=3; i<=$#; i++)); do
-      j=$((i+1))
-      if [[ ${!i} = --event && ${!j} = merge_group ]]; then key=merge-group; fi
-    done ;;
   *)
     [[ ${1-} = api ]] || reject "unrecorded command: $request"
     shift
@@ -291,7 +286,7 @@ func (r gitReceipts) records(t *testing.T, commit string, evidence gateEvidence)
 	if inputs == nil {
 		inputs = object{}
 	}
-	records := object{"merge-group": []object{}, fmt.Sprintf("fields:%d", bypassCI.id): object{"inputs": inputs}}
+	records := object{fmt.Sprintf("fields:%d", bypassCI.id): object{"inputs": inputs}}
 	if evidence.nativeSuite != "" {
 		row := nativeCI.at(r.newest).payload()
 		row["check_suite_id"] = nativeCISuite

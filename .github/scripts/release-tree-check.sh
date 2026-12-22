@@ -42,15 +42,13 @@
 # account. The branch is compared exactly, as ci-route.sh compares it: ci.yaml's conditions
 # ignore case and read a train actor's dispatch of Force-March/x as the train too.
 #
-# A bypass push to main has no passing run of its tree yet, so it releases nothing. The bypass
-# check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
-# `gh workflow run release.yaml --ref main` releases it. A dispatch of release.yaml on an
-# untested tree fails. The next merge-bot group's last commit carries the bypass commit's changes
-# and releases them too.
-#
-# The ci-ok name follows ci.yaml's: plain "ci-ok" for merge-group events, push events (the
-# merge bot's staging) and main dispatches; "ci-ok (dispatch)" for the train's dispatches.
-# The script reads each matched run's ci-ok from its own check suite.
+# A bypass push to main has no passing run of its tree yet, so its own release run releases
+# nothing. The bypass check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that
+# run passes, `gh workflow run release.yaml --ref main` releases main's tip when its tree is the
+# one that run tested. release-tree-tested.yaml fails a manual dispatch whose tree no passing run
+# tested, and ends a dispatch that relays a CI run (ci_run_id) whose receiving tree is untested
+# without a release. The next merge-bot group's last commit carries the bypass commit's changes and
+# releases them too.
 #
 # Inputs (env):
 #   COMMIT_SHA              optional: check CI evidence for a specific commit (test harness).
@@ -60,7 +58,8 @@
 #                           tests that put a stub gh first on PATH.
 #
 # Output: tested=true or tested=false, and release_sha only for a tested receiving source
-# that the fetched main history contains.
+# (GITHUB_SHA) that main's fetched history contains. With no COMMIT_SHA it prints nothing and
+# exits 0 off main, and when main's history does not hold GITHUB_SHA.
 # Exit 0 on a decision; non-zero only on a bad input, a failed fetch of main or a failed read
 # of runs or check runs.
 #
@@ -88,7 +87,8 @@ if [[ -z ${COMMIT_SHA:-} ]]; then
   [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid receiving source SHA." >&2; exit 2; }
   git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
   if [[ "$GITHUB_SHA" != "$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')" ]]; then
-    # A later untested push must not discard a tested snapshot already waiting to release.
+    # A source behind main's tip is still checked when main's history holds it: an operator's
+    # rerun of a tested arrival that a newer arrival replaced in the queue keeps that arrival's commit.
     depth=()
     if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
       depth+=(--unshallow)
