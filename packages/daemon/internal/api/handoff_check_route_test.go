@@ -30,10 +30,11 @@ import (
 // apply, a completion through the workflow core's runner over the same engine
 // (Options.Completions), over a real Postgres and the GitHub stand-in a completing implementer
 // reads; the routes read which role works each place of a task's line from record.PlaceRole, as
-// the daemon's do. The workflow judges sign_off and close_root before they write in Dispatch
-// (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its own
-// facts with — a settlement, a status a person set, a failed claim — and the recorder of every fact
-// the routes applied.
+// the daemon's do, and judge a plan against cfg's deployment (Options.Deployment), as the workflow
+// does, as the daemon wires both. The workflow judges sign_off and close_root before they write in
+// Dispatch (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its
+// own facts with — a settlement, a status a person set, a failed claim — and the recorder of every
+// fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -47,7 +48,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs,
+		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
@@ -391,9 +392,9 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			t.Fatalf("start the retro's turn: %v", err)
 		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
-		want := intake.RetroReport{Issue: "LEGION-208", Claim: implementer.token, Generation: 1, Task: "a",
-			PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-		if got := since(); len(got) != 1 || got[0] != want {
+		want := ratedReport("LEGION-208", implementer.token, 1)
+		want.Task = "a"
+		if got := since(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}
 	})

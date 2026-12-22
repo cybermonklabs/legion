@@ -74,13 +74,13 @@ func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 
 func (g *codecGen) state() workflow.State {
 	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(), Lingers: g.flag(),
-		MergerOwed: g.flag(), Receipts: codecList(g, (*codecGen).mergerReceipt), Attests: g.flag(),
+		MergerOwed: codecList(g, (*codecGen).mergerDebt), Receipts: codecList(g, (*codecGen).mergerReceipt), Attests: g.flag(),
 		Evidence: codecList(g, (*codecGen).attestation), Told: codecList(g, (*codecGen).told),
 		PullRequest: g.pullRequest(), Implementer: g.text(), MovedAt: core.Time(g.num()),
 		Tasks: codecList(g, (*codecGen).task), Runs: codecList(g, (*codecGen).run),
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
-		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
+		OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
 		Resting: codecList(g, (*codecGen).restingRoot),
@@ -102,7 +102,11 @@ func (g *codecGen) lostWorker() workflow.LostWorker {
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
-	return workflow.MergerReceipt{Claim: g.text(), Commit: g.text(), Generation: g.num(), Entry: g.num()}
+	return workflow.MergerReceipt{Claim: g.text(), Commit: g.text(), Generation: g.num(), Entry: g.num(), Task: g.text()}
+}
+
+func (g *codecGen) mergerDebt() workflow.MergerDebt {
+	return workflow.MergerDebt{Task: g.text(), Entry: g.num()}
 }
 
 func (g *codecGen) attestation() workflow.Attestation {
@@ -263,7 +267,7 @@ func (g *codecGen) report() workflow.Report {
 		Serving: g.num(), ClaimHolds: g.text(), Entry: g.num(), Commit: g.text(), Verdict: g.text(),
 		Summary: g.text(), ReturnTo: g.num(), FailedTasks: codecList(g, (*codecGen).text), Body: g.text(),
 		Record: g.text(), Version: g.num(), Session: g.text(),
-		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), MustRate: g.flag(), OwnClaim: g.flag(),
+		GitHubUnread: g.flag(), Rating: g.num(), Reason: g.text(), OwnClaim: g.flag(),
 		Read: g.attestationRead()}
 }
 
@@ -446,6 +450,8 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaiter, leancopy.MarkAgentWaiter)},
 		{"AgentWaitIdentity", codecRoundTrip(leancopy.KindAgentWaitIdentity, (*codecGen).agentWaitIdentity, leancopy.PutAgentWaitIdentity,
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
+		{"MergerDebt", codecRoundTrip(leancopy.KindMergerDebt, (*codecGen).mergerDebt, leancopy.PutMergerDebt,
+			leancopy.GetMergerDebt, leancopy.MarkMergerDebt)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

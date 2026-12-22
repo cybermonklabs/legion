@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -250,6 +252,35 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 	})
 }
 
+// A started task's implementer completion is held to the base the task started on where a later
+// version moved the plan's answer (record.PlanTask.StartedBase): c needs b, so the plan gives c b's
+// branch, but c started on main and keeps it, as a version that changes whether c or a task it needs
+// merges leaves it (workflow's keepStartedBases). With GitHub's open pull request on c's branch
+// against main, the completion is taken as c's.
+//
+// The fault it catches is a started task whose pull request a version's new base refuses, so its
+// work cannot complete without moving its pull request's base (its control: handoffPosition reading
+// BaseOf alone, under which the completion is refused HANDOFF_PULL_REQUEST_BASE, as
+// TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused shows for c with no started base).
+func TestACompletionOfAStartedTaskIsHeldToTheBaseItStartedOn(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-218"
+	github, served := newBaseGitHub(t)
+	h, facts := newHandoffHarness(t, served, nil, nil)
+	seedTasksOfBases(t, h, key, "c")
+	if _, err := h.store.Pool().Exec(context.Background(),
+		`update plan_tasks set started_base = 'main' where issue = $1 and generation = 1 and task = 'c'`, key); err != nil {
+		t.Fatal(err)
+	}
+	seedIssueAt(t, h, key, phase.Implementing)
+	github.opens("legion/"+key+".c", openPull{number: 13, base: "main"})
+
+	completion(t, completeImplementing(t, h, key)())
+	if fact := lastCompletion(t, facts); fact.Task != "c" || fact.Role != claim.RoleImplementer {
+		t.Fatalf("the completion applied %+v, want the implementer's completion of task c on the base it started on", fact)
+	}
+}
+
 // The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
 // runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
 // workflow's Engine.WorkingCopyArg): for task c, on its own branch, the
@@ -284,7 +315,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			message := refused(t, completeImplementing(t, h, tc.key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			for _, want := range []string{
 				"at head " + pushedSHA + ", not at this completion's commit " + headSHA,
-				"stand on it (`jj -R " + tc.working + " git fetch`, then `jj -R " + tc.working + " new " + tc.branch + "@origin`)",
+				"stand on it (`jj -R " + tc.working + " git fetch`, then, if it succeeds, `jj -R " + tc.working + " new 'exactly(remote_bookmarks(exact:\"" + tc.branch + "\", exact:\"origin\"), 1)'`)",
 				"(`jj -R " + tc.working + " new --no-edit --insert-after @- -m '" + tc.key + ": carry the pull request to the pushed commit'`)",
 			} {
 				if !strings.Contains(message, want) {
@@ -296,6 +327,102 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		withTag    bool
+		conflicted bool
+	}{
+		{name: "without-tag"},
+		{name: "with-tag", withTag: true},
+		{name: "conflicted-origin", conflicted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-218"
+			const branch = "legion/" + key + ".c"
+			run, clone, heads, tag := fixturegit.RemoteBranchFixture(t, tc.withTag, branch, "first-racing-tip", "second-racing-tip")
+			want := heads[branch]
+			var origin string
+			if tc.conflicted {
+				// In a colocated checkout, `jj new` would import the last fetch's Git ref.
+				origin = run.Run(clone, "git", "remote", "get-url", "origin")
+				clone = filepath.Join(t.TempDir(), "race")
+				run.Run(filepath.Dir(clone), "jj", "git", "clone", "--no-colocate", origin, clone)
+			}
+
+			github, served := newBaseGitHub(t)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				WorkspaceDir: func(name string, _ ghrepo.Repository) string {
+					if name == key+".c" {
+						return clone
+					}
+					return ""
+				}},
+				slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
+			seedTasksOfBases(t, h, key, "c")
+			seedIssueAt(t, h, key, phase.Implementing)
+			github.opens(branch, openPull{number: 13, base: "legion/" + key + ".b", head: want})
+
+			message := refused(t, completeImplementing(t, h, key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
+			}
+			var fetch, stand string
+			for i, command := range strings.Split(message, "`") {
+				if i%2 == 0 || !strings.HasPrefix(command, "jj ") {
+					continue
+				}
+				switch {
+				case strings.HasSuffix(command, " git fetch"):
+					fetch = command
+				case strings.Contains(command, " new ") && !strings.Contains(command, " --no-edit "):
+					stand = command
+				}
+			}
+			if fetch == "" || stand == "" {
+				t.Fatalf("the wrong-head refusal lacks its fetch or checkout command: %q", message)
+			}
+			if tc.conflicted {
+				beforeBoth := run.Run(clone, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")
+				run.Run(clone, "git", "--git-dir="+origin, "update-ref", "refs/heads/"+branch, heads["first-racing-tip"])
+				run.Run(clone, "jj", "--at-op", beforeBoth, "git", "fetch")
+				run.Run(clone, "git", "--git-dir="+origin, "update-ref", "refs/heads/"+branch, heads["second-racing-tip"])
+				run.Run(clone, "jj", "--at-op", beforeBoth, "git", "fetch")
+				rows := run.Out(clone, "jj", "--ignore-working-copy", "bookmark", "list", "--all-remotes", "exact:"+branch,
+					"-T", `if(remote == "origin" && conflict, added_targets.map(|c| c.commit_id()).join("\n"))`)
+				for _, name := range []string{"first-racing-tip", "second-racing-tip"} {
+					if !strings.Contains(rows, heads[name]) {
+						t.Fatalf("fixture did not retain the conflicted origin tip %s: %q", heads[name], rows)
+					}
+				}
+				working := func() string {
+					return run.Out(clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
+				}
+				before := working()
+				out, err := run.Try(clone, "sh", "-uc", stand)
+				if err == nil {
+					t.Fatalf("recovery %q made a merge on a conflicted origin: %s", stand, out)
+				}
+				if !strings.Contains(out, "expected 1 revisions") {
+					t.Fatalf("recovery %q failed for another reason than the origin branch's two tips: %s", stand, out)
+				}
+				if after := working(); after != before {
+					t.Fatalf("refused recovery moved @ from %s to %s", before, after)
+				}
+				return
+			}
+			recovery := fetch + " && " + stand
+			run.Run(clone, "sh", "-uc", recovery)
+			if got := strings.TrimSpace(run.Out(clone, "jj", "log", "-r", "@-", "--no-graph", "-T", `commit_id ++ "\n"`)); got != want {
+				t.Fatalf("recovery %q left @- at %q, want origin branch %s at %s (tag target %s)", recovery, got, branch, want, tag)
 			}
 		})
 	}

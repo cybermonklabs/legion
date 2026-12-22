@@ -47,6 +47,7 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
+		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -65,10 +66,20 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		}
 	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
-	if err != nil || !given.recorded {
+	if err != nil {
 		return intake.Result{}, err
 	}
+	e.warnUnattested(ctx, fact, given.warned)
+	if !given.recorded {
+		return intake.Result{}, nil
+	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.keepStartedBases(ctx, tx, fact.Issue, given.stored); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.oweVersionMerges(ctx, tx, fact.Issue, given.stored, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
 	verifies, err := e.coreEvents.TaskVerifies(ctx, tx, fact.Issue)
@@ -230,6 +241,9 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
 // tree (compareVersion).
+// unattested is each task compareVersion refuses because no step attests its work, and warned each
+// such task the version in force holds unchanged, which planGiven logs once the version is taken
+// (warnUnattested).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
@@ -244,6 +258,8 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
+	unattested []plan.Refusal
+	warned     []plan.Refusal
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
@@ -304,9 +320,10 @@ func (g givenVersion) writesAnew(task string) bool {
 // running task whose text alone it changes, which it takes (plan.RunningChange), and a running task
 // whose refused step's role it alone defines (definesRefusedRole): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that moves the merge away from a running task (mergeMovedFromRunning), one that moves a running
-// task's base or runs the step it stands at as another agent (startedTasksMoved), and any change of
-// a task that is done or left the workflow. A refusal of one task refuses the version whole, so a
+// that runs the step a running task stands at as another agent, or moves its base while its merge
+// decision stays (startedTasksMoved), and any change of a task that is done or left the workflow. A
+// version that changes whether a task merges by itself is taken, whatever the task's standing. A
+// refusal of one task refuses the version whole, so a
 // version that changes the text of one running task and the steps of another writes nothing. A plan
 // given in a lingering tree is refused too, the version in force among them.
 //
@@ -318,7 +335,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // own instead (`<role>-2`, the first free number), which runs on a claim and in a session of its
 // own. The effective slots are then checked for pod-volume and tmux GitHub-directory collisions.
 // A task the version keeps keeps its stored steps with the names they hold, so a version that
-// changes only the text of a running task is taken; and the
+// changes only the text of a running task is taken, unless no step attests that task; and the
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
@@ -381,6 +398,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
+		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -434,7 +452,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if !e.cfg.Deployment.PodSlots && len(e.cfg.Deployment.PodVolumes) == 0 && !e.cfg.Deployment.GHDirBesideFiles {
 		return given, nil, nil
 	}
-	slots := record.AssignedPlanSlots(ctx, given.steps, claims, e.cfg.Deployment, fact.Plan.Roles)
+	slots := record.AssignedPlanSlots(given.steps, claims, fact.Plan.Roles)
 	if refused := plan.AssignedSlotRefusals(fact.Plan, e.cfg.Deployment, slots); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
@@ -467,6 +485,19 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // issue's own otherwise. A give of the version in force itself is taken (sameVersion), and compares
 // nothing. A later version is compared with the plan in force only where the route read that
 // version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
+//
+// Each implementation task has at least one step that attests its work, and compareVersion holds
+// each version to it in the same three cases: a first plan is refused for each task no step attests
+// (plan.Unattested); the version in force given again is taken, and each such task of it is kept
+// as warned (plan.UnattestedKept); a later version is refused for each such task that is new or
+// newly so, and each it leaves as the plan in force held it is kept as warned (plan.UnattestedSince,
+// against heldPlan). Each version is judged at the steps the workflow runs: a step the workflow
+// keeps (givenRows) at the type stored with it, which the engine judges it at
+// (record.AttestingStep), and a step it writes at the type its role has now. The refused tasks are
+// given.unattested, which versionRefusal logs where its answer is that refusal (refusedUnattested),
+// and the warned ones given.warned, which planGiven logs once the version is taken
+// (warnUnattested). A later version's reasons of attestation come after the comparison's other
+// reasons, in one refusal.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -489,9 +520,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
+		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
+			return intake.PlanRefused(given.unattested), nil
+		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -501,8 +536,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
+	changed := plan.ChangedTasks(held, fact.Plan) // sorted
 	var running []plan.Refusal
-	for _, id := range plan.ChangedTasks(held, fact.Plan) {
+	for _, id := range changed {
 		task, ok := given.stored.TaskOf(id)
 		if !ok {
 			given.changed = append(given.changed, id)
@@ -524,8 +560,17 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
-	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
+	// The version keeps the stored steps of each task it leaves as it was and of each running task
+	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.
+	stored := given.stored.StepTypes()
+	kept := plan.StepTypes{}
+	for task, types := range stored {
+		if _, found := slices.BinarySearch(changed, task); !found || slices.Contains(given.textOnly, task) {
+			kept[task] = types
+		}
+	}
+	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
+	given.warned = warned
 	if given.issue != nil {
 		moved, err := e.startedTasksMoved(*given.issue, fact, *given, running)
 		if err != nil {
@@ -533,85 +578,25 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		running = append(running, moved...)
 	}
-	if len(running) > 0 {
+	if running = append(running, unattested...); len(running) > 0 {
+		given.unattested = unattested
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
 }
 
-// mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
-// stored that merges (record.StoredPlan.MergingTask, the one task no task needs) while that task
-// runs or is held, read as a running task as compareVersion reads it: next keeps that task and
-// makes another task need it, so it would merge no more (intake.MergeMovedFromRunningTask). That
-// task started as the task that merges: its line ends at its retro and its merge (plan.Line,
-// Walk.Merges), and its pull request is the issue's merge (record.Store.MergePullRequest), on the
-// issue's own branch where it needs no task and on its own task branch where it needs others
-// (record.Store.AssignTaskBranch); the version would end its line at its last step
-// and give the merge to a task that started on none of that. A task that waits, and a stopped
-// task that starts again, start on whatever the plan in force gives them then (startReady,
-// startAtFirstStep), so a version that moves the merge away from one of those is taken. None where
-// refused, the reasons compareVersion gives already, names that task (a change of it beyond its
-// text, plan.RunningChange), so no task is named twice.
-func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	merging, ok := stored.MergingTask()
-	if !ok || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == merging }) {
-		return nil
-	}
-	if task, _ := stored.TaskOf(merging); !task.State.RunningOrHeld() && task.State != record.TaskPassed {
-		return nil
-	}
-	var needers []string
-	for _, task := range next.Tasks {
-		if slices.Contains(task.Needs, merging) {
-			needers = append(needers, task.ID)
-		}
-	}
-	if len(needers) == 0 {
-		return nil
-	}
-	slices.Sort(needers)
-	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
-}
-
-// mergeMovedToPassed is the refusal of next where it makes a task of stored whose own steps passed
-// (record.TaskState.StepsPassed: passed, waiting for its attestation, or done) and that does not
-// merge now (record.StoredPlan.MergingTask) the task that merges: next leaves no task needing it,
-// so it is the one task no task needs (plan.Sinks). Its line ended at its last step, which it
-// passed, and no move takes such a task to a merge, and the issue's phase passes over it
-// (tasksPhaseBesides), so the issue would reach done with its work never merged. A running or held
-// task takes the merge, since its walk reads the plan in force and goes on to the retro and the
-// merge after its last step. None where refused, the reasons compareVersion gives already, names
-// that task, so no task is named twice.
-func mergeMovedToPassed(stored *record.StoredPlan, next plan.Plan, refused []plan.Refusal) []plan.Refusal {
-	sinks := plan.Sinks(next.Tasks)
-	if len(sinks) != 1 || slices.ContainsFunc(refused, func(reason plan.Refusal) bool { return reason.Task == sinks[0] }) {
-		return nil
-	}
-	if merging, ok := stored.MergingTask(); ok && merging == sinks[0] {
-		return nil
-	}
-	if task, ok := stored.TaskOf(sinks[0]); !ok || !task.State.StepsPassed() {
-		return nil
-	}
-	return []plan.Refusal{intake.MergeMovedToPassedTask(sinks[0])}
-}
-
 // definesRefusedRole says whether fact's version changes task, a task of stored that runs, in
 // nothing but the definition of the role of the step it stands at, where the engine refused that
-// step's start because the deployment no longer defines the role or lists its model
-// (Walk.lostWork, refuseLostStart), and the version's definition lets the step start: no agent
-// works that step, so the version that defines its role under the same name is taken, and the
-// start the core owes starts once the version is written (afterVersion, CoreEvents.HandBack). The
-// definition is compared with the one held, the plan in force, gives the role, or none
-// (plan.RunningChange of the version with held's definition of the role). A version that runs the
-// step as another role still changes the running task beyond its text and is refused, since the
-// start the core owes names the role, and so is one whose definition leaves the step lost.
+// step's start because the deployment no longer lists its model (Walk.lostWork, refuseLostStart).
+// No agent works that step, so a version that keeps its role and replaces the unavailable model
+// is taken. It starts on the original obligation once the version is written (CoreEvents.HandBack).
+// Compare the rest of the plan with the current role definition restored: an owed start names
+// its role, so this exception must not allow the version to change the step's role.
 func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
 	}
-	merging, _ := stored.MergingTask()
-	w := walkOfTask(fact.Issue, stored, task, merging)
+	w := walkOfTask(fact.Issue, stored, task)
 	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
 	if !lost {
 		return false
@@ -632,9 +617,11 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 // startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
 // is held, read as a running task as compareVersion reads it, and that no reason in refused names
 // already, so no task is named twice: a task whose pull request base the version would move
-// (record.StoredPlan.BaseOf), and else a task whose step at its place the version would run as
-// another agent. It compares the version as givenRows would write it, without writing it, and keeps
-// the branch of each task the generation already knows.
+// (record.StoredPlan.BaseOf) while whether it merges by itself stays (record.StoredPlan.MergesTask),
+// and else a task whose step at its place the version would run as another agent. A version that
+// changes whether a started task merges is taken, and the task keeps the base its pull request
+// records. It compares the version as givenRows would write it, without writing it, and keeps the
+// branch of each task the generation already knows.
 //
 // A changed task count cannot change a stored run's worker. Compare the stored logical step
 // names directly, beside the pull request base, without deriving a worker from the task count.
@@ -668,7 +655,7 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		if err != nil {
 			return nil, err
 		}
-		if before != after {
+		if before != after && given.stored.MergesTask(task.Task) == next.MergesTask(task.Task) {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
 				task.Task, before, after)})
@@ -740,9 +727,14 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	// Before DeleteTasks and PutPlan: the end of a retro is named on its task's retro place, which
-	// the task removed here no longer has once its rows go (nameRetroEnd).
+	// the task removed here no longer has once its rows go (nameRetroEnd). Each task that merged by
+	// itself and merges no more under the version ends its retro beside its merge.
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+		next := plan.MergingOf(fact.Plan, e.cfg.Deployment)
+		for _, merging := range given.stored.MergingTasks() {
+			if slices.Contains(next, merging) {
+				continue
+			}
 			key := record.TaskRetroKey{Issue: given.issue.Key, Generation: given.issue.Generation, Task: merging}
 			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, key, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
@@ -874,10 +866,8 @@ func (e *Engine) removeTaskCopies(ctx context.Context, tx pgx.Tx, fact intake.Pl
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,
 // SentTask). Each other running task the version leaves as it was goes on as it stood too. Last,
-// once the work started, each start of a step that the engine refused because the deployment no
-// longer defined its role or model, and that the core still owes, starts where the version defines
-// that role so the step can start (definesRefusedRole, CoreEvents.HandBack), once, on the refused
-// start's own obligation.
+// once the work started, each refused start whose role has a listed model in the new version
+// can start on its original obligation (CoreEvents.HandBack).
 // A version over an issue out of the workflow short of done (record.InWorkflow: its status moved to
 // backlog or its label removed) is taken and starts nothing, no stop ended and no ready task, until
 // the issue is back in work, as the owner's stop rule says: the start of the run that takes it back
@@ -916,7 +906,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return err
 		}
 		if recordsSteps(issue) {
-			if err := e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored)); err != nil {
+			if err := e.writePlanOn(ctx, tx, issue, stored); err != nil {
 				return err
 			}
 		}

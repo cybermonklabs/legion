@@ -13,7 +13,7 @@ import (
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
+// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the issue's plan). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
@@ -609,9 +609,22 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 // for the wait. It lives here, below both readers, so the tick notice
 // above and the state's `blocked` (api.BlockedIssue, an alias of this type) carry one shape
 // rather than two that could drift.
+//
+// Cycle names the issue above this one on its own Dispatch parent chain that one of its own
+// blocked_by links names while that issue waits for it, a parent's children-first wait or a
+// started parent's wait on its open children (OpenChild.Cycle, ChildWaitRows): a cycle, which
+// no wait of the two ends by itself. A person's act ends it: the link's removal, the child's close,
+// icebox or move to another parent, or the done of the issue above (cycleAncestor). BlockedBy names
+// that issue too, so a reader that knows no cycle still reads the wait. It is empty, and absent
+// from the wire, on every row whose wait is no such cycle, and on every held child of a wave
+// release (api.HeldChild, an alias of this type), which release_children judges from its
+// children's blocked_by links alone (api's releaseOutcome). A release before this field refuses a
+// tick notice row that carries it (DecodeOutboxPayload, DisallowUnknownFields), so a rollback past
+// it first takes the key off each blocked row of every queued controller notice.
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy"`
+	Cycle     string   `json:"cycle,omitempty"`
 }
 
 // MarshalJSON keeps `blockedBy` an array on the wire, empty rather than `null`: the plugin's
@@ -769,7 +782,7 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
 // issue's step where it stands at step (Issue.RunWorkerAt over its open runs), a role the
-// deployment defines, which the phase alone does not name; it is absent at every other phase.
+// issue's plan defines, which the phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
 	Key      string      `json:"key"`
 	Parent   string      `json:"parent,omitempty"`

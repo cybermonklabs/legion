@@ -146,6 +146,9 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		}
 		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
+	// A merger's start the owner's sign-off was owed keeps that mark while it waits for its agent, so
+	// the start after the wait carries it (StartWaitedStep).
+	begun.AfterSignOff = marks.afterSignOff && role == claim.RoleMerger
 	if begun.AgentWaitEffect > 0 {
 		return e.keepStart(ctx, tx, s, begun)
 	}

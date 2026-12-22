@@ -72,7 +72,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     plan, as the first step of a run whose owner gave none writes it (workflow's defaultRows):
 //     version 0 of the source default, the one task default (plan.DefaultTask) waiting at no act,
 //     and today's steps (record.TodaysSteps), each step's agent named as the workflow names it
-//     (record.NameAgents). Today's line holds no step of a role the deployment defines, so a seed
+//     (record.NameAgents). Today's line holds no step of a role the issue's plan defines, so a seed
 //     at step, or held from it, of a generation with no plan rows is refused: the test writes the
 //     plan whose step stands there first.
 //   - A plan the test wrote first is left as it is, and SeedAt places the issue in it. A plan of
@@ -243,8 +243,7 @@ func SeedEntry(ctx context.Context, tx pgx.Tx, records record.Store, key string,
 	}
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
-	merging, merges := stored.MergingTask()
-	place, placed := record.RunPlaceAt(role, task.Task, task.Place, steps, merges && merging == task.Task, record.StandsAtOf(issue.Phase, issue.Hold))
+	place, placed := record.RunPlaceAt(role, task.Task, task.Place, steps, stored.MergesTask(task.Task), record.StandsAtOf(issue.Phase, issue.Hold))
 	if !placed {
 		return record.Run{}, fmt.Errorf("%s: it works no open run, and task %s gives it no step", describe, task.Task)
 	}
@@ -368,7 +367,7 @@ func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	}
 	if stored == nil && s.planned {
 		if s.from == phase.Step {
-			return issue, errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
+			return issue, errors.New("today's line holds no step of a role the plan defines: write the plan whose step stands at step first, then seed the issue over it")
 		}
 		if stored, err = putDefaultPlan(ctx, tx, records, issue); err != nil {
 			return issue, err
@@ -383,13 +382,12 @@ func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	if s.state != record.TaskDone {
 		return issue, nil
 	}
-	merging, _ := stored.MergingTask()
 	for _, task := range stored.Tasks {
 		if task.State == record.TaskDone || task.State == record.TaskLeft {
 			continue
 		}
 		place := task.Place
-		if task.Task == merging {
+		if stored.MergesTask(task.Task) {
 			place = record.TaskPlace{Kind: record.PlaceMerge}
 		}
 		if err := records.MoveTask(ctx, tx, task.ID, place, record.TaskDone); err != nil {
@@ -433,8 +431,7 @@ func ownedWait(issue record.Issue, stored *record.StoredPlan, at phase.Phase) (r
 func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored *record.StoredPlan, s standing) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
-	merging, _ := stored.MergingTask()
-	merges := task.Task == merging
+	merges := stored.MergesTask(task.Task)
 	var place record.TaskPlace
 	if s.from != "" {
 		line := record.Line(steps, merges)

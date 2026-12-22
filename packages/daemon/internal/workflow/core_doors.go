@@ -30,8 +30,7 @@ import (
 // obligation, which the start keeps its wait from (keepStart), and zero otherwise. fresh, the owe's
 // Fresh (the retry of a step no run has entered asks a session of its own: the core's restartEnter),
 // starts the claim in a session of its own (record.SuperviseRequest.FreshSession). It answers
-// whether it started the step: a step whose role or model the deployment no longer defines starts
-// nothing (refuseLostStart), and its obligation stays open.
+// whether it started the step. An unlisted model leaves the start owed (refuseLostStart).
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 	fresh bool,
@@ -41,7 +40,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, err
 	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
-		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, issue, task, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
@@ -49,26 +48,14 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-// refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
-// the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the lookup
-// the engine's own lost-role stop reads, so the check and the start cannot disagree on which roles
-// and models exist). The daemon still runs (design row 3: one dropped role must not
-// stop a whole project): no start is queued and nothing is stopped or held, so the step's
-// obligation stays open and the owner can give the step another role (row 2). The refusal, naming
-// the role or the model and the deployment's setting, is recorded against the step's owed start
-// (record.Store.RecordRefusedStart, the start error StartFailure reads), and the controller is told
-// once, in a core obligation notice that names the obligation: a refusal already recorded for the
-// owed start tells nothing again. A start that owes no step obligation records and tells nothing,
-// and is logged.
-func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, s TaskScope, why, role string,
+// refuseLostStart leaves the obligation open: restoring the model or changing the plan lets the
+// task continue without losing that start. The controller is told only when a refusal is first
+// recorded against an owed step.
+func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
-	setting, again := "roles", "defines the role again"
-	if s.walk.planRole(role) != nil {
-		setting, again = "models", "lists the model again"
-	}
-	refusal := fmt.Sprintf("%s; no agent starts for it until the deployment's `%s` setting %s, or the owner gives the step another role", why, setting, again)
-	e.logOnCommit(ctx, "workflow: a step's start is refused: the deployment no longer defines its role or model", "issue", issue.Key,
+	refusal := why + "; no agent starts for it until the deployment's `models` setting lists the model again, or the owner gives the step another role"
+	e.logOnCommit(ctx, "workflow: a step's start is refused: the deployment no longer lists its model", "issue", issue.Key,
 		"task", task, "role", role, "reason", refusal)
 	if owed.Kind != obligationStepKind || owed.Episode == 0 {
 		return nil
@@ -118,7 +105,9 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
 // a step waits for its agent, so the role is the role of a step place. fresh, the held start's Fresh
-// (a retry's fresh session kept through the wait), starts the claim in a session of its own.
+// (a retry's fresh session kept through the wait), starts the claim in a session of its own. A
+// merger's start the owner's sign-off was owed carries that mark as the wait kept it
+// (record.WaitedStart.AfterSignOff), read once from the row and taken nowhere else.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
 	obligationGeneration uint64, fresh bool,
 ) error {
@@ -135,6 +124,7 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
+	marks.afterSignOff = row.AfterSignOff
 	return e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
 }
 
@@ -225,9 +215,8 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
 // the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
-// notices itself, so the move tells none. It answers whether it started the step: where the
-// deployment no longer defines the role or model of the step at place, the move stands and nothing
-// of the step's start runs (refuseLostStart), so its obligation stays open.
+// notices itself, so the move tells none. An unlisted model leaves the move in place and the
+// step's start owed (refuseLostStart).
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
 	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 ) (bool, error) {
@@ -261,7 +250,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
-		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, lost, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, issue, id, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
@@ -397,8 +386,9 @@ func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // the start of the next step before it (settleStart), writes (nameEnd): result, the step place the
 // work returns to (nil for none), the handoff record of the completion that ended it, and the commit
 // it ended at ("" for the head of the run's pull request).
-func (e *Engine) NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error {
-	return e.nameEnd(ctx, issue, standing{place: place}, StepEnd{Result: StepResult(result), ReturnedTo: returnedTo, Report: report, Commit: commit})
+// Pull is the request a review decision's commit was read from, when the decision recorded it.
+func (e *Engine) NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error {
+	return e.nameEnd(ctx, issue, standing{place: place}, StepEnd{Result: StepResult(result), ReturnedTo: returnedTo, Report: report, Commit: commit, PullRequest: pull})
 }
 
 // ReportEndedStep adds report, a completion's handoff record, to the record of ref, a run of task's

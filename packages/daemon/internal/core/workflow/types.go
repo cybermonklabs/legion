@@ -69,7 +69,6 @@ type State struct {
 	Generation  int64
 	Owner       string
 	Lingers     bool
-	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
 	Evidence    []Attestation
@@ -83,7 +82,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 
@@ -104,6 +102,7 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+	MergerOwed      []MergerDebt
 
 	// AwaitingPerson says the issue's root waits on a person before its first step
 	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
@@ -482,7 +481,6 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool

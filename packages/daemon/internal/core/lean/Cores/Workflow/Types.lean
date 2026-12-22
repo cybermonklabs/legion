@@ -462,7 +462,6 @@ structure State where
   applied : List Applied
   owed : List Owed
   lastEffect : Core.EffectID
-  planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
   childrenWait : ChildrenWait
@@ -556,7 +555,6 @@ structure Report where
   gitHubUnread : Bool
   rating : Int64
   reason : String
-  mustRate : Bool
   ownClaim : Bool
   read : AttestationRead
   deriving DecidableEq, Repr, Inhabited

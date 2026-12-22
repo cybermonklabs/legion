@@ -328,11 +328,12 @@ type Store interface {
 	// already. It distinguishes no run (nil, false) from an unnamed run (nil, true), including an
 	// ended run, and reads nothing for an unstarted place. It refuses a zero task identity.
 	LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error)
-	// MergePullRequest is the own pull request of the task of issue that merges: the task of the
-	// plan at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the
-	// issue has no plan rows at its generation; nil where that task has none, and where the plan
-	// holds no task that merges.
-	MergePullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// MergePullRequest is the own pull request of task of issue where task has a merge: a task of
+	// the plan at the issue's generation that merges by itself (StoredPlan.MergesTask). For task ""
+	// it is the issue's one task that merges: the task of a run with no plan rows at its
+	// generation, or the one task of its plan that merges by itself; nil where several do, since no
+	// read picks one of several tasks that merge, and nil where that task has none.
+	MergePullRequest(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
 	// TaskPullRequests is each pull request of issue that is a task's, own or other, and each in
 	// the issue's repository that no task holds and the issue does not link, as a pull request of
 	// an earlier run is, by task (PullRequest.Task), the task's own first among those of one task,
@@ -357,14 +358,20 @@ type Store interface {
 	PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error)
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
-	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
-	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
-	// merges as the run of that task's place names it at the issue's generation, open or ended
-	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
-	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
-	// PutPullRequest refuses its record, naming the read.
-	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
+	// MergePullRequestRows is MergePullRequestRow of each task of issue that has a merge, in one read:
+	// each task of its plan at its generation that merges by itself, in task id order, and the one
+	// task of a run with no plan rows; a task with no own pull request adds none. It is the one read
+	// of every merge of a run's tasks (workflow's mergesOfRun). PutPullRequest refuses its records,
+	// naming the read.
+	MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
+	// MergeRunPullRequestRow is the row alone of the own pull request of task of issue, where task
+	// has a merge (MergePullRequest's rule), as the run of that task's place names it at the issue's
+	// generation, open or ended (PullRequestRowOfLatestRun), and MergePullRequestRow's where that
+	// place has no run there or the issue has no plan rows: the merge a reader of that task's work
+	// judges (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's
+	// MergedInMerging). PutPullRequest refuses its record, naming the read.
+	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read
 	// whatever the number of issues. An issue the record holds no such pull request for has no entry,
@@ -1065,6 +1072,11 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that no queued row already writes, and answers how
+	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
+	// wrote and queued no row of.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.
@@ -1210,6 +1222,9 @@ type Store interface {
 	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
 	// the plan does not hold is refused, naming it.
 	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// KeepStartedBase writes the base task's pull request started on (PlanTask.StartedBase) where
+	// it keeps none; a task the plan does not hold is refused, naming it.
+	KeepStartedBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the
@@ -1245,6 +1260,9 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
+	// SetMergerOwed writes the entry of the merger's run whose completion a task's taken merge owes,
+	// 0 for none, and answers whether any task of that generation still owes one.
+	SetMergerOwed(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, entry int64) (bool, error)
 	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
 	// place as taken, with the step a failed report named to return to where it is earlier than the
 	// one the join kept.

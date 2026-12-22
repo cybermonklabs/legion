@@ -30,10 +30,12 @@ func agentsMatch(a, b agentIdentity) bool {
 // it at workflow/effects.go:951-958): the line's names, but the claim agent of the task's own running
 // step at that place where the record holds one. A run stored with a cross-role step on an
 // agent-named claim keeps that claim (record_running.go's StepRunClaim), so the two names can differ
-// until that run ends; the busy read uses the one the claim runs as.
+// until that run ends; the busy read uses the one the claim runs as. A merge runs as its merger: the
+// record reads a task at its merge as running its last implementation step's agent, for the retro
+// beside the merge, which is no agent of the merger.
 func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 	a := agentOfStep(step, claim)
-	if !s.RunningAgentsKnown {
+	if !s.RunningAgentsKnown || step.Phase == Merging {
 		return a
 	}
 	if i := slices.IndexFunc(s.RunningAgents, func(o AgentOccupant) bool {
@@ -290,10 +292,11 @@ func agentWaitReady(s State, index int) bool {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
-	if step, found := stepAt(s.Tasks[ti], w.Place); found {
+	step, found := stepAt(s.Tasks[ti], w.Place)
+	if found {
 		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
 	}
-	if agentRunning(s, w.Task, identity) {
+	if agentHeld(s, w.Task, step, identity) {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {

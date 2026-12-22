@@ -189,7 +189,7 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 			}
 			var merge *record.PullRequest
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key)
+				merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key, "")
 				return err
 			})
 			if ofZ := recordedPullRequestOf(t, pool, root.Key, "z"); ofZ != nil || merge != nil {
@@ -238,7 +238,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
 	}
 
-	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y", "tester:y"}))))
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
 		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)
 	}
@@ -254,7 +254,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	}
 	var merge *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key)
+		merge, err = record.NewStore().MergePullRequest(t.Context(), tx, root.Key, "")
 		return err
 	})
 	if merge == nil || merge.Number != 42 {

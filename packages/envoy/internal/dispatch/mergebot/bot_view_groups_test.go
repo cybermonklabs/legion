@@ -27,7 +27,7 @@ func TestMergeBotRecordsNoLeftOutEntryForAnUnapprovedPullRequest(t *testing.T) {
 	}
 	head := w.h.Commit(w.h.Origin.SHA("main"), "q edits q", map[string]string{"q.txt": "q\n"})
 	w.h.Issue("ACME-2", "ACME", 3, "N")
-	w.h.Open(2, "ACME-2", head, "b2", "main")
+	w.h.OpenLinked(2, "ACME-2", head, "b2", "main")
 	w.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	w.h.Settle(2, head)
 	w.h.Reconcile()
@@ -53,5 +53,46 @@ func TestMergeBotRecordsNoLeftOutEntryForAnUnapprovedPullRequest(t *testing.T) {
 	groups := w.groups(t)
 	if len(groups) != 1 || !slices.Equal(botMembers(groups[0]), []int{1}) || len(groups[0].LeftOut) != 0 {
 		t.Fatalf("the bot recorded %+v; want one group of #1 with nothing left out", groups)
+	}
+}
+
+func TestMergeBotGroupUsesTheClaimedIssueAndNotAMention(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	w.h.Issue("INFRA-9400", "INFRA", 1, "A")
+	w.h.Issue("ACME-2", "ACME", 1, "Z")
+	head := w.h.Commit(w.h.Origin.SHA("main"), "clarify title help", map[string]string{"help.txt": "help\n"})
+	w.h.Open(11444, "INFRA-9400", head, "help", "main")
+	w.h.Exec(`update pull_request_heads set title = 'fix(dispatch): clarify issue title help (INFRA-9400)'
+		where repo = $1 and number = 11444`, mergewindowtest.Repo)
+	w.h.Exec(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
+		select repo, number, head_sha, event_at, '', true from pull_request_heads where repo = $1 and number = 11444`, mergewindowtest.Repo)
+	w.h.GitHub.Edit(11444, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+	w.h.Settle(11444, head)
+	w.h.Approve(11444, head)
+	// #1's broad issue and exact linked issue have different ranks and results.
+	w.h.Exec(`update pull_request_heads set issue_key = 'ACME-2' where repo = $1 and number = 1`, mergewindowtest.Repo)
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+	}
+	var asked []string
+	w.bot.Results = func(_ context.Context, issue, _, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+		asked = append(asked, issue)
+		out := mergebot.IssueResults{Read: true}
+		if issue != "ACME-1" {
+			out.Failing = []string{"before_merge"}
+		}
+		return out, nil
+	}
+	w.h.Reconcile()
+	w.h.Pass()
+	w.bot.Step(t.Context())
+	groups := w.groups(t)
+	if len(groups) != 1 || !slices.Equal(botMembers(groups[0]), []int{1, 11444}) || len(groups[0].LeftOut) != 0 {
+		t.Fatalf("groups = %+v, want both pull requests admitted", groups)
+	}
+	if !slices.Equal(asked, []string{"ACME-1"}) {
+		t.Fatalf("the bot asked for %v, want only the linked issue ACME-1", asked)
 	}
 }

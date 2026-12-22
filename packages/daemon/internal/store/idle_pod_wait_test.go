@@ -17,7 +17,7 @@ import (
 // waitText is the last error the outbox writes for a start of role that waits for the root
 // issue's pod (the outbox's roleWaitsForItsPod): the text people read, which no reader decides on.
 func waitText(role claim.Role) string {
-	return pods.StartWaitsForPodPrefix + string(role) + " of LEGION-208, in the pod pod-1: the pod was built before the deployment defined " + string(role)
+	return pods.StartWaitsForPodPrefix + string(role) + " of LEGION-208, in the pod pod-1: the pod was built before the issue's plan named " + string(role)
 }
 
 // queueTriedStart queues a start row of role on the root issue with id, leases it, and returns it

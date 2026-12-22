@@ -4,7 +4,7 @@
   "Generation": 7,
   "Owner": "legion-legion-legion-208-architect",
   "Lingers": false,
-  "MergerOwed": false,
+  "MergerOwed": null,
   "Receipts": null,
   "Attests": true,
   "Evidence": null,
@@ -271,7 +271,6 @@
   "Applied": null,
   "Owed": null,
   "LastEffect": 0,
-  "PlanRoles": null,
   "OutOfWorkflow": false,
   "OwnArchitect": "legion-legion-legion-208-architect",
   "ChildrenWait": {
