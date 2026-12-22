@@ -149,9 +149,13 @@ const group: CensusGroup = {
       readFileSync(join(repoRoot, THEME), "utf8"),
       readFileSync(join(repoRoot, STYLESHEET), "utf8")
     );
-    const violations = await designViolations(files, theme, join(repoRoot, STYLESHEET), [
-      STYLESHEET,
-    ]);
+    const violations = await designViolations(
+      files,
+      theme,
+      join(repoRoot, STYLESHEET),
+      [STYLESHEET],
+      repoRoot
+    );
     const entries = paths.length > 0 ? [] : pendingEntries(repoRoot);
 
     const hits: CensusHit[] = [];
