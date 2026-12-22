@@ -164,9 +164,10 @@ func (c *creates) RequestWithContext(ctx context.Context, subject string, data [
 }
 
 // A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
-// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with a
-// *bus.StoreNotMadeError of the stream, whose repair is its maker's, the topology Job that applies
-// its row, and once the stream exists it starts on it.
+// hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with the
+// *bus.StoreNotMadeError of the stream itself, whose repair is its maker's, the topology Job that
+// applies its row, and which carries the hub's "not found" answer to the start's read of the
+// stream; once the stream exists it starts on it.
 func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
@@ -176,6 +177,10 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	var notMade *bus.StoreNotMadeError
 	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName || notMade.Repair() != bus.RepairTopologyJob {
 		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream whose repair is bus.RepairTopologyJob", ciLaneStreamName, err)
+	}
+	notFound := &reconcile.APIError{Code: 404, ErrCode: 10059, Description: "stream not found"}
+	if want := bus.StoreNotMade(ciLaneStreamName, true, notFound).Error(); err.Error() != want {
+		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
 	}
 	if got := sent.sent.Load(); got != 0 || time.Since(began) > 30*time.Second {
 		t.Fatalf("the operator-made start sent %d stream creates over %s, want none and an end at once", got, time.Since(began))

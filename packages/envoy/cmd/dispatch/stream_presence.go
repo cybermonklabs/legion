@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -29,15 +31,16 @@ type streamStartReader interface {
 	StreamExists(context.Context) (bool, error)
 }
 
-// checkStreamAtStart returns missing only for a definite not-found answer. A bus that does not
-// answer or cannot answer a stream read leaves presence unknown and Dispatch still serves.
-func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) streamState {
+// checkStreamAtStart returns missing only for a definite not-found answer, and returns that answer
+// as notFound beside it. A bus that does not answer or cannot answer a stream read leaves presence
+// unknown and Dispatch still serves.
+func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) (state streamState, notFound error) {
 	connectCtx, cancelConnect := clk.WithTimeout(ctx, startStreamConnectWait)
 	connected := publisher.AwaitConnected(connectCtx)
 	cancelConnect()
 	if !connected {
 		log.Info("dispatch: NATS did not answer at start; serving, and the stream is read once it answers")
-		return streamUnknown
+		return streamUnknown, nil
 	}
 
 	readCtx, cancelRead := clock.WithShownTimeout(clk, ctx, startStreamReadWait)
@@ -45,13 +48,14 @@ func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk cl
 	cancelRead()
 	if err != nil {
 		log.Warn("dispatch: could not read the NATS stream at start; serving, and the stream is read again while the bus answers", "stream", notificationStreamName, "error", err)
-		return streamUnknown
+		return streamUnknown, nil
 	}
 	if !exists {
-		log.Error("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", notificationStreamName)
-		return streamMissing
+		// StreamExists answers false only for the server's not-found answer, which nats.go's
+		// stream read returns as nats.ErrStreamNotFound.
+		return streamMissing, natsgo.ErrStreamNotFound
 	}
-	return streamPresent
+	return streamPresent, nil
 }
 
 type streamPresenceReader interface {

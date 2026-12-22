@@ -142,7 +142,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Fatal(err)
 		}
 		t.Cleanup(client.Close)
-		if got := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
+		if got, _ := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
 			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
 		}
 		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)

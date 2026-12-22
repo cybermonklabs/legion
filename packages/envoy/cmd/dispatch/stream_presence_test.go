@@ -77,8 +77,8 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 		message          string
 	}{
 		{name: "already present", connection: "ready", found: true, want: streamPresent},
-		{name: "already missing", connection: "ready", want: streamMissing, level: slog.LevelError, message: "the NATS stream does not exist"},
-		{name: "late connection with no stream", connection: "late", want: streamMissing, level: slog.LevelError, message: "the NATS stream does not exist"},
+		{name: "already missing", connection: "ready", want: streamMissing},
+		{name: "late connection with no stream", connection: "late", want: streamMissing},
 		{name: "no connection before the bound", connection: "never", want: streamUnknown, level: slog.LevelInfo, message: "NATS did not answer at start"},
 		{name: "denied", connection: "ready", readErr: bus.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "timed out", connection: "ready", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
@@ -98,8 +98,15 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 				return tc.found, tc.readErr
 			}
 			log := &logtest.Recorder{}
-			answer := make(chan streamState, 1)
-			go func() { answer <- checkStreamAtStart(t.Context(), publisher, clk, slog.New(log)) }()
+			type startCheck struct {
+				state    streamState
+				notFound error
+			}
+			answer := make(chan startCheck, 1)
+			go func() {
+				state, notFound := checkStreamAtStart(t.Context(), publisher, clk, slog.New(log))
+				answer <- startCheck{state, notFound}
+			}()
 			if tc.connection != "ready" {
 				clk.AwaitArmedAt(t, "the connect check", start.Add(5*time.Second))
 				if tc.connection == "late" {
@@ -114,8 +121,16 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 				clk.AwaitArmedAt(t, "the stream read's bound", start.Add(5*time.Second))
 				clk.Advance(5 * time.Second)
 			}
-			if got := testwait.Receive(t, "the start check's decision", answer); got != tc.want {
-				t.Fatalf("start check = %v, want %v", got, tc.want)
+			got := testwait.Receive(t, "the start check's decision", answer)
+			if got.state != tc.want {
+				t.Fatalf("start check = %v, want %v", got.state, tc.want)
+			}
+			var notFound error
+			if tc.want == streamMissing {
+				notFound = natsgo.ErrStreamNotFound
+			}
+			if got.notFound != notFound {
+				t.Fatalf("start check's not-found answer = %v, want %v", got.notFound, notFound)
 			}
 			if tc.connection == "never" && len(reads) != 0 {
 				t.Error("sent a stream read without a connection")
