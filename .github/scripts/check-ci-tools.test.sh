@@ -59,7 +59,7 @@ const DockerPluginVersion = "4.4.4"
 GO
 }
 
-# fixture <name>: a green tree with five rows, the pins they agree with,
+# fixture <name> [<base-tool>]: a green tree with five rows, the pins they agree with,
 # and a workflow and an action that fetch a tool through the helper and name no URL
 # of their own. Echoes the fixture root. Each case names its own tree: two cases sharing a name
 # would share a tree, so a repeated name is refused here rather than surfacing as the `ln -s`
@@ -83,7 +83,7 @@ fixture() {
 registry: $REGISTRY
 
 tools:
-  - name: tool
+  - name: ${2:-tool}
     version: 1.0.0
     digest: $TOOL
     digest_of: the release tarball, whole
@@ -184,6 +184,52 @@ run_gate() {
   status=$?
   set -e
 }
+
+# platform_row <root> <name> <version> <asset-platform>: appends a platform build.
+# Both URLs hold the version so rule 1 accepts them independently of the base row.
+platform_row() {
+  local platform=$4
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: $2
+    version: $3
+    digest: $SOLO
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: https://github.com/example/tool/releases/download/v$3/tool_$3_$platform.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: https://github.com/example/tool/releases/download/v$3/tool_$3_$platform.tar.gz
+    mirror_member: ""
+YAML
+}
+
+for arch in amd64 arm64; do
+  echo "case: rule 2 — a macOS $arch row at the base version"
+  root=$(fixture "pin-darwin-$arch-agrees" gotestsum)
+  platform_row "$root" "gotestsum-darwin-$arch" 1.0.0 "darwin_$arch"
+  run_gate "$root"
+  check "exits 0" "$(is "$status" 0)"
+
+  echo "case: rule 2 — a macOS $arch row at a different version"
+  root=$(fixture "pin-darwin-$arch-version" gotestsum)
+  platform_row "$root" "gotestsum-darwin-$arch" 2.0.0 "darwin_$arch"
+  run_gate "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names both rows and both versions" \
+    "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gotestsum-darwin-$arch row's version is 2.0.0 and the gotestsum row's is 1.0.0.")"
+
+  echo "case: rule 2 — a macOS $arch row without a base row"
+  root=$(fixture "pin-darwin-$arch-orphan")
+  platform_row "$root" "orphan-darwin-$arch" 1.0.0 "darwin_$arch"
+  run_gate "$root"
+  check "fails" "$(is "$status" 1)"
+  check "names the row and the base row it lacks" \
+    "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the orphan-darwin-$arch row is a platform variant of the orphan row, which this file does not hold.")"
+done
 
 GH=8293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b
 GH_ARCHIVE=93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182
