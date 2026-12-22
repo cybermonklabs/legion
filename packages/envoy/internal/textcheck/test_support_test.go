@@ -230,6 +230,12 @@ var envoySupportList = []supportListEntry{
 		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
 	},
 	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/lanerepair",
+		until:  "INFRA-3663's backfill and reconcile changes, which call its publisher from envoy-dispatch, link it",
+		reason: "The publisher of Dispatch's own CI reads on the GitHub lane's repair subject, which nothing calls yet.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
