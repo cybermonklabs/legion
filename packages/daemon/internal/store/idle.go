@@ -788,7 +788,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 }
 
 // podKeepSQL is PodKeepOf's read of where the issue stands.
-var podKeepSQL = builtSQL(`select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation") + `
+var podKeepSQL = builtSQL(`select i.phase, coalesce(i.held_from, ''), ` + pods.RunningColumn("i.key", "i.generation", "i.project") + `
 		from issues i where i.key = $1 and lower(i.project) = $2`)
 
 // PodKeepOf reads what an update round's keep of issue's pod reads (internal/daemon's
@@ -1234,7 +1234,7 @@ var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation", "i.project") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
 // readIdleView is issue's pod as the idle rules read it (pods.IdleView), through tx; project is

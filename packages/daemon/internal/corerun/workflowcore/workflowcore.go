@@ -32,20 +32,24 @@ type Engine interface {
 	// stores beside its runner time.
 	Now() time.Time
 	// StartStep starts role's step of task as a move's start does, its task composed by the engine
-	// from where the work stands, handoff, the row of the report the step follows, and reason; the
-	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
-	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task). It answers false where it started nothing: the deployment no longer defines the
-	// step's role or model, the refusal is recorded and told, and the obligation stays open.
+	// from where the work stands, handoff, the row of the report the step follows, reports, the row
+	// of each member of a group whose reports the move carries (none for a move of no group), and
+	// reason; the start names owed, the owe_task effect it carries out, or the start obligation of an
+	// await_agent, whose start keeps its wait from agentWaitSince, the moment that await holds it from
+	// (zero for an owe_task). It answers false where it started nothing: the deployment no longer
+	// defines the step's role or model, the refusal is recorded and told, and the obligation stays
+	// open. At a group, it starts role's member alone, at its own place.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		reports []record.PhaseRow, from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+		agentWaitSince time.Time) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
-	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// agentWaitSince and carrying reports as StartStep does; the end of the run the task left stays
+	// the one the core named. It answers false where the move stands but the step started nothing:
+	// the deployment no longer defines its role or model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		reports []record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+		agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
 	// move into merging: a link of the issue's set holds its close, or the boot has not taken the links.
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -112,19 +116,26 @@ type Engine interface {
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, telling no notice.
+	// on its open children, with the task that start would have given, the report of handoff or, for a
+	// group's move, of every row of reports, and the move's reason, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		movedBack bool) error
+		reports []record.PhaseRow, reason string, movedBack bool) error
+	// AcceptancePart is the `Pull request:` line of the phase-finished notice that hands the
+	// architect its acceptance of task: each open pull request of the issue's set at its head.
+	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (string, error)
+	// StartJoinedAcceptance opens and tells the owner's run without owing a worker start.
+	StartJoinedAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place int, reason string) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
-	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
-	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
-	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
-	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+	// StartHandedStep starts role's step of task at place, the start the engine handed the core
+	// (Events.Start) in the fact this apply settles, whole as the engine made it, with the marks of
+	// owed, the owe_task the core made of it at once because its agent was free
+	// (workflow.Owe.FromAgentWait). place tells the start of each step of a join handed together.
+	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role,
+		owed record.ObligationRef, obligationGeneration uint64) error
 	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
 	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
 	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
@@ -251,7 +262,11 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 // Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
 // it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
 // until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
-// refusal sends again (Owe.Resent), which opens no wait and is carried alone.
+// refusal sends again (Owe.Resent), which opens no wait and is carried alone. An await_agent is
+// also kept until the close or moot of the start obligation it opened settles it: the loader reads a
+// joined step's wait for its agent back from it whole (workflow.WaiterOfAwait), since the record
+// keeps no row of that wait; the carrier of the wait of a step of its own, which the record keeps,
+// drops it (awaitAgent).
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
@@ -259,12 +274,12 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		view.Keep = true
 	case workflow.EffectClose:
 		view.Keep = true
-		if f.Close.Kind == workflow.ObligationStep {
+		if f.Close.Kind == workflow.ObligationStep || f.Close.Kind == workflow.ObligationStart {
 			view.Ends = core.EffectID(f.Close.Episode)
 		}
 	case workflow.EffectMoot:
 		view.Keep = true
-		if f.Moot.Kind == workflow.ObligationStep {
+		if f.Moot.Kind == workflow.ObligationStep || f.Moot.Kind == workflow.ObligationStart {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
 	case workflow.EffectRefuse:
@@ -273,6 +288,8 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		// is opened on one, so the round sends nothing.
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
+	case workflow.EffectAwaitAgent:
+		view.Carry, view.Keep = true, true
 	default:
 		view.Carry = true
 	}

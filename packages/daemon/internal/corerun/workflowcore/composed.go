@@ -139,6 +139,21 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
+	// An abandoned start from a replaced plan must close before the new event can use
+	// its place. Keep the closure in this apply so the runner persists it normally.
+	var retired []composed.WorkflowEffect
+	q, _ := ctx.Value(startsKey{}).(*starts)
+	if q != nil {
+		at := event.Workflow.At
+		if event.Part == composed.PartTable {
+			at = event.Table.At
+		}
+		for _, id := range q.obsoleteOwes {
+			var effects []composed.WorkflowEffect
+			state, effects = stepWorkflow(state, Event(subject, workflow.NewDelivered(at, id)))
+			retired = append(retired, effects...)
+		}
+	}
 	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
 		// The start the step owes on the report it applies reads it where the core read it
 		// (appliedRow): the step may clear the row it completes from it (a return to the place the
@@ -155,6 +170,12 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
+	}
+	if q != nil {
+		q.effects = effects
+	}
+	if len(retired) != 0 {
+		effects = append(retired, effects...)
 	}
 	return next, effects, nil
 }

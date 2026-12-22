@@ -284,19 +284,15 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	view, w := s.issue, s.walk
-	issue = &view
-	accepted, err := acceptedRoleOn(*issue, w)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
-	if err != nil {
-		return intake.Result{}, err
-	}
+	w := s.walk
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	joined := w.joinedPlace(claim.RoleArchitect)
+	var head string
+	if joined > 0 && pr != nil {
+		head = pr.HeadSHA
 	}
 	// A sign-off that accepts the issue is taken, so the acceptance its route sent is recorded: the
 	// set-back of retro the route queued before its write, and any session's set-back of a retro,
@@ -313,7 +309,18 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
 	// completed (the adapter's rows).
 	place, _ := w.PlaceOf(phase.Accepting)
-	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
+	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now(), head); err != nil {
+		return intake.Result{}, err
+	}
+	if joined > 0 {
+		return intake.Result{}, e.reportJoinedBy(ctx, tx, s, joined, pr, "sign-off")
+	}
+	accepted, err := acceptedRoleOn(*issue, w)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
+	if err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
@@ -379,6 +386,10 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 // reviewer's step (plan's validate), and the sign-off then moves the issue to that step, which the
 // daemon records as no acceptance.
 func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
+	// The join moves only when its reports agree; a member's sign-off alone cannot write retro.
+	if s.walk.joinedPlace(claim.RoleArchitect) > 0 {
+		return false
+	}
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
@@ -424,9 +435,8 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // task moves to its retro's place and the issue stands in held for its children
 // (record.HoldForChildren) instead. The hold writes no status, since held has none, starts no
 // retro, which starts once none of the three holds it (StartHeldRetro), and keeps the last step's
-// handoff for the retro's task, which no clear of a handoff takes. The architect is told the move,
-// for the move of a join the end of each of its steps (reports, endNotices), and the hold, naming
-// what holds the parent and the move that entered the hold (tellRetroHeld, trigger). The hold asks
+// handoff for the retro's task, which no clear of a handoff takes. The architect is told the move
+// and the reason for the wait (tellRetroHeld). The hold asks
 // nothing of the merge forward: the retro is where the merge comes next
 // (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
 // implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
@@ -435,7 +445,7 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // hold is from merging, and the parent is held before its merge and its retro, which its release
 // starts together (StartHeldRetro).
 func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role, reports []record.PhaseRow) error {
+	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role) error {
 	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
 	if err != nil {
 		return err
@@ -443,10 +453,8 @@ func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	issue, w := s.issue, s.walk
 	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
 		"task", w.Task, "hold", held.code, "holding", held.names)
-	for _, told := range endNotices(noticeFor(trigger, issue, from, to, handoff, reason, ended), w, from, reports) {
-		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
-			return err
-		}
+	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, to, handoff, reason, ended)); err != nil {
+		return err
 	}
 	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)
 }

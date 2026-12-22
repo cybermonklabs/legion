@@ -108,11 +108,11 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : Ph x) :
+    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   h
 
 /-- `putAttestation` keeps the old rows and puts the new one. -/
@@ -143,11 +143,12 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
+    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport} (h : Ph x)
+    (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
@@ -159,11 +160,12 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
+    {effects : List Effect} {at' : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
+    (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at', g, cy⟩ :=
   h
 
 theorem ph_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ph m) (hk : ∀ y, Ph y → Ph (k y)) :
@@ -285,13 +287,14 @@ theorem ph_emit' {st : Stepping} {f : Effect} (h : Ph st) : Ph (emit st f).2 := 
 /-- The output of an event keeps the rule. -/
 def PhR (p : State × List Effect) : Prop := PassReadHead p.1
 
-theorem ph_init' {s : State} {e : List Effect} {t : Core.Time} (h : PassReadHead s) : Ph ⟨s, e, t⟩ := h
+theorem ph_init' {s : State} {e : List Effect} {t : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
+    (h : PassReadHead s) : Ph ⟨s, e, t, g, cy⟩ := h
 
 theorem phR_mk {x : Stepping} {l : List Effect} (h : Ph x) : PhR (x.s, l) := h
 
 theorem phR_same {s : State} {l : List Effect} (h : PassReadHead s) : PhR (s, l) := h
 
-theorem phR_state {e : State} {l : List Effect} (h : Ph ⟨e, [], 0⟩) : PhR (e, l) := h
+theorem phR_state {e : State} {l : List Effect} (h : Ph ⟨e, [], 0, none, []⟩) : PhR (e, l) := h
 
 theorem phR_pure {p : State × List Effect} (h : PhR p) : PhR (pure p : Id (State × List Effect)) := h
 
@@ -310,13 +313,14 @@ theorem phR_bind_fst {β : Type} {m : Id (Stepping × β)} {k : Stepping × β �
     (hm : Ph (Id.run m).1) (hk : ∀ y : Stepping × β, Ph y.1 → PhR (k y)) :
     PhR (m >>= k : Id (State × List Effect)) := hk _ hm
 
-theorem ph_of_s {y : Stepping} {e : List Effect} {t : Core.Time} (h : Ph y) : Ph ⟨y.s, e, t⟩ := h
+theorem ph_of_s {y : Stepping} {e : List Effect} {t : Core.Time} {g : Option GroupTake} {cy : List GroupReport}
+    (h : Ph y) : Ph ⟨y.s, e, t, g, cy⟩ := h
 
 theorem prh_s {y : Stepping} (h : Ph y) : PassReadHead y.s := h
 
 theorem prh_fst {p : State × List Effect} (h : PhR p) : PassReadHead p.1 := h
 
-theorem prh_state {e : State} (h : Ph ⟨e, [], 0⟩) : PassReadHead e := h
+theorem prh_state {e : State} (h : Ph ⟨e, [], 0, none, []⟩) : PassReadHead e := h
 
 theorem prh_ite {a b : State} {c : Prop} [Decidable c] (ha : PassReadHead a) (hb : PassReadHead b) :
     PassReadHead (if c then a else b) := by
@@ -720,9 +724,19 @@ theorem Ph.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' ph_step
 
+theorem Ph.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal} (h : Ph st) :
+    Ph (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' ph_step
+
 theorem Ph.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ph st) :
     Ph (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' ph_step
+
+theorem Ph.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Ph st) : Ph (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' ph_step
 
 theorem Ph.spend {st : Stepping} {r : Report} (h : Ph st) : Ph (spend st r) := h
@@ -768,13 +782,13 @@ theorem Ph.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   ok_unfold [Workflow.holdRetro]
   repeat' ph_step
 
-theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ph st) : Ph (awaitChildren st ti t mb c n) := by
+theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
+    (h : Ph st) : Ph (awaitChildren st ti t mb c r n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' ph_step
 
-theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ph st) :
-    Ph (holdsStart st t mb c n).2 := by
+theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice} (h : Ph st) :
+    Ph (holdsStart st t mb c r n).2 := by
   show PhP _
   ok_unfold [Workflow.holdsStart]
   repeat' ph_step
@@ -915,6 +929,43 @@ theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' ph_step
 
+theorem Ph.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Ph st) : Ph (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' ph_step
+
+theorem Ph.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Ph st → Ph (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Ph.enterMembers (Ph.enterMember h)
+
+theorem Ph.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Ph st) : Ph (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Ph.enterMembers (Ph.mootAgentTask (ph_update h))
+
+/-- A group's hand-off to its members (`handMembers`): each member's entry (`Ph.enterMember`). -/
+theorem Ph.handMembers {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (st : Stepping), Ph st → Ph (handMembers ti start ps st)
+  | [], _, h => h
+  | _ :: ps, st, h => by
+    simp only [Workflow.handMembers]
+    split
+    · exact Ph.handMembers ps st h
+    · exact Ph.handMembers ps _ (Ph.enterMember h)
+
+/-- A group's hand-off (`handGroup`): its members' entries, with the group's reports carried, which the rule does
+not read. -/
+theorem Ph.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Ph st) : Ph (handGroup st ti start) := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      Ph (Workflow.handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) :=
+    fun _ _ => Ph.handMembers _ _ h
+  unfold Workflow.handGroup
+  dsimp only
+  exact key _ _
+
 theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ph st) : Ph (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
@@ -946,7 +997,7 @@ theorem Ph.holdInputs {st : Stepping} {ids : List String} (h : Ph st) : Ph (Work
 theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ph st) :
     Ph (returnAttested st ti c).2 := by
   show PhP _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnAttestedAt]
   repeat' ph_step
 
 theorem Ph.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
@@ -1219,11 +1270,12 @@ theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Op
 
 theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassReadHead s) :
     PhR (awaitAgent s at_ start) := by
-  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, stp, -, -, -, hc⟩ |
-      ⟨ti, stp, since, -, -, hc⟩ <;> rw [hc]
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, stp, -, -, -, -, hc⟩ |
+      ⟨ti, stp, since, -, -, -, hc⟩ | ⟨ti, stp, -, -, hc⟩ <;> rw [hc]
   · exact h
-  · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
+  · exact Ph.enterReady (st := { s, effects := [], «at» := at_, carry := start.groupReports }) h
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
+  · exact Ph.handGroup (st := { s, effects := [], «at» := at_ }) h
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
   Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns

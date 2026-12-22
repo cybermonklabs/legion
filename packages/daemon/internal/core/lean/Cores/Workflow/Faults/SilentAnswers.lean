@@ -26,7 +26,10 @@ theorem refutes_await : ¬ AwaitAgentHoldsStart silentAt := by
   intro h
   have hone := (h busyAt2 (NewAwaitAgent 300 implStart) rfl
     (by unfold C5Frames.DistinctTasks; decide +kernel) (busyAt2.tasks.getD 0 default) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel : (busyAt2.tasks.getD 0 default).wait ≠ WaitJoin)
+    (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ busyAt2.agentWaiters, _; decide +kernel)
     (by decide +kernel)).1
   exact absurd hone (by decide +kernel)

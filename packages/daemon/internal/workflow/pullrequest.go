@@ -487,7 +487,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, err
 		}
 	}
-	if s.at() != phase.Implementing {
+	if !s.implementationActive() {
 		// A reopen lands under whatever phase the task stands in, a reviewing round with an
 		// approval standing among them, and GitHub recomputes the merge state of a pull request
 		// it reopens; the read for it is asked for once, after this handler (Apply's
@@ -525,13 +525,18 @@ func (e *Engine) logOpenedBeside(ctx context.Context, tx pgx.Tx, pr record.PullR
 	return nil
 }
 
-// ownPullRequestReady raises the workflow core's pull_request event of pr for s's task, which
-// stands in implementing, under the key of kind's observation of pr at at, GitHub's clock of the
+func (s TaskScope) implementationActive() bool {
+	return s.at() == phase.Implementing || s.activeJoinedPlace(claim.RoleImplementer) > 0
+}
+
+// ownPullRequestReady raises the workflow core's pull_request event for an active implementation
+// step under the key of kind's observation of pr at at, GitHub's clock of the
 // fact (pullRequestEventKey), which is also the event's source time: the core moves the task on its
 // implementer's held completion where pr is that task's own pull request (ownOfTask) at that
 // completion's commit, and tells the architect of another head where tells. Another pull request on
 // the branch, and a linked pull request, move nothing.
 func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, tells bool, at time.Time) error {
+	s = s.of(claim.RoleImplementer)
 	own, err := e.ownOfTask(ctx, tx, s, pr)
 	if err != nil {
 		return err
@@ -636,8 +641,19 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	switch {
-	case s.reviewRoundOpen():
+	if s.implementationActive() {
+		if err := e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt); err != nil {
+			return intake.Result{}, err
+		}
+		if s.walk.joinedPlace(claim.RoleReviewer) > 0 {
+			// The implementation report can settle the whole join before the round is re-asked.
+			s, ok, err = e.issueOfPullRequest(ctx, tx, *pr)
+			if err != nil || !ok {
+				return intake.Result{}, err
+			}
+		}
+	}
+	if s.reviewRoundOpen() {
 		// One re-ask covers both a head move and a draft flag change, including at a join.
 		switch {
 		case moved:
@@ -645,9 +661,6 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		case draftMoves:
 			return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byDraft)
 		}
-		return intake.Result{}, nil
-	case s.at() == phase.Implementing:
-		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 	}
 	return intake.Result{}, nil
 }
@@ -1085,7 +1098,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// its pull_request event (ownPullRequestReady): the implementer's completion held at the merged head
 	// applies, and one held at another head ends as the refusal it would have had at its own time, its
 	// implementer owed again with the words that name the merged head.
-	if own && s.at() == phase.Implementing {
+	if s.implementationActive() {
 		if err := e.ownPullRequestReady(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
 			return intake.Result{}, err
 		}
@@ -1948,11 +1961,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	// the workflow core as its pull_request event (ownPullRequestReady): the implementer's completion it
 	// held ends as the refusal it would have had at its own time, closed without merging, its
 	// implementer owed again with those words.
-	own, err := e.ownOfTask(ctx, tx, s, *pr)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if own && s.at() == phase.Implementing {
+	if s.implementationActive() {
 		if err := e.ownPullRequestReady(ctx, tx, s, "closed", *pr, false, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
 			return intake.Result{}, err
 		}

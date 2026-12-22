@@ -26,15 +26,16 @@ def ImplementsAtSteps (u : Task) : Prop :=
 /-! ## One input -/
 
 /-- `returnInput` from where it has the input it writes: it writes `input` at `id`'s index, enters it
-moved back and marks its owed start failed by `why`. -/
+moved back and marks failed by `why` its start owed or held at its place (`input.«at»`, the place the return puts it
+at; Go's 977ea3c3). -/
 def inputTail (st : Stepping) (id : String) (input : Task) (why : FailedInput) (carried : Handoff) :
     Stepping := Id.run do
   let mut st := { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks id).1 input }
   let owed := st.effects.length
   st := enter st input true carried "" default
-  st := { st with effects := oweFailedFrom st.effects owed id why }
+  st := { st with effects := oweFailedFrom st.effects owed id input.«at» why }
   for e in (st.effects.drop owed).reverse do
-    if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
+    if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == input.«at» then
       if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
       break
   return st
@@ -71,8 +72,8 @@ theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : Fa
 
 /-- Marking an owed start failed keeps every count of effects that reads only their kind and task. -/
 theorem countP_oweFailedFrom (p : Effect → Bool) (hp : ∀ (e : Effect) (w : FailedInput), p { e with owe.failed := w } = p e)
-    (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
-    (oweFailedFrom effects from_ id why).countP p = effects.countP p := by
+    (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    (oweFailedFrom effects from_ id place why).countP p = effects.countP p := by
   unfold oweFailedFrom
   simp only [Id.run_bind, id_pure, id_run, id_bind]
   split
@@ -90,8 +91,9 @@ theorem count_leftFrom (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = Effe
   · exact count_mootOwed p hm _ _ _
   · rfl
 
-/-- What one input's tail leaves: only the input's index written, its key the one it was written with,
-the input's start owed or held, and no task's start removed. -/
+/-- What one input's tail leaves: only the input's index written, its key the one it was written with, the input's
+start owed or held, and no task's start removed. Where the input stands in a group of joined steps, its entry starts
+its members from its own place (`enterGroup`), and the start of that place is the input's (`enter_starts`). -/
 theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id) (hin : input.id = id)
@@ -117,7 +119,7 @@ theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : Faile
     (by show k < (putTask st.s.tasks k input).length; simp [putTask, hk]) hget hr hm
   rw [hin] at hst
   let st2 := enter st1 input true carried "" default
-  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id why }
+  let st3 : Stepping := { st2 with effects := oweFailedFrom st2.effects st1.effects.length id input.«at» why }
   have h3s : ∀ i, starts i st3 = starts i st2 := fun i => countP_oweFailedFrom (isStart i) (isStart_failed i) _ _ _ _
   -- the search for the input's owed start writes no task and no effect
   have hS : ∀ (L : List Effect) (f : Effect → Stepping → Id (ForInStep Stepping)),
@@ -128,7 +130,8 @@ theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : Faile
       (fun e r hr => ⟨(hf e r).1.trans hr.1, (hf e r).2.trans hr.2⟩)
   let L := (st3.effects.drop st1.effects.length).reverse
   let f : Effect → Stepping → Id (ForInStep Stepping) := fun e r =>
-    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
+    if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == input.«at») =
+        true then
       if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
       else pure (ForInStep.done r)
     else pure (ForInStep.yield r)
@@ -167,8 +170,8 @@ def InputEntered (X u : Task) : Prop :=
   u.passedHead = X.passedHead ∧ (u.state = TaskRunning ∨ u.state = TaskAwaitingChildren) ∧
     (u.wait = "" ∨ u.wait = WaitAgent)
 
-/-- One input's return: only its index written, there at `place` with its count of returns raised, on its
-line; its start owed or held; no start removed. -/
+/-- One input's return: only its index written, there at `place` with its count of returns raised, on its line; its
+start owed or held, in a group of joined steps too; no start removed. -/
 theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id)
@@ -398,8 +401,8 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       rfl
     · obtain ⟨hlen', hothers, hkey, hst, hge, hent⟩ := returnInput_spec b a (lastImplementation X0)
         { base with input := a, head := X0.passedHead } carried j0 hbj0
-        (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr)
-        (by rw [hbX0]; exact hm)
+        (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0)
+        (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr) (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0

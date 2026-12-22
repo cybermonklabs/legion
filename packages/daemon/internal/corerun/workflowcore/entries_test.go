@@ -42,6 +42,34 @@ func TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft(t *testing.T) {
 	}
 }
 
+func TestTheLoaderInterleavesNumberedAndUnnumberedRunsInKeyOrder(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Testing, nil)
+	// Keep the tester unnumbered so its run must be interleaved with the numbered runs.
+	r.seedEntry(claim.RolePlanner, record.RunEntry{Entry: 2, Task: "plan", Given: "plan"})
+	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+
+	type runKey struct {
+		task  string
+		place int64
+		role  string
+		entry int64
+	}
+	runs := r.load(workflow.Event{}).Runs
+	got := make([]runKey, len(runs))
+	for i, run := range runs {
+		got[i] = runKey{run.Task, run.Place, run.Role, run.Entry}
+	}
+	want := []runKey{
+		{"default", 1, "planner", 2},
+		{"default", 3, "tester", 0},
+		{"default", 4, "reviewer", 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the loaded run keys (task, place, role, entry) = %v, want %v", got, want)
+	}
+}
+
 // A move into the merge over a pull request GitHub already merged as the issue's own takes that
 // merge through the engine's move: no merger starts, the merge step's record is written whole, and
 // the task is done at its merge.

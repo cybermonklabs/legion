@@ -62,16 +62,17 @@ type retroHold struct {
 }
 
 // holdsStart says whether the move that put t at its place holds the start there rather than
-// entering it, and makes that hold; ended is the move's notice of the step it ended. A task that
+// entering it, and makes that hold; carried and reason are the report and the reason the move
+// would start the step with, and ended is the move's notice of the step it ended. A task that
 // enters its retro enters a new run of it, whose holds its owner has not been told yet.
-func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended Notice) bool {
+func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
 		st.holdRetro(ti, t, hold, ended)
 		return true
 	}
 	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, ended)
+		st.awaitChildren(ti, t, movedBack, carried, reason, ended)
 		return true
 	}
 	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
@@ -122,7 +123,7 @@ func heldBefore(t Task) (string, bool) {
 // told the hold once for each hold and each run of the retro, since a later fact that finds the
 // same hold tells nothing new.
 func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
-	t.State = TaskHeldForChildren
+	t.State, t.Wait = TaskHeldForChildren, ""
 	tells := !slices.Contains(t.RetroHeldTold, hold.code)
 	if tells {
 		t.RetroHeldTold = append(slices.Clone(t.RetroHeldTold), hold.code)
@@ -158,8 +159,9 @@ func openChildHolds(p Phase) bool {
 // awaitChildren holds t's start at its place on the issue's wait on its open children. The moment
 // of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
 // return starts that work again on an entry of its own, so no such run reports its phase. The owner
-// is told the wait in place of the step's end (ended), since no phase starts.
-func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, ended Notice) {
+// is told the wait in place of the step's end (ended), since no phase starts. The held start keeps
+// the report, the reason and every report of a group (stepping.carry) the move would start with.
+func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
@@ -182,7 +184,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})

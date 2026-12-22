@@ -103,6 +103,21 @@ func (s TaskScope) reviewerRunsAt(p phase.Phase) bool {
 	})
 }
 
+func (s TaskScope) activeJoinedPlace(role claim.Role) int {
+	if s.walk.State != record.TaskRunning || s.walk.Wait != record.StepWaitNone || s.at() != s.walk.placePhase() {
+		return 0
+	}
+	place := s.walk.joinedPlace(role)
+	if place == 0 {
+		return 0
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	if slices.Contains(task.JoinReported, place) {
+		return 0
+	}
+	return place
+}
+
 // joinsReview says whether s's task stands at a join that holds the reviewer's step
 // (Walk.joinedPlace) while it stands at p, a phase of a step (standsAtStep), whether that step
 // runs, waits for its agent or has reported.
@@ -718,15 +733,9 @@ func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Is
 	return s, err == nil, err
 }
 
-// actScope is the scope an owner's call on the act at answers is read on (sign_off and the
-// architect's move back, at accepting): the task the call names, or, where it names none, the one
-// task that stands at at (TaskScope.at). A named task that does not stand at at is refused
-// (intake.TaskNotAtPhase), and so is a call that names none while two or more tasks stand there
-// (intake.TaskRequired). With none there ok is false: the issue stands at another act, and each
-// call refuses it with the issue's own phase. A run with no plan rows is its issue, which holds no
-// task: a call that names one is refused (intake.TaskOfNoPlan), and one that names none stands at
-// at only where the issue's own states put it there. stored is the plan of issue's run at its
-// generation, as the caller read it.
+// actScope reads the task whose owner's act the call answers, including acceptance in an active
+// join of that task. It keeps the scope at the join's lead so the act cannot move a later member
+// independently. stored is the plan of issue's run at its generation, as the caller read it.
 func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal, error) {
 	switch {
 	case stored == nil && task != "":
@@ -735,7 +744,12 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, st
 		s := noPlanScope(issue)
 		return s, s.at() == at, nil, nil
 	}
-	s, ok, refusal := actScopeWith(issue, stored, task, at)
+	s, ok, refusal := actScopeWith(issue, stored, task, at, func(s TaskScope) bool {
+		if at == phase.Accepting && s.walk.joinedPlace(claim.RoleArchitect) > 0 {
+			return s.activeJoinedPlace(claim.RoleArchitect) > 0
+		}
+		return s.at() == at
+	})
 	if refusal != nil || !ok {
 		return s, ok, refusal, nil
 	}
@@ -743,15 +757,14 @@ func (e *Engine) actScope(ctx context.Context, tx pgx.Tx, issue record.Issue, st
 	return s, ok, nil, err
 }
 
-// actScopeWith is actScope on stored, the plan of issue's run, which the caller read and which is
-// not nil.
-func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase) (TaskScope, bool, *intake.Refusal) {
+func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at phase.Phase,
+	matches func(TaskScope) bool) (TaskScope, bool, *intake.Refusal) {
 	if task != "" {
 		s, ok := scopeOn(issue, stored, task)
 		switch {
 		case !ok:
 			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, "", at)
-		case s.at() != at:
+		case !matches(s):
 			return TaskScope{}, false, intake.TaskNotAtPhase(issue.Key, task, s.at(), at)
 		}
 		return s, true, nil
@@ -759,7 +772,7 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	var standing []TaskScope
 	var ids []string
 	for _, s := range scopesOn(issue, stored) {
-		if s.at() == at {
+		if matches(s) {
 			standing, ids = append(standing, s), append(ids, s.walk.Task)
 		}
 	}
@@ -791,7 +804,7 @@ func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return noPlanScope(issue), nil, nil
 	}
 	if fact.Requester == claim.RoleArchitect {
-		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
+		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting, func(s TaskScope) bool { return s.at() == phase.Accepting })
 		if refusal != nil {
 			return s, refusal, nil
 		}

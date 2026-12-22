@@ -107,8 +107,9 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
   obtain ⟨-, -, -, -, -, -, -, -, -, w, hw, -, -, -, -, -, -, -, -, -, -, -, -, htask, -, -, -, -, -, -, -, -, hsince,
       -⟩ :=
     h legacyQ handed rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (legacyQ.tasks.getD 0 default)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel : (legacyQ.tasks.getD 0 default).wait ≠ WaitJoin)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by show ∀ w ∈ legacyQ.agentWaiters, _; decide +kernel) (by decide +kernel)
   rcases hsince with ⟨w0, hw0, -, ht0, -, -, hs⟩ | ⟨hnone, -⟩
   · have hno : ∀ x ∈ (step legacyQ handed).1.agentWaiters, x.task = (legacyQ.tasks.getD 0 default).id →
@@ -133,8 +134,9 @@ theorem refutes_kept_legacy : ¬ AwaitAgentHoldsStart keepsLegacy := by
   obtain ⟨-, -, -, -, -, -, -, -, -, w, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hleaves,
       -⟩ :=
     h legacyQ handed rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (legacyQ.tasks.getD 0 default)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel : (legacyQ.tasks.getD 0 default).wait ≠ WaitJoin)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by show ∀ w ∈ legacyQ.agentWaiters, _; decide +kernel) (by decide +kernel)
   have htwo : ∃ x ∈ (keepsLegacy legacyQ handed).1.agentWaiters, ∃ y ∈ (keepsLegacy legacyQ handed).1.agentWaiters,
       x.task = (legacyQ.tasks.getD 0 default).id ∧ y.task = (legacyQ.tasks.getD 0 default).id ∧ x ≠ y := by

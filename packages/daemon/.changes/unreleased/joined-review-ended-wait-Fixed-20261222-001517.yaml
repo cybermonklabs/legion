@@ -1,0 +1,5 @@
+kind: Fixed
+body: A joined reviewer no longer starts if a maintainer requests changes while its agent is busy and ends the round.
+time: 2026-12-22T00:15:17Z
+custom:
+    Issue: INFRA-3570

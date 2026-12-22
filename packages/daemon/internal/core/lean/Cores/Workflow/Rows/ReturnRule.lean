@@ -41,7 +41,9 @@ abbrev ReturnFn := Stepping → Nat → Int64 → Handoff → String → Notice 
 def Working (T : Task) (p : Int64) : Prop :=
   (stepAt T p).1.phase ≠ Accepting ∧ (stepAt T p).1.phase ≠ Retro ∧ (stepAt T p).1.phase ≠ Merging
 
-/-- R7, whole, for a failed step of a task that implements. -/
+/-- R7, whole, for a failed step of a task that implements, outside a member's report (`Stepping.group`, under which
+the group takes the failure and nothing moves), to a place that stands in no group of joined steps (a return into a
+group starts each of its active members). -/
 def ReturnRule (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
@@ -50,6 +52,8 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    st.group = none →
+    grouped { st.s.tasks.getD ti default with «at» := returnPlace (st.s.tasks.getD ti default) rt } = false →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
@@ -94,7 +98,7 @@ theorem told_waitAgent (n : Notice) (id : String) (st : Stepping) (t : Task) (st
 theorem told_takeMerge (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (hn : (n.kind != "") = true) : count (isTold n id) st < count (isTold n id) (takeMerge st t step claim n) := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, hn]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, count_forget, hn]
   told_kinds
   omega
 
@@ -125,29 +129,33 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
   have htm := fun x => told_takeMerge n id x t step claim hn
   have hmo := fun x m b => count_mootOwed (isTold n id) (moot_not_told n id) x m b
   have hma := fun x i b => count_mootAgentTask (isTold n id) (moot_not_told n id) x i b
+  have hmm := fun x i p b => count_mootAgentMember (isTold n id) (moot_not_told n id) x i p b
   cases fromAgent
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit, count_ite_emit_id, count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, count_mk, hn,
-      owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, hmm,
+      count_mk, hn, owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ite_self]
     told_kinds
     repeat' split
     all_goals first
       | omega
-      | (refine Nat.lt_of_le_of_lt ?_ (htm _); simp only [hmo, hma, count_mk]; omega)
+      | (refine Nat.lt_of_le_of_lt ?_ (htm _); simp only [hmo, hma, hmm, count_mk, count_ite', ite_self]; omega)
       | (first
           | refine Nat.lt_of_lt_of_le ?_ (count_ite_ge _ _ _ ?_)
           | refine Nat.lt_of_lt_of_le ?_ (count_ite_ge_id _ _ _ ?_)
          all_goals
-           simp only [count_emit, count_tellEnded, count_remember, count_mk, hn, owe, hmo, hma]
+           simp only [count_emit, count_tellEnded, count_remember, count_mk, hn, owe, hmo, hma, hmm, count_ite',
+             ite_self]
            told_kinds
            omega)
 
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
+theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String)
     (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c n).1 = true ∧ count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n).2) ∨
-      ((holdsStart st t mb c n).1 = false ∧ count (isTold n t.id) (holdsStart st t mb c n).2 = count (isTold n t.id) st) := by
+    ((holdsStart st t mb c r n).1 = true ∧
+        count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c r n).2) ∨
+      ((holdsStart st t mb c r n).1 = false ∧
+        count (isTold n t.id) (holdsStart st t mb c r n).2 = count (isTold n t.id) st) := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
@@ -160,22 +168,34 @@ theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c :
          first | omega | (split <;> omega))
 
 set_option maxHeartbeats 2000000 in
-/-- Entering `t` tells the phase-finished notice `n`, or that `t` awaits its children. -/
+/-- Entering `t`, which stands in no group, tells the phase-finished notice `n`, or that `t` awaits its children. -/
 theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) (hG : grouped t = false)
     (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c hn
+  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c reason hn
   rw [show count (isTold n t.id) (forgetRunningAgent st t.id) = count (isTold n t.id) st from count_forget _ _ _] at hs
   have hw := fun x a b d e => told_waitAgent n t.id x a b d e
   have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
   have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason n
+    (by rw [forgetRunningAgent_tasks]; exact hk)
+  rw [forgetRunningAgent_tasks] at hf
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hs ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = p at hs hf ⊢
   obtain ⟨holds, st2⟩ := p
-  dsimp only at hs ⊢
+  dsimp only at hs hf ⊢
+  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := hf.taskIndex t.id
+  have hkey : key (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = key t := by
+    rw [hi, hf.key_eq, hk]
+  have hat := congrArg (fun k => k.2.1) hkey
+  have hline := congrArg (fun k => k.2.2.2) hkey
+  simp only [key] at hat hline
+  have hgu : grouped (st2.s.tasks.getD (taskIndex st2.s.tasks t.id).1 default) = false := by
+    rw [grouped_congr hline hat]; exact hG
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
   · simp only [↓reduceIte, count_rememberHeld]; exact hc
-  · simp only [Bool.false_eq_true, ↓reduceIte]
+  · simp only [Bool.false_eq_true, ↓reduceIte, hgu, Bool.false_and]
     repeat' split
     all_goals
       first
@@ -192,7 +212,7 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
 
 theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff)
     (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c = (false, st) := by
-  unfold returnAttested
+  unfold returnAttested returnAttestedAt
   simp only [id_pure, id_run, h, Bool.or_true, Bool.true_or, ↓reduceIte]
 
 /-- `returnPlace` read as the rule, for a task that stands at a step place. -/
@@ -230,10 +250,11 @@ theorem putTask_getD_ne {l : List Task} {k j : Nat} {u : Task} (h : j ≠ k) :
     (putTask l k u).getD j default = l.getD j default := by
   simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm h)]
 
-/-- Entering `u`, written at `k`: only `k` written, `u`'s key kept there, and `u`'s start owed or held. -/
+/-- Entering `u`, written at `k`, where it stands in no group: only `k` written, `u`'s key kept there, and `u`'s start
+owed or held. -/
 theorem enterAt_spec (st : Stepping) (k : Nat) (u : Task) (c : Handoff) (reason : String) (n : Notice)
     (hkk : (taskIndex st.s.tasks u.id).1 = k) (hk : k < st.s.tasks.length)
-    (hid : (st.s.tasks.getD k default).id = u.id)
+    (hid : (st.s.tasks.getD k default).id = u.id) (hG : grouped u = false)
     (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hr : (stepAt u u.«at»).1.phase ≠ Retro)
     (hm : (stepAt u u.«at»).1.phase ≠ Merging) :
     let out := enter { st with s.tasks := putTask st.s.tasks k u } u true c reason n
@@ -265,11 +286,11 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
     · rw [h3 hr hex]; exact hw
 
 theorem return_rule : ReturnRule returnWork := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hg hG
   simp only []
-  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst hG
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
+  have heq := returnWork_eq st ti rt c reason ended worked hg
     (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
@@ -284,13 +305,17 @@ theorem return_rule : ReturnRule returnWork := by
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hG2 : grouped T2 = false := by
+    rw [grouped_congr (u := T2) (t := { T with «at» := P }) rfl rfl]; exact hG
+  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := by
+    change returnWork st ti rt c reason ended worked = tailOf L ti T2 c reason ended w at heq'
+    simpa only [tailOf, hG2, Bool.and_false, Bool.false_eq_true, ↓reduceIte] using heq'
   rw [hout]
   have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
   have hkk : (taskIndex L.s.tasks T2.id).1 = ti := by rw [hLt]; exact hfirst
   obtain ⟨hfr, hkey, hst⟩ := enterAt_spec L ti T2 c reason ended hkk (by rw [hLt]; exact hti)
-    (by rw [hLt, hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
+    (by rw [hLt, hTdef]) hG2 (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
   have hk : key ((emit E endE).2.s.tasks.getD ti default) = key T2 := by rw [emit_tasks]; exact hkey
   simp only [key, Prod.mk.injEq] at hk
   have hat : ((emit E endE).2.s.tasks.getD ti default).«at» = P := hk.2.1
@@ -305,7 +330,14 @@ theorem return_rule : ReturnRule returnWork := by
   · exact ⟨{ endE with id := E.s.lastEffect + 1 }, by simp [emit], rfl, rfl, hat.symm⟩
   · intro hn
     have hn' : (ended.kind != "") = true := by simpa using hn
-    have htold := told_enter ended { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason hn'
+    have hidsP : (putTask L.s.tasks ti T2).map (·.id) = L.s.tasks.map (·.id) := ids_put (by rw [hLt, hTdef])
+    have hidxP : (taskIndex (putTask L.s.tasks ti T2) T2.id).1 = ti := by
+      rw [taskIndex_of_ids _ hidsP]; exact hkk
+    have hgetP : (putTask L.s.tasks ti T2).getD ti default = T2 := by
+      simp [putTask, List.getD_eq_getElem?_getD, hLt, hti]
+    have hkeyP : key T2 = key ((putTask L.s.tasks ti T2).getD (taskIndex (putTask L.s.tasks ti T2) T2.id).1 default) := by
+      rw [hidxP, hgetP]
+    have htold := told_enter ended { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason hkeyP hG2 hn'
     obtain ⟨e, he, hp⟩ := List.countP_pos_iff.mp (Nat.lt_of_le_of_lt (Nat.zero_le _) htold)
     refine ⟨e, mem_emit_of_mem _ he, ?_⟩
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp

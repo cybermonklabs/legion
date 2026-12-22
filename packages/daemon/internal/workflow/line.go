@@ -107,10 +107,7 @@ type Walk struct {
 	Roles []record.PlanRole
 }
 
-// todaysWalk is the walk of a run with no plan rows: the task default walking today's steps
-// (record.TodaysSteps, the five serial steps of a project that names none, the tester before the
-// reviewer, never the configured project's) on today's line, phase.Order, which merges, with
-// Stored false.
+// Runs without plan rows keep their serial walk instead of picking up new project defaults.
 func todaysWalk() Walk {
 	return Walk{Task: defaultTask, Steps: record.TodaysSteps, Line: phase.Order, Merges: true}
 }

@@ -182,8 +182,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
 		return workflow.State{}, err
+	}
+	// The composed step retires obsolete owes before applying the incoming event.
+	if q, _ := ctx.Value(startsKey{}).(*starts); q != nil {
+		q.obsoleteOwes, err = obsoleteOwes(ctx, tx, issue.Project, s)
+		if err != nil {
+			return workflow.State{}, err
+		}
 	}
 	switch e.Kind {
 	case workflow.EventReport:
@@ -314,6 +321,10 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
+	for _, at := range slices.Sorted(slices.Values(l.task.JoinReported)) {
+		t.GroupTaken = append(t.GroupTaken, l.place(record.TaskPlace{Kind: record.PlaceStep, Position: at}))
+	}
+	t.GroupReturnTo = int64(l.task.JoinReturnTo)
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
 		if err != nil {
@@ -609,12 +620,8 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
 }
 
-// signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds
-// of issue, complete at issue's generation, as the core reads it. The acceptance's work is the
-// owner's sign-off, which writes no phases row the core reads, so its row stands completed at the
-// moment the sign-off was made (record.SignOff.SignedAt) and holds nothing else, as the empty row
-// the core reads for that place before the sign-off holds nothing. A sign-off of another
-// generation, or of a place that is no acceptance on its task's line, is no row.
+// A sign-off is the acceptance's report, so a joined acceptance keeps its signed head rather
+// than borrowing the head of a sibling or of an earlier implementation.
 func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []workflow.Row {
 	var rows []workflow.Row
 	for _, signOff := range signOffs {
@@ -623,7 +630,8 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
 			continue
 		}
-		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt)})
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)),
+			Completed: TimeOf(signOff.SignedAt), Commit: signOff.Head})
 	}
 	return rows
 }
@@ -732,7 +740,27 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
+		StartHead:  groupStartHead(l, run)}, true
+}
+
+// groupStartHead is the head run started on (record.Run.StartCommit) where its place is a step of a
+// group of joined steps, whose members report on one head; "" for every other run, whose start
+// head the core does not read.
+func groupStartHead(l line, run record.Run) string {
+	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+	if place.Kind != record.PlaceStep {
+		return ""
+	}
+	at := place.Position
+	joined := func(p int) bool {
+		step, ok := record.StepOfPlace(l.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p})
+		return ok && step.Together
+	}
+	if joined(at) || joined(at+1) {
+		return run.StartCommit
+	}
+	return ""
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the

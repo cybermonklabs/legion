@@ -38,6 +38,39 @@ func TestStepTree(t *testing.T) {
 	}
 }
 
+func TestRawHeldRetroEntryDoesNotKeepAnOldWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, wait string }{
+		{name: "old attestation wait", wait: WaitAttestation},
+		{name: "empty wait control"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			task := Task{ID: "a", At: 2, State: TaskRunning, Wait: tc.wait, Line: []LineStep{
+				{Phase: Implementing, Role: Implementer, Claim: cImplementer, Agent: "x", Implements: true},
+				{Phase: Retro, Role: Implementer, Claim: cImplementer, Agent: "x"},
+			}}
+			st := stepping{at: 300, s: State{Issue: issueKey, Owner: owner, Generation: 3,
+				Tasks: []Task{task}, RunningAgentsKnown: true, OpenChildren: []OpenChild{{Key: "LEG-8", Status: "todo"}},
+			}}
+			st.enter(task, false, Handoff{}, "", Notice{})
+			if got := st.s.Tasks[0]; got.State != TaskHeldForChildren || got.At != 2 {
+				t.Fatalf("the task stands at %d as %s; want held for children at its retro", got.At, got.State)
+			}
+			want := []AgentOccupant{{Task: "a", Place: 2, Agent: "x", ClaimAgent: cImplementer}}
+			if !slices.Equal(st.s.RunningAgents, want) {
+				t.Fatalf("occupants = %+v, want %+v", st.s.RunningAgents, want)
+			}
+			if len(st.effects) != 1 || st.effects[0].Kind != EffectNotice || st.effects[0].Notice.Kind != NoticeRetroHeld {
+				t.Fatalf("hold emitted %s, want one hold notice and no start", encoded(st.effects))
+			}
+			if got := st.s.Tasks[0].Wait; got != "" {
+				t.Errorf("held retro occupies its implementation agent but keeps wait %q", got)
+			}
+		})
+	}
+}
+
 // The words the tree's texts share with the daemon's other texts are the daemon's.
 func TestTheTreeWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()

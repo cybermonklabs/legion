@@ -10,14 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// RunningStep is one running step of an issue (Issue.Running): a step at the place of one
-// running task of its run whose start was delivered, so that it waits for nothing
-// (PlanTask.StepWait), while the issue stands at a step (standsAtStep). A step whose start waits
-// for its agent is no running step: the task is running and stands at that step, nothing of the
-// step has started, and no reader that gives work reaches it. A task that stands at a join, the
-// steps its plan runs together (PlanStep.Together), has one running step for each step of the join
-// whose report the join has not taken (PlanTask.JoinReported), so one task can hold two, as
-// tester+reviewer does.
+// RunningStep is one running step of an issue (Issue.Running) while it stands at a step
+// (standsAtStep). A start that waits for its agent is not a running step: the task stands there
+// but no reader that gives work reaches the waiting step. An owed start reserves its agent before
+// delivery. A task at a join (PlanStep.Together) can have a running step for each member, except
+// members whose start waits or whose report has been taken (PlanTask.JoinReported).
 //
 // Task and Place are the task and where it stands. Phase is the phase of that place: at a step the
 // phase its role runs as (plan.RunsAs, as the walk's line reads it, plan.Line), retro at the
@@ -85,10 +82,9 @@ type RunningStep struct {
 
 // RunningOf is the running steps of an issue standing where stands says (Issue.Running) from the
 // read of its run's plan rows (pods.RunningColumn, pods.DecodeRunning): none where the issue
-// stands at no step (standsAtStep: at admitted, awaiting_person, awaiting_children, verifying and
-// done, whatever place its task keeps); where planned, one for each of rows, in their order, which
-// is the tasks' id order, and which hold no step that waits for its agent (PlanTask.StepWait); and
-// where the run has no plan rows, the one step of the task default it walks on today's line
+// stands at no step; where planned, one for each row in task id and place order. No row names a
+// step whose start waits, whether the task records that wait or the core holds it for a joined
+// member. Where the run has no plan rows, the read gives the one step of the task default on today's line
 // (plan.DefaultTask, TodaysSteps on phase.Order), at the phase it stands at (StandsAtOf: the phase
 // its task's place derives, which is the phase its hold is from while it is held) and that phase's
 // place on the line (PlaceOn), which is its own place too (At), with the role that works that place

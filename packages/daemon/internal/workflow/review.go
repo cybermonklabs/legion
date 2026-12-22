@@ -2,6 +2,9 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
@@ -1808,15 +1811,14 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
 	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
-	// review step's report, which moves the task once each step of the join has reported
-	// (reportJoined).
+	// review step's report, subject to the review's input attestations.
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	if joined > 0 && r.invalidated {
 		task, _ := s.plan.TaskOf(s.walk.Task)
 		if slices.Contains(task.JoinReported, joined) {
-			// A later fact can invalidate a review after every agent reported. Recheck the
-			// barrier on the original join scope, so only its stale reviewer starts again.
-			return false, e.settleJoin(ctx, tx, s, pulls.own)
+			// A later fact can invalidate a review after every agent reported. The core reads the
+			// group again, so only its stale reviewer starts again.
+			return false, e.settleGroup(ctx, tx, s, pulls.own, by)
 		}
 	}
 	switch r.outcome {
@@ -1831,7 +1833,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			}
 		}
 		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
+			return true, e.reportJoinedBy(ctx, tx, s, joined, pulls.own, by)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
@@ -1840,7 +1842,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if joined > 0 {
-			return true, e.reportJoined(ctx, tx, s, joined, 0, pulls.own)
+			return true, e.reportJoinedBy(ctx, tx, s, joined, pulls.own, by)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
@@ -1876,6 +1878,27 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
+}
+
+// Include the fact's content to distinguish reviews of different pull requests in the same round.
+func (e *Engine) settleGroup(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest, by string) error {
+	if own == nil {
+		return nil
+	}
+	at := e.now()
+	if applied, ok := appliedFactOf(ctx); ok {
+		by += " " + factDigest(applied.fact)
+	}
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey("group:"+by, *own, at), s.taskID.String(), *own, true, false, at))
+}
+
+// factDigest names fact by its content: the first twelve hex digits of the SHA-256 of its type and
+// its JSON encoding, so two facts that differ in any field are named apart and one fact delivered
+// again is named alike. A fact that does not encode is named by its type alone.
+func factDigest(fact intake.Fact) string {
+	body, _ := json.Marshal(fact)
+	sum := sha256.Sum256(append([]byte(fmt.Sprintf("%T ", fact)), body...))
+	return hex.EncodeToString(sum[:6])
 }
 
 // tellStuckMergeState tells the architect and the reviewer of the one stuck cause a review

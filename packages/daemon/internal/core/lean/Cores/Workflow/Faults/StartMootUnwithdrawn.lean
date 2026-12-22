@@ -69,12 +69,14 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     exact absurd hk (by decide)
   · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩
     · exact absurd hgen (by decide)
-    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩⟩
+    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩ | hacc⟩
       · rcases hk with hk | hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectOweTask) g hg hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
       · exact (by decide : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
+      · -- `waiting` holds no acceptance step, so no entry at a group of acceptance steps excuses the moot.
+        exact not_acceptanceGroupEntry (by decide) hacc
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
 
 theorem refutes_episode : ¬ MootOnlyAtWithdrawal stepEpisode := by

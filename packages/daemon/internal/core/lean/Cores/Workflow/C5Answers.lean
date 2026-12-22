@@ -1,6 +1,7 @@
 import Cores.Workflow.C5
 import Cores.Workflow.ProofsAttest
 import Cores.Workflow.AwaitAgentRepeat
+import Cores.Workflow.StartMemberNotLost
 
 /-!
 # C5: what an `AwaitAgent` and a `Delivered` must emit
@@ -82,10 +83,13 @@ kept for that task, place and Generation, which keeps its place in the queue and
 the held start is the only wait of its task the step leaves ("its earlier waits withdrawn"); no other held start is
 invented, and every other task's stays; `Owed` is the input's with exactly the tasks owed at that place and role
 withdrawn, in order ("each task Owed still holds at that place and role is mooted as entry superseded"); and no other
-field changes (`AwaitFrame`). -/
+field changes (`AwaitFrame`). The task stands in no group of joined steps: a group's hand-off enters each member it
+has not started (`handGroup`), and `StartOneDecider`'s group rule (b') states it. -/
 def AwaitAgentHoldsStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
+      t.wait ≠ WaitJoin →
+      grouped t = false →
       (stepAt t t.«at»).2 = true → (stepAt t t.«at»).1.role = e.agentStart.role →
       (stepAt t t.«at»).1.phase = e.agentStart.phase → claimOf s t t.«at» = e.agentStart.claim →
       (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = t.id → w.place = t.«at» →
@@ -121,10 +125,14 @@ that place and role on that claim, the step owes the start at once, as the relea
 `owe_task` of that task, place, role, claim and phase, carrying the start's move back, report, reason and failed
 input and marked `FromAgentWait`, and exactly one `Open`, that `owe_task`'s step obligation (kind `step`, its
 episode the `owe_task`'s id) for the issue's owner with the deliver bound, with the task owed in `Owed` by that
-effect. It opens no wait: the held starts and the tasks are the input's. -/
+effect. It opens no wait: the held starts and the tasks are the input's. The task stands in no group of joined steps:
+a group's hand-off enters each member it has not started (`handGroup`), and `StartOneDecider`'s group rule (b') states
+it. -/
 def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent → C5Frames.DistinctTasks s →
     ∀ t ∈ s.tasks, t.id = e.agentStart.task → t.«at» = e.agentStart.place → t.state = TaskRunning →
+      t.wait ≠ WaitJoin →
+      grouped t = false →
       (stepAt t t.«at»).2 = true → (stepAt t t.«at»).1.role = e.agentStart.role →
       (stepAt t t.«at»).1.phase = e.agentStart.phase → claimOf s t t.«at» = e.agentStart.claim →
       (stepAt t t.«at»).1.phase ≠ Merging →
@@ -268,7 +276,8 @@ theorem foldl_sel {α β : Type} (p : α → Bool) (sel : α → β) : ∀ (l : 
         exact Or.inl ⟨a, List.mem_cons_self, hp, he⟩
 
 theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
-  intro s e he hd t ht hid hat hrun hok hrole hphase hclaim hfree hbusy
+  intro s e he hd t ht hid hat hrun hjoin hgt hok hrole hphase hclaim hfree hbusy
+  have hj : (t.wait == WaitJoin) = false := Bool.eq_false_iff.2 fun h => hjoin (beq_iff_eq.1 h)
   rw [step_awaitAgent_eq he]
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hgetD : s.tasks.getD n default = t := by
@@ -283,7 +292,7 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
   rw [hti]
   dsimp only
   rw [hgetD, ← hat]
-  simp only [hok, hrun, hrole, hphase, hclaim, bne_self_eq_false, Bool.not_true, Bool.false_or, Bool.or_false,
+  simp only [hok, hrun, hrole, hphase, hclaim, hj, bne_self_eq_false, Bool.not_true, Bool.false_or, Bool.or_false,
     Bool.false_eq_true, ↓reduceIte]
   rw [forIn_none_foldl
     (fun w => w.generation == s.generation && w.task == t.id && w.place == t.«at» && w.episode == 0)
@@ -307,7 +316,7 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
     simp only [hgen, htask, hplace, beq_self_eq_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
     split <;> rfl
   dsimp only
-  simp only [hbusy, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [hgt, hbusy, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   have hq := keeps_forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
     (fun o => o.task == t.id && o.place == t.«at» && o.role == e.agentStart.role) Core.EntrySuperseded) t.id
   have hframe : AwaitFrame s (forgetRunningAgent (mootOwed { s, effects := [], «at» := e.«at» }
@@ -361,7 +370,7 @@ theorem await_agent_holds_start : AwaitAgentHoldsStart step := by
 `enterReady_agent_owe` names what that entry emits — the moots of the tasks owed at that place and role, then the
 `owe_task` of the start and its step obligation. -/
 theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
-  intro s e he hd t ht hid hat hrun hok hrole hphase hclaim hmerge hfree hbusy howed
+  intro s e he hd t ht hid hat hrun hjoin hgt hok hrole hphase hclaim hmerge hfree hbusy howed
   rw [step_awaitAgent_eq he]
   obtain ⟨n, hn, htn⟩ := List.getElem_of_mem ht
   have hgetD : s.tasks.getD n default = t := by
@@ -372,11 +381,12 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
     rw [hgetD, hid] at hx
     exact hx
   have hT : AwaitAgentRepeat.Takes s e.agentStart n (stepAt t t.«at»).1 := by
-    refine ⟨hti, ?_, ?_, ?_, hrole, hphase, ?_⟩
+    refine ⟨hti, ?_, ?_, ?_, hrole, hphase, ?_, ?_⟩
     · rw [hgetD, ← hat, ← hok]
     · rw [hgetD]; exact hat
     · rw [hgetD]; exact hrun
     · rw [hgetD, ← hat]; exact hclaim
+    · rw [hgetD]; exact hjoin
   have hF : AwaitAgentRepeat.Free s e.agentStart n (stepAt t t.«at»).1 := by
     unfold AwaitAgentRepeat.Free
     rw [hgetD]
@@ -395,10 +405,12 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
     · exact absurd h0 hep
     · rw [staleWait_eq] at hs
       exact hs
-  rw [AwaitAgentRepeat.awaitAgent_owes s e.«at» e.agentStart n (stepAt t t.«at»).1 hT hF hO hwaits]
+  rw [AwaitAgentRepeat.awaitAgent_owes s e.«at» e.agentStart n (stepAt t t.«at»).1 hT (by rw [hgetD]; exact hgt) hF
+    hO hwaits]
   have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hmerge
   refine ⟨?_, ?_, ?_, ?_⟩
-  · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at» } (s.tasks.getD n default)
+  · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
+      (s.tasks.getD n default)
       (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
       default true e.agentStart.failed hmerge
     simp only [Rows.opens, Rows.count] at h
@@ -410,7 +422,8 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   · unfold AwaitAgentRepeat.owes
     exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge
   · unfold AwaitAgentRepeat.owes
-    rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at» } t (stepAt t t.«at»).1 e.agentStart.claim
+    rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports } t
+      (stepAt t t.«at»).1 e.agentStart.claim
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed
       (by rw [hm']; rfl) (by rw [hm']; rfl)]
     simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
@@ -428,6 +441,88 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
     simp only [owedEffects, List.nil_append, List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
     exact ⟨_, Or.inr (Or.inl rfl), _, Or.inr (Or.inr rfl), _, Or.inr rfl, by simp [hrole, hphase]⟩
 
+/-- The adjacent answer locates each Open: the Open has no place field and its episode can wrap. -/
+def AwaitAgentOpensAtGroupMembers (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
+    ∀ (ti : Nat) (lineStep : LineStep), AwaitAgentRepeat.Takes s e.agentStart ti lineStep →
+      grouped (s.tasks.getD ti default) = true →
+      (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = e.agentStart.task →
+        w.place = e.agentStart.place → w.episode ≠ 0 → invalidAgentWait s w ≠ "") →
+      let t := s.tasks.getD ti default
+      ∃ xs : List (Int64 × Effect × Effect),
+        ((stepFn s e).2.filter (fun f => !AwaitAgentRepeat.isOwnerNotice f)) = xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
+        (∀ f ∈ (stepFn s e).2, AwaitAgentRepeat.isOwnerNotice f = true →
+          ∃ p ∈ groupOf t, (stepAt t p).1.phase = Accepting ∧ f.notice.task = t.id ∧ f.notice.place = p) ∧
+        (xs.map Prod.fst).Sublist (groupOf t) ∧
+        (∀ a ∈ xs, (stepAt t a.1).1.phase ≠ Accepting ∧ AwaitAgentRepeat.MemberAnswer t a.1 a.2.1 a.2.2 ∧
+          (AwaitAgentRepeat.handoffMemberBusy s e.«at» ti e.agentStart a.1 = true ↔
+            a.2.1.kind = EffectAwaitAgent)) ∧
+        ∀ p ∈ groupOf t, memberStarted s t p = false →
+          if (stepAt t p).1.phase = Accepting then
+            xs.countP (·.1 == p) = 0 ∧
+              ∃ r ∈ (stepFn s e).1.runs, r.task = t.id ∧ r.place = p ∧ r.role = (stepAt t p).1.role
+          else
+            xs.countP (·.1 == p) = 1
+
+private theorem count_member_answers (p : Int64) (xs : List (Int64 × Effect × Effect))
+    (hn : (xs.map Prod.fst).Nodup) :
+    xs.countP (·.1 == p) = if p ∈ xs.map Prod.fst then 1 else 0 := by
+  induction xs with
+  | nil => simp
+  | cons a xs ih =>
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rw [List.countP_cons, ih hn.2]
+    by_cases ha : a.1 = p
+    · have hp : p ∉ xs.map Prod.fst := by simpa only [ha] using hn.1
+      simp [ha, hp]
+    · have hmem : p ∈ (a :: xs).map Prod.fst ↔ p ∈ xs.map Prod.fst := by
+        change p ∈ a.1 :: xs.map Prod.fst ↔ p ∈ xs.map Prod.fst
+        rw [List.mem_cons]
+        exact or_iff_right (Ne.symm ha)
+      by_cases hp : p ∈ xs.map Prod.fst
+      · rw [if_pos (hmem.2 hp), if_pos hp] <;> simp [ha]
+      · rw [if_neg (fun h => hp (hmem.1 h)), if_neg hp] <;> simp [ha]
+
+theorem await_agent_opens_at_group_members : AwaitAgentOpensAtGroupMembers step := by
+  intro s e he ti stp hT hg hn
+  dsimp only
+  rw [step_awaitAgent_eq he, awaitAgent_hands s e.«at» e.agentStart ti stp hT hg hn]
+  obtain ⟨xs, heff, hNotice, hsub, hanswer, hit⟩ := AwaitAgentRepeat.handGroup_answers s e.«at» ti e.agentStart hg
+  have hnd := List.Sublist.nodup hsub (groupOf_nodup _)
+  refine ⟨xs, heff, hNotice, hsub, hanswer, ?_⟩
+  intro p hp hf
+  by_cases ha : (stepAt (s.tasks.getD ti default) p).1.phase = Accepting
+  · have hnot : p ∉ xs.map Prod.fst := by
+      intro hm
+      obtain ⟨a, hax, hap⟩ := List.mem_map.mp hm
+      exact (hanswer a hax).1 (by rwa [hap])
+    rw [if_pos ha, count_member_answers p xs hnd, if_neg hnot]
+    refine ⟨rfl, ?_⟩
+    exact handGroup_runs_member { s, effects := [], «at» := e.«at» } ti e.agentStart p hp
+      (fun q hq => mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hq) hf ha
+  · rw [if_neg ha, count_member_answers p xs hnd]
+    obtain ⟨a, hax, hap⟩ := hit p hp hf ha
+    exact if_pos (List.mem_map.mpr ⟨a, hax, hap⟩)
+
+namespace GroupMemberAnswer
+
+open GroupEpisode0 (planner tester checker state hand)
+
+def shared : State := { state [planner, tester, checker] 0 with runningAgents := [] }
+
+def separate : State := { state [planner, tester, { checker with agent := "y" }] 0 with runningAgents := [] }
+
+/-- The checker is free on the input, but the tester's owe holds the shared agent by the checker's turn. -/
+theorem busy_at_turn :
+    (let t := shared.tasks.getD 0 default
+     memberBusy shared (memberView t 3) checker (claimOf shared (memberView t 3) 3) = false) ∧
+    AwaitAgentRepeat.handoffMemberBusy shared hand.«at» 0 hand.agentStart 3 = true ∧
+    (step shared hand).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectAwaitAgent, EffectOpen] ∧
+    AwaitAgentRepeat.handoffMemberBusy separate hand.«at» 0 hand.agentStart 3 = false ∧
+    (step separate hand).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectOweTask, EffectOpen] := by
+  decide +kernel
+
+end GroupMemberAnswer
 
 /-- C5 at a `Delivered` (`doc.go:372-373`, and "close", `doc.go:308-310`): where an owed task holds the delivered
 `Effect`, the step closes, as delivered, that task's step obligation (its subject, its episode the `Effect`); where
@@ -521,6 +616,10 @@ info: 'Workflow.stale_agent_available_is_quiet' depends on axioms: [propext, Cla
 #guard_msgs in #print axioms await_agent_holds_start
 /-- info: 'Workflow.await_agent_owes_free_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms await_agent_owes_free_start
+/-- info: 'Workflow.await_agent_opens_at_group_members' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms await_agent_opens_at_group_members
+/-- info: 'Workflow.GroupMemberAnswer.busy_at_turn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GroupMemberAnswer.busy_at_turn
 /-- info: 'Workflow.delivered_closes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivered_closes
 /-- info: 'Workflow.await_agent_holds_coverage' depends on axioms: [propext] -/

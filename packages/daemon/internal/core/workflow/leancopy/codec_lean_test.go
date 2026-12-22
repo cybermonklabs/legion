@@ -164,7 +164,13 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		GroupTaken: codecList(g, (*codecGen).num), GroupReturnTo: g.num()}
+}
+
+func (g *codecGen) groupReport() workflow.GroupReport {
+	return workflow.GroupReport{Place: g.num(), Head: g.text(), Verdict: g.text(), ReturnTo: g.num(),
+		Report: g.text(), Role: g.text(), Record: g.text(), Version: g.num(), Session: g.text(), Summary: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -173,13 +179,13 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Together: g.flag()}
 }
 
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag()}
+		BeforeWait: g.flag(), StartHead: g.text()}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -292,7 +298,8 @@ func (g *codecGen) message() workflow.Message {
 func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
-		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag()}
+		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(),
+		GroupReports: codecList(g, (*codecGen).groupReport)}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {

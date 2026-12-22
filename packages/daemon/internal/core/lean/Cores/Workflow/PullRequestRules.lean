@@ -31,10 +31,9 @@ plants that read). `MovesOnOwnRow stepFn` states the rule as a guarantee: a pull
 completed row of the task's own current step, and `pull_request_moves_on_own_row` proves that the copy's `step` meets
 it.
 
-`PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
-with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
-`pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines` proves that two step
-functions that meet it agree at every pull request event.
+`PullRequestEventRule stepFn` states the whole output (`PullRequestRules.outcome`) at every pull request event whose
+task stands in no group. `pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines`
+proves that two step functions that meet it agree at those events.
 
 The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
 `CaseRules.phaseOf` (doc.go:409-411), entry, the run of a role at a place with the highest Entry, is
@@ -166,9 +165,8 @@ def StandsOnMain (T : Task) : Prop := onMain T = true ∧ stepsPassed T = true
 
 instance (T : Task) : Decidable (StandsOnMain T) := by unfold StandsOnMain; infer_instance
 
-/-- The whole output doc.go:751-770 gives a pull request event `p` at time `t` in the state `s`: row, the row of T's own
-step (`stepRow`), its case of a task that stands as on main (`StandsOnMain`), and its cases of a pull request that can
-change no more. -/
+/-- An own pull request is recorded before trying to release a hold. Only a running task can release its
+implementation, using the row of its standing step (`stepRow`). -/
 def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
   -- "changes nothing where p is not Own"
   if p.own = false then (s, [])
@@ -178,8 +176,8 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
     | some ti =>
       let T := s.tasks.getD ti default
       let row := stepRow s T
-      -- LEGION 2026-12-17 22:52Z: a task that stands as on main is not moved
-      if StandsOnMain T then (recorded s p, [])
+      -- A non-running task holds no implementation to release (held.go:30 at 44b5514a).
+      if T.state ≠ TaskRunning then (recorded s p, [])
       else if Judged T row then
         -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request closed, or merged at another head, ends the hold; 20:12Z:
         -- as work on main where T's work is on main. A task whose steps passed holds no completion to end, so its
@@ -198,18 +196,28 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
         else (recorded s p, [])
       else (recorded s p, [])
 
+/-- The task `p` names stands in no group (`grouped`), where `p` names one: the tasks the rule below states. A task
+that stands at a group takes its reviewers' rounds and settles its group instead (R25, `groupEvent`). -/
+def NamesNoGroup (s : State) (p : PullRequestEvent) : Prop :=
+  ∀ ti, namedTask s p = some ti → grouped (s.tasks.getD ti default) = false
+
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
-the whole output the rule gives `e`'s pull request event at `e`'s time (`PullRequestRules.outcome`). -/
+/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e` whose task stands
+in no group, the output is the whole output the rule gives `e`'s pull request event at `e`'s time
+(`PullRequestRules.outcome`). -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = outcome s e.«at» e.pullRequest
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → NamesNoGroup s e.pullRequest →
+    stepFn s e = outcome s e.«at» e.pullRequest
 
-/-- The rule states the whole output: two step functions that meet it agree at every pull request event. -/
+open PullRequestRules in
+/-- The rule states the whole output: two step functions that meet it agree at every pull request event whose task
+stands in no group. -/
 theorem rule_determines {f g : State → Event → State × List Effect} (hf : PullRequestEventRule f)
-    (hg : PullRequestEventRule g) (s : State) (e : Event) (hk : e.kind = EventPullRequest) : f s e = g s e :=
-  (hf s e hk).trans (hg s e hk).symm
+    (hg : PullRequestEventRule g) (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hG : NamesNoGroup s e.pullRequest) : f s e = g s e :=
+  (hf s e hk hG).trans (hg s e hk hG).symm
 
 /-! ## The copy meets the rule -/
 
@@ -244,6 +252,28 @@ theorem taskIndex_eq (tasks : List Task) (id : String) :
   simp only [Id.run_bind] at h ⊢
   rw [h]
   cases tasks.findIdx? (fun t => t.id == id) <;> simp
+
+/-- An event whose task stands in no group is no group's event. -/
+theorem groupEvent_false {s : State} {p : PullRequestEvent} (h : NamesNoGroup s p) : groupEvent s p = false := by
+  unfold groupEvent
+  rw [taskIndex_eq]
+  unfold NamesNoGroup namedTask at h
+  cases hn : s.tasks.findIdx? (·.id == p.task) with
+  | none => simp
+  | some j =>
+    have hj := h j hn
+    rw [List.getD_eq_getElem?_getD] at hj
+    simp [hj]
+
+/-- A state whose lines join no step names no group in any event. -/
+theorem namesNoGroup_of_no_joins {s : State} {p : PullRequestEvent}
+    (h : ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.together = false) : NamesNoGroup s p := by
+  intro ti _
+  apply grouped_no_joins
+  rw [List.getD_eq_getElem?_getD]
+  cases hx : s.tasks[ti]? with
+  | none => exact fun x hx' => nomatch (show x ∈ ([] : List LineStep) from hx')
+  | some u => exact h u (List.mem_of_getElem? hx)
 
 theorem rowOf_loop (c : Row → Bool) : ∀ l : List Row,
     (forIn (m := Id) l ((none : Option (Row × Bool)), ()) fun w _ =>
@@ -322,10 +352,11 @@ theorem settled_iff (pr : PullRequest) (commit : String) :
 theorem default_commit : (default : Row).commit = "" := rfl
 theorem default_record : (default : Row).record = "" := rfl
 
-/-- The copy's `pullRequestEvent` gives the rule's whole output. -/
-theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
+/-- The copy's `pullRequestEvent` gives the rule's whole output, for an event whose task stands in no group. -/
+theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) (hG : NamesNoGroup s p) :
     pullRequestEvent s t p = outcome s t p := by
   unfold pullRequestEvent outcome
+  simp only [groupEvent_false hG, Bool.false_eq_true, ↓reduceIte]
   cases hown : p.own
   · rfl
   · simp only [Id.run, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -335,16 +366,21 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | none => rfl
     | some ti =>
       simp only []
-      generalize s.tasks.getD ti default = T
-      by_cases hM : StandsOnMain T
-      · have hM' : (onMain T && stepsPassed T) = true := by
-          simp only [Bool.and_eq_true]; exact hM
-        simp only [hM', hM, ↓reduceIte, ite_self]
-        rfl
-      have hM' : (onMain T && stepsPassed T) = false := by
-        cases h1 : onMain T <;> cases h2 : stepsPassed T <;> simp_all [StandsOnMain]
-      simp only [hM', hM, Bool.false_eq_true, ↓reduceIte]
-      simp only [CaseRules.standing_rule, CaseRules.entryRun_rule]
+      generalize hT : s.tasks.getD ti default = T
+      have hget : s.tasks[ti]?.getD default = T := by
+        simpa only [List.getD_eq_getElem?_getD] using hT
+      have hOwn : (true : Bool) ≠ false := by decide
+      by_cases hM : T.state ≠ TaskRunning
+      · have hM' : (T.state != TaskRunning) = true := bne_iff_ne.mpr hM
+        simp only [hM', hOwn, ↓reduceIte, ite_self, if_true, if_pos hM] <;> rfl
+      have hRun : T.state = TaskRunning := Decidable.not_not.mp hM
+      have hM' : (T.state != TaskRunning) = false := by simp only [hRun, bne_self_eq_false]
+      simp only [hM', hOwn, Bool.false_eq_true, ↓reduceIte, if_false, if_neg hM]
+      unfold releaseImplementation
+      dsimp only [Id.run, pure, bind]
+      simp only [List.getD_eq_getElem?_getD, hget, CaseRules.standing_rule, CaseRules.entryRun_rule]
+      have hRow : stepRow { s with pullRequest := p.pullRequest } T = stepRow s T := rfl
+      rw [hRow]
       generalize stepRow s T = w
       · simp only [endingOf_implementing]
         have hword : (handoffOf Implementing).1 = "implement" := by simp [handoffOf, Implementing, Planning]
@@ -367,7 +403,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
             by_cases hS : SettledAt p.pullRequest w.commit
             · have hS' := (settled_iff p.pullRequest w.commit).mpr hS
               rw [ite_eq_left_of_eq_true _ _ (eq_true hS)]
-              simp only [hS', ↓reduceIte]
+              try simp only [hS', ↓reduceIte]
               by_cases hl : s.lingers = false ∧ stepsPassed T = false
               · have hl' : (!s.lingers && !stepsPassed T) = true := by
                   rw [hl.1, hl.2]; rfl
@@ -416,7 +452,7 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
                 p.pullRequest.state == PullRequestMerged && w.commit != p.pullRequest.head) = false :=
               Bool.eq_false_iff.mpr fun h => hS ((settled_iff p.pullRequest w.commit).mp h)
             rw [ite_eq_right_of_eq_false _ _ (eq_false hS)]
-            simp only [hS', Bool.false_eq_true, ↓reduceIte]
+            try simp only [hS', Bool.false_eq_true, ↓reduceIte]
             by_cases hh : w.commit = p.pullRequest.head
             · have hh' : (w.commit == p.pullRequest.head) = true := by simp [hh]
               rw [ite_eq_left_of_eq_true _ _ (eq_true hh)]
@@ -503,25 +539,24 @@ theorem stepRow_implementer {s : State} {T : Task} (hS : Progress.ImplementerSte
 
 end PullRequestRules
 
-/-- The copy's `step` meets doc.go:667-674. -/
+/-- The copy's `step` meets doc.go:667-674, at every event whose task stands in no group. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
-  intro s e hk
+  intro s e hk hG
   have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
     unfold step
     simp [hk, EventPullRequest, EventReport, EventDelivered]
-  rw [h, PullRequestRules.pullRequestEvent_eq]
+  rw [h, PullRequestRules.pullRequestEvent_eq _ _ _ hG]
 
 open PullRequestRules in
-/-- A pull request event moves a task only on a completed row of the task's own current step, over a step function
-`stepFn`. At every state `s` and every pull request event `e`, an output whose tasks differ from `s`'s acts on T, the
-task `e` names, on `stepRow s T`, the row of T's step where it stands: T is judged (it stands in implementing and that
-row holds a completion, a Commit or a Record), that row completed (Completed above 0) under the loader's contract
-`Progress.CompletionsCompleted` (a fact of the state, since a judged row is a kept one, `stepRow_kept`), and the output
-is one of the rule's moves on that row: at the pull request's head equal to the row's Commit, T's move (`moved`); where
-the pull request is settled against that Commit (`SettledAt`), the hold's end as work on main (`onMainApplied`) or as
-the completion's refusal (`refused`). -/
+/-- Outside a group, a pull request event moves work only on a completed row of the task's own current step.
+If the tasks change, the named task is judged on its `stepRow`: it stands in implementing and that row holds a
+Commit or Record. The row has a nonzero completion under `Progress.CompletionsCompleted`. At a matching head the
+task moves on; at a settled pull request the hold ends as work on main or as a refusal. Go selects grouped release
+first (`held.go:25–32`), so these serial outcomes do not describe a group. Its matching-head case is
+`HeldCompletion.Cases.JoinedPullRequest.same_head_witness`. -/
 def MovesOnOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → (stepFn s e).1.tasks ≠ s.tasks →
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → NamesNoGroup s e.pullRequest →
+    (stepFn s e).1.tasks ≠ s.tasks →
     ∃ ti, namedTask s e.pullRequest = some ti ∧
       Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) ∧
       (Progress.CompletionsCompleted s → (stepRow s (s.tasks.getD ti default)).completed ≠ 0) ∧
@@ -535,11 +570,10 @@ def MovesOnOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
               (stepRow s (s.tasks.getD ti default))))
 
 open PullRequestRules in
-/-- The copy's `step` meets LEGION's rule: a pull request event moves a task only on a completed row of the task's own
-current step. -/
+/-- The copy's serial pull request rule reads the completed row of the task's own current step. -/
 theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
-  intro s e hk
-  rw [pull_request_event_rule s e hk]
+  intro s e hk hG
+  rw [pull_request_event_rule s e hk hG]
   generalize e.«at» = t
   generalize e.pullRequest = p
   unfold outcome
@@ -553,7 +587,7 @@ theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
     revert hm
     dsimp only
     generalize s.tasks.getD ti default = T
-    by_cases hM : StandsOnMain T
+    by_cases hM : T.state ≠ TaskRunning
     · rw [ite_eq_left hM]; intro hm; exact (hm rfl).elim
     rw [ite_eq_right hM]
     by_cases hJ : Judged T (stepRow s T)
@@ -750,6 +784,92 @@ theorem covers_closed_after_hold :
     step { held with lingers := true } (closedEvent "h9") =
       (recorded { held with lingers := true } (closedEvent "h9").pullRequest, []) := by
   decide +kernel
+
+namespace PassedOwnPull
+
+/-- The earlier rule ruled out only tasks on main whose steps had passed. -/
+private def oldOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  if p.own = false then (s, [])
+  else match namedTask s p with
+    | none => (recorded s p, [])
+    | some ti =>
+      let T := s.tasks.getD ti default
+      let row := stepRow s T
+      if StandsOnMain T then (recorded s p, [])
+      else if Judged T row then
+        if SettledAt p.pullRequest row.commit then
+          if s.lingers = false ∧ stepsPassed T = false then
+            if WorkOnMain T p then onMainApplied s t p ti T row else refused s t p ti T row
+          else (recorded s p, [])
+        else if row.commit = p.pullRequest.head then
+          if s.lingers = false ∧ Applies p.pullRequest then moved s t p ti T row
+          else (recorded s p, [])
+        else if p.tells = true ∧ p.pullRequest.state = PullRequestOpen then
+          ({ recorded s p with lastEffect := s.lastEffect + 1 }, [missing s T row p.pullRequest])
+        else (recorded s p, [])
+      else (recorded s p, [])
+
+private def OldRule (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → NamesNoGroup s e.pullRequest →
+    stepFn s e = oldOutcome s e.«at» e.pullRequest
+
+private def input (state : TaskState) : State :=
+  { (default : State) with
+    issue := "L-1", generation := 1, runningAgentsKnown := true
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 1, state, wait := WaitJoin
+      line := [{ (default : LineStep) with
+                 phase := Implementing, role := Implementer, claim := "i", agent := "x", implements := true },
+               { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "y" }] }]
+    rows := [{ (default : Row) with task := "a", place := 1, role := Implementer, commit := "abc", completed := 1 }] }
+
+private def event : Event := NewPullRequest 300
+  { task := "a", own := true, tells := true, pullRequest := { (default : PullRequest) with
+      state := PullRequestOpen, head := "abc", repo := "example/widgets", number := 42 } }
+
+private theorem namesNoGroup : NamesNoGroup (input TaskPassed) event.pullRequest := by
+  intro ti hi
+  have hz : ti = 0 := Option.some.inj
+    (hi.symm.trans (show namedTask (input TaskPassed) event.pullRequest = some 0 from rfl))
+  subst ti
+  decide +kernel
+
+/-- The old rule moves a passed task on a matching head; the guarded step only records the pull request. -/
+theorem passed_witness :
+    let s := input TaskPassed
+    let p := event.pullRequest
+    step s event = (recorded s p, []) ∧ (oldOutcome s 300 p).1.tasks.map (·.«at») = [2] ∧
+    (oldOutcome s 300 p).2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && f.owe.place == 2) = true ∧
+    step s event ≠ oldOutcome s 300 p := by
+  decide +kernel
+
+theorem old_rule_refuted : ¬ OldRule step := fun h =>
+  passed_witness.2.2.2 (h (input TaskPassed) event rfl namesNoGroup)
+
+/-- The same pull request still advances the task when the implementation is running. -/
+theorem running_control :
+    let s := input TaskRunning
+    let p := event.pullRequest
+    step s event = oldOutcome s 300 p ∧ (step s event).1.tasks.map (·.«at») = [2] ∧
+    (step s event).2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && f.owe.place == 2) = true := by
+  decide +kernel
+
+/-- A matching head does not release a task in the held state either. -/
+theorem held_control :
+    let s := input TaskHeld
+    step s event = (recorded s event.pullRequest, []) ∧ outcome s 300 event.pullRequest = (recorded s event.pullRequest, []) := by
+  decide +kernel
+
+/-- info: 'Workflow.PullRequestRules.PassedOwnPull.passed_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passed_witness
+/-- info: 'Workflow.PullRequestRules.PassedOwnPull.old_rule_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms old_rule_refuted
+/-- info: 'Workflow.PullRequestRules.PassedOwnPull.running_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms running_control
+/-- info: 'Workflow.PullRequestRules.PassedOwnPull.held_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_control
+
+end PassedOwnPull
 
 end PullRequestRules
 

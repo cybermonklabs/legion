@@ -169,8 +169,7 @@
         "default_steps": [
           "planner",
           "implementer",
-          "tester",
-          "reviewer",
+          "tester+reviewer",
           "acceptance:owner"
         ],
         "deploys": []

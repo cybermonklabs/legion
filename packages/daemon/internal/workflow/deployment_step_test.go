@@ -979,6 +979,96 @@ func TestARefusedStartOfALostRoleStartsOnceAVersionDefinesTheRole(t *testing.T) 
 	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
 }
 
+func TestEditingAStoppedStepDoesNotKeepAnOweForItsOldRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	mustTake(t, "version 1", applyFacts(t, pool, deploymentEngine())(planID(key, gen, 1),
+		ownersPlan(t, key, gen, 1, givenTask(t, "Build and check.", "implementer", "checker"))))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	stepReports(t, pool, engine, key, claim.RoleImplementer, "built", "impl-1")
+	assertStartRefused(t, pool, engine, key, "checker", 2, checkerRefused)
+	refused := *coreObligationControllerNotices(t, pool, key)[0].Obligation
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "stop", apply("stop", ownersStop(t, root, "a")))
+	mustTake(t, "version 2", apply(planID(key, gen, 2),
+		ownersPlan(t, key, gen, 2, givenTask(t, "Build and test.", "implementer", "tester+reviewer"))))
+	stepReports(t, pool, engine, key, claim.RoleImplementer, "built again", "impl-2")
+
+	s := committedCoreState(t, pool, engine, key)
+	if s.Generation != int64(gen) || len(s.Tasks) != 1 || s.Tasks[0].ID != "a" ||
+		s.Tasks[0].At != 2 || s.Tasks[0].Line[1].Role != "tester" || !s.Tasks[0].Line[2].Together {
+		t.Fatalf("replacement did not reach a/2 in the same generation: gen = %d, tasks = %+v", s.Generation, s.Tasks)
+	}
+	var live bool
+	if err := pool.QueryRow(t.Context(), `select exists (
+		select 1 from core_live_obligations where issue = $1 and subject = $2 and episode = $3 and generation = $4
+	)`, key, refused.Subject, refused.Episode, gen).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live {
+		t.Fatalf("old checker start %s remains open at generation %d, after tester replaced that place; loaded owes = %+v",
+			refused.Subject, gen, s.Owed)
+	}
+}
+
+func TestTheFirstCoreApplyRetiresAnUnrunOweFromAnOlderPlan(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := stepRoot(t, pool, phase.Admitted)
+	key, gen := root.Key, root.Generation
+	mustTake(t, "version 1", applyFacts(t, pool, deploymentEngine())(planID(key, gen, 1),
+		ownersPlan(t, key, gen, 1, givenTask(t, "Build and check.", "implementer", "checker"))))
+	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	stepReports(t, pool, engine, key, claim.RoleImplementer, "built", "impl-1")
+	assertStartRefused(t, pool, engine, key, "checker", 2, checkerRefused)
+	refused := *coreObligationControllerNotices(t, pool, key)[0].Obligation
+
+	// Store the result of the old stop and replacement without letting this release's
+	// stop or replan path clean the older start first.
+	tag, err := pool.Exec(t.Context(), `update plan_steps set role = 'tester', agent = 'tester', agent_key = 'tester'
+		where issue = $1 and generation = $2 and task = 'a' and position = 2 and role = 'checker'`, key, gen)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("replace checker step: rows = %d, err = %v", tag.RowsAffected(), err)
+	}
+	before := committedCoreState(t, pool, engine, key)
+	if len(before.Owed) != 1 || int64(before.Owed[0].Effect) != refused.Episode || before.Tasks[0].Line[1].Role != "tester" {
+		t.Fatalf("upgrade fixture did not retain the checker owe beside its replacement: tasks = %+v, owes = %+v", before.Tasks, before.Owed)
+	}
+	writes := stepWrites(t, pool, key)
+	if len(writes) == 0 {
+		t.Fatal("the upgrade fixture has no Dispatch step history")
+	}
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.coreEvents.SettleStart(ctx, tx, key, "upgrade-load", "a", stepPlace(2), 99, "tester")
+	})
+	after := committedCoreState(t, pool, engine, key)
+	if len(after.Owed) != 0 || after.Generation != int64(gen) ||
+		!reflect.DeepEqual(after.Tasks, before.Tasks) || !reflect.DeepEqual(after.OpenRuns, before.OpenRuns) {
+		t.Fatalf("after upgrade load, want the same task standing without the obsolete owe: tasks = %+v, owes = %+v", after.Tasks, after.Owed)
+	}
+	var kept, failure, delivery bool
+	if err := pool.QueryRow(t.Context(), `select
+		exists (select 1 from core_effects where core = 'workflow' and subject = $1 and id = $2),
+		exists (select 1 from core_start_errors where issue = $1 and owed_effect = $2 and generation = $3),
+		exists (select 1 from core_events where core = 'workflow' and subject = $1 and key = $4)`,
+		key, refused.Episode, gen, fmt.Sprintf("delivered:%d", refused.Episode)).Scan(&kept, &failure, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	if kept || failure || delivery {
+		t.Fatalf("obsolete start %d: kept effect = %t, pending error = %t, delivery event = %t", refused.Episode, kept, failure, delivery)
+	}
+	if got := stepWrites(t, pool, key); !reflect.DeepEqual(got, writes) {
+		t.Fatalf("upgrade load changed the Dispatch step history: before = %+v, after = %+v", writes, got)
+	}
+	if starts := coreObligationControllerNotices(t, pool, key); len(starts) != 1 || *starts[0].Obligation != refused {
+		t.Fatalf("upgrade load rewrote the historical start notice: %+v", starts)
+	}
+}
+
 // A boot under a deployment that still does not define the role of a step whose start the engine
 // refused stops the task, as the boot stops every task with a step of a lost role still to run
 // (stopLostRoles): task a stands stopped at step 2 naming the checker, the issue is held for the

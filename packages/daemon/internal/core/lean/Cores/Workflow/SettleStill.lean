@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleFinished
+import Cores.Workflow.SettleRepeat
 
 /-!
 # A pass that moves no task leaves a state the next pass keeps
@@ -15,6 +16,10 @@ changes nothing; its rule rejoins nothing (a task the rule rejoins on the output
 rejoined task waits for its join) and holds nothing anew (a task it holds was held by the pass, and waits for the
 verifying already); and each task it moves on is one the pass held at the gate, whose gate stays shut (a rejoin or a
 hold opens no gate) and whose ancestry read is asked already.
+
+Under a member's take, a move records the report instead of moving the task or asking for ancestry. The first such
+step lowers `unreportedTake` from one to zero; later steps keep it zero. The next pass therefore has no move or rejoin
+left to perform (`pass_after_member`).
 -/
 
 namespace Workflow
@@ -241,14 +246,19 @@ theorem claim_verifying {x c : Stepping} {k : Nat} (hQ : Claim x k c) :
     · rw [hcx hx] at hc; exact Bool.noConfusion hc
     · rfl
 
-/-- One step of a pass that moves no task keeps `Claim`; a held task's step is its ancestry read alone, or nothing
-where its work is on main (`gateRead`). -/
-theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoMove x)
+private def NoOrdinaryMove (x : Stepping) : Prop :=
+  ∀ k, k < x.s.tasks.length → SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
+    (settleAt x k).group = none → GateRead (x.s.tasks.getD k default) ∧ ¬ GateOpensAt (settleAt x k) k
+
+private theorem claimStep {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoOrdinaryMove x)
     (hQ : Claim x k c) (hc : c = settleAt x k) (hs : SettleStep x k c c') :
     Claim x (k + 1) c' ∧
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
-        (onMain (x.s.tasks.getD k default) = false → c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) ∧
-        (onMain (x.s.tasks.getD k default) = true → c' = c)) := by
+        match c.group with
+        | some g => c' = { c with group := some { g with reported := true } }
+        | none =>
+          (onMain (x.s.tasks.getD k default) = false → c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) ∧
+          (onMain (x.s.tasks.getD k default) = true → c' = c)) := by
   have hcv := claim_verifying hQ
   obtain ⟨hlen, htasks, hF, hK, hRK⟩ := hQ
   have hck : c.s.tasks.getD k default = (finishAttested x).s.tasks.getD k default := by
@@ -322,38 +332,65 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
       exact ⟨⟨hlen, same c' rfl (fun h => hok h.2.1) (fun h => hok h.2.1), hF, hK, hRK.succ⟩,
         fun h => absurd h hnm⟩
   · by_cases hmv : SettleAttest.MovesOn x.s (x.s.tasks.getD k default)
-    · obtain ⟨hg, hno⟩ := hm k hk hmv
-      have hheld := ((hs.2.1 hmv).2 hg (by rw [hc]; exact hno)).2.2.2
-      have hT : c.s.tasks.getD k default = x.s.tasks.getD k default := by rw [hck, moves_finish hmv]
-      have hgr : c' = waitAttestation (gateRead c k) k := hheld
-      unfold gateRead at hgr
-      dsimp only at hgr
-      rw [rounds_finished hF, hT] at hgr
-      cases hon : onMain (x.s.tasks.getD k default)
-      · rw [hon] at hgr
-        simp only [Bool.false_eq_true, ↓reduceIte] at hgr
-        have h3 := told3_queue c c.s (x.s.tasks.getD k default)
-        have hq : c' = queueAttestationRead c c.s (x.s.tasks.getD k default) := by
-          rw [hgr]
-          apply waitAttestation_waiting
-          rw [h3.tasks, hT]
-          exact hmv.1.2.1
-        rw [← hq] at h3
-        exact ⟨⟨by rw [h3.tasks, hlen], same c' h3.tasks (fun h => hr h.1) (fun h => hr h.1), finished_told3 hF h3,
-          hK.trans (Keeps.told3 h3), (hRK.told3 h3).succ⟩, fun _ => ⟨fun _ => hq, fun h => absurd h (by simp)⟩⟩
-      · rw [hon] at hgr
-        simp only [↓reduceIte] at hgr
-        have hq : c' = c := by
-          rw [hgr]
-          apply waitAttestation_waiting
-          rw [hT]
-          exact hmv.1.2.1
-        subst hq
-        exact ⟨⟨hlen, same c' rfl (fun h => hr h.1) (fun h => hr h.1), hF, hK, hRK.succ⟩,
-          fun _ => ⟨fun h => absurd h (by simp), fun _ => rfl⟩⟩
+    · have hmove := hs.2.1 hmv
+      cases htake : c.group with
+      | some g =>
+        have he : c' = { c with group := some { g with reported := true } } := by
+          simpa only [MovedStep, htake] using hmove
+        refine ⟨?_, fun _ => he⟩
+        rw [he]
+        exact ⟨hlen, same _ rfl (fun h => hr h.1) (fun h => hr h.1), hF, hK, hRK.succ⟩
+      | none =>
+        obtain ⟨hg, hno⟩ := hm k hk hmv (hc ▸ htake)
+        simp only [MovedStep, htake] at hmove
+        have hheld := (hmove.2 hg (by rw [hc]; exact hno)).2.2.2
+        have hT : c.s.tasks.getD k default = x.s.tasks.getD k default := by rw [hck, moves_finish hmv]
+        have hgr : c' = waitAttestation (gateRead c k) k := hheld
+        unfold gateRead at hgr
+        dsimp only at hgr
+        rw [rounds_finished hF, hT] at hgr
+        cases hon : onMain (x.s.tasks.getD k default)
+        · rw [hon] at hgr
+          simp only [Bool.false_eq_true, ↓reduceIte] at hgr
+          have h3 := told3_queue c c.s (x.s.tasks.getD k default)
+          have hq : c' = queueAttestationRead c c.s (x.s.tasks.getD k default) := by
+            rw [hgr]
+            apply waitAttestation_waiting
+            rw [h3.tasks, hT]
+            exact hmv.1.2.1
+          rw [← hq] at h3
+          exact ⟨⟨by rw [h3.tasks, hlen], same c' h3.tasks (fun h => hr h.1) (fun h => hr h.1),
+            finished_told3 hF h3, hK.trans (Keeps.told3 h3), (hRK.told3 h3).succ⟩,
+            fun _ => ⟨fun _ => hq, fun h => absurd h (by simp)⟩⟩
+        · rw [hon] at hgr
+          simp only [↓reduceIte] at hgr
+          have hq : c' = c := by
+            rw [hgr]
+            apply waitAttestation_waiting
+            rw [hT]
+            exact hmv.1.2.1
+          subst hq
+          exact ⟨⟨hlen, same c' rfl (fun h => hr h.1) (fun h => hr h.1), hF, hK, hRK.succ⟩,
+            fun _ => ⟨fun h => absurd h (by simp), fun _ => rfl⟩⟩
     · have hc' : c' = c := hs.2.2 hr hmv
       subst hc'
       exact ⟨⟨hlen, same c' rfl (fun h => hr h.1) (fun h => hr h.1), hF, hK, hRK.succ⟩, fun h => absurd h hmv⟩
+
+/-- A pass that moves no task keeps `Claim`. An ordinary held move asks for ancestry unless its work is on main;
+a member move records its report without asking for ancestry. -/
+theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm : NoMove x)
+    (hQ : Claim x k c) (hc : c = settleAt x k) (hs : SettleStep x k c c') :
+    Claim x (k + 1) c' ∧
+      (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
+        match c.group with
+        | some g => c' = { c with group := some { g with reported := true } }
+        | none =>
+          (onMain (x.s.tasks.getD k default) = false → c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) ∧
+          (onMain (x.s.tasks.getD k default) = true → c' = c)) :=
+  claimStep hk (fun j hj hmv _ => hm j hj hmv) hQ hc hs
+
+/-- info: 'Workflow.SettleStill.claim_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms claim_step
 
 theorem claim_zero (x : Stepping) : Claim x 0 (settleAt x 0) := by
   rw [settleAt_zero]
@@ -363,8 +400,8 @@ theorem claim_zero (x : Stepping) : Claim x 0 (settleAt x 0) := by
   exact ⟨length_of_ids hids, fun j _ => by simp, finished_finish x, keeps_finish x,
     fun id _ p r => by rw [h3]⟩
 
-theorem claim_all {x : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) (hm : NoMove x) :
+private theorem claimAll {x : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
+    (hl : x.s.lingers = false) (hm : NoOrdinaryMove x) :
     ∀ k, k ≤ x.s.tasks.length → Claim x k (settleAt x k) := by
   have hL := settle_loop x hN ha hl
   have hlen : (finishAttested x).s.tasks.length = x.s.tasks.length :=
@@ -374,7 +411,76 @@ theorem claim_all {x : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.
   induction k with
   | zero => exact claim_zero x
   | succ k ih =>
-    exact (claim_step (by omega) hm (ih (by omega)) rfl (hL.2.2.2.2.2.1 k (by omega))).1
+    exact (claimStep (by omega) hm (ih (by omega)) rfl (hL.2.2.2.2.2.1 k (by omega))).1
+
+theorem claim_all {x : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
+    (hl : x.s.lingers = false) (hm : NoMove x) :
+    ∀ k, k ≤ x.s.tasks.length → Claim x k (settleAt x k) :=
+  claimAll hN ha hl (fun k hk hmv _ => hm k hk hmv)
+
+private theorem take_step {x c d : Stepping} {k : Nat} {g : GroupTake}
+    (h : SettleStep x k c d) (hg : c.group = some g) :
+    d.group = some g ∨ d.group = some { g with reported := true } := by
+  let T := x.s.tasks.getD k default
+  by_cases hr : RejoinsIdle x.s T ∨ RejoinsWaiting x.s T
+  · cases hok : (stepAt T (firstAttesting T)).2
+    · rw [(h.1 hr).2 hok]
+      exact Or.inl hg
+    · rw [(h.1 hr).1 hok]
+      cases hv : aTaskVerifies c.s.tasks
+      · exact Or.inl (by simpa only [rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte] using hg)
+      · rw [rejoinedFrom_verifying c k hv, held_rec c k]
+        exact Or.inl hg
+  · by_cases hm : SettleAttest.MovesOn x.s T
+    · have he : d = { c with group := some { g with reported := true } } := by
+        simpa only [MovedStep, hg] using h.2.1 hm
+      rw [he]
+      exact Or.inr rfl
+    · rw [h.2.2 hr hm]
+      exact Or.inl hg
+
+private theorem take_between {x : Stepping} {i j : Nat}
+    (hs : ∀ k, k < x.s.tasks.length → SettleStep x k (settleAt x k) (settleAt x (k + 1)))
+    (hij : i ≤ j) (hj : j ≤ x.s.tasks.length) {g : GroupTake} (hg : (settleAt x i).group = some g) :
+    (settleAt x j).group = some g ∨ (settleAt x j).group = some { g with reported := true } := by
+  induction j with
+  | zero => rw [Nat.le_zero.mp hij] at hg; exact Or.inl hg
+  | succ j ih =>
+    by_cases he : i = j + 1
+    · subst i; exact Or.inl hg
+    · rcases ih (by omega) (by omega) with h | h
+      · exact take_step (hs j (by omega)) h
+      · rcases take_step (hs j (by omega)) h with h | h <;> exact Or.inr h
+
+/-- The measure of a member's outstanding report is one until the take records it, and zero afterward. -/
+def unreportedTake (x : Stepping) : Nat :=
+  match x.group with
+  | some g => if g.reported then 0 else 1
+  | none => 0
+
+/-- The first move of a member's pass records the report; later steps cannot unset it. -/
+theorem member_pass_lowers_unreported (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (ha : x.s.attests = true) (hl : x.s.lingers = false) {g : GroupTake} (hx : x.group = some g)
+    (hr : g.reported = false) (move : ∃ k, k < x.s.tasks.length ∧ SettleAttest.MovesOn x.s (x.s.tasks.getD k default)) :
+    unreportedTake (settlePass x) < unreportedTake x := by
+  have hL := settle_loop x hN ha hl
+  rw [length_of_ids (whole_finishAttested x).1.2.2.1] at hL
+  have hs := hL.2.2.2.2.2.1
+  have hzero : (settleAt x 0).group = some g := by rw [settleAt_zero, finishAttested_group, hx]
+  obtain ⟨k, hk, hmv⟩ := move
+  obtain ⟨u, hu⟩ : ∃ u, (settleAt x k).group = some u := by
+    rcases take_between hs (Nat.zero_le k) (Nat.le_of_lt hk) hzero with h | h <;> exact ⟨_, h⟩
+  have he : settleAt x (k + 1) = { settleAt x k with group := some { u with reported := true } } := by
+    simpa only [MovedStep, hu] using (hs k hk).2.1 hmv
+  have hlast := take_between hs (Nat.succ_le_of_lt hk) (Nat.le_refl _)
+    (congrArg Stepping.group he)
+  rw [hL.2.2.2.2.1]
+  rcases hlast with h | h <;> simp [unreportedTake, hx, hr, h]
+
+/--
+info: 'Workflow.SettleStill.member_pass_lowers_unreported' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms member_pass_lowers_unreported
 
 /-! ## The pass after a pass that moved no task -/
 
@@ -538,18 +644,13 @@ theorem claim_rej_implements {x c y : Stepping} {k : Nat} (hc : Claim x k c) (hy
         · exact absurd rfl hne
   · exact absurd (by rw [getD_out (by rw [hy.1]; omega), getD_out (by rw [hc.1]; omega)]) hne
 
-/-- **A pass that moves no task on leaves a state the next pass keeps.** Its finish changes nothing (the state is
-finished: `Finished`); its rule rejoins nothing (a task it would rejoin on the output, the pass rejoined, and a rejoined
-task waits for its join), and holds nothing anew (a task it would hold, the pass held, and a held task waits for the
-verifying already); and each task it moves on is one the pass held at the gate, whose gate stays shut, since a rejoin or
-a hold opens no gate (`gateOpen_rej`), and whose ancestry read the hold asked. -/
-theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
-    (hl : x.s.lingers = false) (hm : NoMove x) : settlePass (settlePass x) = settlePass x := by
+private theorem passAfterOrdinaryStill (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
+    (hl : x.s.lingers = false) (hm : NoOrdinaryMove x) : settlePass (settlePass x) = settlePass x := by
   have hL := settle_loop x hN ha hl
   have hlenF : (finishAttested x).s.tasks.length = x.s.tasks.length :=
     length_of_ids (whole_finishAttested x).1.2.2.1
   rw [hlenF] at hL
-  have hall := claim_all hN ha hl hm
+  have hall := claimAll hN ha hl hm
   have hY : settlePass x = settleAt x x.s.tasks.length := hL.2.2.2.2.1
   have hyN0 : ((settlePass x).s.tasks.map (·.id)).Nodup := by
     rw [(settled_pass x hN).2.2.1]; exact hN
@@ -649,43 +750,228 @@ theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha
         exact absurd (show TaskDone = TaskRunning from hmv.1.1) (by decide)
     rw [hU] at hmv
     have hmx := moves_back hQy (not_rejoined_id hN hk hnr) hmv
-    obtain ⟨hg, hno⟩ := hm k hk hmx
-    have hck_k : (settleAt x k).s.tasks.getD k default = x.s.tasks.getD k default := by
-      rw [hck.2.1 k hk, if_neg (Nat.lt_irrefl k), moves_finish hmx]
-    have hshut : ¬ GateOpensAt y k := by
-      intro ho
-      unfold GateOpensAt at ho hno
-      rw [hfin, hU] at ho
-      rw [finish_finished hck.2.2.1, hck_k] at hno
-      exact hno (gateOpen_rej (keeps_rej hck hQy) _ ho)
-    have hwait : (y.s.tasks.getD k default).wait = WaitAttestation := by rw [hU]; exact hmx.1.2.1
-    have hy0 : waitAttestation y k = y := waitAttestation_waiting y k hwait
-    have hq := (claim_step hk hm hck rfl (hL.2.2.2.2.2.1 k hk)).2 hmx
-    have hgate : gateRead y k = y := by
-      unfold gateRead
+    have hq := (claimStep hk hm hck rfl (hL.2.2.2.2.2.1 k hk)).2 hmx
+    cases hgroup : x.group with
+    | none =>
+      have hckg := settleAt_no_take x k hgroup
+      have hyg := settlePass_no_take x hgroup
+      rw [hy] at hyg
+      simp only [hckg] at hq
+      obtain ⟨hg, hno⟩ := hm k hk hmx hckg
+      have hck_k : (settleAt x k).s.tasks.getD k default = x.s.tasks.getD k default := by
+        rw [hck.2.1 k hk, if_neg (Nat.lt_irrefl k), moves_finish hmx]
+      have hshut : ¬ GateOpensAt y k := by
+        intro ho
+        unfold GateOpensAt at ho hno
+        rw [hfin, hU] at ho
+        rw [finish_finished hck.2.2.1, hck_k] at hno
+        exact hno (gateOpen_rej (keeps_rej hck hQy) _ ho)
+      have hwait : (y.s.tasks.getD k default).wait = WaitAttestation := by rw [hU]; exact hmx.1.2.1
+      have hy0 : waitAttestation y k = y := waitAttestation_waiting y k hwait
+      have hgate : gateRead y k = y := by
+        unfold gateRead
+        dsimp only
+        rw [rounds_finished hyF, hU]
+        cases hon : onMain (x.s.tasks.getD k default)
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          have hasked : ReadAsked y.effects y.s (x.s.tasks.getD k default) := by
+            have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
+            rw [← hq.1 hon] at h1
+            refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.1.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
+              (fun hd h => by
+                rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
+            rw [hY]
+            exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
+          exact queue_noop hasked
+        · simp only [↓reduceIte]
+      show MovedStep y k y y
+      unfold MovedStep
       dsimp only
-      rw [rounds_finished hyF, hU]
-      cases hon : onMain (x.s.tasks.getD k default)
-      · simp only [Bool.false_eq_true, ↓reduceIte]
-        have hasked : ReadAsked y.effects y.s (x.s.tasks.getD k default) := by
-          have h1 := queue_asks (settleAt x k) (settleAt x k).s (x.s.tasks.getD k default)
-          rw [← hq.1 hon] at h1
-          refine h1.mono ?_ (hyK.runs.trans hck.2.2.2.1.runs.symm) (inputsDone_rej (keeps_rej hck hQy).1 _)
-            (fun hd h => by
-              rw [← readStands_rej_done (keeps_rej hck hQy) (claim_rej_implements hck hQy) _ hd]; exact h)
-          rw [hY]
-          exact ext_settleAt x (Nat.succ_le_of_lt hk) (by rw [hlenF]; exact Nat.le_refl _)
-        exact queue_noop hasked
-      · simp only [↓reduceIte]
-    show MovedStep y k y y
-    unfold MovedStep
-    dsimp only
-    rw [hU]
-    refine ⟨fun h => absurd h (by simp only [not_or, Decidable.not_not]; exact ⟨hg, hshut⟩), fun _ _ =>
-      ⟨⟨y, AttestFrame.refl y, hy0.symm⟩, hmx.1.2.1, by rw [hmx.1.1]; decide, ?_⟩⟩
-    show y = waitAttestation (gateRead y k) k
-    rw [hgate, hy0]
+      rw [hU, hyg]
+      refine ⟨fun h => absurd h (by simp only [not_or, Decidable.not_not]; exact ⟨hg, hshut⟩), fun _ _ =>
+        ⟨⟨y, AttestFrame.refl y, hy0.symm⟩, hmx.1.2.1, by rw [hmx.1.1]; decide, ?_⟩⟩
+      show y = waitAttestation (gateRead y k) k
+      rw [hgate, hy0]
+    | some g =>
+      have hs := hL.2.2.2.2.2.1
+      have hzero : (settleAt x 0).group = some g := by rw [settleAt_zero, finishAttested_group, hgroup]
+      obtain ⟨u, hu⟩ : ∃ u, (settleAt x k).group = some u := by
+        rcases take_between hs (Nat.zero_le k) (Nat.le_of_lt hk) hzero with h | h <;> exact ⟨_, h⟩
+      simp only [hu] at hq
+      have hnext := congrArg Stepping.group hq
+      have hyg : y.group = some { u with reported := true } := by
+        rw [hY]
+        rcases take_between hs (Nat.succ_le_of_lt hk) (Nat.le_refl _) hnext with h | h <;> exact h
+      show MovedStep y k y y
+      unfold MovedStep
+      dsimp only
+      rw [hyg]
+      exact congrArg (fun take => { y with group := take }) hyg
 
+/-- A pass that moves no task leaves its output at a fixpoint. -/
+theorem pass_after_still (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
+    (hl : x.s.lingers = false) (hm : NoMove x) : settlePass (settlePass x) = settlePass x :=
+  passAfterOrdinaryStill x hN ha hl (fun k hk hmv _ => hm k hk hmv)
+
+/-- Under a member's take, no pass moves a task. By the end of the first pass every attempted move's report is
+already recorded, and the next pass has no rejoin or report left to perform. -/
+theorem pass_after_member (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.s.attests = true)
+    (hl : x.s.lingers = false) {g : GroupTake} (hx : x.group = some g) :
+    settlePass (settlePass x) = settlePass x := by
+  have hL := settle_loop x hN ha hl
+  rw [length_of_ids (whole_finishAttested x).1.2.2.1] at hL
+  have hzero : (settleAt x 0).group = some g := by rw [settleAt_zero, finishAttested_group, hx]
+  refine passAfterOrdinaryStill x hN ha hl fun k hk _ hn => ?_
+  rcases take_between hL.2.2.2.2.2.1 (Nat.zero_le k) (Nat.le_of_lt hk) hzero with h | h <;>
+    rw [h] at hn <;> contradiction
+
+/-- info: 'Workflow.SettleStill.pass_after_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms pass_after_member
+
+namespace StillTake
+
+private def target : Task :=
+  { (default : Task) with
+    id := "a", «at» := 2, state := TaskRunning, wait := WaitAttestation, pullState := PullRequestMerged,
+    line := [
+      { (default : LineStep) with phase := Planning, role := Planner },
+      { (default : LineStep) with phase := Implementing, role := Implementer, implements := true, together := true },
+      { (default : LineStep) with phase := Merging, role := Merger }] }
+
+private def state : State :=
+  { (default : State) with
+    attests := true, tasks := [target, { (default : Task) with id := "b", state := TaskRunning }],
+    rows := [{ (default : Row) with task := "a", place := 2, role := Implementer, completed := 1 }] }
+
+private def input (member : Bool) : Stepping :=
+  { s := state, effects := [], «at» := 1, group := if member then some { place := 2 } else none }
+
+private theorem no_move (member : Bool) : NoMove (input member) := by
+  intro k hk hm
+  have hk' : k < 2 := hk
+  have h : k = 0 ∨ k = 1 := by omega
+  rcases h with rfl | rfl
+  · cases member <;> decide +kernel
+  · exact ((by decide +kernel : ¬ SettleAttest.MovesOn state (state.tasks.getD 1 default)) hm).elim
+
+private theorem step_at (member : Bool) :
+    SettleStep (input member) 0 (settleAt (input member) 0) (settleAt (input member) 1) := by
+  have hN : ((input member).s.tasks.map (·.id)).Nodup := by
+    change (state.tasks.map (·.id)).Nodup
+    decide +kernel
+  have h := settle_loop (input member) hN rfl rfl
+  apply h.2.2.2.2.2.1 0
+  cases member <;> decide +kernel
+
+/-- The other task holds the gate shut; the member context records the move even when the task is already on main. -/
+theorem witness :
+    NoMove (input true) ∧ Claim (input true) 0 (settleAt (input true) 0) ∧
+      SettleStep (input true) 0 (settleAt (input true) 0) (settleAt (input true) 1) ∧
+      SettleAttest.MovesOn state target ∧ onMain target = true ∧
+      (settleAt (input true) 0).group = some { place := 2 } ∧
+      settleAt (input true) 1 = { settleAt (input true) 0 with group := some { place := 2, reported := true } } := by
+  exact ⟨no_move true, claim_zero _, step_at true, by decide +kernel, rfl, rfl, rfl⟩
+
+/-- With no member context the same blocked, on-main task leaves the stepping alone. -/
+theorem control :
+    NoMove (input false) ∧ Claim (input false) 0 (settleAt (input false) 0) ∧
+      SettleStep (input false) 0 (settleAt (input false) 0) (settleAt (input false) 1) ∧
+      SettleAttest.MovesOn state target ∧ onMain target = true ∧ settleAt (input false) 1 = settleAt (input false) 0 := by
+  exact ⟨no_move false, claim_zero _, step_at false, by decide +kernel, rfl, rfl⟩
+
+/-- The pre-join step theorem claimed the serial frame even when a member's take was attached. -/
+theorem refutes :
+    ¬ (∀ {x c c' : Stepping} {k : Nat}, k < x.s.tasks.length → NoMove x →
+      Claim x k c → c = settleAt x k → SettleStep x k c c' →
+      Claim x (k + 1) c' ∧
+        (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) →
+          (onMain (x.s.tasks.getD k default) = false → c' = queueAttestationRead c c.s (x.s.tasks.getD k default)) ∧
+          (onMain (x.s.tasks.getD k default) = true → c' = c))) := by
+  intro old
+  obtain ⟨hNo, hC, hStep, hMove, hMain, hg, hOut⟩ := witness
+  have h := ((old (by decide : 0 < (input true).s.tasks.length) hNo hC rfl hStep).2 hMove).2 hMain
+  have he := congrArg Stepping.group h
+  rw [hOut, hg] at he
+  exact (by decide : some ({ place := 2, reported := true } : GroupTake) ≠ some { place := 2 }) he
+
+private def openInput (member : Bool) : Stepping :=
+  { input member with s.tasks := [target] }
+
+private def waitCount (ts : List Task) : Nat :=
+  ts.countP fun t => t.state == TaskRunning && t.wait == WaitAttestation
+
+/-- An open gate gives the same task a move by the rule; under a take, the wait count is unchanged. -/
+theorem open_witness :
+    let x := openInput true
+    x.s.attests = true ∧ x.s.lingers = false ∧ (x.s.tasks.map (·.id)).Nodup ∧
+      SettleAttest.MovesOn x.s target ∧ GateRead target ∧ GateOpensAt (settleAt x 0) 0 ∧
+      waitCount (settlePass x).s.tasks = waitCount x.s.tasks := by
+  decide +kernel
+
+/-- Removing only the take lets the move reduce the number of tasks waiting for attestation. -/
+theorem open_control :
+    let x := openInput false
+    SettleAttest.MovesOn x.s target ∧ GateOpensAt (settleAt x 0) 0 ∧
+      waitCount (settlePass x).s.tasks < waitCount x.s.tasks := by
+  decide +kernel
+
+/-- The old strict wait-count conclusion requires the ordinary move, not a member's take. -/
+theorem refutes_waits :
+    ¬ (∀ (x : Stepping), (x.s.tasks.map (·.id)).Nodup → x.s.attests = true → x.s.lingers = false →
+      waitCount (settlePass x).s.tasks ≤ waitCount x.s.tasks ∧
+        ((∃ k, k < x.s.tasks.length ∧ SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
+            (¬ GateRead (x.s.tasks.getD k default) ∨ GateOpensAt (settleAt x k) k)) →
+          waitCount (settlePass x).s.tasks < waitCount x.s.tasks)) := by
+  intro old
+  obtain ⟨ha, hl, hN, hMove, -, hGate, hcount⟩ := open_witness
+  have h := (old (openInput true) hN ha hl).2 ⟨0, by decide +kernel, hMove, Or.inr hGate⟩
+  rw [hcount] at h
+  exact Nat.lt_irrefl _ h
+
+/-- info: 'Workflow.SettleStill.StillTake.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms witness
+/-- info: 'Workflow.SettleStill.StillTake.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms control
+/-- info: 'Workflow.SettleStill.StillTake.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
+/-- info: 'Workflow.SettleStill.StillTake.open_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms open_witness
+/-- info: 'Workflow.SettleStill.StillTake.open_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms open_control
+/-- info: 'Workflow.SettleStill.StillTake.refutes_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_waits
+
+/-- The stop test cannot see the report flag: this pass makes only that change. -/
+theorem quiet_witness :
+    let x := input true
+    (x.s.tasks.map (·.id)).Nodup ∧ SettleRepeat.PassQuiet x ∧
+      settlePass x = { x with group := some { place := 2, reported := true } } ∧
+      settlePass (settlePass x) = settlePass x := by
+  exact ⟨by decide +kernel, by decide +kernel, rfl, rfl⟩
+
+/-- The same quiet pass with no take leaves the input itself fixed. -/
+theorem quiet_control :
+    SettleRepeat.PassQuiet (input false) ∧ settlePass (input false) = input false := by
+  exact ⟨by decide +kernel, rfl⟩
+
+theorem refutes_quiet_input :
+    ¬ (∀ (x : Stepping), (x.s.tasks.map (·.id)).Nodup → SettleRepeat.PassQuiet x → settlePass x = x) := by
+  intro old
+  obtain ⟨hN, hq, hstep, -⟩ := quiet_witness
+  have hg := congrArg Stepping.group (old (input true) hN hq)
+  rw [hstep] at hg
+  exact (by decide : some ({ place := 2, reported := true } : GroupTake) ≠ some { place := 2 }) hg
+
+/-- info: 'Workflow.SettleStill.StillTake.quiet_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms quiet_witness
+/-- info: 'Workflow.SettleStill.StillTake.quiet_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms quiet_control
+/--
+info: 'Workflow.SettleStill.StillTake.refutes_quiet_input' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_quiet_input
+
+end StillTake
 end SettleStill
 
 end Workflow

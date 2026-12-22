@@ -52,6 +52,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart keepsOwed := by
   obtain ⟨-, -, -, howed, -⟩ :=
     h s0 e0 rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (s0.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel) (by decide +kernel)
   exact absurd howed (by decide +kernel)
 

@@ -1,6 +1,6 @@
 // A staged release keeps both the serial steps written by the release before and the serial
-// default of an issue admitted after its boot. The fixture leaves the join migrations pending:
-// the whole daemon applies them at boot over the real scratch services.
+// default steps a deployment names for an issue admitted after its boot. The fixture leaves the join
+// migrations pending: the whole daemon applies them at boot over the real scratch services.
 package daemon
 
 import (
@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -45,8 +46,11 @@ type oldDefaultStepsRig struct {
 	later walkIssue
 }
 
-// The two old-store runs and the post-boot admission all keep the reviewer behind the tester.
-// Reading the old reviewer rows as joined must fail at testerBeforeReviewer, not during setup.
+// The two old-store runs and the post-boot admission all keep the reviewer behind the tester: the
+// old runs on the serial steps their release stored, and the post-boot issue on the serial default
+// steps its project names (this release's own default joins the tester and the reviewer, which
+// TestDefaultJoinedStepsOverlapAndReturnOnceOnTestFailure walks). Reading the old reviewer rows as
+// joined must fail at testerBeforeReviewer, not during setup.
 func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
@@ -154,9 +158,12 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	st, dsn := storeBefore(t, joinMigrations...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "OD" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
+	serial, err := stepplan.ParseSteps("planner implementer tester reviewer acceptance:owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {DefaultSteps: serial}}
 	proof.cfg.AdmissionCap = 16
-	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}

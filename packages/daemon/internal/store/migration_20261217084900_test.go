@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // signOffTimeVersion is the version of the migration this file tests, which adds the moment of
@@ -66,6 +68,46 @@ func TestASignOffKeepsItsMomentFromTheMigrationOn(t *testing.T) {
 		where issue = 'LEGION-2'`); !reflect.DeepEqual(got, []string{"LEGION-2 2026-12-15 09:00"}) {
 		t.Fatalf("the sign-off written with its moment reads %q, want it at that moment", got)
 	}
+}
+
+func signOffHeadWayBack(t *testing.T) string {
+	t.Helper()
+	return wayBackOf(t, migrations.SignOffHead, "the joined sign-off head")
+}
+
+func TestAJoinedSignOffHeadMigratesAndRollsBack(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, migrations.SignOffHead-1)
+	const insert = `insert into step_sign_offs (issue, task, kind, place, generation, signed_at)
+		values ('LEGION-1', 'default', 'step', 5, 1, now())`
+	execAll(t, st, insert)
+	if got := columnShape(t, st, "step_sign_offs", "signed_head"); got != "" {
+		t.Fatalf("the release before has a sign-off head: %q", got)
+	}
+	if applied := migrateThrough(t, st, migrations.SignOffHead); applied != 1 {
+		t.Fatalf("the upgrade applied %d migrations, want only the sign-off head", applied)
+	}
+	read := func(want string) {
+		t.Helper()
+		if got := rowsAsText(t, st, `select quote_literal(signed_head) from step_sign_offs`); !reflect.DeepEqual(got, []string{want}) {
+			t.Fatalf("sign-off head = %v, want %q", got, want)
+		}
+	}
+	read("''")
+	execAll(t, st, `update step_sign_offs set signed_head = 'tested-head'`)
+	read("'tested-head'")
+	for range 2 {
+		execAll(t, st, signOffHeadWayBack(t))
+	}
+	if got := timesRecorded(t, st, migrations.SignOffHead); got != 0 {
+		t.Fatalf("the way back left %d records of the migration, want none", got)
+	}
+	if got := columnShape(t, st, "step_sign_offs", "signed_head"); got != "" {
+		t.Fatalf("the way back left the sign-off head: %q", got)
+	}
+	migrateThrough(t, st, migrations.SignOffHead)
+	read("''")
 }
 
 // The way back of 20261217084900, the last paragraph of its header (migrations.WayBack), leaves the

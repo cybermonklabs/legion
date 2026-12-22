@@ -440,6 +440,42 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	reads([]RunningStep{x, y, z})
 }
 
+func TestRunningStepsOmitsTheChildrenWaitOwner(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	issue.Generation = 1
+	stands := PhaseCopy{Phase: phase.Implementing}
+	inTx(t, st, func(tx pgx.Tx) {
+		heldPlanTasks(t, tx)
+		seedAt(t, tx, issue, phase.Implementing)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		read, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		run, err := records.RunningSteps(ctx, tx, *read, stands)
+		must(t, err)
+		tasks := func(steps []RunningStep) []string {
+			ids := make([]string, len(steps))
+			for i, step := range steps {
+				ids[i] = step.Task
+			}
+			return ids
+		}
+		if got := tasks(run); !slices.Equal(got, []string{"a", "c"}) {
+			t.Fatalf("running before the wait = %v, want [a c]", got)
+		}
+		waiting := *read
+		waiting.ChildrenWait = &ChildrenWait{Owner: taskOf(t, tx, issue.Key, issue.Generation, "a").ID, Start: phase.Reviewing}
+		run, err = records.RunningSteps(ctx, tx, waiting, stands)
+		must(t, err)
+		if got := tasks(run); !slices.Equal(got, []string{"c"}) {
+			t.Fatalf("running while a waits for its children = %v, want [c]", got)
+		}
+	})
+}
+
 // An issue's running steps come in byte order of their task ids (pods.RunningColumn), the order
 // of the workflow core's copy, whose occupants of the running agents (the loader's
 // RunningAgents, from RunningSteps) are in strictly ascending task order by its compare on String

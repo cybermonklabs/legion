@@ -946,6 +946,10 @@ func newInbox() *inbox { return &inbox{wake: make(chan struct{}, 1)} }
 
 func (b *inbox) put(ev supervise.Event) {
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
 	b.items = append(b.items, inboxItem{ev: ev})
 	b.mu.Unlock()
 	b.signal()

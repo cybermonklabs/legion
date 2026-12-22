@@ -63,6 +63,25 @@ func committedCoreState(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	return s
 }
 
+// keptWorkflowEffect is the workflow effect of id that the runner keeps of key, and whether it keeps one.
+func keptWorkflowEffect(t *testing.T, pool *pgxpool.Pool, key string, id core.EffectID) (coreworkflow.Effect, bool) {
+	t.Helper()
+	var body []byte
+	err := pool.QueryRow(t.Context(), `select effect from core_effects where core = $1 and subject = $2 and id = $3`,
+		workflowcore.Name, key, id).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return coreworkflow.Effect{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the kept effect %d of %s: %v", id, key, err)
+	}
+	var f composed.WorkflowEffect
+	if err := json.Unmarshal(body, &f); err != nil {
+		t.Fatalf("decode the kept effect %d of %s: %v", id, key, err)
+	}
+	return f.Workflow, f.Part == composed.PartWorkflow
+}
+
 // The running agents the loader gives are in byte order of their tasks, the order the core's copy
 // keeps them in and searches them by: tasks ab and a-c, each an implementer of an agent of its own,
 // and z, which needs both, start at the first step, and the state loaded then lists a-c's occupant

@@ -40,10 +40,17 @@ theorem finishesStill_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [D
   · exact hb
 
 theorem finishesStill_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Still s t r st) :
-    FinishesStill s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    FinishesStill s t r (Id.run (pure (reportOn.settleStep st) : Id Stepping)).out := ⟨st, h, rfl⟩
 
 theorem finishesStill_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Still s t r st) :
-    FinishesStill s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    FinishesStill s t r (reportOn.settleStep st).out := ⟨st, h, rfl⟩
+
+theorem finishesStill_ite' {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
+    {a b : Id Stepping} (ha : FinishesStill s t r (Id.run a).out) (hb : FinishesStill s t r (Id.run b).out) :
+    FinishesStill s t r (Id.run (if p then a else b)).out := by
+  split
+  · exact ha
+  · exact hb
 
 theorem Still.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : Still s t r st) (hq : Quiet f) : Still s t r (emit st f).2 := Still.plain f hq h
@@ -97,9 +104,9 @@ theorem standing_still {T : Task} (hp : T.state ≠ TaskPassed)
   rcases h with h | h | h | h | h <;> rw [h] <;> decide
 
 set_option maxHeartbeats 1000000 in
-/-- A taken report that is not of its task's current run moves no task. -/
+/-- A taken report that is not of its task's current run, read by `reportOn` from the input, moves no task. -/
 theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
-    FinishesStill s t r (report s t r) := by
+    FinishesStill s t r (reportOn { s, effects := [], «at» := t } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -112,19 +119,21 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
-  repeat' (with_reducible apply finishesStill_ite)
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, Option.isSome_none, Option.any_none,
+    out_fin, f0, g1,
+    g2, g3, fc, l1, l3, l4, l5, l6, l8, fwk, hlf]
+  repeat' (with_reducible apply finishesStill_ite')
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
   all_goals repeat' still_step
   all_goals (apply Pre.base'; rfl)
 
 set_option maxHeartbeats 1000000 in
-/-- A taken report of its task's current run, its task running at no step, moves no task. -/
+/-- A taken report of its task's current run, its task running at no step, read by `reportOn` from the input, moves
+no task. -/
 theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r)
-    (hM : ¬ Moves s r) : FinishesStill s t r (report s t r) := by
+    (hM : ¬ Moves s r) : FinishesStill s t r (reportOn { s, effects := [], «at» := t } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -139,19 +148,21 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp only [m2, Bool.not_false, Bool.true_and] at l8
   have l8' : (r.rating != 0) = false := l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, f0,
-    g1, g2, g3, fc, l1,
+    Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false,
+    Id.run_pure, Option.isSome_none, Option.any_none, out_fin, f0, g1, g2, g3, fc, l1,
     l3, l4, l5, l6, l7, l8', fwk, m1, m2, m3, m4, m5, m6]
-  repeat' (with_reducible apply finishesStill_ite)
+  repeat' (with_reducible apply finishesStill_ite')
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
   all_goals repeat' still_step
   all_goals (apply Pre.base'; rfl)
 
-/-- **A taken report that is not of its task's current run, or whose task runs at no step, moves no task.** -/
-theorem report_still {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hm : ¬ (Current s r ∧ Moves s r)) :
-    FinishesStill s t r (report s t r) := by
+/-- **A taken report of a task that stands in no group, not of its task's current run or whose task runs at no step,
+moves no task.** A report of a member of a group moves nothing either until its group decides (`afterMemberReport`). -/
+theorem report_still {s : State} {t : Core.Time} {r : Report} (hG : grouped (Case.task s r) = false) (h : Taken s r)
+    (hm : ¬ (Current s r ∧ Moves s r)) : FinishesStill s t r (report s t r) := by
+  rw [report_serial hG]
   by_cases hC : Current s r
   · exact report_still_current h hC fun hM => hm ⟨hC, hM⟩
   · exact report_still_left h hC

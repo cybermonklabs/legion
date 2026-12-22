@@ -10,7 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -48,7 +50,11 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
-	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
+	var effects []composed.WorkflowEffect
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		effects = q.effects
+	}
+	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next, effects)
 	if err != nil {
 		return err
 	}
@@ -160,6 +166,39 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 	return nil
 }
 
+// The start can carry the tester's report even when a request for changes ends the reviewer's run.
+func returnPhase(l line, from, to int64, effects []composed.WorkflowEffect) phase.Phase {
+	last := from
+	for last < int64(len(l.steps)) && l.steps[last].Together {
+		last++
+	}
+	if last == from {
+		return l.phases[from-1]
+	}
+	firstFailed := int64(0)
+	for i := range effects {
+		f := &effects[i]
+		if f.Part != composed.PartWorkflow || f.Workflow.Kind != workflow.EffectEndStep {
+			continue
+		}
+		step := &f.Workflow.Step
+		if step.Task != l.task.Task || step.Result != workflow.ResultFailed || step.ReturnedTo != to ||
+			step.Place < from || step.Place > last {
+			continue
+		}
+		if l.phases[step.Place-1] == phase.Reviewing {
+			return phase.Reviewing
+		}
+		if firstFailed == 0 || step.Place < firstFailed {
+			firstFailed = step.Place
+		}
+	}
+	if firstFailed == 0 {
+		firstFailed = from
+	}
+	return l.phases[firstFailed-1]
+}
+
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
 // whose move, or whose wait into or out of a verifying, puts the issue where it stands, "" for
 // none: its place and state, a hold for its
@@ -179,7 +218,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // ready (queueReady). A move into the wait on open children is the await_children carrier's to
 // stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
 // row, and the step moves it nowhere.
-func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
+func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State, effects []composed.WorkflowEffect) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
@@ -187,10 +226,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
-			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
-				task.State == workflow.TaskAwaitingChildren); err != nil {
-				return "", err
+		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 {
+			from, to := returnPhase(l, before.At, task.At, effects), l.phases[task.At-1]
+			if task.At != before.At || from != to {
+				if err := c.flow.RecordPass(ctx, tx, issue, task.ID, from, to, task.State == workflow.TaskAwaitingChildren); err != nil {
+					return "", err
+				}
 			}
 		}
 		// A task the step starts gets its branch first, as the engine's start of a ready task gives
@@ -267,6 +308,18 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
+				return "", err
+			}
+		}
+		// The reports a group took, where the task stays at its place: a move and a stop clear them
+		// themselves (record.MoveTask, StopTask).
+		if task.At == before.At && task.State == workflow.TaskRunning &&
+			(!slices.Equal(task.GroupTaken, before.GroupTaken) || task.GroupReturnTo != before.GroupReturnTo) {
+			reported := make([]int, len(task.GroupTaken))
+			for i, p := range task.GroupTaken {
+				reported[i] = l.taskPlace(p).Position
+			}
+			if err := c.store.SetJoinReports(ctx, tx, issue.Key, issue.Generation, task.ID, reported, int(task.GroupReturnTo)); err != nil {
 				return "", err
 			}
 		}

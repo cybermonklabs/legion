@@ -183,6 +183,45 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 }
 
+func TestAJoinedIntegrationReviewCanReportAfterReturningItsInput(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
+		steps: map[string]string{"a": "implementer", "c": "tester+reviewer"}})
+	r.openGate(phase.Implementing)
+	input := joinedNext(r, "a", phase.Implementing, "input's first implementation")
+	r.implement(input.agent, input.step)
+
+	firstAgent, first := r.nextStep("first integration member")
+	secondAgent, second := r.nextStep("second integration member")
+	if first.phase == string(phase.Reviewing) {
+		firstAgent, first, secondAgent, second = secondAgent, second, firstAgent, first
+	}
+	if first.task != "c" || second.task != "c" || first.phase != string(phase.Testing) || second.phase != string(phase.Reviewing) {
+		t.Fatalf("integration started %+v and %+v, want its tester and reviewer", first, second)
+	}
+	head := r.repo.Head(t, second.branch)
+	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: secondAgent.grant(), Event: record.ReviewRequestChanges,
+		Body: "Input a needs a fix.", PullRequest: &api.ReviewPullRequest{Repo: liveRepo, Number: r.openPullOf(second.branch)}})
+	if submitted.Head != head {
+		t.Fatalf("review rejected %s, want %s", submitted.Head, head)
+	}
+	reportJoined(r, joinedMember{firstAgent, first}, "test", head, "pass", nil)
+	joinedNext(r, "a", phase.Implementing, "input returned by the review")
+
+	req := api.HandoffCompleteRequest{Summary: "Details for the input's implementer", Commit: head,
+		FailedTasks: []string{"a"}, Report: r.report(secondAgent.session, "review")}
+	if status, body := r.complete(secondAgent, req); status != http.StatusOK {
+		t.Fatalf("late joined review completion = %d %s, want 200", status, body)
+	}
+	secondAgent.endTurn()
+	var got string
+	if err := r.st.Pool().QueryRow(t.Context(),
+		`select handoff_report from phases where issue = $1 and step_task = 'c' and step_place = 2 and role = 'reviewer'`, r.key).Scan(&got); err != nil || got != req.Report {
+		t.Fatalf("late review row = %q, %v; want its report %q", got, err, req.Report)
+	}
+}
+
 func (r *tasksRig) assertAttestationReturn() {
 	r.t.Helper()
 	tasks := r.taskRows()

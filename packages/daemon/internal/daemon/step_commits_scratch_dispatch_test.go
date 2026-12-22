@@ -6,7 +6,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // stepCommitsTested is the commit the tester's first completion reports: a commit other than the
@@ -28,6 +30,11 @@ const stepCommitsTested = "0123456789abcdef0123456789abcdef01234567"
 // record's end names none, and the outbox's step record arm that sends no commits to Dispatch's
 // commit-set route (outbox.run, publishStepCommits), where Dispatch holds neither commit of either
 // run.
+//
+// The walk names serial steps for its project: on the default steps, which join the tester and
+// the reviewer, a tester's report of another head than the pull request's runs the tester again on
+// that head (R25: a report of another head runs that step again), so the request for changes
+// would not return the work.
 func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 	t.Parallel()
 	named := func(value *string) string {
@@ -42,7 +49,13 @@ func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 		}
 		return *value
 	}
-	r := newStepRecordsRig(t, 1)
+	r := newStepRecordsRig(t, 1, func(r *stepRecordsRig) {
+		serial, err := stepplan.ParseSteps("planner implementer tester reviewer acceptance:owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.cfg.Projects[r.cfg.Project] = config.Project{DefaultSteps: serial}
+	})
 	r.plan()
 	r.implement()
 	// Dispatch keeps the first pair it receives. Checking only completed runs would miss an early write.

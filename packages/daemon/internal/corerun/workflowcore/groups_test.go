@@ -86,6 +86,47 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	}
 }
 
+func TestALoadOmitsTheTaskWhoseStartWaitsForChildren(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Implementing, nil)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, false,
+			contractTask{id: "a", roles: []string{"tester"}},
+			contractTask{id: "z", needs: []string{"a", "default"}, roles: []string{"planner"}}); err != nil {
+			return err
+		}
+		return standTask(ctx, tx, "a", contractStep(1), record.TaskRunning)
+	})
+	tester := workflow.AgentOccupant{Task: "a", Place: 1, Agent: "tester", ClaimAgent: "tester"}
+	implementer := workflow.AgentOccupant{Task: "default", Place: 2, Agent: "implementer", ClaimAgent: "implementer"}
+	if before := r.load(workflow.Event{}); !before.RunningAgentsKnown ||
+		!reflect.DeepEqual(before.RunningAgents, []workflow.AgentOccupant{tester, implementer}) {
+		t.Fatalf("before the children wait, want both standing tasks in the snapshot: %+v", before.RunningAgents)
+	}
+	r.openChild("LEGION-209", "todo")
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		owner, err := recordtest.TaskOf(ctx, tx, records, issueKey, issue.Generation, "default")
+		if err != nil {
+			return err
+		}
+		issue.SetChildrenWait(&record.ChildrenWait{Owner: owner, Start: phase.Implementing,
+			Task: "Implement after the child.", Reason: "an open child holds the start", Since: epoch, Children: []string{"LEGION-209"}})
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.Testing})
+	})
+	s := r.load(workflow.Event{})
+	if s.ChildrenWait.Owner != "default" || s.ChildrenWait.Start != workflow.Implementing {
+		t.Fatalf("the load did not see the default task's held implementation: %+v", s.ChildrenWait)
+	}
+	if !s.RunningAgentsKnown || !reflect.DeepEqual(s.RunningAgents, []workflow.AgentOccupant{tester}) {
+		t.Fatalf("while the default task waits for the child, only the independent tester occupies an agent: %+v", s.RunningAgents)
+	}
+}
+
 // A task held for its children before its retro loads back held at its retro, with the holds its
 // owner was told for the retro's latest run.
 func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {

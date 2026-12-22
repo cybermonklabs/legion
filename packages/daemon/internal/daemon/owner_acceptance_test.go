@@ -688,7 +688,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration || migration.Version == migrations.SignOffHead
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

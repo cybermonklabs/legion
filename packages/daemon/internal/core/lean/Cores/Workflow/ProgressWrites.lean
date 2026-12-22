@@ -135,7 +135,12 @@ theorem invalidAgentWait_eq {s s' : State} {w : AgentWaiter} (hg : s'.generation
   rw [hidx]
   generalize taskIndex s.tasks w.task = p at hl hat hst hw hr
   rcases p with ⟨ti, found⟩
-  simp only [Id.run, hg, ho, stepAt_line hl, hat, hst, hw, hr]
+  try dsimp only at hl hat hst hw hr
+  have hms :
+      memberStanding (s'.tasks.getD ti default) w.place = memberStanding (s.tasks.getD ti default) w.place := by
+    unfold memberStanding
+    rw [hst, hw, grouped_congr hl hat, groupOf_congr hl hat]
+  simp only [Id.run, hg, ho, stepAt_line hl, hat, hst, hw, hr, hms]
 
 /-! ## What a task carries, read again after a write -/
 
@@ -679,11 +684,26 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
     taskWithId_eq, hidx] at hv
   simp only [↓reduceIte] at hv
   by_cases hk2 : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place
-  · rw [ite_eq_right (not_not_intro hk2)] at hv
+  · have hkm : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place ∨
+        memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true := Or.inl hk2
+    rw [ite_eq_right (not_not_intro hkm)] at hv
     by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
     · rw [← hpl]; exact hw.1
     · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
-  · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
+  · by_cases hms : memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true
+    · have hkm : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place ∨
+          memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true := Or.inr hms
+      rw [ite_eq_right (not_not_intro hkm)] at hv
+      by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
+      · rw [← hpl]; exact hw.1
+      · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
+    · have hkm : ¬ (KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place ∨
+          memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true) := by
+        intro h
+        rcases h with h | h
+        · exact hk2 h
+        · exact hms h
+      rw [ite_eq_left hkm] at hv; exact absurd hv (by decide)
 
 /-- A task waiting for its agent on a held start stands at no merge, where no held start is a merge's
 (`NoMergeWaits`): the held start's validity reads its start's phase as the phase of the step at the task's place
@@ -703,14 +723,32 @@ theorem heldStart_phase {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.
     taskWithId_eq, hidx] at hv
   simp only [↓reduceIte] at hv
   by_cases hk2 : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place
-  · rw [ite_eq_right (not_not_intro hk2)] at hv
+  · have hkm : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place ∨
+        memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true := Or.inl hk2
+    rw [ite_eq_right (not_not_intro hkm)] at hv
     by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
     · have hph := (hw.2.2.2 hep).2.2.2.2.2.2
       unfold phaseAt
       rw [← hpl, ← hph]
       exact hM _ hwm
     · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
-  · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
+  · by_cases hms : memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true
+    · have hkm : KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place ∨
+          memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true := Or.inr hms
+      rw [ite_eq_right (not_not_intro hkm)] at hv
+      by_cases hw : WantsWait s (s.tasks.getD k default) (s.agentWaiters.getD i default)
+      · have hph := (hw.2.2.2 hep).2.2.2.2.2.2
+        unfold phaseAt
+        rw [← hpl, ← hph]
+        exact hM _ hwm
+      · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
+    · have hkm : ¬ (KeepsWaitAt (s.tasks.getD k default) (s.agentWaiters.getD i default).place ∨
+          memberStanding (s.tasks.getD k default) (s.agentWaiters.getD i default).place = true) := by
+        intro h
+        rcases h with h | h
+        · exact hk2 h
+        · exact hms h
+      rw [ite_eq_left hkm] at hv; exact absurd hv (by decide)
 
 /-! ## A re-admission that carries the plan -/
 

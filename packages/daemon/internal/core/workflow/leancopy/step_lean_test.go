@@ -3783,6 +3783,21 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name:   "late_joined_review_tells_the_returned_input",
+			start:  joinedLateReview(),
+			events: []workflow.Event{workflow.NewReport(200, lateReviewReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				got := effects[0]
+				if len(got) != 2 || got[0].Kind != workflow.EffectLateReview || got[0].Late.Task != "a" ||
+					got[1].Kind != workflow.EffectReportStep || got[1].Step.Place != 2 {
+					t.Fatalf("late joined review effects = %+v, want the handoff sent to a and recorded at place 2", got)
+				}
+				if c := states[0].Tasks[1]; c.At != 1 || c.Wait != workflow.WaitAttestation {
+					t.Fatalf("late review left c at %d in wait %s, want it held for attestation at place 1", c.At, c.Wait)
+				}
+			},
+		},
+		{
 			// The control of late_report_of_merged_input_taken: the same state with the reviewer's row completed, so
 			// the report is current and row 7 still refuses it (LEGION 2026-12-17 22:48Z, (i)(a)).
 			name:   "current_report_of_merged_input_refused",
@@ -4846,6 +4861,18 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 	}
 }
 
+func joinedLateReview() workflow.State {
+	s := lateReportOfMergedInput(false)
+	s.Tasks[0].State, s.Tasks[0].PullState, s.Tasks[0].Pass = workflow.TaskRunning, workflow.PullRequestOpen, 1
+	review := s.Tasks[1].Line[0]
+	review.Together = true
+	s.Tasks[1].Line = []workflow.LineStep{
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: "t", Attests: true}, review,
+	}
+	s.Runs[1].Place, s.Rows[0].Place, s.Evidence[0].Position = 2, 2, 2
+	return s
+}
+
 // lostRoleStale is Faults/OweLeavesPlace.lean's stale: a at its testing place 3 again, the tester's start owed there
 // at entry 2 refused (its role or model gone, #10082 design row 3, so no run of entry 2), the tester's run of entry 1
 // still in the record.
@@ -5437,6 +5464,62 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 				t.Fatalf("repeated event changed state: %+v", effects[1])
 			}
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
+func TestAwaitAgentOwedStartAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	tester, reviewer := genClaim(workflow.Tester), genClaim(workflow.Reviewer)
+	events := []workflow.Event{workflow.NewAwaitAgent(200, workflow.Owe{
+		Task: "a", Place: 1, Phase: workflow.Testing, Role: workflow.Tester, Claim: tester,
+	})}
+	for _, tc := range []struct {
+		name  string
+		wait  string
+		owes  int
+		group bool
+	}{
+		{name: "idle", owes: 1},
+		{name: "idle_group", owes: 2, group: true},
+		{name: "serial_attestation_wait", wait: workflow.WaitAttestation, owes: 1},
+		{name: "grouped_attestation_wait", wait: workflow.WaitAttestation, owes: 2, group: true},
+		{name: "serial_agent_wait", wait: workflow.WaitAgent, owes: 1},
+		{name: "waiting_for_join", wait: workflow.WaitJoin, group: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line := []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: tester, Agent: "tester"}}
+			if tc.group {
+				line = append(line, workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: reviewer, Agent: "reviewer", Together: true})
+			}
+			s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, RunningAgentsKnown: true,
+				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Wait: tc.wait, JoinAttempt: 1, Line: line}}}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events,
+				func(before workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
+					owes := 0
+					for _, effect := range effects {
+						if effect.Kind == workflow.EffectOweTask {
+							owes++
+						}
+					}
+					if owes != tc.owes {
+						t.Fatalf("handoff owes %d starts, want %d", owes, tc.owes)
+					}
+					if tc.owes == 0 && (len(effects) != 0 || !reflect.DeepEqual(before, next)) {
+						t.Fatal("handoff changed the task or emitted effects while its join was pending")
+					}
+					if tc.owes != 0 && next.Tasks[0].Wait != "" {
+						t.Fatalf("handoff owed %d starts but the task still waits for %q", owes, next.Tasks[0].Wait)
+					}
+				})
 			if err != nil {
 				t.Fatal(err)
 			}

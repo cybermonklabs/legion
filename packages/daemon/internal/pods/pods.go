@@ -363,26 +363,34 @@ type RunningRow struct {
 	AgentWaitEffect int64 `json:"agent_wait_effect"`
 }
 
-// RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
-// over key and generation, the SQL of the issue's key and run generation. record's issueColumns
-// reads it with every issue, and the idle view and an update round's keep read it with the
-// issue's pod (store.readIdleView, PodKeepOf): the store and record
-// import neither each other, and both import this package. It is NULL where the run has no plan
-// rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
+// RunningColumn reads an issue's running steps from its plan rows: an SQL expression over the
+// issue's key, run generation and project. The record's issue reader and the pod's idle and
+// update readers share it so a step waiting for its agent holds neither the agent nor the pod.
+// It is NULL where the run has no plan rows (issue_plans holds none at its generation), and
+// otherwise a JSON array of one RunningRow
 // for each step of each task of the run in the state running or held whose step does not wait
 // (plan_tasks.step_wait is empty: no wait for its join, its agent or its attestation, which says
 // nothing of whether its start was delivered; a start the workflow core owes and has not delivered
 // yet is read), standing at a step its plan rows hold, at its retro or at its merge, in task id
 // order and then in place order: at a step, the step at the task's place and each step the plan
-// joins to it, those whose report the join has taken left out (plan_tasks.join_reported). The task
-// id order is byte order (COLLATE "C"), whatever the database's collation, the order of the
+// joins to it, except for members that have reported or still wait for their agent.
+// The task id order is byte order (COLLATE "C"), whatever the database's collation, the order of the
 // workflow core's copy, whose running agents the loader reads from this (the copy's
 // RunningSnapshot). A held task stands at its place as the running task of a held issue does, and
 // its row says it is held. A step that waits for its agent is in no row, and neither is a task at
 // no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
 // DecodeRunning reads it.
-func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
+func RunningColumn(key, generation, project string) string {
+	// A joined member's wait has no marker on the task row: the core's open start obligation is
+	// its only record. Match the member's own place, not the group's lead (agentWaitSubject).
+	return stepsColumn(key, generation, (`t.state in ('running', 'held') and t.step_wait = ''
+		and (t.running_kind <> 'step' or not exists (
+			select 1 from core_live_obligations w where w.core = 'workflow' and w.project = ` + project + `
+			and w.issue = t.issue and w.generation = t.generation and w.kind = 'start'
+			and w.subject = t.issue || '/' || t.task || '/' || a.position::text || '/' || a.role || '/agent-wait'
+			and (a.position > t.position or exists (
+				select 1 from plan_steps j where j.issue = t.issue and j.generation = t.generation
+				and j.task = t.task and j.position = t.position + 1 and j.together))))`), `t.task collate "C"`)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a

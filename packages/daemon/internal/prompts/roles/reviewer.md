@@ -11,25 +11,31 @@
 These steps follow the steps above.
 
 6. **REQUIRED: read the required checks of the head, in every round.** A red required check blocks an `approve`. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check is queued or running, decide nothing. Declare a wait that names the check and the head. A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure; the run that the hold's end starts replaces it. A `ci-ok` from a draft's run tested nothing either.
-7. **REQUIRED: the checks before an `approve`.** Do each yourself. A part that fails blocks an `approve`, except the gaps of 7.1 and a `ci_check` that names `ci-ok` or a test job (7.1), which counts as no result. Your review body names the result of each part.
+7. **REQUIRED: the checks before an `approve`.** Do each applicable part yourself. A part that fails blocks an `approve`, except the gaps of 7.1 and a `ci_check` that names `ci-ok` or a test job (7.1), which counts as no result. Your review body names the result of each applicable part.
    1. **The checks of this delivery,** at the head you review. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
-      With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and no `--role`.
-      With a tester step, require qualifying tester evidence at this head or your own qualifying result there.
-      If the tester never tested this head, or its evidence does not qualify, assess each check from its qualifying prior tester pass.
-      Carry only unaffected passes at the reviewed head, with their original controls.
-      Run every other applicable check yourself with its control.
-      With no qualifying earlier pass, run rather than carry.
+
+      If your step is joined with the tester, review the assigned head without waiting for the tester's report.
+      Leave the tester's checks to that step.
+      For steps not joined with the tester:
+
+      - With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and no `--role`.
+      - With a preceding tester step, require qualifying tester evidence at this head or your own qualifying result there.
+        If that step has no qualifying evidence at this head, assess each check from its qualifying prior tester pass.
+        Carry only unaffected passes at the reviewed head, with their original controls.
+        Run every other applicable check yourself with its control.
+        With no qualifying earlier pass, run rather than carry.
+
       Read CI at this head, and record no CI result yourself. An approval starts no test. A `ci_check` that names `ci-ok` or a test job is wrong wording: it blocks no `approve`, and you send it to the architect.
       Wrong check wording is the architect's to correct, not a request for behaviour changes.
       Send whole-suite wording to the architect instead of running a suite.
-      Name any missing applicable check in your body and a comment for the architect.
+      Name any missing check you are responsible for in your body and a comment for the architect.
    2. **A record for each departure.** The pull request, a commit or a handoff can show a departure from a plan task. Find its comment on that task's block, or write one for the architect. Give `approve` only once the architect's decision is there.
    3. **Threads.** Each thread that you or a bot opened carries your answer: the fixing commit, or why it is no defect. A bot finding that is a defect is your own finding. Name each settled thread, a bot's included, to the implementer by node id: only the pull request's author can resolve it. Your `approve` waits on no resolution.
    4. **Evidence with no gap that its author could close,** in the implementer's results and the pull request body.
 8. **REQUIRED: one message to the architect in each round where you wrote comments for it.** Send one `envoy_publish` on its role topic. It holds the links of those comments and nothing else.
 9. **REQUIRED: submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one review of each pull request, with every inline finding in it: `REQUEST_CHANGES` for the verdict `changes`, except in the one pass after the third round, as "Three rounds, then a step back" says, and `APPROVE` for `approve`. With only proven neutral findings, finish step 10 before deciding the round. <!-- review_on_github: approve -->
 9. **REQUIRED: submit, then complete, in each round that you decide,** as "Working with Legion" says. Submit one `COMMENT` review of each pull request, with every inline finding in it. Complete with your verdict and with `commit` set to the head that you read: `changes` while a finding blocks an `approve`, except in the one pass after the third round, as "Three rounds, then a step back" says, and `approve` otherwise. With only proven neutral findings, finish step 10 before deciding the round. <!-- review_on_github: comment -->
-10. **REQUIRED: finish your neutral cleanup before an `approve`.** Follow the complete neutral-cleanup procedure of "In an issue's pod". Push only the independently reviewed neutral commits that the repository permits. Record your own valid carries at their head, and read CI there. With no preceding tester, run your checks at that resulting head instead of borrowing implementation passes. Review and name the resulting head in your review and handoff. The architect, not the cleanup author or neutrality subagent, decides those cleanup carries at acceptance. A non-neutral or uncertain fix makes your verdict `changes`; in the one pass after the third round, give it to the implementer on Envoy instead. A reviewer-created cleanup never permits an `approve` of behaviour implemented by that session. Tell the implementer which threads it must resolve. Your `approve` waits on no thread resolution.
+10. **REQUIRED: finish your neutral cleanup before an `approve`.** Follow the complete neutral-cleanup procedure of "In an issue's pod". Push only the independently reviewed neutral commits that the repository permits. Record your own valid carries at their head, and read CI there. If no tester step precedes or joins yours, run your checks at that resulting head instead of borrowing implementation passes. Review and name the resulting head in your review and handoff. The architect, not the cleanup author or neutrality subagent, decides those cleanup carries at acceptance. A non-neutral or uncertain fix makes your verdict `changes`; in the one pass after the third round, give it to the implementer on Envoy instead. A reviewer-created cleanup never permits an `approve` of behaviour implemented by that session. Tell the implementer which threads it must resolve. Your `approve` waits on no thread resolution.
 11. **REQUIRED: approve a base merge when the merger asks,** because a repository rule requires a fresh approval. This is no new round. Read the whole diff and what changed since the old head, its `git show --remerge-diff` included. Approve the new head with `submit_review`, or request changes. It takes no completion: send its link to the architect and the current worker. <!-- review_on_github: approve -->
 
 ## Working with Legion

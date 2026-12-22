@@ -1,3 +1,4 @@
+import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.Fact
 import Cores.Workflow.Rows.Inputs
 
@@ -138,6 +139,24 @@ close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlo
 def HeldBlocked (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
 
+/-- **A group whose first member waits for its agent** (INFRA-3570 joins, the one named proof exception of guarantee 1;
+CHECK 2026-12-21 04:30Z): `t` stands at a group of joined steps (`memberStanding`: it runs, waits for nothing, and its
+place is its group's first member), and the start of its member at `t`'s own place is held in the agent queue
+(`HeldStart`; Go's `waitMember`, `core/workflow/group.go:228-243`), whoever holds the agent. `t` waits for nothing, so
+`IdleCarried` finds no owed start or open run at `t.«at»`, and `NextMove`, which reads `t`'s own place, sees none of
+its other members' runs. The proof splits on the group's branches where the core enters, hands off or settles a
+group, and those branches are `sorry`s under `PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups` (`README.md`
+lists them); INFRA-6532's plan task t-progress-groups proves the family on a branch stacked on this one, with a
+`NextMove` and a `Carried` that read a group's members. `ProgressHeldChain.lean`'s `GH` reaches this state, gives a
+task outside it its move, and records the state a `Carried` widened to admit it reaches with no `NextMove` (`GH.cycle`):
+why the widening alone was dropped. -/
+def GroupHeadWaits (s : State) (t : Task) : Prop :=
+  memberStanding t t.«at» = true ∧ ∃ i, HeldStart s t i
+
+instance (s : State) (t : Task) : Decidable (GroupHeadWaits s t) :=
+  decidable_of_iff (memberStanding t t.«at» = true ∧ ∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨h, i, _, hi⟩ => ⟨h, i, hi⟩, fun ⟨h, i, hi⟩ => ⟨h, i, hi.1, hi⟩⟩
+
 /-! ## M6: what an attesting task waits for in another task -/
 
 /-- The inputs an attester `u` reads at some attesting place: its own id where it implements, else the implementation
@@ -238,8 +257,9 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
   start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
   (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
-  running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
-  (`HeldChain.earlier_wf`, `ProgressHeldChain.lean`). -/
+  running step blocks, or in a joined step's own wait (`MemberWait`), whose task moves (`HeldChain.chain_ends`,
+  `HeldChain.memberWait_moves`); no held start blocks itself through a chain (`HeldChain.earlier_wf`,
+  `ProgressHeldChain.lean`). -/
   | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
@@ -388,11 +408,41 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:181, 242`). -/
-def Contract (s : State) : Prop :=
+(`plan.Validate` refuses a `needs` word that names no task). -/
+def ContractBase (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+
+/-- The proof's input conditions for held starts and occupants of a joined line, preserved by the Go writers and their
+projection. -/
+def MemberContract (s : State) : Prop :=
+  HeldRelease.MemberAgentsMatch s ∧ HeldRelease.MemberWaitsUnowed s ∧ HeldRelease.CurrentOwnedKeysUnique s ∧
+    HeldRelease.NoGroupedTaskAgentWait s ∧ HeldRelease.MemberWaitsUnowedOnClear s
+
+def Contract (s : State) : Prop :=
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
+    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ MemberContract s ∧
+    HeldRelease.OccupantTasksWaitEmpty s ∧ HeldRelease.ChildrenHeldTaskAwaits s ∧ HeldRelease.ChildrenWaitOwnerAwaits s
+
+theorem Contract.base {s : State} (h : Contract s) : ContractBase s := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, -⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
+
+theorem Contract.members {s : State} (h : Contract s) : MemberContract s :=
+  h.2.2.2.2.2.2.2.2.2.2.1
+
+theorem Contract.loadTasks {s : State} (h : Contract s) :
+    HeldRelease.OccupantTasksWaitEmpty s ∧ HeldRelease.ChildrenHeldTaskAwaits s ∧ HeldRelease.ChildrenWaitOwnerAwaits s := by
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, ht⟩ := h
+  exact ht
+
+theorem ContractBase.withMembers {s : State} (h : ContractBase s) (hm : MemberContract s)
+    (hw : HeldRelease.OccupantTasksWaitEmpty s) (hh : HeldRelease.ChildrenHeldTaskAwaits s)
+    (hc : HeldRelease.ChildrenWaitOwnerAwaits s) : Contract s := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hm, hw, hh, hc⟩
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -415,7 +465,13 @@ def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
     (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
       t.agentHeldByChildren = false) ∧
-    (∀ w ∈ s.agentWaiters, w.childrenHeld = false)
+    (∀ w ∈ s.agentWaiters, w.childrenHeld = false) ∧ (∀ o ∈ s.runningAgents, o.childrenHeld = false)
+
+theorem NoHolds.waiters {s : State} (h : NoHolds s) : ∀ w ∈ s.agentWaiters, w.childrenHeld = false :=
+  h.2.2.2.2.2.1
+
+theorem NoHolds.occupants {s : State} (h : NoHolds s) : ∀ o ∈ s.runningAgents, o.childrenHeld = false :=
+  h.2.2.2.2.2.2
 
 /-! ## What a task carries from one fact to the next -/
 
@@ -549,23 +605,45 @@ def Ledger (P : List (String × Int64)) (s : State) : Prop :=
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
     ((t.id, t.«at») ∉ P → Carried s t)
 
-/-- Each occupant of the running steps names a task of the state that runs at a step and waits for nothing, or for a
-join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant). A task that has not
-started stands at no step and runs nothing, so it is no occupant. The record's running
-steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`) list a
-task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
-attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
-ascending task order, one per task (the column orders by task; `put` and `forgetRunningAgent` find a task's occupant
-only in such a list). Every occupant, one held for its children too (LEGION 2026-12-18 08:34Z, decision 11): the
+/-- Each running occupant names a task running at a step with an empty wait. An unstarted task stands at no step,
+and `rejoinAttester` removes the task's occupants when it starts waiting for its join. The record's running
+steps (`pods.RunningColumn`, `pods/pods.go:388–398`) list only tasks whose `step_wait` is empty. M2 reads the
+occupant's task as the one that holds the agent. The occupants are in strictly
+ascending order by task and place: each active member can hold its own agent. The invariant reads every occupant
+because a running snapshot could otherwise keep a blocker whose task waits for its agent. The
 loader drops every running step of the task the children wait holds before it marks a step held for children
 (`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
 `corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
 children. -/
 def Occupants (s : State) : Prop :=
-  s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
+  s.runningAgents.Pairwise (fun a b => a.task < b.task ∨ a.task = b.task ∧ a.place < b.place) ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
-      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
+      Idle t ∧ (stepAt t t.«at»).2 = true
+
+theorem Occupants.waitEmpty {s : State} (h : Occupants s) (hN : (s.tasks.map (·.id)).Nodup) :
+    HeldRelease.OccupantTasksWaitEmpty s := by
+  intro o ho t ht
+  unfold taskWithId at ht
+  cases hf : s.tasks.find? (fun v => v.id == o.task) with
+  | none => simp [hf] at ht
+  | some v =>
+    have htv : t = v := by simpa [hf] using ht
+    subst t
+    have hv := List.mem_of_find?_eq_some hf
+    have hmatch := _root_.List.find?_some (p := fun (u : Task) => u.id == o.task) (a := v) hf
+    have hvid : v.id = o.task := beq_iff_eq.mp hmatch
+    obtain ⟨u, hu, huid, hI, -⟩ := h.2 o ho
+    obtain ⟨i, hi, hv⟩ := List.mem_iff_getElem.mp hv
+    obtain ⟨j, hj, hu⟩ := List.mem_iff_getElem.mp hu
+    have hi' : i < (s.tasks.map (·.id)).length := by simpa only [List.length_map] using hi
+    have hj' : j < (s.tasks.map (·.id)).length := by simpa only [List.length_map] using hj
+    have he : (s.tasks.map (·.id))[i]'hi' = (s.tasks.map (·.id))[j]'hj' := by
+      simpa only [List.getElem_map, hv, hu] using hvid.trans huid.symm
+    have hij := (List.Nodup.getElem_inj hN).mp he
+    subst j
+    rw [← hv, hu]
+    exact hI.2
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
@@ -681,19 +759,83 @@ Guarantee 1 (`FactKeepsProgress`, `RunKeepsProgress`) is stated in `ProgressStat
 starts still owed (`EventKeeps`), each write does (`WriteKeeps`), every fact keeps `Kept` (`factOf_kept`), and the close
 of a fact leaves a next move for each open task (`Close.CloseProgressKept`, `ProgressCloseWhole.lean`). -/
 
-/-- The invariant within a fact, the starts `P` still owed: every part of `Inv` but the history of a task whose start
-the fact still owes. -/
-def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger P s ∧ Occupants s
+/-- The event-local invariant. The act walk separately keeps `MemberContract`, including at an engine write. -/
+def InvAt (P : List (String × Int64)) (s : State) : Prop := ContractBase s ∧ NoHolds s ∧ Ledger P s ∧ Occupants s
+
+theorem Inv.base {s : State} (h : Inv s) : InvAt [] s := ⟨h.1.base, h.2⟩
+
+theorem InvAt.withMembers {s : State} (h : InvAt [] s) (hm : MemberContract s)
+    (hc : HeldRelease.ChildrenWaitOwnerAwaits s) : Inv s := by
+  have hh : HeldRelease.ChildrenHeldTaskAwaits s := by
+    intro t ht hf
+    exact Bool.noConfusion (hf.symm.trans (h.2.1.2.2.2.2.1 t ht).2.2.2)
+  exact ⟨h.1.withMembers hm (h.2.2.2.waitEmpty h.1.1.1) hh hc, h.2⟩
 
 /-- An event of the kind `kind` keeps the invariant within a fact, wherever its contract holds. -/
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
   ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → InvAt P s → EventOK s e →
     IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
 
+/-- Every task in the state has a line with no joins. -/
+def NoJoinedLines (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ lineStep ∈ t.line, lineStep.together = false
+
+/-- `EventKeeps` on states whose tasks have no joined steps. -/
+def EventKeepsNoJoins (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → NoJoinedLines s →
+    InvAt P s → EventOK s e → IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
+theorem NoJoinedLines.getD {s : State} (h : NoJoinedLines s) (i : Nat) :
+    ∀ lineStep ∈ (s.tasks.getD i default).line, lineStep.together = false := by
+  by_cases hi : i < s.tasks.length
+  · exact h _ (Rows.getD_mem hi)
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    intro lineStep hm
+    exact False.elim (List.not_mem_nil hm)
+
+theorem NoJoinedLines.of_getD {a b : State} (h : NoJoinedLines a)
+    (hl : ∀ i, (b.tasks.getD i default).line = (a.tasks.getD i default).line) : NoJoinedLines b := by
+  intro t ht
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ht
+  have hj := h.getD i
+  rw [← hl i] at hj
+  simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] using hj
+
+theorem NoJoinedLines.of_map {a b : State} (h : NoJoinedLines a)
+    (hl : b.tasks.map Task.line = a.tasks.map Task.line) : NoJoinedLines b := by
+  intro t ht
+  have hm : t.line ∈ b.tasks.map Task.line := List.mem_map_of_mem ht
+  rw [hl] at hm
+  obtain ⟨u, hu, he⟩ := List.mem_map.mp hm
+  rw [← he]
+  exact h u hu
+
+/-- The group hand-off branch needs a join in the task's line. -/
+theorem grouped_has_join {t : Task} (hg : grouped t = true) :
+    ∃ lineStep ∈ t.line, lineStep.together = true := by
+  apply Classical.byContradiction
+  intro hn
+  have hz : ∀ lineStep ∈ t.line, lineStep.together = false := fun lineStep hm =>
+    Bool.eq_false_iff.mpr fun he => hn ⟨lineStep, hm, he⟩
+  rw [grouped_no_joins t hz] at hg
+  cases hg
+
+/-- info: 'Workflow.Progress.NoJoinedLines.getD' depends on axioms: [propext] -/
+#guard_msgs in #print axioms NoJoinedLines.getD
+
+/-- info: 'Workflow.Progress.NoJoinedLines.of_getD' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms NoJoinedLines.of_getD
+
+/-- info: 'Workflow.Progress.NoJoinedLines.of_map' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms NoJoinedLines.of_map
+
+/-- info: 'Workflow.Progress.grouped_has_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms grouped_has_join
+
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/
 def WriteKeeps : Prop :=
-  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoHolds s' →
+  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → ContractBase s' → NoHolds s' →
     Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s'
 
 /-! ## Reading the cases -/

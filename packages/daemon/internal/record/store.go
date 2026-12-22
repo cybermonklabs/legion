@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
@@ -81,17 +80,17 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // ReadLineFacts): the issue records with the moment each hold began (issue_holds, Hold.Since),
 // the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
 // lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
-// mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows each issue's
-// record reads its running steps from (issueColumns' last column, pods.RunningColumn,
-// Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
-// agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
+// mirror with its claims (DispatchIssuesOf, DispatchChildren), the plan rows and open start
+// obligations that distinguish running steps from their waiters (pods.RunningColumn), the
+// daemon's claims, whose recorded role says whether each such step is of its agent's own role
+// and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
 // Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "core_live_obligations", "claims", "step_starts", "admission_rank"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -189,7 +188,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
+	pods.RunningColumn("issues.key", "issues.generation", "issues.project") + `, ` +
 	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
@@ -629,15 +628,15 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	return &issue, nil
 }
 
-// runningStepsSQL and stoppedStepSQL read the running steps of one issue at one generation, and
-// the step its stop ended, from its plan rows alone (RunningSteps, StoppedStep).
+// Use the issue's stored project to find its obligations even when the caller supplies only its
+// key and run or reads before a change to its standing is written.
 var (
-	runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
+	runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint", "(select project from issues where key = $1)"))
 	stoppedStepSQL  = builtSQL("select " + pods.StoppedColumn("$1::text", "$2::bigint"))
 )
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
-// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
+// (Issue.Running), read in tx at issue.Key and issue.Generation, with the
 // issue standing where stands says (RunningOf), never at issue's copy of its phase and hold, and
 // with no step of the task issue's wait on its children holds (besidesChildrenWait, on the wait
 // issue carries in hand): the read of an issue whose task the caller has just changed (workflow's
@@ -1231,10 +1230,6 @@ func nullableText(text string) any {
 // so does one launched again over the session it kept; a failed or a retired claim holds none, and
 // neither does one any other source suspended.
 var roleHoldingStates, roleHoldingSources = roleHoldingPairs()
-
-// joinRoles is plan.RolesThatRunTogether, read once: the roles whose pending starts of one plan
-// task and one phase EnqueueStart leaves side by side.
-var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,

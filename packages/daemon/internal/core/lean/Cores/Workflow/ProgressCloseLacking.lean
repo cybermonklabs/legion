@@ -230,11 +230,80 @@ def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = SettleAttest.Rejoined X) ∧
     ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- `Y` is `X` returned by the settle's last pass: at its last implementation step, running, waiting for nothing or for
-its agent, its count of returns raised; every other field kept. -/
+/-- `Y` is `X` returned by the settle's last pass: at its last implementation step, running, its count of returns
+raised. Where that step stands in no group of joined steps, `Y` waits for nothing or for its agent and keeps every
+other field. Where it stands in a group at a step place (the condition `enter` takes for `enterGroup`), the return
+enters the group: `Y` waits for nothing and its group's take is cleared (Go's `enterGroup`, `group.go:182-183`). -/
 def ReturnedBy (X Y : Task) : Prop :=
-  ∃ w, (w = "" ∨ w = WaitAgent) ∧
-    Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
+  ((grouped { X with «at» := lastImplementation X } && isStepPlace X (lastImplementation X)) = false ∧
+    ∃ w, (w = "" ∨ w = WaitAgent) ∧
+      Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }) ∨
+  ((grouped { X with «at» := lastImplementation X } && isStepPlace X (lastImplementation X)) = true ∧
+    Y = { X with
+      «at» := lastImplementation X, state := TaskRunning, wait := "", pass := X.pass + 1, groupTaken := [],
+      groupReturnTo := 0 })
+
+namespace ReturnedByGroup
+
+def implStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+
+/-- The tester's step, joined to the implementation or not. -/
+def testStep (joined : Bool) : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", together := joined }
+
+/-- Task `a`, passed at its test, its implementation at 1; its group took the test's report (`groupTaken`). -/
+def input (joined : Bool) : Task :=
+  { (default : Task) with
+    id := "a", «at» := 2, state := TaskPassed, line := [implStep, testStep joined], groupTaken := [2] }
+
+def before (joined : Bool) : Stepping :=
+  { s := { (default : State) with issue := "LEG-7", generation := 1, tasks := [input joined] }, effects := [],
+    «at» := 0 }
+
+/-- What the copy's return of `a` to its last implementation step writes of it (`returnInput`, as the settle's last
+pass returns a task that lacks an input). -/
+def returned (joined : Bool) : Task :=
+  (returnInput (before joined) "a" (lastImplementation (input joined)) default default).s.tasks.getD 0 default
+
+/-- With the test joined to the implementation, the return enters the group and clears its take: `ReturnedBy`'s
+second form holds, and the old text (every other field kept) does not. -/
+theorem witness :
+    ReturnedBy (input true) (returned true) ∧
+      ¬ ∃ w, (w = "" ∨ w = WaitAgent) ∧ returned true = { input true with
+        «at» := lastImplementation (input true), state := TaskRunning, wait := w, pass := (input true).pass + 1 } := by
+  have hY : returned true = { input true with
+      «at» := 1, state := TaskRunning, wait := "", pass := 1, groupTaken := [], groupReturnTo := 0 } := by
+    decide +kernel
+  have hg : (grouped { input true with «at» := lastImplementation (input true) } &&
+      isStepPlace (input true) (lastImplementation (input true))) = true := by
+    decide +kernel
+  refine ⟨Or.inr ⟨hg, ?_⟩, ?_⟩
+  · rw [hY]
+    decide +kernel
+  · rintro ⟨w, -, hw⟩
+    have h := congrArg Task.groupTaken hw
+    rw [hY] at h
+    exact absurd h (by decide)
+
+/-- The control: with the test not joined, the return keeps the take, and `ReturnedBy` reads the old text. -/
+theorem control : ReturnedBy (input false) (returned false) := by
+  have hY : returned false = { input false with «at» := 1, state := TaskRunning, wait := "", pass := 1 } := by
+    decide +kernel
+  have hg : (grouped { input false with «at» := lastImplementation (input false) } &&
+      isStepPlace (input false) (lastImplementation (input false))) = false := by
+    decide +kernel
+  refine Or.inl ⟨hg, "", Or.inl rfl, ?_⟩
+  rw [hY]
+  decide +kernel
+
+end ReturnedByGroup
+
+/-- info: 'Workflow.ReturnedByGroup.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ReturnedByGroup.witness
+
+/-- info: 'Workflow.ReturnedByGroup.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ReturnedByGroup.control
 
 /-- What a rejoin writes of the tasks where no task verifies (`aTaskVerifies`): the task at `n` rejoined where it
 implements nothing and its first attesting place is a step; else nothing. While a task verifies, the rejoin is the wait
@@ -280,9 +349,9 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     exact ⟨rfl, fun _ _ => rfl, fun h => absurd h hok, fun _ => rfl⟩
 
 /-- `markAgentWait` writes the held starts alone. -/
-theorem rows_markAgentWait (q : Stepping) (n : Nat) (id : String) (why : FailedInput) :
-    (markAgentWait q n id why).s.rows = q.s.rows := by
-  obtain ⟨ws, h⟩ := markAgentWait_eq q n id why
+theorem rows_markAgentWait (q : Stepping) (n : Nat) (id : String) {place : Int64} (why : FailedInput) :
+    (markAgentWait q n id place why).s.rows = q.s.rows := by
+  obtain ⟨ws, h⟩ := markAgentWait_eq q n id (place := place) why
   rw [h]
 
 /-- `returnInput`'s tail writes the rows of the input it enters alone. -/
@@ -298,9 +367,7 @@ theorem rowsOf_inputTail (st : Stepping) (id : String) (input : Task) (why : Fai
   rw [ProgressEntry.inputTail_loop, rows_markAgentWait]
   show rowOf (enter { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks id).1 input } input true carried ""
     default).s.rows x p r = _
-  rcases SettleAttest.entry_rows hE with h | ⟨row, hrow, h⟩
-  · rw [h]
-  · rw [h, SettleAttest.rowOf_putRow_ne (by rw [hrow]; exact hx)]
+  exact SettleAttest.entry_rows hE x (Ne.symm hx) p r
 
 /-- A return of the input `id` writes the rows of that input alone: its leave of its place (`leftFrom`, LEGION
 2026-12-19 04:37:14Z) writes no row. -/
@@ -415,6 +482,15 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
       have h0 : lastImplementation (X n) ≠ 0 := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
       have hstep := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
       obtain ⟨ha, hrr, hm⟩ := hc.2.1 _ hXmem _ (Rows.mem_of_stepAt hstep.2) hstep.2
+      have hsp : isStepPlace (X n) (lastImplementation (X n)) = true := by
+        have h1 := hstep.1
+        unfold isStepPlace
+        revert h1 hrr hm
+        generalize stepAt (X n) (lastImplementation (X n)) = q
+        obtain ⟨s', ok⟩ := q
+        intro h1 hrr hm
+        simp only at h1 hrr hm ⊢
+        simp [h1, hrr, hm]
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
         rw [hlt]
@@ -429,18 +505,38 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         show returnInput x _ (lastImplementation (x.s.tasks.getD (taskIndex x.s.tasks _).1 default)) _ default = _
         rw [hkk, hxn]
       rw [hstepEq]
-      obtain ⟨hlen', hothers, -, _M, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
-        (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
-        (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
-      have hret : ReturnedBy (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-          (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by
-        by_cases hb : Rows.Busy x.s { x.s.tasks.getD n default with
-            «at» := lastImplementation (X n), state := TaskRunning, wait := "",
-            pass := (x.s.tasks.getD n default).pass + 1 }
-        · refine ⟨WaitAgent, Or.inr rfl, ?_⟩
-          rw [(hB hb).1, hxn]
-        · refine ⟨"", Or.inl rfl, ?_⟩
-          rw [(hNB hb).1, hxn]
+      obtain ⟨hlen', hothers, hret⟩ : (returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.length = x.s.tasks.length ∧
+          (∀ j, j ≠ n → (returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD j default =
+              x.s.tasks.getD j default) ∧
+          ReturnedBy (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by
+        by_cases hgrp : (grouped { X n with «at» := lastImplementation (X n) } &&
+            isStepPlace (X n) (lastImplementation (X n))) = true
+        · -- the return enters the group (`Rows.returnInput_group`)
+          obtain ⟨hT, -, -⟩ := Rows.returnInput_group x (st.s.tasks.getD n default).id (lastImplementation (X n))
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
+            (by rw [hxn]; exact hgrp) (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
+          have hnx : n < x.s.tasks.length := by omega
+          refine ⟨by rw [hT]; simp [putTask], fun j hj => ?_, Or.inr ⟨hgrp, ?_⟩⟩
+          · rw [hT]
+            simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+          · rw [hT]
+            simp [putTask, List.getD_eq_getElem?_getD, hnx, hxn]
+        · have hgrp' : (grouped { X n with «at» := lastImplementation (X n) } &&
+              isStepPlace (X n) (lastImplementation (X n))) = false := by simpa using hgrp
+          have hgX : grouped { X n with «at» := lastImplementation (X n) } = false := by simpa [hsp] using hgrp'
+          obtain ⟨hlen', hothers, -, _M, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
+            (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega)
+            hidn (by rw [hxn]; exact hgX)
+            (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
+          refine ⟨hlen', hothers, Or.inl ⟨hgrp', ?_⟩⟩
+          by_cases hb : Rows.Busy x.s { x.s.tasks.getD n default with
+              «at» := lastImplementation (X n), state := TaskRunning, wait := "",
+              pass := (x.s.tasks.getD n default).pass + 1 }
+          · exact ⟨WaitAgent, Or.inr rfl, by rw [(hB hb).1, hxn]⟩
+          · exact ⟨"", Or.inl rfl, by rw [(hNB hb).1, hxn]⟩
       have hfx : (taskIndex x.s.tasks (st.s.tasks.getD n default).id).2 = true :=
         taskIndex_found_of (by omega) hidn
       have hrows : ∀ j < st.s.tasks.length, j ≠ n → SettleAttest.RowsOf (X j).id x
@@ -453,9 +549,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
       have hcy := contract_congr hcx hlen' fun j hj => by
         by_cases hjn : j = n
         · subst hjn
-          obtain ⟨w, -, hw⟩ := hret
-          rw [hw, hxn]
-          exact ⟨rfl, rfl⟩
+          rcases hret with ⟨-, w, -, hw⟩ | ⟨-, hw⟩ <;> (rw [hw, hxn]; exact ⟨rfl, rfl⟩)
         · rw [hyx j hjn]
           exact ⟨rfl, rfl⟩
       refine ⟨hcy.1, hcy.2.trans hids, fun j hj => ⟨fun hjn hrj => ?_, fun hjn huj => ?_, fun hnot => ?_,

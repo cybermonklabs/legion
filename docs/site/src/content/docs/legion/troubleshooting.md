@@ -1557,11 +1557,10 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
 - **`retry`** (a failed architect): retry it. The daemon relaunches it on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
-  stands at. The daemon drops every notice it could
-  not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
-  waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
-  else would wake the architect for it:
+  stands at.
+  The catch-up names each issue waiting for acceptance because no phase worker can wake the architect for that step.
+  In the default steps, the issue reaches `accepting` only after both the tester and the reviewer pass the same head.
+  To retry the architect, run:
 
   ```sh
   legion claims retry --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-14-architect

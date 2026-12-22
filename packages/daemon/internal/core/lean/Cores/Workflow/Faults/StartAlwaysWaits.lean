@@ -71,8 +71,10 @@ theorem refutes : ¬ AwaitAgentOwesFreeStart step := by
   intro h
   obtain ⟨-, -, -, g, hgm, -, -, -, -, hgk, -⟩ :=
     h free handOff rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (free.tasks.headD default) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel : (free.tasks.headD default).wait ≠ WaitJoin)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)
   have hno : ∀ x ∈ (step free handOff).2, x.kind ≠ EffectOweTask := by decide +kernel
   exact hno g hgm hgk
 

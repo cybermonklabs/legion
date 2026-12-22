@@ -24,7 +24,7 @@ body: |-
   reviewer on an older or unrecorded contract whose shim answers clean is checked by another
   reader of the same pod. Workspace removal waits for every claim of the issue to retire.
   Rollback, slot, retro, review-round and status handling follow the stored run and planned
-  steps. Public joins remain refused and the default steps remain serial.
+  steps.
 time: 2026-12-06T09:05:24Z
 custom:
   Issue: INFRA-6539

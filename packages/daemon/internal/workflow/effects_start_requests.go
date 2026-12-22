@@ -453,25 +453,10 @@ const (
 // row an issue holds for a wait (record's pendingPhaseStart), so a start written without them
 // would stand beside that row rather than in its place.
 //
-// The row is written through Store.EnqueueStart, the one statement that takes out the start the
-// issue already owes the same task and writes this one in its place: a start of a run with plan
-// rows names the plan task whose step it starts (startRequest), and one of a run with none names
-// none, so the row is matched by its plan task and not by its claim, and by its role only at a
-// join. The starts of two tasks' steps stand side by side, whatever agents work them, and so do a
-// tester's and a reviewer's start of one plan task at one phase, the starts of tester+reviewer,
-// the one join this release runs: Store.EnqueueStart leaves a pending start of the same plan task
-// and the same phase alone only where the two starts' roles differ and both are roles that run
-// together (plan.RolesThatRunTogether). Every other start of a task's later step takes the place
-// of its earlier step's, of another role and agent as well. The row's creation time is the issue's
-// place in the waiting line: an issue that already owes a start of that task and has not had its
-// slot keeps that place — what is written is a row of its own carrying that creation time — and
-// carries the later transition's task instead, so two transitions of one task before the slot
-// start its worker once. The superseded step never starts, which is right — the task has
-// left it, so its role never had work to do, while the role the later transition names has it. A
-// row that names no plan task, of a run with no plan rows or one the release before wrote, is
-// taken out by any start. Where there is no such row — the first start, or one the lane has
-// already leased because the slot came — the same statement writes the caller's own row, which
-// is what the daemon has always done for back-to-back transitions.
+// Pending starts of one task normally replace earlier starts: the earlier step no longer has
+// work, but the task must keep its place in the slot queue. Joined steps keep separate starts
+// so one member cannot replace another's work.
+// Any phase start replaces a pending start that names no plan task.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row

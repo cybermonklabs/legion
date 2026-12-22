@@ -587,7 +587,7 @@ func StepWords(word string) []string {
 // or two or more steps joined by JoinMark (StepWords), with no white space around it, which run
 // together (Step.Together); a role and a key each match [a-z][a-z0-9-]*, with white space between
 // two words. Text of no word is no step. The key `owner` is reserved for the owner of the task:
-// the grammar takes it, and Supported says which keys, and which joins, this release carries out.
+// the grammar takes it so Supported can check it against the role.
 // The grammar bounds no length: Validate refuses a key longer than MostKeyBytes, the most an
 // agent's name holds. A word with a JoinMark that does not stand between two steps (`tester+`,
 // `+reviewer`, `tester++reviewer`) is refused, as a word outside the grammar of a step is.
@@ -611,11 +611,12 @@ func ParseSteps(text string) ([]Step, error) {
 }
 
 // DefaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// today's line up to the owner's acceptance. With the retro and the merge Legion runs after them,
-// that is today's seven phases (phase.Order). It is the one definition of the default steps:
-// the configuration reads it for a project that names none (config's RunsByDefault), and the
-// record for the task default of a run with no plan rows (record.TodaysSteps).
-var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+// today's line up to the owner's acceptance, the tester and the reviewer running together on one
+// head. With the retro and the merge Legion runs after them, that is today's seven phases
+// (phase.Order). It is the one definition of the default steps: the configuration reads it for a
+// project that names none (config's RunsByDefault), and the record the roles of the task default
+// of a run with no plan rows (record.TodaysSteps), which walks them one after the other.
+var DefaultStepWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
 
 // defaultSteps is DefaultStepWords read as steps, once.
 var defaultSteps = func() []Step {

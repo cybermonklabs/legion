@@ -788,11 +788,11 @@ func ParentOf(key string) *string {
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // TodaysSteps is the steps of the task default of a run with no plan rows, which walks today's
-// line, phase.Order: the default steps of a project that names none (plan.DefaultSteps), each with
-// the type of its role among Legion's own (BuiltinDeployment), at its place from 1, never the
-// configured project's, so such a run walks today's line whatever `default_steps` says, and its
-// places, and the ids of its records, stay where the release before put them. It is read once, and
-// read only.
+// line, phase.Order: the roles and keys of the default steps of a project that names none
+// (plan.DefaultSteps), each with the type of its role among Legion's own (BuiltinDeployment), at
+// its place from 1, and none joined to the step before it, never the configured project's, so such
+// a run walks today's line one step at a time whatever `default_steps` says, and its places, and
+// the ids of its records, stay where the release before put them. It is read once, and read only.
 var TodaysSteps = func() []PlanStep {
 	defaults := plan.DefaultSteps()
 	steps := make([]PlanStep, len(defaults))

@@ -116,6 +116,89 @@ func msStaleJoin(iState TaskState, pull string) State {
 	return s
 }
 
+func TestARejoinFreesItsAgentBeforeTheSettleReturnsWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		occupants []AgentOccupant
+	}{
+		{name: "no prior occupant"},
+		{name: "old reviewer", occupants: []AgentOccupant{{Task: "i", Place: 2, Agent: "shared", ClaimAgent: "v"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			start := msStaleJoin(TaskRunning, PullRequestOpen)
+			review := msReviewStep
+			review.Agent = "shared"
+			start.Tasks[1].At = 2
+			start.Tasks[1].Line = []LineStep{msTestStep, review}
+			start.Runs[1] = Run{Task: "i", Place: 2, Role: Reviewer, Claim: "v", Entry: 1, Given: true}
+			impl := msImplStep("z-implementer")
+			impl.Agent = "shared"
+			// A new generation has no run to read z's passed head from.
+			start.Tasks = append(start.Tasks, Task{ID: "z", At: 1, State: TaskPassed, Line: []LineStep{impl},
+				PassedHead: "z1", JoinedHead: "z1"})
+			start.RunningAgentsKnown = true
+			start.RunningAgents = tc.occupants
+
+			next, effects := Step(start, NewSettle(300))
+			if got := next.Tasks[1]; got.At != 1 || got.Wait != WaitJoin || got.JoinAttempt != 2 {
+				t.Fatalf("the attester did not rejoin at its first step: %+v", got)
+			}
+			if !slices.ContainsFunc(effects, func(f Effect) bool {
+				return f.Kind == EffectOweTask && f.Owe.Task == "z" && f.Owe.Place == 1
+			}) {
+				t.Errorf("the same settle did not start z on the departed reviewer's agent: %s", encoded(effects))
+			}
+			if len(next.AgentWaiters) != 0 || !slices.Equal(next.RunningAgents,
+				[]AgentOccupant{{Task: "z", Place: 1, Agent: "shared", ClaimAgent: "z-implementer"}}) {
+				t.Errorf("want only z to reserve the agent, got occupants %+v and waiters %+v", next.RunningAgents, next.AgentWaiters)
+			}
+		})
+	}
+}
+
+func TestARejoinLetsAnAlreadyWaitingTaskStartWithoutReloading(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		occupants []AgentOccupant
+	}{
+		{name: "no prior occupant"},
+		{name: "old tester", occupants: []AgentOccupant{{Task: "a", Place: 1, Agent: "x", ClaimAgent: "c"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := State{
+				Issue: "L-7", Generation: 3, RunningAgentsKnown: true, Attests: true, LastEffect: 7,
+				Tasks: []Task{
+					{ID: "a", At: 1, State: TaskRunning, Needs: []string{"u"}, JoinedInputs: []Input{{Key: "u", Head: "h1"}},
+						Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "c", Agent: "x", Attests: true}}},
+					{ID: "b", At: 1, State: TaskRunning, Wait: WaitAgent,
+						Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "d", Agent: "x"}}},
+					{ID: "u", At: 1, State: TaskDone, PassedHead: "h2", Line: []LineStep{msImplStep("i")}},
+				},
+				RunningAgents: tc.occupants,
+				AgentWaiters: []AgentWaiter{{Generation: 3, Task: "b", Place: 1, Role: Tester, Claim: "d",
+					Agent: "x", ClaimAgent: "d", Since: 100, Episode: 7,
+					Start: Owe{Task: "b", Place: 1, Role: Tester, Claim: "d", Phase: Testing}}},
+			}
+			settled, _ := Step(s, NewSettle(300))
+			if settled.Tasks[0].Wait != WaitJoin || len(settled.AgentWaiters) != 1 || settled.AgentWaiters[0].Episode != 7 {
+				t.Fatalf("want a awaiting its join and b still queued after settle, got tasks %+v and waiters %+v",
+					settled.Tasks, settled.AgentWaiters)
+			}
+			if len(settled.RunningAgents) != 0 {
+				t.Errorf("a's old reservation survived the rejoin: %+v", settled.RunningAgents)
+			}
+			next, _ := Step(settled, NewAgentAvailable(310, 3))
+			if len(next.AgentWaiters) != 0 || len(next.Owed) != 1 || next.Owed[0].Task != "b" {
+				t.Errorf("the agent hand-on did not start b: waiters %+v, owed %+v", next.AgentWaiters, next.Owed)
+			}
+		})
+	}
+}
+
 func msDoneInput(id, claim, head, pull string) Task {
 	return Task{ID: id, Line: []LineStep{msImplStep(claim)}, At: 1, State: TaskDone, PassedHead: head, JoinedHead: head,
 		JoinedInputs: []Input{{Key: "head:" + id, Head: head}}, ReadComparedKnown: true, PullState: pull}
@@ -430,10 +513,17 @@ func TestMergedStandsTable(t *testing.T) {
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1")),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull=merged joinAttempt=0",
 				"told attestation-failure-on-main L-7:3:m:1:0:o/r#13:l1", "effect " + msFailureOnMainM, msRoundM}},
-		// Site 5: a passed task's own pull request event, the pull request merged.
+		// Site 5: a passed task ignores its own pull request event. A running task can move.
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
+		{name: "site5_control_running_open",
+			start: with(msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}), func(s *State) {
+				s.Tasks[0].State = TaskRunning
+			}),
+			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
+			want: []string{"task b: at=2 state=held_for_children wait= pass=0 pull=open joinAttempt=0",
+				"effect notice", "effect notice", "effect end_step task=b result=passed returnedTo=0"}},
 		// Go only: site 5's guard at a passed task's line's end, which the core makes (step.go moveOn,
 		// doneState): the event moves nothing.
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),

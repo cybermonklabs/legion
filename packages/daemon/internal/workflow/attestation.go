@@ -213,67 +213,36 @@ func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int,
 	return failed
 }
 
-func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, joinedReports ...[]record.PhaseRow) error {
+func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
 		return err
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	var reports []record.PhaseRow
-	if len(joinedReports) > 0 {
-		reports = joinedReports[0]
+	position := task.Place.Position
+	if row.StepTask == task.Task && row.StepPlace > 0 {
+		position = row.StepPlace
 	}
-	if reports == nil {
-		reports = []record.PhaseRow{row}
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, row.Role)
+	if err != nil {
+		return err
 	}
-	type failedReport struct {
-		position int
-		row      record.PhaseRow
-		evidence record.Attestation
-	}
-	failed := make(map[string]failedReport)
-	var failedOrder []string
-	for _, report := range reports {
-		position := task.Place.Position
-		if report.StepTask == task.Task && report.StepPlace > 0 {
-			position = report.StepPlace
-		}
-		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, report.Role)
-		if err != nil {
-			return err
-		}
-		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
-			if _, exists := failed[id]; exists {
-				continue
-			}
-			a, _ := evidenceOf(evidence, id, task.Task, position)
-			failed[id] = failedReport{position: position, row: report, evidence: a}
-			failedOrder = append(failedOrder, id)
-		}
-	}
-	if len(failedOrder) == 0 {
+	failed := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
+	if len(failed) == 0 {
 		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
 	}
 	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
 		return err
 	}
-	var joinedText string
-	if len(reports) > 1 {
-		var text strings.Builder
-		for _, report := range reports {
-			text.WriteString(attestationReport(s.issue, report))
-		}
-		joinedText = text.String()
-	}
-	for _, id := range failedOrder {
-		a := failed[id].evidence
+	for _, id := range failed {
+		a, _ := evidenceOf(evidence, id, task.Task, position)
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
 			return err
 		}
 	}
+	reportText := attestationReport(s.issue, row)
 	held := false
-	for _, id := range failedOrder {
-		report := failed[id]
+	for _, id := range failed {
 		current, err := e.store.Issue(ctx, tx, s.issue.Key)
 		if err != nil {
 			return err
@@ -316,25 +285,21 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		reportText := joinedText
-		if reportText == "" {
-			reportText = attestationReport(s.issue, report.row)
-		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, position, id, input.PassedHead, reportText)
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
-				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
+				row, pr, why, open, back.walk.endingRole(back.at())); err != nil {
 				return err
 			}
 			continue
 		}
-		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, report.row, pr, why)
+		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, nil, row, pr, why)
 		if err != nil {
 			return err
 		}
 		// pr judges the input's ended work. startMove chooses the new run's pull request.
 		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
-			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, report.row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
+			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
 			return err
 		}
 	}

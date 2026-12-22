@@ -379,8 +379,9 @@ theorem KeepsMain.line {a b : Stepping} (h : KeepsMain a b) {i : Nat} (hi : i < 
   exact ⟨h.2.1.1 _ hm, h.2.1.2.1 _ hm, h.2.1.2.2 _ hm⟩
 
 /-- A record update that keeps the tasks. -/
-theorem KeepsMain.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} (h : KeepsMain a x)
-    (ht : S.tasks = x.s.tasks) : KeepsMain a { s := S, effects := E, «at» := t } :=
+theorem KeepsMain.mk {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {g : Option GroupTake}
+    {cy : List GroupReport} (h : KeepsMain a x)
+    (ht : S.tasks = x.s.tasks) : KeepsMain a { s := S, effects := E, «at» := t, group := g, carry := cy } :=
   ⟨h.1, h.2.1, by rw [ht]; exact h.2.2.1, fun i => by rw [ht]; exact h.task i⟩
 
 theorem KeepsMain.same {a x y : Stepping} (h : KeepsMain a x) (ht : y.s.tasks = x.s.tasks) : KeepsMain a y :=
@@ -388,8 +389,9 @@ theorem KeepsMain.same {a x y : Stepping} (h : KeepsMain a x) (ht : y.s.tasks = 
 
 /-- A record update that writes one task `TaskMain` holds of. -/
 theorem KeepsMain.put {a x : Stepping} {S : State} {E : List Effect} {t : Core.Time} {i : Nat} {T : Task}
+    {g : Option GroupTake} {cy : List GroupReport}
     (h : KeepsMain a x) (ht : S.tasks = putTask x.s.tasks i T) (hT : TaskMain a.s i T) :
-    KeepsMain a { s := S, effects := E, «at» := t } := by
+    KeepsMain a { s := S, effects := E, «at» := t, group := g, carry := cy } := by
   refine ⟨h.1, h.2.1, by rw [ht, putTask, List.length_set]; exact h.2.2.1, fun j => ?_⟩
   rw [ht, putTask]
   by_cases hij : i = j
@@ -530,14 +532,14 @@ theorem KeepsMain.setAgentWaitFailure {a x : Stepping} {episode : Core.EffectID}
   · rw [he]; exact h
   · rw [he]; exact KeepsMain.mk h rfl
 
-theorem KeepsMain.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why : FailedInput}
-    (h : KeepsMain a q) : KeepsMain a (markAgentWait q from_ id why) := by
-  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id why
+theorem KeepsMain.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsMain a q) : KeepsMain a (markAgentWait q from_ id place why) := by
+  obtain ⟨ws, hws⟩ := markAgentWait_eq q from_ id (place := place) why
   rw [hws]
   exact KeepsMain.mk h rfl
 
-theorem KeepsMain.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
-    (h : KeepsMain a x) : KeepsMain a { x with effects := oweFailedFrom x.effects «from» id why } :=
+theorem KeepsMain.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {place : Int64} {why : FailedInput}
+    (h : KeepsMain a x) : KeepsMain a { x with effects := oweFailedFrom x.effects «from» id place why } :=
   KeepsMain.mk h rfl
 
 /-! ### Through the copy's `do` blocks: `kp_step`'s combinators (`DoneKeptWalk.lean`), for `KeepsMain` -/
@@ -963,14 +965,14 @@ theorem KeepsMain.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Retro
     | kmn_close ht
     | (split <;> kmn_close ht)
 
-theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c n) := by
+theorem KeepsMain.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String}
+    {n : Notice} (h : KeepsMain a x) (ht : TaskMain a.s ti t) : KeepsMain a (awaitChildren x ti t mb c r n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kmn_step
   all_goals kmn_close ht
 
-theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c n) := by
+theorem KeepsMain.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMainP a (holdsStart x t mb c r n) := by
   have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
   show KeepsMainP a _
   ok_unfold [Workflow.holdsStart]
@@ -1011,6 +1013,63 @@ theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
     | exact ht
     | exact onMain_of_take (by assumption)
 
+theorem KeepsMain.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : KeepsMain a x) : KeepsMain a (mootAgentMember x task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' kmn_step
+
+/-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
+theorem KeepsMain.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : KeepsMain a x) : KeepsMain a (waitMember x t place step start since) := by
+  ok_unfold [Workflow.waitMember]
+  repeat' kmn_step
+
+/-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
+theorem KeepsMain.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMain a x)
+    (hm : step.phase ≠ Merging) :
+    KeepsMain a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  repeat' kmn_step
+
+/-- A member's entry (`enterMember`), at a step that is no merge. -/
+theorem KeepsMain.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsMain a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsMain a (enterMember x t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  dsimp only
+  split
+  · repeat' kmn_step
+  · split
+    · repeat' kmn_step
+    · exact KeepsMain.enterReady_step h hm
+
+theorem KeepsMain.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsMain a x →
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsMain a (enterMembers x t mb c reason ps told)
+  | [], _, _, h, _ => h
+  | p :: _, _, _, h, hm => by
+    simp only [Workflow.enterMembers]
+    exact KeepsMain.enterMembers (KeepsMain.enterMember h (hm p List.mem_cons_self))
+      fun q hq => hm q (List.mem_cons_of_mem _ hq)
+
+/-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
+(`mem_groupOf_isStepPlace`). -/
+theorem KeepsMain.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsMain a (enterGroup x t mb c reason n) := by
+  have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
+  unfold Workflow.enterGroup
+  dsimp only
+  refine KeepsMain.enterMembers
+    (KeepsMain.mootAgentTask (KeepsMain.put h rfl (TaskMain.congr hti rfl rfl rfl rfl rfl rfl))) fun p hp => ?_
+  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+  rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
+  exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
+
 theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsMain a x) (ht : EnterMain a t) :
     KeepsMain a (enter x t movedBack carried reason ended) := by
@@ -1019,6 +1078,8 @@ theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterMain a t; exact ht)
     | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.forgetRunningAgent h) ht) t.id
+    | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
+    | exact (by assumption : _ ∧ _).2
 
 /-- One round of the settle's finish: each task it makes done was passed, so it does not merge. -/
 theorem KeepsMain.finishPass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (finishPass x) := by
@@ -1311,11 +1372,11 @@ theorem KeepsMain.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   show KeepsMain a (Workflow.returnAttested x ti c).2
   by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [Id.run_pure, hg, ↓reduceIte]
     exact h
   by_cases hf : (failedFor x ti).length == 0
-  · unfold Workflow.returnAttested
+  · unfold Workflow.returnAttested Workflow.returnAttestedAt
     simp only [hg, Bool.false_eq_true, ↓reduceIte]
     simp only [failedFor] at hf
     simp only [hf, ↓reduceIte]

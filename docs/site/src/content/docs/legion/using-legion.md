@@ -182,7 +182,10 @@ A check that fails after the merge, or a failed production check, starts the nex
 Repository work needs a new pull request on the same branch.
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
-Where the issue's task has the architect's acceptance step, the architect accepted the change before the merge (on the default steps, once the reviewer approved it), with a comment on the issue summarizing the evidence, the issue's goal and each requirement of its spec among it; the daemon refuses that acceptance while an issue beneath it is still being worked, so a parent is accepted after its children.
+If the plan calls for acceptance, it starts after the preceding step passes or every step of the preceding join passes the same head.
+In the default steps, that means both the tester and the reviewer must pass that head.
+The architect records the evidence on the issue before accepting the change.
+The daemon refuses that acceptance while work beneath the issue is still running, so the architect accepts a parent after its children.
 After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
 Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.

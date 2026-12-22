@@ -141,30 +141,36 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 // Place, Role and Entry: the engine's startAgainAt): the new run carries that entry, so the task owed
 // for it stays owed; it opens and closes none.
 func (st *stepping) endOverRuns(starting *StartPlace) {
+	st.endOverRunsWhere(starting, nil)
+}
+
+// endOverRunsWhere restricts the settle's run-end pass to runs in scope (nil for every run).
+func (st *stepping) endOverRunsWhere(starting *StartPlace, inScope func(OpenRun) bool) {
 	// Effects already written before this pass: an end_step among them is a move's, so a run it
 	// names is one a move already ended. The end_steps this pass writes come after, and are not read
 	// here, so a second over run of the same task and place is still ended.
 	settled := len(st.effects)
-	var open []OpenRun
-	for _, r := range st.s.OpenRuns {
-		if !runOver(st.s, r, starting) {
-			open = append(open, r)
-			continue
+	st.endSelectedRuns(func(r OpenRun) bool {
+		return (inScope == nil || inScope(r)) && runOver(st.s, r, starting)
+	}, func(r OpenRun) {
+		if !st.endedInStep(r, settled) {
+			st.endRun(r, starting)
 		}
-		if st.endedInStep(r, settled) {
-			continue
-		}
-		restarts := starting != nil && starting.Entry != 0 && r.Task == starting.Task && r.Place == starting.Place &&
-			r.Role == starting.Role && r.Entry == starting.Entry
-		if r.Entry > 0 && !restarts {
-			st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
-		}
-		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
-			Result: ResultStopped, Generation: r.Generation}})
+	})
+}
+
+// endRun ends r, a run that is over: it withdraws, as run end, the step obligation of the task still
+// owed for r, but for the run starting again at its own entry (starting, nil for none: the engine's
+// startAgainAt), whose new run carries that entry; then it writes r's end_step, stopped. It keeps r
+// in OpenRuns: its caller drops it.
+func (st *stepping) endRun(r OpenRun, starting *StartPlace) {
+	restarts := starting != nil && starting.Entry != 0 && r.Task == starting.Task && r.Place == starting.Place &&
+		r.Role == starting.Role && r.Entry == starting.Entry
+	if r.Entry > 0 && !restarts {
+		st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
 	}
-	if len(open) != len(st.s.OpenRuns) {
-		st.s.OpenRuns = open
-	}
+	st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
+		Result: ResultStopped, Generation: r.Generation}})
 }
 
 // runOver is the end rule (the engine's runOver) of r, a run of the issue's own, where starting, nil
@@ -172,7 +178,8 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 // whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
 // open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
 // another generation than the issue's, where its task is no task of the issue's plan, where its task
-// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
+// stands in no step at r's place (stepStanding) and r's place is no active member of the group of
+// joined steps its task stands at (memberStanding), or, where it does stand there, while the issue's
 // tree lingers, unless that step is the task's merge and that merge can still land in the linger
 // (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
 // tree stays the engine's.
@@ -196,10 +203,10 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	}
 	t := s.Tasks[ti]
 	place, stands := stepStanding(t)
-	if !stands || place != r.Place {
+	if (!stands || place != r.Place) && !memberStanding(t, r.Place) {
 		return true
 	}
-	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
+	return s.Lingers && (t.Line[r.Place-1].Phase != Merging || s.MergeCannotLand)
 }
 
 // stepStanding is the place of the step t stands in (the engine's standingStep): its place where it
@@ -255,7 +262,7 @@ func (st *stepping) releaseHeldRetro() {
 			st.holdRetro(ti, t, hold, Notice{})
 			continue
 		}
-		t.State = TaskRunning
+		t.State, t.Wait = TaskRunning, ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.s.MovedAt = st.at
 		st.enter(t, false, lastReport(st.s, t), "", Notice{})

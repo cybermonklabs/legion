@@ -49,11 +49,12 @@ theorem state_of_rejoinsUnread {s : State} {t : Task} (h : rejoinsUnread s t = t
 
 theorem lastPassMoved_of_returned {x y : Task} (h : ReturnedBy x y) : SameView x y ∧ y.state = TaskRunning ∧
     y.wait ≠ WaitAttestation := by
-  obtain ⟨w, hw, rfl⟩ := h
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
-  rcases hw with rfl | rfl
-  · exact empty_ne_attestation
-  · exact waitAgent_ne_attestation
+  rcases h with ⟨-, w, hw, rfl⟩ | ⟨-, rfl⟩
+  · refine ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, ?_⟩
+    rcases hw with rfl | rfl
+    · exact empty_ne_attestation
+    · exact waitAgent_ne_attestation
+  · exact ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, empty_ne_attestation⟩
 
 theorem lastPassMoved_of_rejoined (x : Task) : SameView x (SettleAttest.Rejoined x) ∧
     (SettleAttest.Rejoined x).state = TaskRunning ∧ (SettleAttest.Rejoined x).wait ≠ WaitAttestation :=
@@ -203,12 +204,14 @@ theorem lastPass_unverified (s : State) («at» : Core.Time) (hs : Inv s) (hid :
           exact ⟨Or.inr ⟨hm.1, state_of_rejoinsUnread hru, Or.inl hm.2⟩,
             fun h => absurd (show WaitJoin = WaitVerifying from h) (by decide)⟩
     · have hm := lastPassMoved_of_returned (hR hrl hv)
-      obtain ⟨w, hw', he⟩ := hR hrl hv
       refine ⟨Or.inr ⟨hm.1, state_of_returnsLacking hrl, Or.inl hm.2⟩, ?_⟩
-      rw [he]
-      rcases hw' with rfl | rfl
-      · exact fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)
-      · exact fun h => absurd (show WaitAgent = WaitVerifying from h) (by decide)
+      rcases hR hrl hv with ⟨-, w, hw', he⟩ | ⟨-, he⟩
+      · rw [he]
+        rcases hw' with rfl | rfl
+        · exact fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)
+        · exact fun h => absurd (show WaitAgent = WaitVerifying from h) (by decide)
+      · rw [he]
+        exact fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)
   · have hj6 : ¬ j < (returnLacking A5).s.tasks.length := by rw [hlen6]; exact hj
     have e5 : A5.s.tasks.getD j default = default := by
       simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj), Option.getD_none]

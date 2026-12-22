@@ -52,7 +52,8 @@ theorem refutes : ¬ AwaitAgentHoldsStart broken := by
   intro h
   obtain ⟨hd, hid, hat, hrun, hrole, hclaim, hw⟩ := await_agent_holds_coverage
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw', -⟩ :=
-    h s0 e0 rfl hd (s0.tasks.getD 0 default) (by decide +kernel) hid hat hrun (by decide +kernel) hrole
+    h s0 e0 rfl hd (s0.tasks.getD 0 default) (by decide +kernel) hid hat hrun (by decide +kernel) (by decide +kernel)
+      hrole
       (by decide +kernel) hclaim (by show ∀ w ∈ C5Witness.busyAt2.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hb : (broken s0 e0).1.agentWaiters = [] := by
     simp only [broken, and_self, ↓reduceIte]

@@ -56,6 +56,20 @@ func TestLean_C5Reach_report_takenAt(t *testing.T) {
 	c5Reach.Check(t, "Workflow.C5Reach.report_takenAt")
 }
 
+var reportTaken = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportTaken",
+	"Workflow.C5Reach.report_takenRead", "Workflow.C5Reach.ReachG.groupTaken_under",
+	"Workflow.C5Reach.ReportTaken.member_finishesRead")
+
+func TestLean_ReportTaken_report_takenRead(t *testing.T) {
+	reportTaken.Check(t, "Workflow.C5Reach.report_takenRead")
+}
+func TestLean_ReportTaken_groupTaken_under(t *testing.T) {
+	reportTaken.Check(t, "Workflow.C5Reach.ReachG.groupTaken_under")
+}
+func TestLean_ReportTaken_member_finishesRead(t *testing.T) {
+	reportTaken.Check(t, "Workflow.C5Reach.ReportTaken.member_finishesRead")
+}
+
 var returnSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReturnSettle",
 	"Workflow.Witnesses.ReturnSettle.return_ends_wait")
 

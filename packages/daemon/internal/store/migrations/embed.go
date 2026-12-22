@@ -44,6 +44,9 @@ func All() ([]Migration, error) {
 	return Load(files)
 }
 
+// SignOffHead is the migration that gives a joined sign-off the head its owner read.
+const SignOffHead = 20261221112145
+
 // StepRecordsRollForward is the version of 20261117064152_step_starts_roll_forward.up.sql, the roll
 // forward of a rollback of the release that records each step, whose header carries that
 // release's way back (WayBack): the one spelling of it every test that runs, reads or re-arms that

@@ -22,7 +22,7 @@ import (
 //
 // A step of a join w's task stands at (Walk.joinedPlace) sends the work back with its own report
 // and never with a move: the join returns the task once, after each of its steps reported, to the
-// earliest step the reports name (settleJoin), and a move from one step would return it before the
+// earliest step the reports name, and a move from one step would return it before the
 // others reported. So the move of a role that runs such a step is refused, whatever its target,
 // ahead of the readings of the table's rows (served, two), naming the steps of the join and the
 // report that names a step: a tester's fail with returnTo.

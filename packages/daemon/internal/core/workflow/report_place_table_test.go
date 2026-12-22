@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -309,5 +310,153 @@ func TestReportPlaceNamesTheRetroItRefusesAt(t *testing.T) {
 	}
 	if whole := with(start, func(w *State) { w.LastEffect++ }); !reflect.DeepEqual(got, whole) {
 		t.Fatalf("the refusal left the state\n%s\nwant it as it was but for its effect id\n%s", encoded(got), encoded(whole))
+	}
+}
+
+func TestReportPlaceReadsTheJoinedMembersOwnRunAndWait(t *testing.T) {
+	t.Parallel()
+	line := []LineStep{
+		{Phase: StepPhase, Role: "next", Claim: rpNext},
+		{Phase: StepPhase, Role: "other", Claim: rpOther},
+		{Phase: StepPhase, Role: "next", Claim: rpNext, Together: true},
+	}
+	r := olReport("next-pass", rpNext, "next", "a", 1, VerdictPass, "next on a", 0)
+	for _, tc := range []struct {
+		name             string
+		place            int64
+		waiting, refused bool
+	}{
+		{"own current member", 3, false, false},
+		{"run of the earlier step", 1, false, true},
+		{"member waiting for its agent", 3, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := rpState(line, 2, false, olRun("a", tc.place, "next", rpNext, 1))
+			if tc.waiting {
+				start.AgentWaiters = []AgentWaiter{{Task: "a", Role: "next", Claim: rpNext, Place: 3, Generation: start.Generation}}
+			}
+			site, found := ReportSiteOf(start, r)
+			if !found || site.Place != 3 {
+				t.Fatalf("report site = %+v, found %v; want the member at place 3", site, found)
+			}
+			got, effects := Step(start, NewReport(200, r))
+			if tc.refused {
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_STEP" {
+					t.Fatalf("effects = %s; want only HANDOFF_NOT_CURRENT_STEP", encoded(effects))
+				}
+				if want := with(start, func(s *State) { s.LastEffect++ }); !reflect.DeepEqual(got, want) {
+					t.Fatalf("refusal changed the work: state = %s", encoded(got))
+				}
+				return
+			}
+			if !reflect.DeepEqual(got.Tasks[0].GroupTaken, []int64{3}) {
+				t.Fatalf("group took %v, want its member at place 3; effects = %s", got.Tasks[0].GroupTaken, encoded(effects))
+			}
+		})
+	}
+}
+
+func TestReportsOfAJoinedMemberWhoseStartWaits(t *testing.T) {
+	t.Parallel()
+	const place, oldEntry, historicalEntry = 2, 1, 2
+	for _, tc := range []struct {
+		name             string
+		more, held, busy bool
+	}{
+		{name: "last member waits", held: true, busy: true},
+		{name: "middle member waits", more: true, held: true, busy: true},
+		{name: "last member has no held start but its agent is busy", busy: true},
+		{name: "last member has no held start and its agent is free"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := []LineStep{
+				{Phase: Testing, Role: Tester, Claim: cTester, Agent: "tester"},
+				{Phase: StepPhase, Role: "next", Claim: rpNext, Agent: "checker", Together: true},
+			}
+			if tc.more {
+				line = append(line, LineStep{Phase: StepPhase, Role: "qa", Claim: rpQA, Agent: "qa", Together: true})
+			}
+			start := rpState(line, 1, false,
+				olRun("a", place, "next", rpNext, oldEntry),
+				olRun("a", place, "next", rpNext, historicalEntry))
+			otherAgent := "other-checker"
+			if tc.busy {
+				otherAgent = "checker"
+			}
+			start.Tasks = append(start.Tasks, Task{ID: "z", At: 1, State: TaskRunning,
+				Line: []LineStep{{Phase: StepPhase, Role: "next", Claim: rpNextZ, Agent: otherAgent}}})
+			start.RunningAgentsKnown = true
+			start.RunningAgents = []AgentOccupant{{Task: "z", Place: 1, Agent: otherAgent, ClaimAgent: rpNextZ}}
+			if !tc.held {
+				start.RunningAgents = append([]AgentOccupant{{Task: "a", Place: place, Agent: "checker", ClaimAgent: rpNext}}, start.RunningAgents...)
+			}
+			start.LastEffect = 1
+			if tc.held {
+				start.AgentWaiters = []AgentWaiter{{
+					Generation: start.Generation, Task: "a", Place: place, Role: "next", Claim: rpNext,
+					Agent: "checker", ClaimAgent: rpNext, Since: 150, Episode: 1,
+					Start: Owe{Claim: rpNext, Task: "a", Place: place, Role: "next", Phase: StepPhase},
+				}}
+			}
+
+			if tc.busy && !tc.held {
+				t.Run("blank historical run claim", func(t *testing.T) {
+					blank := with(start, func(s *State) {
+						s.Runs = slices.Clone(s.Runs)
+						s.Runs[1].Claim = ""
+					})
+					r := olReport("stale", rpNext, "next", "a", oldEntry, VerdictPass, "next on a", 0)
+					_, effects := Step(blank, NewReport(200, r))
+					if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+						t.Fatalf("blank historical claim let the stale report re-owe a busy agent: %s", encoded(effects))
+					}
+				})
+			}
+			if !tc.busy && !tc.held {
+				t.Run("blank report claim", func(t *testing.T) {
+					r := olReport("stale", "", "next", "a", oldEntry, VerdictPass, "next on a", 0)
+					_, effects := Step(start, NewReport(200, r))
+					if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+						t.Fatalf("stale report tried to re-owe to an empty claim: %s", encoded(effects))
+					}
+				})
+			}
+			refusedAlone := func(t *testing.T, got State, effects []Effect, code string) {
+				t.Helper()
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != code {
+					t.Errorf("effects = %s; want only %s", encoded(effects), code)
+				}
+				if want := with(start, func(s *State) { s.LastEffect++ }); !reflect.DeepEqual(got, want) {
+					t.Errorf("refusal changed state besides the effect id: owed = %s, waiters = %s, rows = %s; full state = %s",
+						encoded(got.Owed), encoded(got.AgentWaiters), encoded(got.Rows), encoded(got))
+				}
+			}
+			t.Run("stale report", func(t *testing.T) {
+				r := olReport("stale", rpNext, "next", "a", oldEntry, VerdictPass, "next on a", 0)
+				got, effects := Step(start, NewReport(200, r))
+				if tc.held || tc.busy {
+					refusedAlone(t, got, effects, "HANDOFF_STALE_ENTRY")
+					return
+				}
+				if len(effects) != 3 || effects[0].Kind != EffectOweEntry || effects[1].Kind != EffectOpen ||
+					effects[2].Kind != EffectRefuse || effects[2].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+					t.Fatalf("effects = %s; want the historical entry owed again and the stale report refused", encoded(effects))
+				}
+				if len(got.Owed) != 1 || got.Owed[0].Task != "a" || got.Owed[0].Place != place || got.Owed[0].Entry != historicalEntry {
+					t.Fatalf("owed = %s; want only a's entry %d at place %d", encoded(got.Owed), historicalEntry, place)
+				}
+			})
+			t.Run("historical current-entry report", func(t *testing.T) {
+				r := olReport("current", rpNext, "next", "a", historicalEntry, VerdictPass, "next on a", 0)
+				got, effects := Step(start, NewReport(200, r))
+				if tc.held {
+					refusedAlone(t, got, effects, "HANDOFF_NOT_CURRENT_STEP")
+					return
+				}
+				if !reflect.DeepEqual(got.Tasks[0].GroupTaken, []int64{place}) {
+					t.Fatalf("group took %v, want its member at place %d; effects = %s", got.Tasks[0].GroupTaken, place, encoded(effects))
+				}
+			})
+		})
 	}
 }

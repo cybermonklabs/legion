@@ -46,7 +46,9 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
   obtain ⟨-, -, -, howed, -⟩ :=
     h owedElsewhere (NewAwaitAgent 300 implStart) rfl (by unfold C5Frames.DistinctTasks; decide +kernel)
       (owedElsewhere.tasks.getD 0 default) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel : (owedElsewhere.tasks.getD 0 default).wait ≠ WaitJoin)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)
       (by show ∀ w ∈ owedElsewhere.agentWaiters, _; decide +kernel) (by decide +kernel)
   exact absurd howed (by decide +kernel)
 

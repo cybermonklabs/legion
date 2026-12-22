@@ -1059,10 +1059,9 @@ type Store interface {
 	// names was given for that run's entry (RunEntry.Given, GivenPull), for a retry of the entry
 	// (workflow's restart); a run the store does not hold is refused (Postgres.GiveRunTask).
 	GiveRunTask(ctx context.Context, tx pgx.Tx, ref StepRef, task string, pull PullRequestSnapshot) error
-	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
-	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
-	// keeps. Its generation comes from the stored task. The next start of the place clears it.
-	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
+	// MarkSignedOff records the obligation of task's acceptance without creating a run.
+	// The next start clears it. A replay at the same generation and head keeps its first time.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time, head string) error
 	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
 	// It answers what the place held of task's generation, clearing an older obligation too.
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
@@ -1249,9 +1248,10 @@ type Store interface {
 	// place as taken, with the step a failed report named to return to where it is earlier than the
 	// one the join kept.
 	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
-	// RetractJoinedReport takes back the report of the step at a place of the join at a running
-	// task's place, and writes the step the join returns to in place of the one it kept.
-	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
+	// SetJoinReports writes the places of the steps of the join at a running task's place whose
+	// reports the join has taken, and the earliest step a taken failure returns the task to, as the
+	// workflow core decides them.
+	SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error
