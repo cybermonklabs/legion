@@ -635,16 +635,10 @@ func (r *goalLive) run(arm, part, control string) {
 	var heldNotice bool
 	r.bootWith(func(o *overrides) {
 		o.githubAPI = r.github
-		o.holdOutbox = func(row record.OutboxRow) bool {
-			if row.Kind != record.OutboxKindNotice || row.Issue != r.key {
-				return false
-			}
-			var notice struct{ Kind string }
-			if err := json.Unmarshal(row.Payload, &notice); err != nil {
-				return false
-			}
-			// Start with an idle architect: unrelated notices must not satisfy the timer assertion.
-			return control == "suppressed" || notice.Kind != goalLiveKind
+		if control == "suppressed" {
+			// Holding any earlier notice wedged the architect's queue before the timer.
+			// Hold only this control's goal check; the other rows must drain normally.
+			o.holdOutbox = func(row record.OutboxRow) bool { return goalLiveHoldNotice(r.key, row) }
 		}
 		build := o.runtime
 		o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roles appauth.RoleApps,
@@ -701,10 +695,6 @@ func (r *goalLive) run(arm, part, control string) {
 		t.Fatalf("root at timer open: phase %s, slot %v", in.Phase, in.Slot)
 	}
 	r.note("production timer opened at %s, due at %s; the root has no admission slot", opened.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano))
-	baseline, found, err := r.st.ReadClaim(context.Background(), r.architect)
-	if err != nil || !found {
-		t.Fatalf("read the ready architect before the timer: %v", err)
-	}
 	wait := time.Until(due) + 45*time.Second
 	testwait.WithinPolling(t, wait, 500*time.Millisecond, "the production timer to advance its row", func() bool {
 		var next time.Time
@@ -724,7 +714,7 @@ func (r *goalLive) run(arm, part, control string) {
 				(got.State != supervise.StateIdle && got.State != supervise.StateReady) {
 				t.Fatalf("suppression was not observed with the same live idle architect (claim %s, listener %s, %v)", got.State, state, liveErr)
 			}
-			if err != nil || !found || got.LastTurnStart.After(baseline.LastTurnStart) || len(r.noticesFor(held.Session, goalLiveKind)) != 0 {
+			if err != nil || !found || !got.LastTurnStart.Before(due) || len(r.noticesFor(held.Session, goalLiveKind)) != 0 {
 				t.Fatalf("suppressed notice must leave no architect turn or listener delivery (claim found %t, %v)", found, err)
 			}
 			time.Sleep(500 * time.Millisecond)
@@ -812,6 +802,36 @@ func (r *goalLive) run(arm, part, control string) {
 	}
 	writeProofFile(t, filepath.Join(r.evidence, "plan-change-summary.txt"), metadata.Summary+"\n")
 	r.judgePlans(after, child, false)
+}
+
+func goalLiveHoldNotice(issue string, row record.OutboxRow) bool {
+	if row.Kind != record.OutboxKindNotice || row.Issue != issue {
+		return false
+	}
+	var notice struct{ Kind string }
+	return json.Unmarshal(row.Payload, &notice) == nil && notice.Kind == goalLiveKind
+}
+
+func TestGoalLiveSuppressionHoldsOnlyTheRootsGoalNotice(t *testing.T) {
+	t.Parallel()
+	const root = "EXPORT-1"
+	for _, tc := range []struct {
+		name, issue, payload string
+		kind                 record.OutboxKind
+		hold                 bool
+	}{
+		{"root goal notice", root, `{"kind":"goal-check"}`, record.OutboxKindNotice, true},
+		{"older close notice", root, `{"kind":"pr-holds-close"}`, record.OutboxKindNotice, false},
+		{"child goal notice", "EXPORT-2", `{"kind":"goal-check"}`, record.OutboxKindNotice, false},
+		{"timer row", root, `{"kind":"goal-check"}`, record.OutboxKindGoalCheckDue, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := record.OutboxRow{Issue: tc.issue, Kind: tc.kind, Payload: []byte(tc.payload)}
+			if got := goalLiveHoldNotice(root, row); got != tc.hold {
+				t.Fatalf("hold %s = %t, want %t", tc.name, got, tc.hold)
+			}
+		})
+	}
 }
 
 type goalLiveRuntime struct {
