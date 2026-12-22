@@ -422,8 +422,7 @@ theorem enterMember_tasks (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   enterMember_tasks_fresh st t p mb c reason told fa fd false hp
 
 private theorem clearSignOff_group (st : Stepping) (t : Task) : (clearSignOff st t).group = st.group := by
-  unfold clearSignOff
-  split <;> rfl
+  rw [clearSignOff_s]
 
 private theorem ite_group {c : Prop} [Decidable c] (a b : Stepping) :
     (if c then a else b).group = if c then a.group else b.group := by

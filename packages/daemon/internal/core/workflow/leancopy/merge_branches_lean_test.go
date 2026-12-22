@@ -346,7 +346,7 @@ func joinedBranchCases() []stepCase {
 		}
 		s := start(2, impl, members[0], members[1], step(workflow.Merger, workflow.Merging, false))
 		s.Runs = []workflow.Run{caseRun("a", testerPlace, tester.Role, 1), caseRun("a", ownerPlace, owner.Role, 0)}
-		report := caseReport("same-head-test", tester.Role, 1, workflow.VerdictPass, "passed", "")
+		report := caseReport("same-head-test", tester.Role, 1, workflow.VerdictPass, "passed", "{}")
 		events := []workflow.Event{workflow.NewSignOff(200, "a"), workflow.NewReport(300, report)}
 		first := ownerPlace
 		if tc.testerFirst {
