@@ -70,10 +70,12 @@ import (
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. Then each start the engine
-// refused because the deployment no longer defined its step's role or model starts where this
-// boot's deployment defines the role or lists the model again (handBackRefusedStarts); a start
-// still refused stands stopped by that stop, and starts nothing. The owners' read
+// role works, on a person or on its children, and starts no such role. The hold of each issue not
+// at done whose plan of two or more tasks records no needs follows (holdSinksAtBoot), so the
+// resume starts no role of one either, and its line counts it. Boot then retries refused starts
+// whose role or model the deployment restores (handBackRefusedStarts), except on issues under
+// the plan sinks hold. Those starts stay owed until a plan version ends the hold. A start that
+// stopLostRoles stopped does not resume. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
 // pull requests, claims and queued starts the read takes beside the issues, so the read answers
@@ -86,6 +88,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
@@ -125,10 +130,11 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 // handBackRefusedStarts has the workflow core start again each start of a step of the project's
 // issues in the workflow that the engine refused because the deployment no longer defined the
 // step's role or model (refuseLostStart), and that the core still owes (CoreEvents.HandBack): the
-// deployment is set when the engine is built, so a boot is where a role or a model comes back. Each
-// starts once, on the refused start's own obligation, where this deployment defines its role or
-// lists its model; the pass over the runs no start counted opened none for it
-// (OpenUncountedRuns). A start stopLostRoles stopped before it stands stopped, and starts nothing.
+// deployment is set when the engine is built, so a boot is where a role or a model comes back.
+// Each starts once on its own obligation if the deployment restores the role or model and the
+// issue is not under the plan sinks hold. A held issue's start stays owed until the plan version
+// that ends the hold retries it (endSinksHold, afterVersion). OpenUncountedRuns opens no run for
+// a refused start, and a start that stopLostRoles stopped does not resume.
 //
 // Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
 // kept effect that does not decode or a start whose run holds another entry than the one the core
@@ -143,6 +149,11 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
+			continue
+		}
+		// Read the recorded hold after holdSinksAtBoot has run in this transaction.
+		// Keep the owed start for the plan version that ends the hold.
+		if record.HeldFor(issue, record.HoldPlanSinks) {
 			continue
 		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {

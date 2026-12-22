@@ -738,8 +738,9 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 // launcher reads its own under its roles directory. Both paths are read from the configuration the
 // launcher would serve (Config.servedMetadata) without listening: that one listens on
 // MetadataAddress, which no test holds.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (holdMetadataVariables).
 func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (holdMetadataVariables).
 	named := func() *MetadataConfig {
 		return &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	}
@@ -889,8 +890,9 @@ func sendMetadata(t *testing.T, address, sent string) net.Conn {
 // of a request line, or a line and part of its headers, is closed with nothing served (Go's
 // server answers the first as a bad request and the second not at all), and one whose request
 // names a body it never sends is answered, since the endpoint reads no body, and closed.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (serveBoundedMetadata).
 func TestMetadataClosesAConnectionWhoseRequestDoesNotArriveInTime(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (serveBoundedMetadata).
 	address := serveBoundedMetadata(t, 200*time.Millisecond, 0)
 	const projectID = metadataPrefix + "project/project-id"
 	for _, tc := range []struct{ name, sent, served string }{
@@ -918,8 +920,9 @@ func TestMetadataClosesAConnectionWhoseRequestDoesNotArriveInTime(t *testing.T) 
 // A connection a client keeps after its answer is closed once it has sent no next request for the
 // endpoint's idle bound, which is not the bound of a request: that one is a pod's own ten seconds
 // here, longer than the test waits.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (serveBoundedMetadata).
 func TestMetadataClosesAKeptConnectionThatSendsNoNextRequest(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (serveBoundedMetadata).
 	address := serveBoundedMetadata(t, 0, 200*time.Millisecond)
 	conn := sendMetadata(t, address, "GET "+metadataPrefix+"project/project-id HTTP/1.1\r\nHost: metadata\r\nMetadata-Flavor: Google\r\n\r\n")
 	reader := bufio.NewReader(conn)
@@ -1009,8 +1012,9 @@ func (f *fleet) toldMetadata(generation uint64, env []string) string {
 // The launcher listens before it serves any role and names the address it bound in its own
 // environment, over whatever the container's environment carried, so its own Google clients (the
 // session database's proxy) read it too; and the endpoint answers there for the pool it was named.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	newMetadataFleet(t, "169.254.169.254", "127.0.0.1:0")
 	address := servedMetadataAddress(t)
 	if got := os.Getenv(MetadataIPVariable); got != address {
@@ -1025,8 +1029,9 @@ func TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment(t *test
 // Every generation of a launcher that serves the endpoint is told the address it bound in both
 // variables, over whatever the daemon's start command carried, so a role is told only the address
 // its own launcher serves.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", "127.0.0.1:0")
 	address := servedMetadataAddress(t)
@@ -1042,8 +1047,9 @@ func TestEveryGenerationIsToldTheMetadataAddressItsLauncherServes(t *testing.T) 
 
 // A launcher that serves no endpoint, a gVisor pod's, leaves each generation's environment as it
 // is: a value its start command carried reaches it, and none is added.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (holdMetadataVariables).
 func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (holdMetadataVariables).
 	holdMetadataVariables(t, "")
 	none := newSessionRig(t, Config{})
 	const expansion = "${" + MetadataHostVariable + "-unset}|${" + MetadataIPVariable + "-unset}"
@@ -1059,8 +1065,9 @@ func TestEveryGenerationIsToldTheMetadataAddressOfNoLauncherThatServesNone(t *te
 // A launcher that cannot listen on the endpoint's address, which another process holds, says so
 // in one line and names the address nowhere: not in its own environment, and (below) not to any
 // generation.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	f := newMetadataFleet(t, "", takeAPort(t))
 	if !strings.Contains(f.stderr.String(), "launcher: metadata: off reason=") {
 		t.Errorf("the launcher's log holds no off line: %s", f.stderr.String())
@@ -1074,8 +1081,9 @@ func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 
 // Every generation of a launcher whose endpoint could not listen is told what its start command
 // carried and nothing more, as a launcher that serves none tells it.
+//
+//nolint:paralleltest // it unsets environment variables of the whole process (newMetadataFleet).
 func TestEveryGenerationIsToldTheMetadataAddressOnlyByALauncherThatListens(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (newMetadataFleet).
 	requireRoleNamespaces(t)
 	f := newMetadataFleet(t, "", takeAPort(t))
 	carried := []string{MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}

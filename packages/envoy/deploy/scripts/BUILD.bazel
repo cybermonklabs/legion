@@ -80,5 +80,5 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

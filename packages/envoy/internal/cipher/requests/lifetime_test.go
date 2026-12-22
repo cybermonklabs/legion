@@ -129,6 +129,28 @@ func TestATTLGrantEndsAfterItsLifetime(t *testing.T) {
 	}
 }
 
+func TestCreateStillReusesAnExpiringApprovedGrant(t *testing.T) {
+	t.Parallel()
+	m, enr, key, approver := newFixture(t)
+	ctx := t.Context()
+	ask := func() (Request, error) {
+		return m.Create(ctx, enr, signRequestFor(t, m, key, 60, "DEEL_API_KEY"), "")
+	}
+	pending, err := ask()
+	if err != nil || pending.RecordID == nil {
+		t.Fatalf("Create(DEEL_API_KEY, 60 s) = %+v, %v; want pending", pending, err)
+	}
+	approved, err := m.ApplyDecision(ctx, *pending.RecordID, true, approver)
+	if err != nil || approved.GrantID == "" {
+		t.Fatalf("ApplyDecision = %+v, %v; want a grant", approved, err)
+	}
+	age(t, m, approved.GrantID, 55*time.Second)
+	again, err := ask()
+	if err != nil || again.GrantID == nil || *again.GrantID != approved.GrantID {
+		t.Fatalf("Create near the approved grant's expiry = %+v, %v; want to reuse the existing approval", again, err)
+	}
+}
+
 // TestAPendingRequestWithAnotherLifetimeIsRefused keeps one pending approval per session and
 // secret name: changing --ttl must name the request already in the approver's Inbox rather than
 // opening another card.

@@ -24,8 +24,13 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
-A new script or helper gets a document of its own in [the script documents](./) and adds no entry to the index of [`README.md`](../README.md), so that two changes which add different proofs touch no common line.
-[`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`](../README.md#the-layout-command) checks the layout, and `--write` fixes it.
+
+## The layout command
+
+`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md $(find scripts/e2e/docs -type f -name '*.md')` checks the layout of the guide and every page, including untracked ones, and `--write` fixes it.
+`bun test scripts/semantic-line-breaks.guides.test.ts` runs the same layout check.
+
+## Running the proofs
 
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
 the proofs run on a shared devbox, where an unbounded container takes cores and memory from every other run there.
@@ -41,8 +46,9 @@ Each sidecar's network-namespace sampler has its own cgroup, `--cpus 0.1 --memor
 The proof's Docker owner/reaper serializes creates and starts, and removes objects by recorded ID, or by the exact random name for an unknown create; its EXIT trap removes no Docker objects.
 A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
-The one exception is kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)):
-it has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
+The exceptions are kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the driver containers of `first-message-pod-kind.sh` and `issue-create-production-kind.sh`.
+The node container has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
+Each of those two driver containers gets `--cpus 4 --memory 8g`: it runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
 `burstable-kind.sh`'s pods declare memory limits of 8 Gi and 32 Gi, which the kubelet admits against the host's memory;
 a smaller cap on the node lets the kernel kill pod processes below their own limits, and the kubelet does not see why.
 

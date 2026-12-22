@@ -16,7 +16,8 @@ import (
 // ses-k and ses-j. Each step's stored run names its agent's claim and keeps the entry its start
 // raised. The record of each agent's design news, which its entry writes (baselineTold), is kept
 // for the session of its own claim. Each claim records the implementer as its role, the role of
-// its agent's first step (pods.AgentRoleSQL).
+// its agent's first step (pods.AgentRoleSQL). Task z, `reviewer`, needing m and n, is the plan's one
+// task that no task needs, as intake requires (record.HoldPlanSinks), and does not start.
 //
 // Taking the role's own claim at either start loses both that step's worker and its session's
 // baseline record. The run's claim and the session on its own design record are checked together.
@@ -33,7 +34,8 @@ func TestTheEntryOfAStepOfSeveralTasksRecordsTheClaimOfItsAgent(t *testing.T) {
 	}
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "n", steps: []string{"implementer:j"}, state: record.TaskWaiting})
+		keyedTask{id: "n", steps: []string{"implementer:j"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"m", "n"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 
 	var runs []record.Run

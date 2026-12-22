@@ -1,0 +1,18 @@
+on: pull_request
+jobs:
+  test-browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Judge this leg
+        id: verdict
+        continue-on-error: true
+        run: bash .github/scripts/ci-leg.sh verdict
+      - name: Fail the leg on its verdict
+        if: steps.verdict.outcome == 'success'
+        run: exit 1
+  ci-ok:
+    needs: [test-browser]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo judge

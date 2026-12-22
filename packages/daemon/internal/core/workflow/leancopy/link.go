@@ -32,8 +32,8 @@ var (
 		LoadFn: C.lc_load(), StepFn: C.lc_moved_at()}
 	FaultMovedBack = leanlink.Module{Name: "Cores.Workflow.Faults.Compare moved_back", InitFn: C.lc_init(),
 		LoadFn: C.lc_load(), StepFn: C.lc_moved_back()}
-	// ReadAnswer is the copy's write of a read's answer (Link.readAnswerBytes), which has the round
-	// trip's shape: RoundTrip(0, EncodeReadAnswer(...)) answers the encoded task the write leaves.
+	// ReadAnswer is the copy's models of a read (Link.readAnswerBytes), which has the round trip's
+	// shape; the kind names the model (ReadAnswerWrite, ReadDigestOnlyMatch, ReadDigestOnlyNoMatch).
 	ReadAnswer = leanlink.Module{Name: "Cores.Workflow.Link read answer", InitFn: C.lc_init(),
 		RoundTripFn: C.lc_read_answer()}
 )

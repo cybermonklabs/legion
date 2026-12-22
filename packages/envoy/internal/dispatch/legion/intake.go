@@ -183,9 +183,10 @@ const settingsKey = ""
 // Intake consumes Legion daemon state from notifications.legion.*.state on
 // bus.DispatchLegionStateDurable (legion-state-events), using delivery.NewHeldDurable. It runs
 // whenever Dispatch has NATS, with or without a GitHub App. A daemon publishes the committed
-// changes to an issue's phase, tree, slot, wait or stepRole, a role's claim, admission, or boot.
-// stepRole names the role, of the deployment or of the issue's plan, that works the issue's
-// current or held step, and can change without a phase change.
+// changes to an issue's phase, tree, slot, wait or stepRole, a role's claim, a step's design-gate
+// answer (designGate), admission, or boot. stepRole names the role, of the deployment or of the
+// issue's plan, that works the issue's current or held step, and can change without a phase
+// change. The intake decodes a designGate change and keeps no row of it (stateChange says why).
 //
 // Each project applies messages and performs whole reads in order on its runner. Until a
 // successful GET /legion/v1/state?view=observed identifies the store (daemon.stateId), it applies
@@ -278,10 +279,11 @@ type reportKey struct {
 // JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
 // (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
-// bearer readers holds for it, only at the URL bound to it (StateReaders).
-func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) *Intake {
+// bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
+// its durable's tuning a caller may set (delivery.IntakeOption).
+func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
-	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
+	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
 }
 
@@ -318,18 +320,19 @@ func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) 
 // leases is the intake's reservation of the lease pool (ReserveLeases), settingsWake the wake
 // NewIntake reads the settings again on, and readers the read-only bearers its whole reads present
 // and the URL each is bound to (DISPATCH_LEGION_STATE_TOKEN_DIR, DISPATCH_LEGION_STATE_TOKEN_URLS).
+// options go to NewIntake.
 //
 // The returned stop, called once ctx is cancelled, waits for Run, which returns once the intake has
 // stopped delivering under the intakes' stop budget from ctx's end. Then it closes the client and
 // waits for each hand-back finalizer Run left behind to release the hold
 // (delivery.HeldDurable.Stop). A caller that closes the database pool after stop returns
 // closes it under none of the intake's writes. A second call returns once the first has.
-func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders) (stop func(), err error) {
+func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) (stop func(), err error) {
 	client, err := connect(intakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
-	intake := NewIntake(client, pool, leases, settingsWake, readers)
+	intake := NewIntake(client, pool, leases, settingsWake, readers, options...)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

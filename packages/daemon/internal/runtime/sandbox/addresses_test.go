@@ -191,7 +191,7 @@ func TestANamedAddressShowsOnlyItsSchemeHostAndPort(t *testing.T) {
 }
 
 // An observation's detail names each moved address as `<variable> <held>, now <handed>`, one after
-// another (docs/kubernetes.md, "A pod whose address moved").
+// another (docs/kubernetes/a-pod-whose-address-moved.md, "A pod whose address moved").
 func TestAMovedAddressIsDescribedAsItHoldsThenWhatItIsHandedNow(t *testing.T) {
 	t.Parallel()
 	moved := []movedAddress{{connectFlag, "tcp://192.0.2.5:13371", "tcp://192.0.2.7:13371"}, {"ENVOY_URL", "(unset)", "https://envoy.internal.example"}}

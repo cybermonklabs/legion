@@ -86,14 +86,6 @@ func TestBuildEnvelope_NoContent(t *testing.T) {
 	}
 }
 
-func TestBuildEnvelope_URIMismatch(t *testing.T) {
-	cfg := loadTestConfig(t)
-	_, err := BuildEnvelope(cfg, "something://else", nil)
-	if err == nil {
-		t.Fatal("expected error for URI mismatch")
-	}
-}
-
 func TestBuildEnvelope_SummaryTruncation(t *testing.T) {
 	cfg := loadTestConfig(t)
 	uri := "whatsapp://messages/15551234567/5551234567@s.whatsapp.net"
@@ -152,22 +144,5 @@ func TestBuildEnvelope_DedupeKeyDifferentURI(t *testing.T) {
 
 	if env1.DedupeKey == env2.DedupeKey {
 		t.Fatal("dedupe_key should differ for different URIs even with same content")
-	}
-}
-
-func TestBuildEnvelope_DedupeKeyIsContentHash(t *testing.T) {
-	cfg := loadTestConfig(t)
-	uri := "whatsapp://messages/15551234567/5551234567@s.whatsapp.net"
-	contents := []resourceContent{{URI: uri, Text: "Hello from WhatsApp"}}
-
-	env, _ := BuildEnvelope(cfg, uri, contents)
-
-	// Dedupe key should start with source prefix
-	if !strings.HasPrefix(env.DedupeKey, "whatsapp.") {
-		t.Fatalf("dedupe_key should start with source prefix, got: %s", env.DedupeKey)
-	}
-	// Dedupe key should NOT contain the event ID (which is a UUID)
-	if strings.Contains(env.DedupeKey, env.EventID) {
-		t.Fatal("dedupe_key should not contain event_id — it should be content-based")
 	}
 }

@@ -11,6 +11,7 @@ import {
   openSurface,
   PICTURE_URL,
   pressMenuItem,
+  releaseHeldRewrite,
   rewriteRule,
   SURFACES,
   type Surface,
@@ -40,7 +41,6 @@ import { asUser } from "./users";
  * nothing on any card (`ask-card-badge.e2e.ts`).
  */
 
-const HOLD_MS = 3_000;
 const SLACK = 0.5;
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
@@ -127,7 +127,7 @@ function expectInside(what: string, before: Reading, now: Reading): void {
 for (const { font, width } of SCREENS) {
   const screen = width === undefined ? "the iPhone's own screen" : `a ${width} px screen`;
   for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES] as readonly Surface[]) {
-    // SLOW(>=2s): a token, a seed, a page, and a rewrite the stand-in holds for 3 s.
+    // SLOW(>=2s): seed the phone view and measure the badge before, during and after Rewrite.
     test(`on ${screen} at a ${font} px default font the ${surface}'s rewrite badge stands inside the card's top row in every state @phone @phone-only`, async ({
       browser,
     }) => {
@@ -166,11 +166,12 @@ for (const { font, width } of SCREENS) {
           await keptRewrite(seeded.askId)
         );
         broken.options[1].label = "Move it first";
-        await setModelRules([rewriteRule(JSON.stringify(broken), { delayMs: HOLD_MS })]);
+        await setModelRules([rewriteRule(JSON.stringify(broken), { held: true })]);
         await pressMenuItem(hand.card, "rewrite");
         const badge = badgeOf(hand.frame);
         await expect(badge).toHaveText("Rewriting…");
         expectInside("in Rewriting…", before, await settled(hand));
+        await releaseHeldRewrite();
         await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
         expectInside("in Rewrite failed", before, await settled(hand));
       } finally {

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -68,8 +69,9 @@ func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any
 //
 // The deadline is real time a few seconds out, which the test waits for: the pass reads the
 // admission's own clock, and the deadline is what that clock must pass.
+//
+//nolint:paralleltest // it holds its first pass to end within 4 s of real time, before the linger's deadline, and the change to commit within 5 s after it, bounds the load of tests running beside it could push it past.
 func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *testing.T) {
-	// Not parallel: it holds its first pass to end within 4 s of real time, before the linger's deadline, and the change to commit within 5 s after it, bounds the load of tests running beside it could push it past.
 	const root, child = "LEGION-100", "LEGION-101"
 	r := newAdmissionStateRig(t)
 	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: "linger-wake-test",
@@ -87,6 +89,9 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 		parked := r.root(root, "A", "backlog")
 		parked.LingerUntil = &until
 		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {

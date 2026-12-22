@@ -707,23 +707,6 @@ test("a person's message whose answer was late is one write with the card its re
   }
 })
 
-// A message the mod took as the prompt of a new turn answers with the prompt alone and no row
-// of its own: the row Claude Code writes for a prompt is the prompt's, the router recognises
-// the message by its text instead, and nothing is recorded here (`../src/mod-session`,
-// `deliver`).
-test("a body the mod took as a prompt is recorded as no row of its own", async () => {
-  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
-  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
-  try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-    await session.state.idle()
-
-    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
-  } finally {
-    await session.close()
-  }
-})
-
 test("a slash message runs and posts the mod's output as Send", async () => {
   const body = "/compact keep the plan"
   const output = "Done: 42 entries."

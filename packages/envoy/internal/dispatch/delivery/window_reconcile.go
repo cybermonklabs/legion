@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -472,7 +473,8 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
@@ -716,7 +718,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
@@ -898,12 +900,9 @@ type windowGraphQLError struct {
 	Path    []any  `json:"path"`
 }
 
-// query sends one GraphQL query for repo, decodes its data into dest, and waits its share of
-// the minute (githubapp.GraphQLWait) after it, a refused query too: the query's time and the wait
-// are the reconcile's clock's. It answers when the read began on the database's clock, which
-// fences the writes made from it. A refusal GitHub answers at a status other than 200 is the
-// client's error for it, a rate limit's included. An error GitHub returns beside the data refuses
-// the whole read unless it names one pull request's part of it (acceptWindowErrors).
+// query reads and decodes the GraphQL answer. Each attempt spends its share of GitHub's
+// processing time, including an attempt with no usable answer. The database clock fences
+// the writes made from the returned attempt, not from an earlier failed attempt.
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
@@ -912,31 +911,42 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		}
 		return time.Time{}, err
 	}
-	started, err := r.windowClock(ctx)
-	if err != nil {
-		return time.Time{}, err
-	}
-	begin := r.clock.Now()
-	body, status, header, err := r.github.GraphQL(ctx, token, query, vars)
-	elapsed := r.clock.Now().Sub(begin)
-	wait := githubapp.GraphQLWait(elapsed, r.share)
-	cost.queries++
-	cost.github += elapsed
-	cost.wait += wait
-	// GitHub's received charge is evidence even when the data is refused or
-	// the following pacing sleep is canceled. Never substitute query counts.
-	if points, priced := githubrate.GraphQLCost(body); priced {
-		cost.points += points
-	}
-	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
-		waitErr = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
-		if err != nil {
-			return started, errors.Join(fmt.Errorf("POST /graphql: %w", err), waitErr)
+	var started time.Time
+	var clockErr error
+	body, status, header, err := askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		started, clockErr = r.windowClock(asked)
+		if clockErr != nil {
+			return nil, 0, nil, nil
 		}
-		return started, waitErr
+		begin := r.clock.Now()
+		body, status, header, err := r.github.GraphQL(asked, token, query, vars)
+		elapsed := r.clock.Now().Sub(begin)
+		wait := githubapp.GraphQLWait(elapsed, r.share)
+		cost.queries++
+		cost.github += elapsed
+		cost.wait += wait
+		// GitHub's received charge is evidence even when the data is refused or
+		// the following pacing sleep is canceled. Never substitute query counts.
+		if points, priced := githubrate.GraphQLCost(body); priced {
+			cost.points += points
+		}
+		if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
+			waitErr = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
+			if err != nil {
+				waitErr = errors.Join(fmt.Errorf("POST /graphql: %w", err), waitErr)
+			}
+			return body, status, header, waitErr
+		}
+		if err != nil {
+			err = fmt.Errorf("POST /graphql: %w", err)
+		}
+		return body, status, header, err
+	})
+	if clockErr != nil {
+		return time.Time{}, clockErr
 	}
 	if err != nil {
-		return started, fmt.Errorf("POST /graphql: %w", err)
+		return started, err
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
@@ -1005,7 +1015,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 	if scope == "" || scope != cached.scope || branch != cached.branch {
 		cached = windowRulesRead{}
 	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, func() {
+	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(r.clock), func() {
 		r.rulesMu.Lock()
 		delete(r.rulesCache, repo.full)
 		r.rulesMu.Unlock()
@@ -1988,14 +1998,21 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // pull request back to the next pass's direct read (readRetained), which tries the repair again. A
 // read that answers a head other than this read's leaves the row and the facts apart, which the
 // window reads as a state it has not read whole, never as a verdict.
+//
+// In a repository whose merge bot reads claims (Attributor.WithMergeBotClaims, the same list the
+// read that stores a claim reads), a row whose claim is not current at this read's update time is
+// read again, and a failed repair owes the window a retry of the claim (windowClaimRetryOwed) only
+// where the stored open row still disagrees with this read when the failure is written: a claim an
+// event published while the read was in flight owes nothing.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	var differs, linkOwed bool
+	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
 	err := r.pool.QueryRow(ctx, `
-		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5,
+		select `+windowHeadDisagrees+`,
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.UpdatedAt).Scan(&differs, &linkOwed)
 	// An open row is stored: past the switch below, this read disagrees with it, so the read of
 	// the pull request that follows repairs it rather than writing the pull request's first row.
 	stored := err == nil
@@ -2023,6 +2040,12 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			cause := fmt.Sprintf("the read of its head row failed: %v", failure)
 			writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
+			if needsClaim {
+				if _, claimErr := r.pool.Exec(writeCtx, windowClaimRetryOwed, repo.full, p.Number, p.Head, p.HeadRef,
+					p.BaseRef, needsClaim, p.UpdatedAt, windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
+					return errors.Join(failure, claimErr)
+				}
+			}
 			markErr := r.pool.QueryRow(writeCtx, `
 				with apart as (
 					select f.repo, f.number from pull_request_window_facts f
@@ -2082,6 +2105,28 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 	}
 	return err
 }
+
+// windowHeadDisagrees is whether the open head row h disagrees with a list read of it ($3 head,
+// $4 head branch, $5 base): where $6, a repository whose merge bot reads claims, also where its
+// claim is not current at the read's update time $7.
+const windowHeadDisagrees = `h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
+			or ($6 and merge_bot_claimed_issue(h, $7::timestamptz) is null)`
+
+// windowClaimRetryOwed owes the window a retry ($8 ahead) of pull request $2 of $1 after a failed
+// repair of its head row (headRow), only where its open row still disagrees with the list read
+// (windowHeadDisagrees) as the statement reads it, and notifies $9. It keeps the due time of a read
+// already owed, as incompleteWindowAttribution does.
+const windowClaimRetryOwed = `
+	with owed as (
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+		select lower($1), $2, nextval('pull_request_link_read_generations'), clock_timestamp() + $8::interval
+		where exists (
+			select from pull_request_heads h
+			where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and (` + windowHeadDisagrees + `))
+		on conflict (repo, number) do update set generation = excluded.generation
+		returning repo
+	)
+	select pg_notify($9, '') from owed`
 
 // answerState takes the state of #number's facts, and its reason, from unread, where a read of
 // it wrote its facts and a repair of its open head row succeeded since: no failed repair keeps the
@@ -2286,19 +2331,26 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 
 // readChecks reads a head's checks from the listener's CI record: the view of the head's checks
 // the record renders (cistore.SummaryOf), which gives the window the head's failed, passed and
-// running check names (windowCheckResults). A record's view is reduced into that head's checks
-// fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
-// read writes no checks fact and marks checks unread, since absence is no proof that nothing
-// failed. Its reason is keyed by the head even before a checks row exists. The checks row's write
-// version is taken before the CI read, so a failure yields to any answer committed during it. A
-// successful read takes the checks reasons out in the answer's own transaction, so checks the
-// answer leaves unread keep their reason.
+// running check names (windowCheckResults) and, from the record's check_runs_by_app, the newest
+// run of each check name by each App (windowAppRuns). A record's view is reduced into that head's
+// checks fact (recordWindowObservation); an absent record, one past its 7 days included, or a
+// failed read writes no checks fact and marks checks unread, since absence is no proof that
+// nothing failed. Its reason is keyed by the head even before a checks row exists. The checks
+// row's write version is taken before the CI read, so a failure yields to any answer committed
+// during it. A successful read takes the checks reasons out in the answer's own transaction, so
+// checks the answer leaves unread keep their reason.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	held, err := r.windowChecksVersion(ctx, repo, number, head)
 	if err != nil {
 		return err
 	}
-	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
+	var state cistore.State
+	var present bool
+	pr := strconv.Itoa(number)
+	askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+		state, present, err = r.ci.Head(asked, repo.owner, repo.name, pr, head)
+		return nil, 0, nil, err
+	})
 	if err == nil && present {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)

@@ -420,15 +420,13 @@ func (rig *sweepRig) passCounting(t *testing.T, wire *listWire) consumerLists {
 
 // requireCauseKept runs the passes each row of TestTheSweepKeepsItsCauseUntilAPassFinishes ends
 // with, once the row's fault is gone and with no new cause: the next pass lists again and deletes
-// the consumer of each session of ended, and the pass after it, with no cause left, lists nothing.
-func (rig *sweepRig) requireCauseKept(t *testing.T, wire *listWire, ended ...string) {
+// the consumer of ended, and the pass after it, with no cause left, lists nothing.
+func (rig *sweepRig) requireCauseKept(t *testing.T, wire *listWire, ended string) {
 	t.Helper()
 	if sent := rig.passCounting(t, wire); sent.lists != 1 {
 		t.Fatalf("the pass after the one that could not finish sent %s, want one list: its cause stands until a pass finishes", sent)
 	}
-	for _, sessionID := range ended {
-		rig.requireNoConsumer(t, sessionID)
-	}
+	rig.requireNoConsumer(t, ended)
 	if sent := rig.passCounting(t, wire); sent.pages != 0 {
 		t.Fatalf("the pass after the one that finished sent %s, want none: no cause stands", sent)
 	}
@@ -699,28 +697,37 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 		t.Parallel()
 		url := testnats.URL(t)
 		rig := newSweepRigVia(t, url, url, sweepRecordTTL, heldSweepClock())
-		wire := watchConsumerLists(t, testnats.Connect(t, url))
-		const sessions = 300
-		var gone []string
+		const sessions, wantRemaining = 300, 44 // One pass may delete 256.
+		ctx := testwait.Context(t)
+		// Seed the backlog the sweep sees after the session records have expired. The
+		// other rows drive registration and expiry; this row needs only the real consumers.
 		for i := range sessions {
 			sessionID := fmt.Sprintf("ses_sweep_cap_%03d", i)
-			rig.register(t, sessionID)
-			gone = append(gone, sessionID)
+			if _, err := rig.deps.consumers.consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+				t.Fatalf("seed consumer of %s: %v", sessionID, err)
+			}
 		}
-		rig.now.advance(sweepLapse)
+		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != sessions {
+			t.Fatalf("before the sweep the stream lists %d session consumers, %v; want %d", len(listed), err, sessions)
+		}
+		wire := watchConsumerLists(t, testnats.Connect(t, url))
 
+		if sent := rig.passCounting(t, wire); sent.lists != 1 || sent.pages != 2 {
+			t.Fatalf("the first pass sent %s, want one list across two pages", sent)
+		}
+
+		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != wantRemaining {
+			t.Fatalf("after the first pass the stream lists %d session consumers, %v; want %d", len(listed), err, wantRemaining)
+		}
 		if sent := rig.passCounting(t, wire); sent.lists != 1 {
-			t.Fatalf("the first pass sent %s, want one list", sent)
+			t.Fatalf("the pass after hitting the cap sent %s, want one list: the cause still stands", sent)
 		}
-
-		listed, err := rig.consumers.ListSessionConsumers(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("list the consumers the pass left: %v", err)
+		if listed, err := rig.consumers.ListSessionConsumers(ctx); err != nil || len(listed) != 0 {
+			t.Fatalf("after the second pass the stream lists %d session consumers, %v; want none", len(listed), err)
 		}
-		if len(listed) != sessions-sessionConsumerSweepCap {
-			t.Fatalf("the pass left %d consumers, want the %d past its cap of %d", len(listed), sessions-sessionConsumerSweepCap, sessionConsumerSweepCap)
+		if sent := rig.passCounting(t, wire); sent.pages != 0 {
+			t.Fatalf("the pass after the one that finished sent %s, want none: no cause stands", sent)
 		}
-		rig.requireCauseKept(t, wire, gone...)
 	})
 	t.Run("a leader read that does not answer", func(t *testing.T) {
 		t.Parallel()

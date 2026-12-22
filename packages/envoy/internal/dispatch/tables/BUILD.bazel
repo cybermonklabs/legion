@@ -15,6 +15,7 @@ go_library(
     srcs = [
         "claims.go",
         "coverage.go",
+        "lintmarkers.go",
         "modules.go",
         "order.go",
         "packages.go",

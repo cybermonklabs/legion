@@ -18,8 +18,9 @@ import (
 )
 
 // TestFirstMessageRejectsUnassignedAndUnknownLive waits for each real wake to be acknowledged.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-scope.sh", "First-message scope proof", nil)
 	// The scratch issue's project must match the daemon for an unassigned role to exercise its guard.
 	issue := firstMessageIssue(t, r, "First-message scope proof", false)

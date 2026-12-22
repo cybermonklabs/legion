@@ -116,9 +116,9 @@ type DeliveryRank struct {
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
-// reviewer approves the same commit again, making that a new input to the evaluator. It counts at
-// that commit and at every later head of its pull request, whatever commits follow it, as GitHub
-// counts it, until GitHub dismisses it.
+// reviewer approves the same commit again, making that a new input to the evaluator. GitHub's
+// review rules can count an earlier approval until GitHub dismisses it. Priority also requires
+// the review's commit to be the current head or to reach it through verified default-branch merges.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
@@ -166,6 +166,7 @@ type StackPlace struct {
 // loader's last read there found it. It is nil where that read found none, and also where the
 // check is unread (Unread holds UnreadApprovalCheck) and in review mode, where the loader reads
 // none. Each mode reads only its own evidence.
+// IssueBacklog means the linked issue is in Backlog, even if its delivery rank could not be read.
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
@@ -173,7 +174,9 @@ type StackPlace struct {
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
 // strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
 // whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. StackKnown says the stack was read at Head and
+// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
+// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
+// says the stack was read at Head and
 // BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
@@ -213,11 +216,14 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
-	StatusContexts                    []string `json:",omitempty"`
+	StatusContexts                    []string   `json:",omitempty"`
+	CheckRuns                         []CheckRun `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
 	Rank                              DeliveryRank
+	ClaimIssueMissing                 bool `json:",omitempty"`
+	IssueBacklog                      bool `json:",omitempty"`
 	Unread                            []string
 	UnreadCauses                      map[string]string
 	QueueStay                         bool
@@ -226,6 +232,18 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+}
+
+// CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by
+// its App, as the view the four lists of checks come from holds it: its name, the App that posted
+// it (App, 0 where the CI record names none), GitHub's conclusion of it ("" while it runs), and
+// whether that conclusion failed or was cancelled (Failed). PullRequest.CheckRuns holds one run of
+// each name and App, so a newer run of a name by another App hides no run of the App that the
+// rules pin the check to. A commit status is no check run.
+type CheckRun struct {
+	Name, Conclusion string
+	App              int64
+	Failed           bool
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
