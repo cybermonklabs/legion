@@ -2297,7 +2297,10 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
  * contract, api's `StateChangesAt`), each one Dispatch observes of an issue: its phase, its tree,
  * its admission slot, what it waits on from a person, one role's claim, whether that claim is in a
  * turn (`inTurn`, from the claim-words entry), and the role of its running step at `step` or held
- * from it (`stepRole`, a role the deployment defines). */
+ * from it (`stepRole`, a role the deployment defines); and `designGate`, whether one step of the
+ * issue's design gate stands open (`record.GateOpen`), which Dispatch does not observe and the lane
+ * carries for a reader that keeps its history, so that each opening and closing of a gate has a
+ * time. */
 const LEGION_STATE_FIELDS = [
   "phase",
   "tree",
@@ -2306,11 +2309,13 @@ const LEGION_STATE_FIELDS = [
   "claim",
   "inTurn",
   "stepRole",
+  "designGate",
 ] as const;
 
 /** Each field's value as the state route serves it at that issue (`legionIssue`): the phase, the
  * key of the tree's root, the slot's index, the `waitingOn` view, the claim's word, whether the
- * claim is in a turn, and the running step's role. */
+ * claim is in a turn, and the running step's role; and a step's design-gate answer, `open` or
+ * `closed`, of which the route serves no member of its own. */
 const legionStateFieldValues = {
   phase: z.enum(LEGION_PHASES),
   tree: issueKey,
@@ -2319,11 +2324,12 @@ const legionStateFieldValues = {
   claim: z.enum(LEGION_CLAIM_STATES),
   inTurn: z.boolean(),
   stepRole: stepRole,
+  designGate: z.enum(["open", "closed"]),
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment — and as
- * `old` on the issue's first write. */
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no gate
+ * row of the step — and as `old` on the issue's first write, or on a step's first registration. */
 const legionStateValue = z
   .union([
     legionStateFieldValues.phase,
@@ -2333,6 +2339,7 @@ const legionStateValue = z
     legionStateFieldValues.claim,
     legionStateFieldValues.inTurn,
     legionStateFieldValues.stepRole,
+    legionStateFieldValues.designGate,
   ])
   .nullable();
 
@@ -2344,11 +2351,13 @@ const CLAIM_STATE_FIELDS: Partial<Record<(typeof LEGION_STATE_FIELDS)[number], t
 
 /** One field a write moved, from `old` to `new`, each a value of that field. A `claim` or an
  * `inTurn` change names the claim's role, one of Legion's six or a role of the deployment
- * (`stepRole`'s grammar), and a change of any other field names none. */
+ * (`stepRole`'s grammar), a `designGate` change names the gate's step (`DESIGN_GATE_STEPS`), and a
+ * change of any other field names neither. */
 const legionStateChange = z
   .object({
     field: z.enum(LEGION_STATE_FIELDS),
     role: stepRole.optional(),
+    step: legionDesignStep.optional(),
     old: legionStateValue,
     new: legionStateValue,
   })
@@ -2359,6 +2368,13 @@ const legionStateChange = z
         path: ["role"],
         message:
           "a claim or an inTurn change names its role, and a change of any other field names none",
+      });
+    }
+    if ((change.step !== undefined) !== (change.field === "designGate")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["step"],
+        message: "a designGate change names its step, and a change of any other field names none",
       });
     }
     for (const side of ["old", "new"] as const) {
