@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -636,7 +639,11 @@ func newBoundWorkflowRig(t *testing.T, bus string, board *scratchDispatch, dsn s
 	}
 	r := newTasksPodRig(t, &proof, false)
 	if board == nil {
-		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus, github: r.githubURL})
+		options := scratchDispatchOptions{natsURL: bus, github: r.githubURL}
+		if log := os.Getenv(liveDaemonLogEnv); log != "" {
+			options.log = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
+		}
+		board = startScratchDispatchOn(t, options)
 	} else {
 		board.stop()
 		board.github = r.githubURL
@@ -906,6 +913,20 @@ func (w *boundWorkflow) reportBody(grant, head string) map[string]any {
 func (w *boundWorkflow) takeReport(head string) {
 	r := w.r
 	r.t.Helper()
+	// The final handoff queues a branch-head read. Send the report only after that read is
+	// recorded for the passed head and no read of the task is still queued, including on a
+	// return that passed at the same commit.
+	for task := range w.passedPlaces {
+		passed := r.lasts[task]
+		testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the branch-head read of "+w.child+"/"+task, func() bool {
+			return r.workflowCount(`select count(*) from plan_tasks
+				where issue=$1 and generation=$2 and task=$3 and joined_inputs->>$4=$5
+				and not exists (select 1 from outbox where issue=$1 and kind='task_branch'
+					and payload->>'readAttestations'='true' and (payload->>'generation')::bigint=$2
+					and payload->>'task'=$3)`,
+				w.child, w.generation, task, record.HeadReadKey(task), passed) == 1
+		})
+	}
 	w.owner.ownTurn()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/sub-workflows/report", w.reportBody(w.owner.grant(), head), false)
 	w.owner.endTurn()
