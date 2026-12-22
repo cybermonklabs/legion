@@ -654,6 +654,7 @@ npm_pinned_tarball(
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+use_repo(go_sdk, "go_host_compatible_sdk_label")
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
@@ -889,6 +890,11 @@ change_base(
         ".github/biome/bun-sleep-allowlist.json",
     ],
 )
+
+# The move registry test reads the comparison's directory and history facts in the sandbox.
+registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
+
+registry_inputs(name = "registry_inputs")
 
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
 # tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
