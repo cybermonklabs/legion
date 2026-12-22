@@ -72,7 +72,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(20);
+  expect(version).toBe(21);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -235,10 +235,10 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
-  // At 20, branches sets R to 18, with or without task metadata; without branches, the task's
-  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their reader order. pull_request and attests,
-  // created from 22, raise R at no version below 22.
+  // From 19 through 21, branches sets R to 18, with or without task metadata. Without branches,
+  // issue sets R to 17; without both, task metadata sets R to 16. Removing those exposes ci_repo,
+  // then plan_role, then the decision group, in reader order. pull_request and attests raise R
+  // only from 22.
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);
@@ -272,9 +272,9 @@ test("task pull requests and attestation targets do not raise the page's creatio
     since: 20,
     creatable_since: 22,
   });
-  expect(compiledBlockSchema.version).toBe(20);
+  expect(compiledBlockSchema.version).toBe(21);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 22 })).toBe(20);
 });
 

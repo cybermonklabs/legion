@@ -25,7 +25,7 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   and the task's pull request is settled against it (`AttestRules.Settled`: closed, or merged at another head).
   `attestationOf_rule` proves it of the copy, so a completion with no known pull request is never refused for it.
 - `held_valid`: on a plan that does not attest, such a completion is refused by no rule but those that read nothing of
-  a pull request (rules 1 to 14a, 15 and 16, and a failed task named).
+  a pull request (rules 1 to 14a and 15, and a failed task named).
 - `HeldRule` states the hold over a step function: a valid current completion at implementing that no pull request
   applies and whose pull request is not open is taken, records the implementer's row, moves no task and emits no
   refusal. `held_rule` proves it of the copy from `valid_report_advances`.
@@ -144,23 +144,22 @@ theorem attestCode_plain {s : State} {r : Report} (hI : Case.stands s r = Implem
   rw [RoundRules.ite_f hO, RoundRules.ite_f hP, RoundRules.ite_t hA, RoundRules.ite_f hF]
 
 /-- On a plan that does not attest, an implementer's completion while its task's pull request is not settled against
-it is refused by no rule that reads a pull request: given rules 1 to 14a, 15 and 16, and no failed task named, it is
+it is refused by no rule that reads a pull request: given rules 1 to 14a and 15, and no failed task named, it is
 valid. -/
 theorem held_valid {s : State} {r : Report} (hJ : Judged s r) (hC : Current s r) (hl : s.lingers = false)
-    (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hB : ¬ BodyMismatch s r) (hRt : ¬ RatingMismatch s r)
+    (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r) (hB : ¬ BodyMismatch s r)
     (ha : s.attests = false) (hf : r.failedTasks = []) (hI : Case.stands s r = Implementing)
     (hp : ¬ AttestRules.Settled s.pullRequest r) : Valid s r := by
   unfold Valid Taken
   refine ⟨⟨hJ, fun h => ?_⟩, hC⟩
   unfold RefusedLater at h
-  rcases h with ⟨hnc, -⟩ | h | h | h | h | h | h
+  rcases h with ⟨hnc, -⟩ | h | h | h | h | h
   · exact hnc hC
   · rw [hl] at h; exact absurd h (by decide)
   · exact hR h
   · exact hF h
   · exact h (attestCode_plain hI hp ha hf)
   · exact hB h
-  · exact hRt h
 
 /-- LEGION's rulings of 2026-12-18 09:36Z and 15:40Z over a step function: a valid completion at implementing that no
 pull request applies (`appliesImplementation`), its pull request not open (none known yet), is held as on main. On a
@@ -622,6 +621,24 @@ def noPull : State := { at_ 2 with pullRequest := default }
 
 /-- The state the implementer's completion at `h2` leaves at `noPull`. -/
 def held : State := (step noPull (NewReport 200 implementer)).1
+
+/- An implementation with no pull request is still held when the report supplies a rating.
+The old rule 16 would refuse this current, non-retro report instead. -/
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1000000 in
+example :
+    Valid noPull { implementer with rating := 4, reason := "fit" } := by
+  decide +kernel
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 1000000 in
+example :
+    (let out := step noPull (NewReport 200 { implementer with rating := 4, reason := "fit" })
+     let row := rowAt out.1.rows "a" 2 Implementer
+     out.2.all (fun f => f.kind != EffectRefuse) &&
+       out.1.tasks.map (·.«at») == [2] &&
+       row.commit == "h2" && row.completed == 200 && row.rating == 0 && row.reason == "") = true := by
+  decide +kernel
 
 /-- `a`'s own pull request #42, open at `head`. -/
 def openAt (head : String) : PullRequest :=

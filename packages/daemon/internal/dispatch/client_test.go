@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/pullrequestissue"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -110,7 +112,7 @@ func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 				writeJSON(t, w, json.RawMessage(tc.reply))
 			}))
 			defer server.Close()
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).DeliveryRank(context.Background(), "LEGION", tc.returned, tc.starting, tc.holding, tc.waiting)
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("DeliveryRank = %+v, %v, want %+v", got, err, tc.want)
 			}
@@ -131,7 +133,7 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 				writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": tc.code, "error": tc.message})
 			}))
 			defer server.Close()
-			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
+			got, err := New(server.URL, dispatchtest.Contract, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
 			var refusal *Error
 			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
 				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
@@ -161,7 +163,7 @@ func TestListIssuesFiltersStatusesWithoutChangingDispatchOrder(t *testing.T) {
 	}))
 	defer server.Close()
 
-	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ListIssues(context.Background(), "LEGION", []string{"todo"})
+	issues, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ListIssues(context.Background(), "LEGION", []string{"todo"})
 	if err != nil {
 		t.Fatalf("list issues: %v", err)
 	}
@@ -199,7 +201,7 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	}))
 	defer server.Close()
 
-	children, err := New(server.URL, BearerTransport(dispatchToken, nil)).ListChildren(context.Background(), "LEGION-1")
+	children, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ListChildren(context.Background(), "LEGION-1")
 	if err != nil {
 		t.Fatalf("list children: %v", err)
 	}
@@ -235,7 +237,7 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 	}))
 	defer server.Close()
 
-	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
+	issues, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
 	if err != nil {
 		t.Fatalf("read the parked labelled issues: %v", err)
 	}
@@ -255,11 +257,12 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 // fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
 // takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
 // with every other field the listing carries.
-func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
+func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	parent := "LEGION-1"
-	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
+	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	summary := IssueSummary{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
 		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
-	want := Issue{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
+	want := Issue{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
 		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
@@ -288,7 +291,7 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}))
 	defer server.Close()
 
-	issue, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "LEGION-8")
+	issue, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "LEGION-8")
 	if err != nil {
 		t.Fatalf("read issue: %v", err)
 	}
@@ -393,7 +396,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	// acme1 is ACME-1 as row.json, detail-v2.json and detail-v1.json each serve it.
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
-		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
+		CreatedAt: time.Date(2026, 12, 1, 6, 49, 36, 460341000, time.UTC),
+		Labels:    []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
 		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,
@@ -473,7 +477,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			}))
 			defer server.Close()
 			records := &keptRecords{}
-			client := New(server.URL, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
 
 			ctx := context.Background()
 			if tc.deadline > 0 {
@@ -531,7 +535,7 @@ func TestIssueRowReadsThePullRequestDispatchOpenedItFor(t *testing.T) {
 				_, _ = io.WriteString(w, body)
 			}))
 			defer server.Close()
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(t.Context(), "ACME-1")
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(t.Context(), "ACME-1")
 			if err != nil || !got.LinksKnown || got.OpenedFor != tc.want {
 				t.Fatalf("IssueRow: OpenedFor = %+v, LinksKnown = %t, err = %v; want %+v with known links", got.OpenedFor, got.LinksKnown, err, tc.want)
 			}
@@ -567,7 +571,7 @@ func TestTheClientNamesItself(t *testing.T) {
 			}))
 			defer server.Close()
 
-			client := New(server.URL, BearerTransport(dispatchToken, nil), tc.options...)
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), tc.options...)
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
@@ -579,6 +583,55 @@ func TestTheClientNamesItself(t *testing.T) {
 				t.Fatalf("requests = %q, want %q", sent, want)
 			}
 		})
+	}
+}
+
+// Every request states the contract its client was made with (New) in Legion-Daemon-Contract: a
+// read, the read-back of a stored event, which goes through a client of its own that follows no
+// redirect, and every write of the table, keyed writes among them. Dispatch takes an authenticated
+// daemon request that states none as one from a daemon that drops a typed block holding a list.
+func TestEveryRequestStatesTheContractItsClientWasMadeWith(t *testing.T) {
+	const contract = 20261221072851
+	var sent []string
+	answers := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := r.Method + " " + r.URL.EscapedPath()
+		sent = append(sent, route+" "+r.Header.Get(DaemonContractHeader))
+		answer, ok := answers[route]
+		if !ok {
+			answer = "{}"
+		}
+		if key := r.Header.Get(IdempotencyKeyHeader); key != "" {
+			w.Header().Set(IdempotencyKeyHeader, key)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer server.Close()
+	client := New(server.URL, contract, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+
+	answers["GET /api/v1/issues"] = "[]"
+	if _, err := client.ListIssues(ctx, "LEGION", nil); err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	answers["GET /api/v1/issues/ACME-1/events"] = "[]"
+	if _, found, err := client.IssueEvent(ctx, "ACME-1", 4); err != nil || found {
+		t.Fatalf("IssueEvent(ACME-1, 4) = %t, %v; want a miss", found, err)
+	}
+	want := []string{"GET /api/v1/issues", "GET /api/v1/issues/ACME-1/events"}
+	for _, write := range clientWrites() {
+		answers[write.route] = cmp.Or(write.answer, "{}")
+		if err := write.call(ctx, client); err != nil {
+			t.Fatalf("%s: %v", write.method, err)
+		}
+		want = append(want, write.route)
+	}
+	for i := range want {
+		want[i] += " " + strconv.Itoa(contract)
+	}
+	if !slices.Equal(sent, want) {
+		t.Fatalf("requests = %q, want %q", sent, want)
 	}
 }
 
@@ -599,7 +652,7 @@ func TestListAndDetailCarryTheResolvedRepository(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	issues, err := client.ListIssues(context.Background(), "LEGION", nil)
 	if err != nil {
@@ -632,7 +685,7 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	for repo, want := range map[string]bool{"acme/widgets": true, "acme/gadgets": false} {
 		installed, err := client.WebhookAppInstalled(context.Background(), repo)
@@ -660,7 +713,7 @@ func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	for project, want := range map[string]string{"ACME": "acme/widgets", "BARE": ""} {
 		if repo, err := client.ProjectDefaultRepo(context.Background(), project); err != nil || repo != want {
@@ -698,7 +751,7 @@ func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).HandOver(context.Background(), Issue{Key: "LEGION-4", Status: "in_progress", Labels: []string{"repo:x"}, LastSeq: 7}, "todo"); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).HandOver(context.Background(), Issue{Key: "LEGION-4", Status: "in_progress", Labels: []string{"repo:x"}, LastSeq: 7}, "todo"); err != nil {
 		t.Fatalf("hand over: %v", err)
 	}
 }
@@ -718,7 +771,7 @@ func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).HandOver(context.Background(), Issue{Key: "LEGION-4", Status: "testing", Labels: []string{"Legion"}, HandedOver: true, LastSeq: 9}, "todo"); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).HandOver(context.Background(), Issue{Key: "LEGION-4", Status: "testing", Labels: []string{"Legion"}, HandedOver: true, LastSeq: 9}, "todo"); err != nil {
 		t.Fatalf("hand over: %v", err)
 	}
 }
@@ -752,7 +805,7 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 	}))
 	defer server.Close()
 
-	written, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-4", Status: "todo", LastSeq: 11}, "testing")
+	written, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-4", Status: "todo", LastSeq: 11}, "testing")
 	if err != nil {
 		t.Fatalf("set status: %v", err)
 	}
@@ -798,7 +851,7 @@ func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testin
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	if _, err := client.SetStatusAt(context.Background(), Issue{Key: "LEGION-4", LastSeq: 11}, "testing"); err != nil {
 		t.Fatalf("set status: %v", err)
@@ -839,7 +892,7 @@ func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
 		_, _ = w.Write([]byte(body))
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	read := AcceptanceWrite{Key: "close-1", Issue: "LEGION-4", Status: "done", Sequence: 12}
 
 	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
@@ -898,7 +951,7 @@ func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).ReleaseClaim(context.Background(), "LEGION-4"); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ReleaseClaim(context.Background(), "LEGION-4"); err != nil {
 		t.Fatalf("release claim: %v", err)
 	}
 
@@ -907,7 +960,7 @@ func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	}))
 	defer claimed.Close()
 
-	err := New(claimed.URL, BearerTransport(dispatchToken, nil)).ReleaseClaim(context.Background(), "LEGION-4")
+	err := New(claimed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).ReleaseClaim(context.Background(), "LEGION-4")
 	var dispatchErr *Error
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("release claim error = %T %v, want *dispatch.Error", err, err)
@@ -962,7 +1015,7 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 			}))
 			defer server.Close()
 
-			if err := New(server.URL, BearerTransport(dispatchToken, nil)).PutGatedSteps(context.Background(), "LEGION", tc.steps); err != nil {
+			if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).PutGatedSteps(context.Background(), "LEGION", tc.steps); err != nil {
 				t.Fatalf("publish the gated steps: %v", err)
 			}
 		})
@@ -1004,7 +1057,7 @@ func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
 		t.Fatalf("post message: %v", err)
 	}
 }
@@ -1032,7 +1085,7 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 	}))
 	defer server.Close()
 
-	artifacts, err := New(server.URL, BearerTransport(dispatchToken, nil)).Artifacts(context.Background(), "LEGION-5")
+	artifacts, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).Artifacts(context.Background(), "LEGION-5")
 	if err != nil {
 		t.Fatalf("artifacts: %v", err)
 	}
@@ -1079,7 +1132,7 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	reviews, err := client.Reviews(context.Background(), "artifact-6")
 	if err != nil {
@@ -1136,7 +1189,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	got, err := client.DocumentVersion(context.Background(), "artifact-6", 3)
 	if err != nil || got != markdown {
@@ -1219,7 +1272,7 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
@@ -1272,7 +1325,7 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	ctx := context.Background()
 
 	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
@@ -1329,7 +1382,7 @@ func TestApprovalReturnsCurrentDocumentApproval(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	approval, err := client.Approval(context.Background(), "artifact-6")
 	if err != nil {
@@ -1373,7 +1426,7 @@ func TestApprovalNamesOnlyAnOpenRequest(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	awaiting, err := client.Approval(context.Background(), "artifact-7")
 	if err != nil {
 		t.Fatalf("read awaiting approval: %v", err)
@@ -1415,7 +1468,7 @@ func TestReadsCarryTheClaimHolder(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 	listed, err := client.ListIssues(context.Background(), "LEGION", nil)
 	if err != nil {
@@ -1510,7 +1563,7 @@ func TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey(t *testin
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs(daemon))
 	write := func(body string) (Handoff, error) {
 		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: body, Key: key})
 	}
@@ -1564,7 +1617,7 @@ func TestWriteHandoffRecoversALostWriteWhoseReportHoldsACR(t *testing.T) {
 		writeJSONStatus(t, w, http.StatusConflict, map[string]string{"code": IdempotencyKeyCommitted, "error": "committed"})
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs(daemon))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs(daemon))
 	write := func() (Handoff, error) {
 		return client.WriteHandoff(context.Background(), HandoffWrite{Issue: "LEGION-6", Phase: "implement", Session: "ses_implementer_6", Body: sent, Key: "legion-handoff-0123"})
 	}
@@ -1607,7 +1660,7 @@ func TestAskReadsTheStateAndWhoClosedIt(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	resolved, err := client.Ask(context.Background(), "ask-resolved")
 	if want := (Ask{State: "resolved", ClosedBy: Actor{Kind: "session", ID: "ses_architect"}}); err != nil || resolved != want {
 		t.Fatalf("the resolved ask = %#v, %v; want %#v", resolved, err, want)
@@ -1637,7 +1690,7 @@ func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).Whoami(context.Background())
+	_, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).Whoami(context.Background())
 	var dispatchErr *Error
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("read handoff error = %T %v, want *dispatch.Error", err, err)
@@ -1653,7 +1706,7 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-10", Status: "todo", LastSeq: 3}, "testing")
+	_, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-10", Status: "todo", LastSeq: 3}, "testing")
 	var dispatchErr *Error
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("set status error = %T %v, want *dispatch.Error", err, err)
@@ -1671,7 +1724,7 @@ func TestClientBoundsEveryCall(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	client.timeout = 20 * time.Millisecond
 	_, err := client.IssueRow(context.Background(), "LEGION-11")
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -1718,7 +1771,7 @@ func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 	}}
 	defer base.CloseIdleConnections()
 
-	client := New(server.URL, BearerTransport(dispatchToken, base))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, base))
 	for _, key := range []string{"LEGION-12", "LEGION-13"} {
 		if _, err := client.IssueRow(context.Background(), key); err != nil {
 			t.Fatalf("read %s through its redirect: %v", key, err)
@@ -1807,7 +1860,7 @@ func TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list messages: %v", err)
 	}
@@ -1842,7 +1895,7 @@ func TestMessageBodiesSinceReadsACutBodyFromItsMessage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list messages: %v", err)
 	}
@@ -1874,7 +1927,7 @@ func TestMessageBodiesSincePassesOverADeletedMessage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
 		t.Fatalf("list messages beside a deleted one: %v", err)
 	}
@@ -1897,7 +1950,7 @@ func TestMessageBodiesSinceStillRefusesAStandingMessageWithNoBody(t *testing.T) 
 	}))
 	defer server.Close()
 
-	_, err := New(server.URL, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	_, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
 	if err == nil || !strings.Contains(err.Error(), "payload body is required") {
 		t.Fatalf("err = %v, want the refusal of a message.created event with no body", err)
 	}
@@ -1965,7 +2018,7 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	}))
 	defer server.Close()
 
-	events, err := New(server.URL, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7)
+	events, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7)
 	if err != nil {
 		t.Fatalf("read events: %v", err)
 	}
@@ -1983,7 +2036,7 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 		writeJSON(t, w, []map[string]any{{"seq": 7, "type": "comment.created"}})
 	}))
 	defer stuck.Close()
-	if _, err := New(stuck.URL, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7); err == nil || !strings.Contains(err.Error(), "non-ascending") {
+	if _, err := New(stuck.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7); err == nil || !strings.Contains(err.Error(), "non-ascending") {
 		t.Fatalf("a page at the sequence already read = %v, want refused", err)
 	}
 }
@@ -2191,14 +2244,16 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 				body   string
 			}{
 				{
-					name:   "a client made with no option",
-					client: func(url string) *HTTPClient { return New(url, BearerTransport(dispatchToken, nil)) },
-					body:   write.body,
+					name: "a client made with no option",
+					client: func(url string) *HTTPClient {
+						return New(url, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+					},
+					body: write.body,
 				},
 				{
 					name: "a client made WritesAs legion-daemon:EXAMPLE",
 					client: func(url string) *HTTPClient {
-						return New(url, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:EXAMPLE"))
+						return New(url, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:EXAMPLE"))
 					},
 					body: strings.Replace(write.body, daemonOfOther, `{"kind":"session","id":"legion-daemon:EXAMPLE"}`, 1),
 				},
@@ -2269,7 +2324,7 @@ func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
 			}))
 			defer server.Close()
 
-			events, err := New(server.URL, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7)
+			events, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).EventsAfter(context.Background(), "LEGION-1", 7)
 			var unread *EventLogError
 			if !errors.As(err, &unread) || unread.Event != 203 || unread.Seq != tc.seq || err.Error() != tc.text || events != nil {
 				t.Fatalf("EventsAfter = %d events, %#v; want an *EventLogError naming event 203, seq %d, with the text %q", len(events), err, tc.seq, tc.text)

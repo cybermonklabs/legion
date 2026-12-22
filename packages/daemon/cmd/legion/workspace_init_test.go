@@ -948,8 +948,8 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	}
 
 	// The shared clone's steps share one bound, read through programbound when the clone starts:
-	// in this binary what is left of its deadline, so it is read here first, no less than the
-	// clone's own.
+	// in this binary testwait.DefaultSpan, or what is left of its deadline where that comes first,
+	// so it is read here first, no less than the clone's own.
 	cloneBound := programbound.Of(&workspace.CloneBound)
 	started := time.Now()
 	code, stdout, stderr := v.answered(t, "the provisioning of LEGION-42", v.args("LEGION-42"))

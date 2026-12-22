@@ -958,9 +958,9 @@ func PutReport(w *leancodec.Writer, p workflow.Report) {
 	w.Bool(p.GitHubUnread)
 	w.Int64(p.Rating)
 	w.String(p.Reason)
-	w.Bool(p.MustRate)
 	w.Bool(p.OwnClaim)
 	PutAttestationRead(w, p.Read)
+	w.Int64(p.Place)
 }
 
 func GetReport(r *leancodec.Reader) workflow.Report {
@@ -969,8 +969,8 @@ func GetReport(r *leancodec.Reader) workflow.Report {
 		Verdict: r.String(), Summary: r.String(), ReturnTo: r.Int64(),
 		FailedTasks: leancodec.ReadList(r, (*leancodec.Reader).String), Body: r.String(),
 		Record: r.String(), Version: r.Int64(), Session: r.String(),
-		GitHubUnread: r.Bool(), Rating: r.Int64(), Reason: r.String(), MustRate: r.Bool(), OwnClaim: r.Bool(),
-		Read: GetAttestationRead(r)}
+		GitHubUnread: r.Bool(), Rating: r.Int64(), Reason: r.String(), OwnClaim: r.Bool(),
+		Read: GetAttestationRead(r), Place: r.Int64()}
 }
 
 func MarkReport(at int64, p workflow.Report) workflow.Report {
@@ -985,8 +985,8 @@ func MarkReport(at int64, p workflow.Report) workflow.Report {
 		Record:      leancodec.MarkString(at+15, p.Record), Version: leancodec.MarkInt64(at+16, p.Version),
 		Session: leancodec.MarkString(at+17, p.Session), GitHubUnread: leancodec.MarkBool(at+18, p.GitHubUnread),
 		Rating: leancodec.MarkInt64(at+19, p.Rating), Reason: leancodec.MarkString(at+20, p.Reason),
-		MustRate: leancodec.MarkBool(at+21, p.MustRate), OwnClaim: leancodec.MarkBool(at+22, p.OwnClaim),
-		Read: MarkAttestationRead(at+23, p.Read)}
+		OwnClaim: leancodec.MarkBool(at+21, p.OwnClaim),
+		Read:     MarkAttestationRead(at+22, p.Read), Place: leancodec.MarkInt64(at+23, p.Place)}
 }
 
 func PutAttestationRead(w *leancodec.Writer, a workflow.AttestationRead) {

@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -414,6 +416,7 @@ func (w *workflowRuntime) readLinksAtBoot(ctx context.Context) *intake.BootLinks
 		return nil
 	}
 	issues = slices.DeleteFunc(issues, func(issue record.Issue) bool { return !record.InWorkflow(issue) })
+	ctx = githubrate.WithCaller(ctx, callerBootLinks)
 	bounded, cancel := context.WithTimeout(ctx, bootLinksBound)
 	defer cancel()
 	unserved := unservedOnce(w.linkUnserved)

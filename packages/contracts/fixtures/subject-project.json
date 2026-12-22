@@ -23,9 +23,11 @@
     "notifications.envoy.context.>",
     "notifications.envoy.authority.repository.>",
     "notifications.envoy.authority.pass",
+    "notifications.envoy.authority.index",
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
+    "notifications.envoy.catchup.visibility",
     "notifications.envoy.retire.>",
     "$KV.envoy_transfers.>"
   ],
@@ -329,6 +331,7 @@
       "ok": true
     },
     { "subject": "notifications.envoy.authority.pass", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.authority.index", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.fanout.owner.0", "project": "_", "repo": "", "ok": true },
     {
       "subject": "notifications.envoy.deadletter.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
@@ -337,6 +340,7 @@
       "ok": true
     },
     { "subject": "notifications.envoy.agentinput.cut", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.catchup.visibility", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.context.sync", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.retire.17", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_transfers.ses_a", "project": "_", "repo": "", "ok": true },
