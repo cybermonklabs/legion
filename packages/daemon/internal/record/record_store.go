@@ -1092,9 +1092,10 @@ type Store interface {
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
-	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
-	// start queued for at on that run is still its claim's work.
-	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
+	// at, of task where it names one ("" for any), and whose task is neither held nor stopped
+	// (Postgres.StepStands): whether a delivery or a start queued for at, for task, on that run is
+	// still its claim's work.
+	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error)
 	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
 	// admission slot while no slot of the issue stands, by the task/run fence admission reads
 	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.

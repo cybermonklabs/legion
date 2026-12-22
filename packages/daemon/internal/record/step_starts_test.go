@@ -726,7 +726,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						return
 					}
 					for p, want := range map[phase.Phase]bool{tc.runsAs: true, phase.Reviewing: false} {
-						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p); err != nil || stands != want {
+						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p, ""); err != nil || stands != want {
 							t.Fatalf("whether the %s's step stands at %s %s = %t, %v; want %t", tc.role, p, when, stands, err, want)
 						}
 					}

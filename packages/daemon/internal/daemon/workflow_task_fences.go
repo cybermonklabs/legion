@@ -30,13 +30,16 @@ import (
 // issue in the phase it stood in: an operator suspension keeps a claim's queued task (supervise's
 // settle), so without it the operator's resume would send the run that is over's task into the
 // new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
-// A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
-// the one its claim's run stands on now (record.Store.RunOfClaim, the run the claim runs or last ran
-// at the task's generation, as the outbox's start fence reads it, startEntry) is work a later entry
-// has superseded, so it is dropped, which closes the window between the outbox's start fence and
-// the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
-// where the claim ran no run at that generation, or that run is of another task or role than the
-// task names.
+// A task that names a plan task (Delivery.PlanTask) stands only on a run of that task: the fence
+// reads the phase and the task on the one run (stepStandsIn, record.Store.StepStands), so a
+// claim's run of one task never stands for another task's work. A task that carries a phase entry
+// (Delivery.Entry) is held to it as well: one of an entry below the one its claim's run stands on
+// now (record.Store.RunOfClaim, the run the claim runs or last ran at the task's generation, as the
+// outbox's start fence reads it, startEntry) is work a later entry has superseded, so it is
+// dropped, which closes the window between the outbox's start fence and the delivery. That one
+// selected run is read only for such a task, and one that names a plan task, and the task is
+// dropped where the claim ran no run at that generation, or that run is of another task or role
+// than the task names, so its role and entry are read on the run of its own task.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
@@ -78,7 +81,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
 		if !stands && d.ID == "" {
@@ -220,11 +223,13 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 }
 
 // stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
-// for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
-// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
-// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
-// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
-// (outbox's supervise).
+// for, at phase at on run generation of issue, for plan task task ("" for none), still stands,
+// read in tx: the claim runs an open run there, of that task, whose task is neither held nor
+// stopped (record.Store.StepStands, which reads the phase and the task on the one run). Its two
+// judges are the supervisor's, of a delivery and of a start under the machine's lock
+// (workflowRuntime's stepStands, supervise.Deps.StepStands), and the outbox's, of a start row
+// before it acts (outboxStartStands). Each keeps the start that brings back a joined worker that
+// has reported (reportedJoinedStartStands) as a case of its own.
 //
 // The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
 // its run open while the issue has left its phases, and decides a task of the retro phase on its
@@ -240,7 +245,7 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // not handed the retro twice. The task stands only on the claim of the retro's own agent
 // (record.RunRetro.Agent): another claim of the role, a second agent of another task among them,
 // works no step of that retro.
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	if at == phase.Retro {
 		retro, err := records.RunRetro(ctx, tx, issue, generation)
 		if err != nil {
@@ -250,7 +255,7 @@ func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue st
 			return retro.Entry > 0 && retro.Agent == token, nil
 		}
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	return records.StepStands(ctx, tx, issue, generation, token, at, task)
 }
 
 // signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the

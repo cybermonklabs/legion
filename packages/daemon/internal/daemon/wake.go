@@ -968,7 +968,7 @@ func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue str
 	if !known {
 		return record.Run{}, "", false, nil
 	}
-	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at, "")
 	if err != nil || !stands {
 		return record.Run{}, "", false, err
 	}

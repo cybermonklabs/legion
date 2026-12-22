@@ -35,7 +35,7 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	stands := func(t *testing.T, tx pgx.Tx, token claim.Token, generation uint64, p phase.Phase) bool {
 		t.Helper()
-		got, err := records.StepStands(ctx, tx, issue.Key, generation, token, p)
+		got, err := records.StepStands(ctx, tx, issue.Key, generation, token, p, "")
 		must(t, err)
 		return got
 	}

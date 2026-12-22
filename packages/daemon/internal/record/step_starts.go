@@ -440,9 +440,9 @@ var phaseOrderSQL = builtSQL(func() string {
 // to the task's current join stands at its lead run's stored role's phase, or its lead plan step's
 // phase before that run starts, and ceases to stand when its own report is taken. Other runs keep
 // their stored role's phase. issue, generation, token and current are SQL expressions; taskMatches
-// is the condition on the run's task that follows them, empty for a reader with no selected task
-// (queuedStartStandsSQL writes the queued plan task's, where an empty name keeps legacy starts
-// claim-scoped).
+// is the condition on the run's task that follows them: the selected plan task's, where an empty
+// name keeps the check claim-scoped (StepStands for a delivery or a start, queuedStartStandsSQL for
+// a queued start, which keeps legacy starts so).
 func stepStandsFence(issue, generation, token, current, taskMatches string) string {
 	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
 		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
@@ -797,24 +797,27 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
 // StepStands says whether token runs an open run of issue at generation whose standing phase is at
-// and whose task is not held or stopped. A run at a join stands at the lead step's phase while its
-// own report remains untaken; another run's phase is the phase of its stored role (Run.Phase).
-// A run with no plan rows has no task row to hold. It is the shared check of whether a delivery or
-// a start queued for at, on generation, is still the work of its claim: the supervisor drops a
-// delivery, and refuses a start's launch, that it answers false for (supervise.Deps.StepStands,
-// the daemon's workflowRuntime.stepStands), and the outbox finishes a start row it answers false
-// for without acting. It reads the runs and the task rows, never the copy of the issue's phase.
-func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+// and whose task, task where it names one, is not held or stopped. A run at a join stands at the
+// lead step's phase while its own report remains untaken; another run's phase is the phase of its
+// stored role (Run.Phase). A run with no plan rows has no task row to hold. It is the shared check
+// of whether a delivery or a start queued for at, on generation, for task, is still the work of its
+// claim: the supervisor drops a delivery, and refuses a start's launch, that it answers false for
+// (supervise.Deps.StepStands, the daemon's workflowRuntime.stepStands), and the outbox finishes a
+// start row it answers false for without acting. The phase and the task are read on the one run,
+// as admission reads a queued start (queuedStartStandsSQL), so a claim's run of one task never
+// stands for another task's work; an empty task keeps the check claim-scoped. It reads the runs and
+// the task rows, never the copy of the issue's phase.
+func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	var stands bool
-	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
+	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at), task).Scan(&stands); err != nil {
 		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
 	}
 	return stands, nil
 }
 
 // stepStandsSQL reads the same task/run fence that admission and the slot wait apply to queued
-// starts (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
-var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
+// starts (queuedStartStandsSQL), with the selected plan task $5, "" for none.
+var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ` and ($5::text = '' or r.task = $5::text)`))
 
 // WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
 // slot while no slot of the issue stands (startWaitsForSlot, outboxInOrder's rule). The outbox

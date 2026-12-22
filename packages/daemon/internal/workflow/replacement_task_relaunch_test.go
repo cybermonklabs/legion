@@ -96,7 +96,7 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 		var stands bool
 		err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if stands, err = engine.store.StepStands(ctx, tx, root.Key, d.Generation, c.Token, d.Phase); err != nil || !stands {
+			if stands, err = engine.store.StepStands(ctx, tx, root.Key, d.Generation, c.Token, d.Phase, ""); err != nil || !stands {
 				return err
 			}
 			run, found, err := engine.store.RunOfClaim(ctx, tx, root.Key, d.Generation, c.Token)
