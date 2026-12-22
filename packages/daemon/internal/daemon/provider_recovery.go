@@ -33,13 +33,17 @@ func (w *workflowRuntime) providerErrorTurnEnded(c supervise.Claim, reason strin
 	go func() {
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassFacts), readyReleaseTimeout)
 		defer cancel()
-		if err := store.TransactScoped(ctx, w.pool, "decide recovery after a provider error", treelock.ForIssueIfRecorded(c.Issue),
-			func(ctx context.Context, tx pgx.Tx) error {
-				return w.decideProviderRecovery(ctx, tx, c, reason)
-			}); err != nil {
+		if err := w.runProviderRecoveryDecision(ctx, c, reason); err != nil {
 			w.log.Warn("decide claim recovery after a provider error", "claim", c.Token, "error", err)
 		}
 	}()
+}
+
+func (w *workflowRuntime) runProviderRecoveryDecision(ctx context.Context, c supervise.Claim, reason string) error {
+	return store.TransactScoped(ctx, w.pool, "decide recovery after a provider error", treelock.ForIssueIfRecorded(c.Issue),
+		func(ctx context.Context, tx pgx.Tx) error {
+			return w.decideProviderRecovery(ctx, tx, c, reason)
+		})
 }
 
 func (w *workflowRuntime) decideProviderRecovery(ctx context.Context, tx pgx.Tx, c supervise.Claim, reason string) error {
@@ -67,7 +71,7 @@ func (w *workflowRuntime) decideProviderRecovery(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return err
 	}
-	hold := record.RecoveryHeld(*issue, members, record.RecoveryStops{})
+	hold := record.RecoveryHeld(*issue, members, w.recoveryStops)
 	if hold.MissingRoot != "" {
 		w.recoveryRootMissing(issue.Key, hold.MissingRoot)
 	}
@@ -82,40 +86,55 @@ func (w *workflowRuntime) decideProviderRecovery(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return err
 	}
-	// A legacy notice queued while work was stopped did not run a step.
-	due, step := record.ProviderErrorDue(mark, found && mark.Step > 0, c.ProviderErrorRun, c.ProviderErrorAt, c.CleanTurnAt)
+	due, step := record.ProviderErrorDue(mark, found, c.ProviderErrorRun, c.ProviderErrorAt, c.CleanTurnAt)
 	switch due {
 	case record.DueNothing:
 		return nil
 	case record.DueStep:
 		return record.EnqueueRecovery(ctx, tx, w.records, *issue, c.Token, c.Role, record.RecoveryProviderErrors, step, 0, at)
 	case record.DueAsToday:
-		if c.ProviderErrorRun != record.ProviderErrorThreshold {
-			return nil
-		}
 		if mark.Outcome == record.RecoverySpent {
+			if c.ProviderErrorRun != record.ProviderErrorThreshold {
+				return nil
+			}
 			return w.providerRecoveryNotice(ctx, tx, *issue, c, reason, at)
+		}
+		if c.ProviderErrorRun < record.ProviderErrorThreshold {
+			return nil
 		}
 	}
 	return w.spendProviderRecovery(ctx, tx, *issue, c, providerRecoveryReason(reason, mark), at)
 }
 
-// spendProviderRecovery is a single write decision: no controller means no
-// spend, no architect notice and no controller notice. Only the spend winner
-// writes notices, and only a queued controller notice records an outage tell.
+// spendProviderRecovery writes the notices only if this decision wins the
+// spend. An outage already told to the controller can still tell its architect.
 func (w *workflowRuntime) spendProviderRecovery(ctx context.Context, tx pgx.Tx, issue record.Issue, c supervise.Claim, reason string, at time.Time) error {
-	session, err := w.records.ControllerSession(ctx, tx, issue.Project)
-	if err != nil || session == "" {
-		return err
-	}
-	won, err := w.records.SpendRecovery(ctx, tx, c.Token, record.RecoveryProviderErrors, at)
-	if err != nil || !won {
-		return err
-	}
-	return w.providerRecoveryNotice(ctx, tx, issue, c, reason, at)
+	return w.writeProviderRecoveryNotice(ctx, tx, issue, c, reason, at, true)
 }
 
 func (w *workflowRuntime) providerRecoveryNotice(ctx context.Context, tx pgx.Tx, issue record.Issue, c supervise.Claim, reason string, at time.Time) error {
+	return w.writeProviderRecoveryNotice(ctx, tx, issue, c, reason, at, false)
+}
+
+func (w *workflowRuntime) writeProviderRecoveryNotice(ctx context.Context, tx pgx.Tx, issue record.Issue, c supervise.Claim, reason string, at time.Time, spend bool) error {
+	// A tree-scoped decision must retry under the exclusive project barrier
+	// before any claim's mark, notice, or receipt is written.
+	told, err := w.records.ProviderOutageTold(ctx, tx, c.Project, c.Token)
+	if err != nil {
+		return err
+	}
+	if !told {
+		session, err := w.records.ControllerSession(ctx, tx, issue.Project)
+		if err != nil || session == "" {
+			return err
+		}
+	}
+	if spend {
+		won, err := w.records.SpendRecovery(ctx, tx, c.Token, record.RecoveryProviderErrors, at)
+		if err != nil || !won {
+			return err
+		}
+	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
 	if !claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree) {
 		row, err := record.NewOutboxRow(issue.Key, notice, at)
@@ -126,9 +145,8 @@ func (w *workflowRuntime) providerRecoveryNotice(ctx context.Context, tx pgx.Tx,
 			return err
 		}
 	}
-	told, err := w.records.ProviderOutageTold(ctx, tx, c.Project, c.Token)
-	if err != nil || told {
-		return err
+	if told {
+		return nil
 	}
 	controller := record.ControllerNotice(notice)
 	controller.Claim = intake.NamedClaim(c)

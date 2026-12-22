@@ -56,6 +56,7 @@ type Admission struct {
 	// names none (config.Config.StalledTreeNotice).
 	stalledTreeNotice   time.Duration
 	recoveryRootMissing func(issue, root string)
+	recoveryStops       record.RecoveryStops
 
 	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
 	// waitsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
@@ -212,6 +213,11 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 // UseRecoveryRootMissing sets the daemon's shared log for missing tree roots.
 func (a *Admission) UseRecoveryRootMissing(log func(issue, root string)) {
 	a.recoveryRootMissing = log
+}
+
+// UseRecoveryStops installs the workflow's stop predicates before admission runs.
+func (a *Admission) UseRecoveryStops(stops record.RecoveryStops) {
+	a.recoveryStops = stops
 }
 
 // ReportCapabilities registers open, whose answer every tick controller notice carries as its
@@ -1095,10 +1101,12 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if notice.Kind == record.TickNotice && a.openCapabilities != nil {
 		notice.OpenCapabilities = a.openCapabilities()
 	}
-	if err := a.enqueue(ctx, tx, issue, notice, dueAt); err != nil {
-		return false, err
+	row, err := record.NewOutboxRow(issue, notice, dueAt)
+	if err != nil {
+		return false, fmt.Errorf("build %s outbox row for %s: %w", notice.OutboxKind(), issue, err)
 	}
-	return true, nil
+	id, err := a.store.EnqueueID(ctx, tx, row)
+	return err == nil && id > 0, err
 }
 
 // TellController queues a controller notice in the caller's transaction and

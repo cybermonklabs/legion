@@ -1,10 +1,6 @@
 package record
 
-import (
-	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
-)
+import "time"
 
 // RecoveryCase identifies one ladder per claim. All provider failures of a phase
 // worker share the failed-worker case, even when the next launch fails differently.
@@ -41,8 +37,9 @@ type RecoveryMark struct {
 }
 
 type RecoveryRef struct {
-	Case RecoveryCase `json:"case"`
-	Step int          `json:"step"`
+	Case         RecoveryCase `json:"case"`
+	Step         int          `json:"step"`
+	FailedLaunch uint64       `json:"failedLaunch,omitempty"` // Only for failed-worker.
 }
 
 func RecoveryLadder(c RecoveryCase) []SuperviseOp {
@@ -179,7 +176,7 @@ func RecoveryHeld(issue Issue, members []Issue, stops RecoveryStops) RecoveryHol
 	var hold RecoveryHold
 	if reason := stops.stopReason(&issue); reason != "" {
 		hold.Reason = "the issue is " + reason
-	} else if issue.Phase == phase.Done || issue.Status == DoneStatus || issue.Status == "triage" || issue.Status == "icebox" {
+	} else if issue.Status == DoneStatus || issue.Status == "triage" || issue.Status == "icebox" {
 		hold.Reason = "the issue's work has ended"
 	}
 	if issue.Tree == "" || issue.Key == issue.Tree {

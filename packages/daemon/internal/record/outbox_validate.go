@@ -296,6 +296,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if value.Tree == "" || !claim.IsRole(value.Role) {
 				return fmt.Errorf("a supervise recovery requires a tree and role")
 			}
+			if ref.Case == RecoveryFailedWorker {
+				if value.Claim == "" || value.Generation == 0 || value.Entry <= 0 || ref.FailedLaunch == 0 {
+					return fmt.Errorf("a failed-worker recovery requires its claim, issue generation, numbered entry and failed launch")
+				}
+			} else if ref.FailedLaunch != 0 || value.PlanTask != "" || value.Entry != 0 {
+				return fmt.Errorf("only failed-worker recovery carries a failed launch, plan task and entry")
+			}
+			if value.Task != "" {
+				return fmt.Errorf("a recovery carries no task text")
+			}
 		}
 		if err := value.validateObligation(); err != nil {
 			return err

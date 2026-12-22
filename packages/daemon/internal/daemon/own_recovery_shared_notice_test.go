@@ -61,7 +61,7 @@ func testOwnRecoverySharedOutage(t *testing.T) {
 	bStep := rows.steps[1]
 	bStep.wantRef(t, "claim B's next error after compaction", "provider-errors", 2)
 	bLaunches := len(r.rt.launchesOf(b.Token))
-	bFresh := r.fresh(b, bStep, bLaunches)
+	bFresh := r.fresh(b, bStep, bLaunches, bShim)
 	mark = r.wantMark(b.Token, "provider-errors", 2, "fresh_session", "ran")
 	r.clock.advanceTo(mark.ended.Add(time.Second))
 	r.renewProviderOutage(bFresh, bStep)

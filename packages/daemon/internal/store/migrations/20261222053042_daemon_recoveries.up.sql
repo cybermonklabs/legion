@@ -15,13 +15,13 @@
 create table recoveries (
   claim text not null,
   recovery text not null,
-  step smallint not null,
-  op text not null,
-  outcome text not null,
+  step smallint,
+  op text,
+  outcome text,
   refusal text not null default '',
   acting_launch bigint not null default 0,
   failed_launch bigint not null default 0,
-  queued_at timestamptz not null,
+  queued_at timestamptz,
   ended_at timestamptz,
   told_at timestamptz,
   primary key (claim, recovery)

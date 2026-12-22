@@ -56,6 +56,7 @@ type workflowRuntime struct {
 	dispatch         dispatch.Client
 	recoveryRootOnce sync.Once
 	missingRoots     *intake.RecentKeys[string]
+	recoveryStops    record.RecoveryStops
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
@@ -566,7 +567,7 @@ type workflowRuntime struct {
 //
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, recoveryStops record.RecoveryStops) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -633,6 +634,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
+		recoveryStops: recoveryStops,
 	}
 	// A read of a default branch GitHub's rate limit refuses, answered from the branch held, is
 	// logged and read again once the limit has passed, wherever it is made.
@@ -707,6 +709,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	engineCfg.MessageMarked = w.messageMarked
 	engineCfg.RecoveryRootMissing = w.recoveryRootMissing
+	engineCfg.RecoveryStops = w.recoveryStops
 	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
@@ -725,6 +728,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.admission.UseRecoveryRootMissing(w.recoveryRootMissing)
+	w.admission.UseRecoveryStops(w.recoveryStops)
 	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
 	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
 	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,

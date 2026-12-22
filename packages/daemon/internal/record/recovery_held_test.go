@@ -106,8 +106,8 @@ func TestRecoveryHeldReadsTheIssueTheRootAndBacklogBetween(t *testing.T) {
 			members: []Issue{root}, wantHeld: true,
 		},
 		{
-			name: "the subject is done by phase", issue: childDone,
-			members: []Issue{root, childDone}, wantHeld: true,
+			name: "a done phase alone is not a terminal issue status", issue: childDone,
+			members: []Issue{root, childDone},
 		},
 		{
 			name: "legacy linger on an open root does not stop its own work", issue: rootLingering, members: []Issue{rootLingering},

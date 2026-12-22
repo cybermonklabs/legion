@@ -2772,10 +2772,15 @@ type ClaimFailed struct {
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
 
 // RecoveryRefused is a refusal from a real failed-worker recovery effect. A skipped effect
-// does not make this fact. The failed launch and entry are those read before the effect.
+// does not make this fact. The executor carries the failed run identity from the queued row.
 type RecoveryRefused struct {
-	Failed  ClaimFailed
-	Refusal string
+	Failed   ClaimFailed
+	Refusal  string
+	Tree     string
+	PlanTask string
+	// Complete settles the mark and leased row after the workflow has locked and validated
+	// the exact failure, before the core steps. It shares the workflow's transaction.
+	Complete func(context.Context, pgx.Tx) error `json:"-"`
 }
 
 func (f RecoveryRefused) namedIssue() (string, bool) { return f.Failed.Issue, true }

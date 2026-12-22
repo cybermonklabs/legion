@@ -27,7 +27,7 @@ func testOwnRecoveryOpenChildCases(t *testing.T) {
 		{name: "a middle issue in icebox", status: "icebox", at: phase.Admitted},
 		{name: "a middle issue in done", status: "done", at: phase.Done},
 		{name: "a middle issue in triage", status: "triage", at: phase.Admitted},
-		{name: "a middle issue outside the workflow", status: "in_progress", at: phase.Done},
+		{name: "a middle issue outside the workflow", status: "todo", at: phase.Done},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,7 +50,7 @@ func testOwnRecoveryOpenChildCases(t *testing.T) {
 			r.seed(child, worker)
 			r.board.place(child.Key, child.DispatchStatus, ancestor.Key, true)
 			r.boot()
-			r.dialShim(pauseRigBootToken(worker.Token))
+			sh := r.dialShim(pauseRigBootToken(worker.Token))
 
 			// Set the standing after boot, without delivering a status or label
 			// action that could close the child's work. No Part B stop decision
@@ -88,7 +88,7 @@ func testOwnRecoveryOpenChildCases(t *testing.T) {
 					failed.State, failed.FailureCause, failed.Generation, failed.Session, worker.Generation, worker.Session)
 			}
 			// Release the row, wait for the new launch, and register its session.
-			fresh := r.fresh(failed, row, len(r.rt.launchesOf(worker.Token)))
+			fresh := r.fresh(failed, row, len(r.rt.launchesOf(worker.Token)), sh)
 			wantRecoveredOpenChild(t, r, failed, fresh)
 		})
 	}

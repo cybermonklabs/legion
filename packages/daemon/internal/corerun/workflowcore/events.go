@@ -19,6 +19,8 @@ import (
 // it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
 type EventsRunner interface {
 	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
+	ApplyPreparedIn(ctx context.Context, tx pgx.Tx, subject, key string,
+		prepare func(context.Context, pgx.Tx) (composed.WorkflowEvent, error)) (corerun.Result[composed.WorkflowEffect], error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each
@@ -54,13 +56,20 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
 }
 
-func (e Events) WorkerFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, key string, run record.Run, stopped bool, reason string) (bool, error) {
-	failed, err := e.core.openRunOf(ctx, tx, issue, run, newOpenRunReads())
-	if err != nil {
-		return false, err
-	}
-	event := workflow.NewWorkerFailed(TimeOf(e.core.flow.Now()), workflow.WorkerFailure{Run: failed, Stopped: stopped, Reason: reason})
-	result, err := e.runner.ApplyIn(ctx, tx, issue.Key, key, Event(issue.Key, event))
+func (e Events) WorkerFailed(ctx context.Context, tx pgx.Tx, subject, key string, stopped bool, reason string,
+	prepare func(context.Context, pgx.Tx) (record.Issue, record.Run, error)) (bool, error) {
+	result, err := e.runner.ApplyPreparedIn(ctx, tx, subject, key, func(ctx context.Context, tx pgx.Tx) (composed.WorkflowEvent, error) {
+		issue, run, err := prepare(ctx, tx)
+		if err != nil {
+			return composed.WorkflowEvent{}, err
+		}
+		failed, err := e.core.openRunOf(ctx, tx, issue, run, newOpenRunReads())
+		if err != nil {
+			return composed.WorkflowEvent{}, err
+		}
+		event := workflow.NewWorkerFailed(TimeOf(e.core.flow.Now()), workflow.WorkerFailure{Run: failed, Stopped: stopped, Reason: reason})
+		return Event(subject, event), nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("apply worker failure %s: %w", key, err)
 	}

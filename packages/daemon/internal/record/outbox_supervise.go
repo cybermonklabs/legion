@@ -40,12 +40,9 @@ type SuperviseRequest struct {
 	Role claim.Role  `json:"role"`
 	// Recovery is the bounded recovery step; it belongs only to compact and fresh_session.
 	Recovery *RecoveryRef `json:"recovery,omitempty"`
-	// Claim is the claim the row names and acts on, wherever that claim is not Role's own token:
-	// every writer names it through SuperviseClaimNamed, which leaves it empty for the role's own,
-	// so a start of an agent whose name no role has (`…-implementer-2`), a row of a walk over every
-	// claim of an issue (workflow's claimTargets), a pause's stop (pause.StopRow) and a start of a
-	// step's worker that is not its role's own claim each name theirs. A row that names none stands
-	// for Role's own token (ClaimOf), so a row of a role's own claim carries no claim key.
+	// Claim is the claim the row acts on. SuperviseClaimNamed omits the role's own token,
+	// except that a failed-worker recovery always names its claim. A row that names none
+	// stands for the role's own token (ClaimOf).
 	// Numbered agents and keyed agents alike can need Claim. validateOutboxPayload checks a named
 	// claim against ClaimIssue. A release before this field refuses a row that carries it
 	// (DisallowUnknownFields), so a rollback past this field needs no such row queued.
@@ -57,9 +54,9 @@ type SuperviseRequest struct {
 	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
 	// rows, and of the task that merges for the start of the retro beside the merge of such a run
 	// (workflow's handRetroTask); Task is that start's text, whose owner's part the send rewrites
-	// with that task's text in force (workflow.SentTask). Every other request names none: a start
-	// of a run with no plan rows, the retro after a close, every other op, and a row the release
-	// before wrote. EnqueueStart takes out only a pending start of a phase of the same plan task,
+	// with that task's text in force (workflow.SentTask). A failed-worker recovery carries only
+	// its task id when the run has plan rows, never that text. EnqueueStart takes out only
+	// a pending start of a phase of the same plan task,
 	// one that names none, or one of a task the plan no longer holds, so the starts of two tasks'
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
@@ -124,9 +121,9 @@ type SuperviseRequest struct {
 	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
 	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
 	// the row's fence and provenance; the delivery itself uses entry zero.
-	// Entry is zero for an operation that hands no numbered entry's work, including a plain
-	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
-	// and a start queued only for design news.
+	// A failed-worker recovery carries the failed run's entry without delivering it to a claim.
+	// A plain architect start, a production check look, a pod wake, a cancelled idle release's
+	// resume, and a start queued only for design news carry no numbered entry.
 	Entry int64 `json:"entry,omitempty"`
 	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
 	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its

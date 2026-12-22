@@ -204,7 +204,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil {
 		return intake.Result{}, err
 	}
-	working := s.standsAt()
+	at, working := s.at(), s.standsAt()
+	if s.plan == nil {
+		at, working = issue.Phase, record.StandsAt(*issue)
+	}
 	failure := noticeFailure(fact)
 	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
 	if err != nil {
@@ -222,7 +225,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: at, Failure: failure,
 			Reason: reason + owed})
 	}
 	// Of two claims of one role, only the claim of the step's run can fail that step.
@@ -234,10 +237,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, nil
 		}
 		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", token, fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: at, Failure: failure,
 			Reason: reason})
 	}
-	if s.at() == phase.Held || s.walk.State == record.TaskStopped {
+	if at == phase.Held || s.walk.State == record.TaskStopped {
 		return intake.Result{}, nil
 	}
 	run, found, err := e.failedWorkerRun(ctx, tx, s, fact, token)
@@ -249,7 +252,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if !found {
 			return intake.Result{}, nil
 		}
-		live, err := e.failedLaunchHere(ctx, tx, token, fact)
+		live, err := e.failedLaunchHere(ctx, tx, run, fact.Launch)
 		if err != nil || !live {
 			return intake.Result{}, err
 		}
@@ -267,18 +270,21 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		case record.DueNothing:
 			return intake.Result{}, nil
 		case record.DueStep:
-			if !hold.Held() {
-				return intake.Result{}, record.EnqueueRecovery(ctx, tx, e.store, *issue, token, fact.Role,
-					record.RecoveryFailedWorker, 1, fact.Launch, e.now())
+			if !hold.Held() && run.Entry.Entry > 0 {
+				return intake.Result{}, record.EnqueueFailedWorkerRecovery(ctx, tx, e.store, *issue, run, s.taskID.String(), fact.Launch, e.now())
 			}
 		}
 	}
 	if found {
-		return intake.Result{}, e.finishWorkerFailure(ctx, tx, *issue, run, token, fact, hold.Held(), "")
+		if fact.Launch == 0 {
+			fact.Run, fact.Entry = run.Ref.Generation(), run.Entry.Entry
+		}
+		return intake.Result{}, e.finishWorkerFailure(ctx, tx, token, fact, hold.Held(), "",
+			func(context.Context, pgx.Tx) (record.Issue, record.Run, error) { return *issue, run, nil })
 	}
 	// An old failure fact without a counted run can still name the worker's cause, but
 	// it cannot identify a run for the core to end.
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, workerFailureNotice(fact, s.at(), ""))
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, workerFailureNotice(fact, at, ""))
 }
 
 func eligibleWorkerRecovery(fact intake.ClaimFailed) bool {
@@ -313,8 +319,9 @@ func (e *Engine) failedWorkerRun(ctx context.Context, tx pgx.Tx, s TaskScope, fa
 		return record.Run{}, false, err
 	}
 	place, placed := s.walk.runPlace(fact.Role)
+	var exact record.Run
 	for _, run := range runs {
-		if run.Ref.Generation() != s.issue.Generation || run.Ref.Task() != s.taskID || run.Claim != token || run.Role != fact.Role {
+		if run.Ref.Generation() != s.issue.Generation || s.plan != nil && run.Ref.Task() != s.taskID || run.Claim != token || run.Role != fact.Role {
 			continue
 		}
 		if placed && run.Ref.Place() != place {
@@ -323,81 +330,170 @@ func (e *Engine) failedWorkerRun(ctx context.Context, tx pgx.Tx, s TaskScope, fa
 		if fact.Entry != 0 && run.Entry.Entry != fact.Entry {
 			continue
 		}
-		return run, true, nil
+		if exact.Mark == record.RunOpen {
+			return record.Run{}, false, nil
+		}
+		exact = run
 	}
-	return record.Run{}, false, nil
+	return exact, exact.Mark == record.RunOpen, nil
 }
 
-func (e *Engine) failedLaunchHere(ctx context.Context, tx pgx.Tx, token claim.Token, fact intake.ClaimFailed) (bool, error) {
-	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})
+func (e *Engine) failedLaunchHere(ctx context.Context, tx pgx.Tx, run record.Run, launch uint64) (bool, error) {
+	claims, err := e.store.RoleClaims(ctx, tx, []claim.Token{run.Claim})
 	if err != nil {
 		return false, err
 	}
-	held := claims[token]
-	return held != nil && held.RunsNothing() && held.Launch == fact.Launch &&
-		(fact.Entry == 0 || held.GivenEntryOf(fact.Role) == fact.Entry), nil
+	held := claims[run.Claim]
+	if held == nil || !held.RunsNothing() || held.Launch != launch {
+		return false, nil
+	}
+	given := held.GivenEntryOf(run.Role)
+	return given == 0 || run.Entry.Entry == 0 || given == run.Entry.Entry, nil
 }
 
-// recoveryRefused runs only after a real effect refuses. A stale launch or entry fails the
-// executor's transaction; finishing that row without a failure decision would lose the outcome.
+// RecoveryWorkerRun reads the exact numbered run of the failed worker. A pointer to an
+// empty task requires no recorded plan; nil is for a direct RecoveryRefused fact that
+// supplies the exact claim and entry but did not go through the outbox.
+func RecoveryWorkerRun(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue,
+	token claim.Token, role claim.Role, task *string, entry int64) (record.Run, bool, error) {
+	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.Run{}, false, err
+	}
+	var boundTask record.TaskID
+	if task != nil {
+		if (*task == "") != (stored == nil) {
+			return record.Run{}, false, nil
+		}
+		if stored != nil {
+			row, found := stored.TaskOf(*task)
+			if !found {
+				return record.Run{}, false, nil
+			}
+			boundTask = row.ID
+		}
+	}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return record.Run{}, false, err
+	}
+	var exact record.Run
+	for _, run := range runs {
+		if run.Ref.Generation() != issue.Generation || run.Claim != token || run.Role != role ||
+			run.Entry.Entry != entry || boundTask.String() != "" && run.Ref.Task() != boundTask {
+			continue
+		}
+		if exact.Mark == record.RunOpen {
+			return record.Run{}, false, nil
+		}
+		exact = run
+	}
+	if exact.Mark != record.RunOpen {
+		return record.Run{}, false, nil
+	}
+	if stored == nil {
+		return exact, issue.Phase != phase.Held && issue.RunsAt(record.StandsAt(issue), role), nil
+	}
+	s, found := scopeOn(issue, stored, exact.Ref.Task().String())
+	if !found || s.at() == phase.Held || s.walk.State == record.TaskStopped || !issue.RunsAt(s.standsAt(), role) {
+		return record.Run{}, false, nil
+	}
+	place, placed := s.walk.runPlace(role)
+	return exact, placed && exact.Ref.Place() == place, nil
+}
+
+// recoveryRefused runs only after a real effect refuses. If the exact failure no longer
+// stands, the executor must not finish the row as a settled refusal.
 func (e *Engine) recoveryRefused(ctx context.Context, tx pgx.Tx, fact intake.RecoveryRefused) error {
 	failed := fact.Failed
 	stale := fmt.Errorf("cannot apply recovery refusal for %s's %s at launch %d, run %d, entry %d: no exact live failed worker",
 		failed.Issue, failed.Role, failed.Launch, failed.Run, failed.Entry)
-	if fact.Refusal == "" || failed.Launch == 0 || failed.Run == 0 || failed.Entry == 0 || !eligibleWorkerRecovery(failed) {
+	if fact.Refusal == "" || failed.Launch == 0 || failed.Run == 0 || failed.Entry <= 0 || !eligibleWorkerRecovery(failed) {
 		return stale
 	}
-	issue, err := e.store.Issue(ctx, tx, failed.Issue)
-	if err != nil {
-		return err
-	}
-	if issue == nil {
+	if fact.Complete != nil && (failed.Claim == "" || fact.Tree == "") {
 		return stale
 	}
-	token, err := claimOf(*issue, failed.Role, failed.Claim)
-	if err != nil {
-		return err
+	token := failed.Claim
+	if token == "" {
+		hint, err := e.store.Issue(ctx, tx, failed.Issue)
+		if err != nil {
+			return err
+		}
+		if hint == nil {
+			return stale
+		}
+		token, err = claimOf(*hint, failed.Role, failed.Claim)
+		if err != nil {
+			return err
+		}
 	}
-	s, err := e.scopeOfRole(ctx, tx, *issue, failed.Role, failed.Claim)
-	if err != nil {
-		return err
+	prepare := func(ctx context.Context, tx pgx.Tx) (record.Issue, record.Run, error) {
+		issue, err := e.store.Issue(ctx, tx, failed.Issue)
+		if err != nil {
+			return record.Issue{}, record.Run{}, err
+		}
+		if issue == nil || issue.Generation != failed.Run || fact.Tree != "" && issue.Tree != fact.Tree {
+			return record.Issue{}, record.Run{}, stale
+		}
+		bound, err := claimOf(*issue, failed.Role, token)
+		if err != nil {
+			return record.Issue{}, record.Run{}, err
+		}
+		if claimIssue, valid := token.IssueKey(); bound != token || !valid || claimIssue != issue.Key {
+			return record.Issue{}, record.Run{}, stale
+		}
+		var task *string
+		if fact.Complete != nil || fact.PlanTask != "" {
+			task = &fact.PlanTask
+		}
+		run, found, err := RecoveryWorkerRun(ctx, tx, e.store, *issue, token, failed.Role, task, failed.Entry)
+		if err != nil {
+			return record.Issue{}, record.Run{}, err
+		}
+		if !found {
+			return record.Issue{}, record.Run{}, stale
+		}
+		hold, err := e.workerRecoveryHold(ctx, tx, *issue)
+		if err != nil {
+			return record.Issue{}, record.Run{}, err
+		}
+		if hold.Held() {
+			return record.Issue{}, record.Run{}, stale
+		}
+		project, _ := token.Project() // claimOf checked the project above.
+		state, found, err := record.LockRecoveryClaim(ctx, tx, token, project, issue.Key, issue.Tree, failed.Role, failed.Launch)
+		if err != nil {
+			return record.Issue{}, record.Run{}, err
+		}
+		if !found || !supervise.RunsNothingState(state) {
+			return record.Issue{}, record.Run{}, stale
+		}
+		if fact.Complete != nil {
+			if err := fact.Complete(ctx, tx); err != nil {
+				return record.Issue{}, record.Run{}, err
+			}
+		}
+		return *issue, run, nil
 	}
-	run, found, err := e.failedWorkerRun(ctx, tx, s, failed, token)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return stale
-	}
-	live, err := e.failedLaunchHere(ctx, tx, token, failed)
-	if err != nil {
-		return err
-	}
-	if !live {
-		return stale
-	}
-	hold, err := e.workerRecoveryHold(ctx, tx, *issue)
-	if err != nil {
-		return err
-	}
-	return e.finishWorkerFailure(ctx, tx, *issue, run, token, failed, hold.Held(), fact.Refusal)
+	return e.finishWorkerFailure(ctx, tx, token, failed, false, fact.Refusal, prepare)
 }
 
-func (e *Engine) finishWorkerFailure(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run, token claim.Token,
-	failed intake.ClaimFailed, stopped bool, refusal string) error {
-	if failed.Launch == 0 {
-		failed.Run, failed.Entry = run.Ref.Generation(), run.Entry.Entry
-	}
+func (e *Engine) finishWorkerFailure(ctx context.Context, tx pgx.Tx, token claim.Token, failed intake.ClaimFailed, stopped bool,
+	refusal string, prepare func(context.Context, pgx.Tx) (record.Issue, record.Run, error)) error {
 	key := workerFailureKey(failed, token)
-	notice := workerFailureNotice(failed, issue.Phase, refusal)
-	if at, ok := run.Phase(); ok {
-		notice.Phase = at
-	}
 	reason := deathReason(failed, false)
 	if refusal != "" {
 		reason = strings.TrimPrefix(reason+"; fresh session refused: "+deathSentence(refusal), "; ")
 	}
-	decided, err := e.coreEvents.WorkerFailed(ctx, tx, issue, key, run, stopped, reason)
+	var issue record.Issue
+	var run record.Run
+	decided, err := e.coreEvents.WorkerFailed(ctx, tx, failed.Issue, key, stopped, reason,
+		func(ctx context.Context, tx pgx.Tx) (record.Issue, record.Run, error) {
+			var err error
+			issue, run, err = prepare(ctx, tx)
+			return issue, run, err
+		})
 	if err != nil || !decided {
 		if err == nil && refusal != "" {
 			err = fmt.Errorf("workflow core did not apply recovery refusal %s", key)
@@ -414,6 +510,11 @@ func (e *Engine) finishWorkerFailure(ctx context.Context, tx pgx.Tx, issue recor
 	if _, err := e.store.MarkProcessed(ctx, tx, "worker-failure", key); err != nil {
 		return err
 	}
+	at, ok := run.Phase()
+	if !ok {
+		at = issue.Phase
+	}
+	notice := workerFailureNotice(failed, at, refusal)
 	return e.notice(ctx, tx, issue.Key, notice)
 }
 

@@ -343,7 +343,7 @@ func TestAProviderErrorsNoticeOnStoppedWorkLeavesTheFirstStepAvailable(t *testin
 	report := seedProviderErrorRun(t, st, supervise.Claim{Token: mustClaimToken(t, issue.Key, claim.RoleImplementer),
 		Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		ProviderErrorRun: record.ProviderErrorThreshold, ProviderErrorAt: toldAt})
-	decide := func() record.RecoveryMark {
+	decide := func() (record.RecoveryMark, bool) {
 		t.Helper()
 		var mark record.RecoveryMark
 		var found bool
@@ -355,24 +355,43 @@ func TestAProviderErrorsNoticeOnStoppedWorkLeavesTheFirstStepAvailable(t *testin
 				var err error
 				mark, found, err = records.RecoveryMark(ctx, tx, report.Token, record.RecoveryProviderErrors)
 				return err
-			}); err != nil || !found {
-			t.Fatalf("read the recovery mark after the decision: found %t, err %v", found, err)
+			}); err != nil {
+			t.Fatalf("decide recovery on the report: %v", err)
 		}
-		return mark
+		return mark, found
 	}
-	if mark := decide(); mark.Step != 0 || mark.Outcome != "" || !mark.ToldAt.Equal(toldAt) {
-		t.Fatalf("the legacy notice recorded %+v, want the queued notice with no step or outcome", mark)
+	receipt := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := pool.QueryRow(ctx, `select told_at from recoveries where claim = $1 and recovery = 'provider-errors'
+			and outcome is null and step is null and op is null and queued_at is null`, string(report.Token)).Scan(&at); err != nil {
+			t.Fatalf("read the standalone receipt: %v", err)
+		}
+		return at
+	}
+	if _, found := decide(); found || !receipt().Equal(toldAt) {
+		t.Fatalf("a controller notice was queued at %s; want a standalone receipt and no recovery mark", toldAt)
+	}
+	if err := store.TransactScoped(ctx, pool, "try to spend only a provider notice receipt", treelock.ForClaims(string(report.Token)),
+		func(ctx context.Context, tx pgx.Tx) error {
+			won, err := records.SpendRecovery(ctx, tx, report.Token, record.RecoveryProviderErrors, now)
+			if won {
+				t.Error("the notice receipt wrongly spent a recovery step")
+			}
+			return err
+		}); err != nil {
+		t.Fatal(err)
 	}
 	now = now.Add(time.Second)
-	if mark := decide(); !mark.ToldAt.Equal(toldAt) {
-		t.Fatalf("a duplicate while the controller notice still waits changed ToldAt to %s, want %s", mark.ToldAt, toldAt)
+	if _, found := decide(); found || !receipt().Equal(toldAt) {
+		t.Fatalf("a duplicate while the controller notice still waits changed the original receipt at %s", toldAt)
 	}
 
 	issue.Status, issue.DispatchStatus, issue.Phase = "in_progress", "in_progress", phase.Implementing
 	issue.Generation++
 	issue.LingerUntil = nil
 	putOutboxIssue(t, pool, records, issue)
-	if mark := decide(); mark.Step != 1 || mark.Op != "compact" || mark.Outcome != record.RecoveryQueued || !mark.ToldAt.Equal(toldAt) {
+	if mark, found := decide(); !found || mark.Step != 1 || mark.Op != "compact" || mark.Outcome != record.RecoveryQueued || !mark.ToldAt.Equal(toldAt) {
 		t.Fatalf("recovery after re-admission recorded %+v, want step 1 queued and the original notice kept", mark)
 	}
 	var notices, steps int

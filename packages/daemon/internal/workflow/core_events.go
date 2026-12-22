@@ -20,9 +20,10 @@ type CoreEvents interface {
 	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
 	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
 	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
-	// WorkerFailed applies a supervisor's failure to one exact open run, and reports whether
-	// the core ended it. stopped forbids a new start, not the recorded failure.
-	WorkerFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, key string, run record.Run, stopped bool, reason string) (bool, error)
+	// WorkerFailed prepares the exact open run under the composition and subject locks, then
+	// applies its failure and reports whether the core ended it. stopped forbids a new start.
+	WorkerFailed(ctx context.Context, tx pgx.Tx, issue, key string, stopped bool, reason string,
+		prepare func(context.Context, pgx.Tx) (record.Issue, record.Run, error)) (bool, error)
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own
 	// carried join waits.

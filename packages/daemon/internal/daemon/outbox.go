@@ -108,18 +108,19 @@ type outbox struct {
 	// connection while its transaction holds one is refused at that call
 	// (poolguard.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
 	// opens on trees.Pool(), so that method joins it even in a rig whose tree store is separate.
-	pool       *store.Pool
-	records    record.Store
-	dispatch   dispatch.Client
-	notices    outboxNotices
-	catchUps   *catchUpPacing
-	supervisor *supervisor
-	trees      outboxTrees
-	tokens     appauth.Tokens
-	handlers   []intake.Handler
-	recoveries                  atomic.Pointer[api.Recoveries]
-	recoveryRootMissing         func(issue, root string)
-	spendProviderRecovery       func(context.Context, pgx.Tx, record.Issue, supervise.Claim, string, time.Time) error
+	pool                         *store.Pool
+	records                      record.Store
+	dispatch                     dispatch.Client
+	notices                      outboxNotices
+	catchUps                     *catchUpPacing
+	supervisor                   *supervisor
+	trees                        outboxTrees
+	tokens                       appauth.Tokens
+	handlers                     []intake.Handler
+	recoveries                   atomic.Pointer[api.Recoveries]
+	recoveryRootMissing          func(issue, root string)
+	recoveryStops                record.RecoveryStops
+	spendProviderRecovery        func(context.Context, pgx.Tx, record.Issue, supervise.Claim, string, time.Time) error
 	tellRefusedArchitectRecovery func(context.Context, pgx.Tx, record.Issue, claim.Token, record.RecoveryRef, string, time.Time) error
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)

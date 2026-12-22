@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,27 +23,61 @@ import (
 func TestAMissingTreeRootIsLoggedOncePerIssue(t *testing.T) {
 	t.Parallel()
 	r := newMissingRootLogRig(t)
+	middle := r.child(924)
+	putOutboxIssue(t, r.pool, r.records, middle)
+	r.board.place(middle.Key, middle.DispatchStatus, r.tree, true)
 	first := r.child(921)
-	worker := r.failedClaim(first, claim.RoleImplementer)
+	first.Parent = record.ParentOf(middle.Key)
 	reviewer := r.running(first.Key, claim.RoleReviewer, supervise.StateIdle)
-	r.seedChild(first, worker, reviewer)
+	worker, active := r.seedFailedWorker(first, reviewer)
 	second := r.child(922)
 	other := r.running(second.Key, claim.RoleImplementer, supervise.StateIdle)
 	r.seedChild(second, other)
+	var executor atomic.Pointer[outbox]
+	var refusals ownRecoveryRefusals
+	r.o.outboxAttached = func(out *outbox) {
+		refusals.attach(out)
+		executor.Store(out)
+	}
 	r.boot()
 	reviewerShim := r.dialShim(pauseRigBootToken(reviewer.Token))
 	otherShim := r.dialShim(pauseRigBootToken(other.Token))
-	r.detachRoot(first, second)
+	r.detachRoot(first, second, middle)
 
-	fresh := r.failedWorkerRecovery(worker)
-	r.fresh(worker, fresh, len(r.rt.launchesOf(worker.Token)))
-	r.wantMark(worker.Token, "failed-worker", 1, "fresh_session", "ran")
-	r.wantWarnings("failed-worker producer and executor", first.Key)
+	fresh := r.failedWorkerRecovery(worker, active)
+	r.wantWarnings("failed-worker producer", first.Key)
 
 	compact := r.providerRecovery(reviewer, "fresh_session")
 	r.answerCompaction(reviewerShim, compact, true)
 	r.wantMark(reviewer.Token, "provider-errors", 1, "compact", "ran")
-	r.wantWarnings("second recovery of the same issue", first.Key)
+	r.wantWarnings("provider-errors producer and executor for the same issue", first.Key)
+
+	// Change the local stop after the producer queued its row. The executor
+	// must find the ancestor even though the tree's root is still absent.
+	r.board.place(middle.Key, "backlog", r.tree, true)
+	tag, err := r.pool.Exec(r.ctx, `update issues set status = 'backlog' where key = $1 and tree = $2 and status <> 'backlog'`, middle.Key, r.tree)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("move the recorded middle ancestor %s to backlog: wrote %d rows, error %v", middle.Key, tag.RowsAffected(), err)
+	}
+	launches := len(r.rt.launchesOf(worker.Token))
+	err = r.executeFailedWorkerRecovery(executor.Load(), fresh, active)
+	if n := refusals.seen.Load(); n != 0 {
+		t.Fatalf("the missing-root guard submitted %d RecoveryRefused facts, want none", n)
+	}
+	if err != nil {
+		t.Fatalf("the missing-root guard did not settle the queued recovery: %v", err)
+	}
+	mark := r.wantMark(worker.Token, "failed-worker", 1, "fresh_session", "spent")
+	if want := "ancestor " + middle.Key + " is in backlog"; mark.refusal != want {
+		t.Fatalf("the missing-root guard spent the recovery for %q, want %q", mark.refusal, want)
+	}
+	r.sameSessionAndLaunches(worker, launches, "the missing-root guard")
+	r.wantOpenFailedEntry(worker, active)
+	r.effects(first.Key).want(t, "after the missing-root guard", []string{"fresh_session", "compact"}, nil)
+	if n := r.count(`select count(*) from outbox where id = $1`, fresh.id); n != 0 {
+		t.Fatalf("the missing-root guard left its settled row %d in the outbox", fresh.id)
+	}
+	r.wantWarnings("failed-worker executor with its middle ancestor in backlog", first.Key)
 
 	compact = r.providerRecovery(other)
 	r.answerCompaction(otherShim, compact, true)
@@ -56,12 +93,11 @@ func TestEachReaderLogsAMissingTreeRoot(t *testing.T) {
 		t.Parallel()
 		r := newMissingRootLogRig(t)
 		child := r.child(921)
-		c := r.failedClaim(child, claim.RoleImplementer)
-		r.seedChild(child, c)
+		c, active := r.seedFailedWorker(child)
 		r.boot()
 		r.detachRoot(child)
 
-		r.failedWorkerRecovery(c)
+		r.failedWorkerRecovery(c, active)
 		r.wantWarnings("failed-worker producer before the row can execute", child.Key)
 	})
 	t.Run("provider-errors decision", func(t *testing.T) {
@@ -149,7 +185,26 @@ func (r *missingRootLogRig) seedChild(issue record.Issue, claims ...supervise.Cl
 		claims[i].Tree = issue.Tree
 	}
 	r.seed(issue, claims...)
-	r.board.place(issue.Key, issue.DispatchStatus, issue.Tree, true)
+	r.board.place(issue.Key, issue.DispatchStatus, *issue.Parent, true)
+}
+
+func (r *missingRootLogRig) seedFailedWorker(issue record.Issue, others ...supervise.Claim) (supervise.Claim, record.Run) {
+	r.t.Helper()
+	const entry = 11
+	c := r.failedClaim(issue, claim.RoleImplementer)
+	c.ServingGeneration, c.GivenEntry, c.ServedEntry = issue.Generation, entry, entry
+	r.seedChild(issue, append(others, c)...)
+	active := seedEntryRun(r.t, r.pool, issue.Key, c.Role, record.RunEntry{Entry: entry, Task: "Work the implementation."}, r.clock.Now())
+
+	// This fixture delivers the terminal fact itself, after it detaches the
+	// root. Do not let boot replay the seeded failure with the root present.
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.MarkProcessed(ctx, tx, terminalSource, terminalEventID(c, c.State))
+		return err
+	}); err != nil {
+		r.t.Fatalf("record the boot replay receipt for %s: %v", c.Token, err)
+	}
+	return c, active
 }
 
 func (r *missingRootLogRig) detachRoot(children ...record.Issue) {
@@ -200,17 +255,74 @@ func (r *missingRootLogRig) seedStalledChildRun(c supervise.Claim) {
 	}
 }
 
-func (r *missingRootLogRig) failedWorkerRecovery(c supervise.Claim) ownRecoveryRow {
+func (r *missingRootLogRig) wantOpenFailedEntry(c supervise.Claim, active record.Run) {
 	r.t.Helper()
-	failed := r.stored(c.Token)
-	if failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseProviderError {
-		r.t.Fatalf("%s: stored state/cause = %s/%s, want failed/provider_error", c.Token, failed.State, failed.FailureCause)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, c.Issue)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Tree != r.tree || issue.Generation == 0 || issue.Generation != active.Ref.Generation() {
+			return fmt.Errorf("issue record = %+v, want tree %s and generation %d", issue, r.tree, active.Ref.Generation())
+		}
+		run, found, err := r.records.RunOfClaim(ctx, tx, c.Issue, issue.Generation, c.Token)
+		if err != nil {
+			return err
+		}
+		if !found || run.Ref != active.Ref || run.Mark != record.RunOpen || run.Claim != c.Token ||
+			run.Role != c.Role || run.Entry.Entry == 0 || run.Entry.Entry != c.GivenEntry {
+			return fmt.Errorf("run = %+v (found %t), want open run %v raising entry %d", run, found, active.Ref, c.GivenEntry)
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatalf("%s did not keep its exact failed entry: %v", c.Token, err)
 	}
-	// Deliver the failure fact independently of the turn report: a 400
-	// would also invoke the provider-errors reader and mask a missing log
-	// at the failed-worker caller.
-	r.applyFact("supervise", "missing-root-worker-failed", intake.ClaimFailedOf(failed, r.supervisor().deps.Limits))
+}
+
+func (r *missingRootLogRig) failedWorkerRecovery(c supervise.Claim, active record.Run) ownRecoveryRow {
+	r.t.Helper()
+	r.wantOpenFailedEntry(c, active)
+	failed := r.stored(c.Token)
+	fact := intake.ClaimFailedOf(failed, r.supervisor().deps.Limits)
+	if failed.State != supervise.StateFailed || fact.Cause != supervise.CauseProviderError ||
+		fact.Issue != c.Issue || fact.Role != c.Role || fact.Launch == 0 || fact.Launch != c.Generation ||
+		fact.Run != active.Ref.Generation() || fact.Entry != c.GivenEntry {
+		r.t.Fatalf("%s: stored claim is %s and yields failure %+v, want failed/provider_error for launch %d, run %d, entry %d",
+			c.Token, failed.State, fact, c.Generation, active.Ref.Generation(), c.GivenEntry)
+	}
+	r.effects(c.Issue).want(r.t, "before delivering the worker failure", nil, nil)
+	r.wantWarnings("before delivering the worker failure")
+	// A failed provider turn could also invoke the provider-errors reader
+	// and mask a missing warning at the failed-worker caller.
+	r.applyFact(terminalSource, "missing-root-worker-failed", fact)
 	return r.wantQueuedRecovery(c, record.RecoveryFailedWorker, "fresh_session")
+}
+
+func (r *missingRootLogRig) executeFailedWorkerRecovery(out *outbox, row ownRecoveryRow, active record.Run) error {
+	r.t.Helper()
+	if out == nil {
+		r.t.Fatal("the daemon did not attach its outbox executor")
+	}
+	// The automatic lane holds this row. Lease and run it synchronously so a
+	// guard regression returns its error instead of retrying until timeout.
+	var leased record.OutboxRow
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var found bool
+		var err error
+		leased, found, err = r.records.ClaimRow(ctx, tx, row.id, r.dueNow().Add(time.Hour), time.Hour)
+		if err == nil && !found {
+			err = fmt.Errorf("queued recovery row %d could not be leased", row.id)
+		}
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+	var payload record.SuperviseRequest
+	if err := json.Unmarshal(leased.Payload, &payload); err != nil || payload.Generation != active.Ref.Generation() ||
+		payload.Recovery == nil || payload.Recovery.Case != record.RecoveryFailedWorker {
+		r.t.Fatalf("leased recovery payload = %s (%v), want failed-worker recovery of run %d", leased.Payload, err, active.Ref.Generation())
+	}
+	return out.recovery(r.ctx, leased, payload)
 }
 
 func (r *missingRootLogRig) providerRecovery(c supervise.Claim, before ...string) ownRecoveryRow {
@@ -242,6 +354,9 @@ func (r *missingRootLogRig) wantQueuedRecovery(c supervise.Claim, recovery recor
 	}
 	if !found || mark.Outcome != record.RecoveryQueued || mark.Step != 1 || string(mark.Op) != op || mark.QueuedAt.IsZero() || !mark.EndedAt.IsZero() {
 		r.t.Fatalf("%s/%s: mark = %+v (found %t), want queued %s step 1", c.Token, recovery, mark, found, op)
+	}
+	if recovery == record.RecoveryFailedWorker && mark.FailedLaunch != c.Generation {
+		r.t.Fatalf("%s: queued recovery has failed launch %d, want %d", c.Token, mark.FailedLaunch, c.Generation)
 	}
 	return row
 }

@@ -50,6 +50,18 @@ var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its
 // must carry tx's commit scope (store.Transact), so the hooks its carriers register wait on that
 // transaction's commit. A failed apply leaves tx to its caller, whose transaction it fails.
 func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e E) (Result[F], error) {
+	return r.applyIn(ctx, tx, subject, key, e, nil)
+}
+
+// ApplyPreparedIn prepares the event under the composition and subject locks, in the same
+// transaction as the apply. The caller must roll back that transaction on any error.
+func (r *Runner[S, E, F]) ApplyPreparedIn(ctx context.Context, tx pgx.Tx, subject, key string, prepare func(context.Context, pgx.Tx) (E, error)) (Result[F], error) {
+	var event E
+	return r.applyIn(ctx, tx, subject, key, event, prepare)
+}
+
+func (r *Runner[S, E, F]) applyIn(ctx context.Context, tx pgx.Tx, subject, key string, e E,
+	prepare func(context.Context, pgx.Tx) (E, error)) (Result[F], error) {
 	if subject == "" || key == "" {
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
@@ -59,6 +71,12 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 	held, err := r.lock(ctx, tx, subject)
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
+	}
+	if prepare != nil {
+		e, err = prepare(ctx, tx)
+		if err != nil {
+			return Result[F]{}, fmt.Errorf("prepare %s event %s of %s: %w", r.core.Name(), key, subject, err)
+		}
 	}
 	result, err := r.apply(ctx, tx, subject, key, e, held, max(held.now, r.now()))
 	if err != nil {

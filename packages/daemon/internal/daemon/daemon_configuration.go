@@ -168,6 +168,9 @@ type overrides struct {
 	// storeTracer sees each statement the boot's store sends (store.OpenGated); nil is none, as in
 	// production. A test that holds the daemon to the claims reads it makes sets it.
 	storeTracer pgx.QueryTracer
+	// recoveryStops supplies explicit stop decisions before the workflow opens.
+	// Part B supplies the production predicates when its inputs are available.
+	recoveryStops record.RecoveryStops
 	// projectLockWait is the policy of the boot's tries of its project's hold
 	// (takeProjectHold); nil is the production projectLockWait. A test of a refusal gives it a
 	// try or two, milliseconds apart, so it waits out none of the production 92 s.
