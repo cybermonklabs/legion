@@ -741,10 +741,18 @@ theorem grows_inputTail (st : Stepping) (id : String) (input : Task) (why : Fail
     (grows_markAgentWait _ _ _ _)
 
 /-- `returnInput` only adds effects. -/
-theorem grows_returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
+theorem grows_returnInput0 (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     Grows st (returnInput st id place why carried) := by
   rw [Rows.returnInput_eq]
   exact (grows_leftFrom _ _ _).trans (grows_inputTail _ _ _ _ _)
+
+/-- The return, marked or not (`returnInput`'s `mark`), only adds effects: the receipt writes the evidence alone. -/
+theorem grows_returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+    {mark : Bool} : Grows st (returnInput st id place why carried mark) := by
+  cases mark
+  · exact grows_returnInput0 st id place why carried
+  · rw [returnInput_marked_eq]
+    exact (grows_returnInput0 st id place why carried).trans (fr_evidence _ _).2
 
 /-- `inputTail` keeps the invariant: the input, written running at a step waiting for nothing and exempt, is entered
 (`enter_keeps`); the failure marks keep every field the invariant reads. -/
@@ -776,7 +784,7 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 each start owed to it there is mooted, LEGION 2026-12-19 04:37:14Z), is put running at `place`, a step of its line,
 waiting for nothing, and entered moved back; its exemptions leave the list. Where no task has the id (`taskIndex` then
 answers index 0), the task there is the one returned, and the exemptions of the absent id stand for no task. -/
-theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) (id : String)
+theorem returnInput_keeps0 {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) (id : String)
     (place : Int64) (why : FailedInput) (carried : Handoff)
     (hi : (taskIndex st.s.tasks id).1 < st.s.tasks.length)
     (hplace : (stepAt (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).2 = true)
@@ -810,6 +818,18 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
   · exact hPQ' x hx hne
+
+/-- The return, marked or not (`returnInput`'s `mark`), keeps the invariant: the receipt writes the evidence alone,
+which the invariant does not read (`fr_evidence`). -/
+theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) (id : String)
+    (place : Int64) (why : FailedInput) (carried : Handoff)
+    (hi : (taskIndex st.s.tasks id).1 < st.s.tasks.length)
+    (hplace : (stepAt (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) place).2 = true)
+    (hPQ : ∀ x ∈ P, x.1 ≠ id → x ∈ Q) {mark : Bool} : Keeps Q (returnInput st id place why carried mark) := by
+  cases mark
+  · exact returnInput_keeps0 h id place why carried hi hplace hPQ
+  · rw [returnInput_marked_eq]
+    exact (returnInput_keeps0 h id place why carried hi hplace hPQ).fr (fr_evidence _ _)
 
 /-! ## `returnInputs` -/
 

@@ -542,9 +542,7 @@ theorem Rf.returnInput {st : Stepping} {id : String} {place : Int64} {why : Fail
     (h : Rf X G st) : Rf X G (returnInput st id place why c mark) := by
   cases mark
   · exact Rf.returnInput0 h
-  · rw [show returnInput st id place why c true = { returnInput st id place why c with
-        s.evidence := markReturned (returnInput st id place why c).s.evidence (returnInput st id place why c).s.tasks
-          id why.task why.place } from rfl]
+  · rw [returnInput_marked_eq]
     exact Rf.returnInput0 h
 
 theorem Rf.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}

@@ -279,6 +279,8 @@ theorem returnStep_keeps (base : FailedInput) (carried : Handoff) (b : Stepping)
     obtain ⟨hlen, hothers, hkey, -, -, -⟩ := returnInput_spec b a (lastImplementation X)
       { base with input := a, head := X.passedHead } carried (taskIndex b.s.tasks a).1 rfl hk (hX ▸ hid)
       (hX ▸ ha') (hX ▸ hrr) (hX ▸ hm)
+    -- The loop's step is the marked return (`returnInput … true`), whose tasks are the return's.
+    simp only [← returnInput_marked_tasks] at hlen hothers hkey
     have hjk : j ≠ (taskIndex b.s.tasks a).1 := by
       intro hjk
       rw [hjk, hX] at hs

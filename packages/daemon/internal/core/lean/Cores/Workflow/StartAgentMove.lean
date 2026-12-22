@@ -637,12 +637,13 @@ theorem returnInput_unfold (st : Stepping) (id : String) (place : Int64) (why : 
         effects := oweFailedFrom (returnEntered q id place carried).effects q.effects.length id why }
         q.effects.length id why := by
   unfold returnInput returnEntered returnedTask
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, C5Reach.leftFrom_tasks]
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, C5Reach.leftFrom_tasks, Bool.false_eq_true,
+    ↓reduceIte]
 
 end StartAgentMove
 
 /-- A return of the input `id` to `place` keeps the invariant: a move's entry, then only the held starts change. -/
-theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+theorem returnInput_keeps0 (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (hlt : (taskIndex st.s.tasks id).1 < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (returnInput st id place why carried).s := by
   rw [returnInput_unfold]
@@ -658,6 +659,16 @@ theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : F
     q.effects.length id why
   rw [hws]
   exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hEk
+
+/-- The return, marked or not (`returnInput`'s `mark`), keeps the invariant: the receipt writes the evidence alone,
+which `Fixed` leaves out. -/
+theorem returnInput_keeps (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+    (hlt : (taskIndex st.s.tasks id).1 < st.s.tasks.length) (h : AgentInv st.s) {mark : Bool} :
+    AgentInv (returnInput st id place why carried mark).s := by
+  cases mark
+  · exact returnInput_keeps0 st id place why carried hlt h
+  · rw [returnInput_marked_eq]
+    exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) (returnInput_keeps0 st id place why carried hlt h)
 
 theorem default_not_revocable : revocable (default : Task) = false := by
   decide

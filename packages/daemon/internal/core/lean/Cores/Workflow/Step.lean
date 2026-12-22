@@ -373,6 +373,14 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
     (carried : Handoff) :
     (returnInput st id place why carried true).s.lastEffect = (returnInput st id place why carried).s.lastEffect := rfl
 
+/-- The marked return is the return with its receipt written (`markReturned`), evidence alone. -/
+theorem returnInput_marked_eq (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) :
+    returnInput st id place why carried true =
+      { returnInput st id place why carried with
+        s.evidence := markReturned (returnInput st id place why carried).s.evidence
+          (returnInput st id place why carried).s.tasks id why.task why.place } := rfl
+
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
 work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
 an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head, and

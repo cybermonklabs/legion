@@ -1114,7 +1114,8 @@ theorem KeepsMerged.returnInputStep {a p : Stepping} {t : Task} {row : Row} {car
     simp only [Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, not_or] at hc
     obtain ⟨hput, hst⟩ := KeepsMerged.putReturned (id := id) h
       (MergedNeverBack.not_onMain_of_revocable (by simpa using hc.1))
-    refine KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom (KeepsMerged.enter (KeepsMerged.mk hput ?_) hst))
+    refine KeepsMerged.mk (KeepsMerged.markAgentWait (KeepsMerged.oweFailedFrom
+      (KeepsMerged.enter (KeepsMerged.mk hput ?_) hst))) rfl
     simp only [SettleFrame.leftFrom_tasks]
 
 /-- The settle's return of a task not on main. -/

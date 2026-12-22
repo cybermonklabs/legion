@@ -893,15 +893,16 @@ theorem KeepsStarts.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
   ok_unfold [Workflow.rejectedAttestation]
   repeat' keeps_step
 
-/-- One failed input's return: its entry, the rewrite of its owe's failed input, then the search for its start. -/
+/-- One failed input's return: its entry, the rewrite of its owe's failed input, then the search for its start; the
+receipt it writes last (`markedEvidence`) changes the evidence alone. -/
 theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff}
     {id : String} (h : KeepsStarts a p) : KeepsStarts a (returnInputStep p t row carried id) := by
   unfold Workflow.returnInputStep
   dsimp only
   split
   · exact h
-  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
-      (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
+  · exact KeepsStarts.mk (KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+      (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))) rfl rfl rfl
 
 /-- The settle's return of a task: its entry, the rewrite of its owe's failed input, then the search for its start. -/
 theorem KeepsStarts.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsStarts a p) :
