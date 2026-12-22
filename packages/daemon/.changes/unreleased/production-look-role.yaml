@@ -3,5 +3,5 @@ custom:
   Issue: INFRA-8484
 body: |-
   A production check sends each look to the role recorded on the check, including when that role must be started again.
-  If a closed tree cannot start the role or its pod needs operator action before it can be replaced, Legion sends one notice to the controller and holds the check until its deadline.
-  No earlier release decodes the kind, so a rollback deletes its queued rows first (docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md).
+  If a closed tree or a pod that needs operator action prevents the start, Legion tells the controller once and waits. On each ordinary retry it checks whether the role can start before it opens another look.
+  A rollback deletes queued hold notices and rechecks that an earlier release cannot decode (docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md).
