@@ -116,9 +116,9 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 	// The capture ends however operation leaves: a t.Fatalf inside it exits through the deferred
 	// calls alone. Left running, the poller would query a connection Measure's defer closes, the
 	// tracer would go on recording, and the execution tracer would stay on, so the next Measure in
-	// the process could not start its own (TestAStoppedMeasureLeavesTheNextItsOwnTrace). A
-	// transaction the stop left open leaves its thread's clock open too, which dropOpenClocks
-	// drops (xidDropThreadClock), so that no later thread the kernel gives the same id reads it.
+	// the process could not start its own trace. A transaction the stop left open leaves its
+	// thread's clock open too. dropOpenClocks closes it so a later thread with the same ID
+	// cannot read it.
 	// dropOpenClocks is deferred after conn.Close and endCapture after dropOpenClocks, so on such
 	// an exit endCapture runs first and dropOpenClocks next; the execution tracer's stop is
 	// deferred after endCapture, so it runs before both.

@@ -269,13 +269,9 @@ func threadCPU(t *testing.T) time.Duration {
 // pass: it keeps D6 only as UNKNOWN, a rig problem, or breaks D6 by the rig's own rules, which
 // count as the code's what the rig cannot place - under load, the thread's queue for its CPU
 // outside the runtime's wait. The arm takes either, logs which, and fails by name on a pass and on
-// any other rig problem, beside a violation too. The decision itself, xidRuntimeWaitProblem, is
-// proven with no clock or load by xidwindowtest's TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown
-// and TestAWaitOnAPHandedToALockedThreadDecidesNothing; that analyzeXidWindows applies it is shown
-// only by this arm's runs that reach the UNKNOWN branch, which log it: docs_alone_test
-// (BUILD.bazel) runs this file's tests with -v, alone on its runner, so its log says which branch
-// ran. A receive on a channel the code waits on
-// for as long is a wait the code
+// any other rig problem, beside a violation too. In the UNKNOWN branch, the test checks that the
+// report names the runtime wait. The verbose docs_alone_test log records which branch ran.
+// A receive on a channel the code waits on for as long is a wait the code
 // asked for (GoWaiting), and breaks D6. Each arm
 // first holds that the wait happened: its gap, read off the thread's clocks alone, is over the
 // bound, and in the spinner arm the goroutine waited on the runtime past that 5 ms bound too. The
