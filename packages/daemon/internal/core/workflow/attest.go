@@ -1020,15 +1020,16 @@ func (st *stepping) mergeAttested(ti int) bool {
 
 // MergeGateJudgement answers the same gate from a core settle and from a step transition.
 // A read can start before all transitive prerequisites finish if the direct inputs are ready.
+// The bound report needs that read, so its absence holds the merger but not the read.
 func MergeGateJudgement(s State, task string) (ready, read bool) {
 	t, ok := taskOf(s.Tasks, task)
-	if !ok || !Merges(t) || t.MergeWaitsForReport {
+	if !ok || !Merges(t) {
 		return false, false
 	}
 	inputsReady := gateInputsReady(s.Tasks, t)
 	merged := onMain(t)
 	read = !merged && !readStands(s, t) && (inputsReady || inputsDone(s.Tasks, t))
-	if !inputsReady || auxiliaryPending(s, t.ID, 0) {
+	if !inputsReady || auxiliaryPending(s, t.ID, 0) || t.MergeWaitsForReport {
 		return false, read
 	}
 	return merged || passedHeadCurrent(s, t) && joinedCurrent(s.Tasks, t) &&
