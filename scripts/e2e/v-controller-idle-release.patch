@@ -1,0 +1,65 @@
+diff --git a/packages/daemon/internal/daemon/idle.go b/packages/daemon/internal/daemon/idle.go
+--- a/packages/daemon/internal/daemon/idle.go
++++ b/packages/daemon/internal/daemon/idle.go
+@@ -9,6 +9,7 @@
+ 	"strings"
+ 	"time"
+ 
++	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+ 	"github.com/sjawhar/legion/daemon/internal/pods"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+@@ -97,6 +98,34 @@
+ 			return
+ 		case <-ticker.C:
+ 			w.releaseUnownedPods(ctx)
++			w.releaseQuietPods()
++		}
++	}
++}
++
++func (w *workflowRuntime) releaseQuietPods() {
++	now := w.clockNow()
++	issues := map[string][]supervise.Claim{}
++	for _, m := range w.quietPods.supervised() {
++		if c := m.Published(); c.Issue != "" && c.Role != claim.RoleController && c.Locator != nil {
++			issues[c.Issue] = append(issues[c.Issue], c)
++		}
++	}
++	for issue, claims := range issues {
++		quiet := true
++		for _, c := range claims {
++			last := slices.MaxFunc([]time.Time{c.LastTurnStart, c.LastTurnEnd, c.LastReady}, time.Time.Compare)
++			if (c.State != supervise.StateReady && c.State != supervise.StateIdle) || now.Sub(last) < podQuietPeriod {
++				quiet = false
++				break
++			}
++		}
++		if !quiet {
++			continue
++		}
++		w.log.Info("v-controller mutation: releasing an issue pod quiet for the old idle period", "issue", issue)
++		for _, c := range claims {
++			w.quietPods.post(c.Token, supervise.RequestEnd{Claim: c.Token, Reason: "its issue pod was quiet for the release period"})
+ 		}
+ 	}
+ }
+diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+--- a/packages/daemon/internal/daemon/workflow.go
++++ b/packages/daemon/internal/daemon/workflow.go
+@@ -209,4 +209,5 @@
+ 	idleStore   *store.Store
+ 	idleRuntime issuePods
+ 	idleTick    time.Duration
++	quietPods   *supervisor
+ 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
+diff --git a/packages/daemon/internal/daemon/workflow_supervision_attach.go b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+--- a/packages/daemon/internal/daemon/workflow_supervision_attach.go
++++ b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+@@ -139,5 +139,6 @@
+ 	if !ok {
+ 		return
+ 	}
+ 	w.idleStore, w.idleRuntime = supervision.supervisor.store, podRuntime
++	w.quietPods = supervision.supervisor
+ }

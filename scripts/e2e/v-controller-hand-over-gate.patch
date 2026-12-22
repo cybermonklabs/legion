@@ -1,0 +1,28 @@
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -395,7 +395,23 @@
+ 		Registrar:               p.secretsRegistrar,
+ 		ControllerOnlyExchange:  cfg.ControllerOnlyExchange,
+ 		StepStands:              p.stepStands,
+-		WaitHolds:               p.waitHolds,
++		WaitHolds: func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
++			if d.Phase != "" {
++				for _, m := range sup.supervised() {
++					holder := m.Published()
++					if holder.Issue == c.Issue && holder.Token != c.Token && holder.State == supervise.StateWorking &&
++						holder.Role != claim.RoleArchitect && holder.Role != claim.RoleController &&
++						(holder.Pending == nil || holder.Pending.Branch == d.Branch) {
++						log.Info("v-controller mutation: a claim of this issue is in a turn; the phase task waits", "delivery", d.ID, "inTurn", holder.Token)
++						return true, nil
++					}
++				}
++			}
++			if p.waitHolds == nil {
++				return false, nil
++			}
++			return p.waitHolds(ctx, c, d)
++		},
+ 		WaitTaskCurrent:         p.waitTaskCurrent,
+ 		LookHolds:               p.lookHolds,
+ 		RetroWakeHolds:          p.retroWakeHolds,

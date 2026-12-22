@@ -107,7 +107,6 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,
-		RefreshGate:          supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}
@@ -345,12 +344,21 @@ func relaunchedInSession(t *testing.T, rt *fake.Runtime, token claim.Token, sess
 // with its session, and its ready, and waits for the task it holds to be sent.
 func bringUp(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
+	bringUpOn(ctx, t, machine, token, 0)
+}
+
+// bringUpOn is bringUp with a process whose plugin declares contract at its registration: the
+// daemon's own (supervise.Deps.PluginContract) for the plugin a launch installs, which work that
+// needs a numbered contract (supervise.Delivery.MinPluginContract) requires. 0 declares none, as
+// bringUp's process does.
+func bringUpOn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token, contract int) {
+	t.Helper()
 	machine.Wait()
 	generation := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: token, Generation: generation},
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: retroAgentSession, SessionFile: retroAgentSessionFile,
-			CapabilityHash: []byte("capability-of-" + retroAgentSession)},
+			CapabilityHash: []byte("capability-of-" + retroAgentSession), PluginContract: contract},
 		supervise.RequestReady{Claim: token, Generation: generation, Session: retroAgentSession},
 	} {
 		if err := machine.Handle(ctx, ev); err != nil {
@@ -728,6 +736,9 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := checkRoot()
 			r := newRetroOutboxRig(t, []record.Issue{root})
+			// The look's report gives its look id, so the implementer's plugin speaks the look report's
+			// contract: the rig's daemon speaks this build's, and the implementer registers on it.
+			r.sup.deps.PluginContract = api.DaemonAPIVersion()
 			check := openCheck(root, "a1b2c3d4")
 			putProductionCheck(t, r.pool, r.records, check)
 			machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByDaemon)
@@ -762,7 +773,7 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 			if err := r.runner.execute(r.ctx, first); err != nil {
 				t.Fatalf("the first start = %v, want the implementer resumed with its task", err)
 			}
-			bringUp(r.ctx, t, machine, token)
+			bringUpOn(r.ctx, t, machine, token, r.sup.deps.PluginContract)
 			takeHeldTask(r.ctx, t, machine, token)
 			// The second start comes while the first's turn runs: its task waits behind that turn.
 			if err := r.runner.execute(r.ctx, second); err != nil {

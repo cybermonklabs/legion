@@ -92,6 +92,8 @@ go_library(
         "contract_20261211051455_shown-claims-list.go",
         "contract_20261211120656_retired-activity.go",
         "contract_20261211144214_retired-owed-bridge.go",
+        "contract_20261212154642_pause-without-pacing.go",
+        "contract_20261212205340_lazy-plugin-relaunch.go",
         "contract_20261213110235_review-assignment.go",
         "contract_20261214022113_gone-review-give-ups.go",
         "contract_20261214065839_completion-run-phase.go",

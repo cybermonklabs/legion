@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -43,18 +44,15 @@ func (h *claimFailures) applied() []intake.ClaimFailed {
 // four counters that failure left on it and the three limits those counters run out against, not
 // the sentence alone.
 //
-// The failure here is a real one: an agent that registers on a plugin contract this daemon does
-// not speak is relaunched onto the current plugin, and the relaunches run out (supervise's
-// staleRegistration), which fails the claim under stale_plugin with its launch failures at the
-// limit. The hook the fact travels is the daemon's own, as the boot's attach wires it
-// (claimDurableState, applyTerminal), limits included.
+// The runtime refuses the planner's launch until its launch failures run out. The machine
+// fails the claim under launch_refused without changing its other counters. The fact travels
+// through the daemon's own terminal hook (claimDurableState, applyTerminal).
 func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
 	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PluginRelaunchable = true
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Limits = limits
 	facts := &claimFailures{}
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), handlers: []intake.Handler{facts}, log: quietLogger()}
@@ -65,34 +63,31 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	budgets := supervise.Budgets{LaunchFailures: 1, Deaths: 1, PromptFailures: 2, PromptRetires: 1}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+		Role: claim.RolePlanner, State: supervise.StateQueued, Budgets: budgets}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
-		t.Fatalf("spawn the planner: %v", err)
-	}
-	// The first stale registration is relaunched uncharged, the second charges one launch
-	// failure, and the third reaches the limit of two and fails the claim. Each is refused, which
-	// is what the agent is told and no part of what the daemon applies.
-	for range 3 {
-		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
-			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
-			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
-		}
+	refused := errors.New("the runtime refused the planner's launch")
+	rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); !errors.Is(err, refused) {
+		t.Fatalf("spawn the planner = %v, want the runtime's refusal once its launch failures run out", err)
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("the planner is %s after its relaunches onto the current plugin ran out, want %s", failed.State, supervise.StateFailed)
+	if failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseLaunchRefused ||
+		failed.Budgets.LaunchFailures != limits.LaunchFailures || failed.Budgets.Deaths != budgets.Deaths ||
+		failed.Budgets.PromptFailures != budgets.PromptFailures || failed.Budgets.PromptRetires != budgets.PromptRetires {
+		t.Fatalf("the refused launch left %+v, want it failed under %s with its launch failures at %d and its other counters %+v",
+			failed, supervise.CauseLaunchRefused, limits.LaunchFailures, budgets)
 	}
 	if failed.Failure == "" {
 		t.Fatal("the failed planner carries no sentence, so the fact below proves nothing of the one the daemon applies")
 	}
 
 	want := intake.ClaimFailed{Issue: issue, Role: claim.RolePlanner, Reason: failed.Failure,
-		Cause: supervise.CauseStalePlugin, Budgets: supervise.Budgets{LaunchFailures: 2}, Limits: limits}
+		Cause: supervise.CauseLaunchRefused, Budgets: failed.Budgets, Limits: limits}
 	var applied []intake.ClaimFailed
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool {
 		applied = facts.applied()
@@ -103,18 +98,14 @@ func TestTheFailedClaimFactNamesTheFailure(t *testing.T) {
 	}
 }
 
-// A failed phase worker's claim does not hold the issue. When the workflow owes the step's entry
-// again (worker_lost), it uses RequestRetry. That retry keeps the claim's one-hour launch failure
-// count. At launch_failure_limit, the supervisor holds the launch (WakeLaunchHeld,
-// launchFailureHoldLine) without failing the claim again, so it sends no second failure to the
-// workflow and the architect gets no second worker-died notice.
+// The workflow's retry (worker_lost) keeps the claim's one-hour count of failed launches.
+// At the limit, that retry must wait without reporting a second claim failure.
 func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
 	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.PluginRelaunchable = true
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Limits = limits
 	facts := &claimFailures{}
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), handlers: []intake.Handler{facts}, log: quietLogger()}
@@ -131,17 +122,14 @@ func TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
-		t.Fatalf("spawn the planner: %v", err)
+	refused := errors.New("the runtime refused the planner's launch")
+	rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); !errors.Is(err, refused) {
+		t.Fatalf("spawn the planner = %v, want the runtime's refusal once its launch failures run out", err)
 	}
-	for range 3 {
-		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: planner, Generation: machine.Claim().Generation,
-			Session: "ses-plan", SessionFile: "/tmp/plan.jsonl", CapabilityHash: []byte("planner-capability"), PluginContract: 1}); err == nil {
-			t.Fatal("a registration on a contract this daemon does not speak was taken, want it refused")
-		}
-	}
-	if state := machine.Claim().State; state != supervise.StateFailed {
-		t.Fatalf("the planner is %s after its launches failed to the limit, want %s: the case proves nothing", state, supervise.StateFailed)
+	if failed := machine.Claim(); failed.State != supervise.StateFailed || len(failed.LaunchFailureTimes) != limits.LaunchFailures {
+		t.Fatalf("the planner is %s with %d failed launches in the hour, want %s with %d",
+			failed.State, len(failed.LaunchFailureTimes), supervise.StateFailed, limits.LaunchFailures)
 	}
 	testwait.Eventually(t, "the planner's failure to reach the workflow", func() bool { return len(facts.applied()) > 0 })
 

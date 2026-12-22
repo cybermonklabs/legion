@@ -212,6 +212,8 @@ type source struct {
 	// the plan of a claim's issue through tx, the state's own snapshot (stateNoPluginInstall),
 	// since State runs inside that transaction.
 	noPluginInstall func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
+	// Use the same turn cutoff as the sweep, not the state route's boot-record time.
+	started time.Time
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -248,28 +250,26 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:        st,
-		records:      records,
-		project:      cfg.Project,
-		projectToken: p.project,
-		runtime:      cfg.Runtime.Name,
-		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
-		startedAt:    startedAt,
-		now:          p.clock.Now,
-		secretsLogin: p.secretsLogin,
-		deployment:   s.deploymentWith,
-		reports:      s.capabilityReports,
-		wakes:        s.waitingWakes,
-		catchUps:     catchUps,
-		repositories: p.repositories,
-		caches:       s.cacheStatuses,
-		gatedSteps:   cfg.Gates.Steps(),
-		experiments:  cfg.ExperimentsDeclared(),
-		settings:     api.SettingsOf(cfg),
-		// The same rule the lane itself reads, over the same configuration, so the count the state
-		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
-		// NoPluginInstall option).
+		store:           st,
+		records:         records,
+		project:         cfg.Project,
+		projectToken:    p.project,
+		runtime:         cfg.Runtime.Name,
+		admissionCap:    cfg.AdmissionCap,
+		p0Bound:         cfg.AdmissionP0Bound,
+		startedAt:       startedAt,
+		now:             p.clock.Now,
+		secretsLogin:    p.secretsLogin,
+		deployment:      s.deploymentWith,
+		reports:         s.capabilityReports,
+		wakes:           s.waitingWakes,
+		catchUps:        catchUps,
+		repositories:    p.repositories,
+		caches:          s.cacheStatuses,
+		gatedSteps:      cfg.Gates.Steps(),
+		experiments:     cfg.ExperimentsDeclared(),
+		settings:        api.SettingsOf(cfg),
+		started:         p.started,
 		noPluginInstall: stateNoPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,

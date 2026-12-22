@@ -140,7 +140,7 @@ func (s *server) operatorIntakeDiscard(w http.ResponseWriter, r *http.Request) {
 // Its answer is a plugin's (AnswerIntakeReplay).
 func (s *server) intakeReplay(w http.ResponseWriter, r *http.Request) {
 	var req IntakeReplayRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if caller, ok := s.giveUpController(w, r, req.GrantID); ok {
@@ -152,7 +152,7 @@ func (s *server) intakeReplay(w http.ResponseWriter, r *http.Request) {
 // discard_give_up. Its answer is a plugin's (AnswerIntakeDiscard).
 func (s *server) intakeDiscard(w http.ResponseWriter, r *http.Request) {
 	var req IntakeDiscardRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+	if !s.readBody(w, r, &req, nil) {
 		return
 	}
 	if caller, ok := s.giveUpController(w, r, req.GrantID); ok {

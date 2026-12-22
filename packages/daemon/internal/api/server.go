@@ -160,11 +160,12 @@ type Options struct {
 	// the runtime it launches into are its own (internal/daemon's noPluginInstall: the plan of the
 	// claim's issue decides the backend of a role it defines, Oh My Pi, and `worker_backends` every
 	// other role's — a Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
-	// daemon relaunches such a claim for its contract and its registration stands, so the routes
-	// serve it on the contract it speaks (staleClaim). Nil is a daemon whose every claim a
-	// relaunch can carry. ctx is the request's own: under Kubernetes the answer reads the plan of
-	// the claim's issue from the daemon's store, and a read that fails is the error, which says
-	// nothing of the claim (staleClaim logs it and refuses nothing on it).
+	// daemon relaunches such a claim for its contract: the machine keeps its work above that
+	// contract owed (supervise's pluginRefreshAvailable), and the register route judges by it
+	// whether a plugin that cannot read the claim's role is refused (refusedDeploymentRole). Nil is
+	// a daemon whose every claim a relaunch can carry. ctx is the request's own: under Kubernetes
+	// the answer reads the plan of the claim's issue from the daemon's store, and a read that fails
+	// is the error, which says nothing of the claim (refusedDeploymentRole logs it).
 	NoPluginInstall func(ctx context.Context, c supervise.Claim) (bool, error)
 	// Backend is the harness a role's claim of an issue runs on (the daemon's roleBackends: a role
 	// the issue's plan defines runs on Oh My Pi, every other role on what `worker_backends` names

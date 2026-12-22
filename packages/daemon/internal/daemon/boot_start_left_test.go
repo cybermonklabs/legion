@@ -59,7 +59,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			if err != nil || len(unfinished) != 1 {
 				t.Fatalf("restore = %v, %v; want the parked launch restored as unfinished", unfinished, err)
 			}
-			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+			s := &supervision{log: quietLogger(), supervisor: sup}
 
 			refused := startLeftWithin(t, "the boot's relaunch of the parked launch", func() map[claim.Token]bool {
 				out := map[claim.Token]bool{}

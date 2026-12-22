@@ -71,6 +71,23 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 	return built
 }
 
+func TestContractNumberNamesOnlyRegisteredEntries(t *testing.T) {
+	built := testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry())
+	installContractRegistry(t, built)
+	for _, tc := range []struct {
+		id, want int
+		found    bool
+	}{
+		{laterTestContract, LastNumberedContract + 1, true},
+		{earlierTestContract, LastNumberedContract + 2, true},
+		{strayTestContract, 0, false},
+	} {
+		if got, ok := ContractNumber(tc.id); got != tc.want || ok != tc.found {
+			t.Errorf("ContractNumber(%d) = %d, %t; want %d, %t", tc.id, got, ok, tc.want, tc.found)
+		}
+	}
+}
+
 // installContractRegistry puts built in place of the package's own registry until the test ends,
 // so that every accessor of contracts.go, and every line of the shaping that reads one, reads
 // built; the registry in place before is put back after. No test of this package calls

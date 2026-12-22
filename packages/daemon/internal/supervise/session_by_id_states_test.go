@@ -430,30 +430,23 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		r.wantForgotAfterAgentLookup(0, 0)
 		r.connect()
 
-		// The forget ran in a pod kept from before the boot, which carries the earlier release's
-		// plugin: the stale-plugin relaunch resumes the fresh agent's new file.
+		// The old image still supports this unmarked launch. Register it without
+		// losing the new session or launching it again before its first ready.
 		from := len(r.rt.Calls())
-		err := r.registerAs(newSession, newSessionFile, r.olderContract())
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
-			t.Fatalf("the fresh agent's registration on contract %d = %v; want the stale-plugin refusal after its relaunch", r.olderContract(), err)
+		if err := r.registerAs(newSession, newSessionFile, r.olderContract()); err != nil {
+			t.Fatalf("the unmarked registration on the image's contract = %v, want acceptance", err)
 		}
-		starts := r.starts(from)
-		if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSessionFile != newSessionFile {
-			t.Fatalf("the stale-plugin relaunch made %s; want one Resume of the fresh agent's file %s", startsText(starts), newSessionFile)
+		if starts := r.starts(from); len(starts) != 0 {
+			t.Fatalf("the unmarked registration started %s, want no launch", startsText(starts))
 		}
 		if built := r.specs.last(t); built.SessionLost != SessionLossNotResumedByID {
-			t.Errorf("the stale-plugin relaunch was built with SessionLost %q; want the forget's cause %q, kept until the claim's first ready", built.SessionLost, SessionLossNotResumedByID)
+			t.Errorf("the fresh process was built with SessionLost %q, want the forget's cause %q", built.SessionLost, SessionLossNotResumedByID)
 		}
 		if c := r.claim(); c.Session != newSession || c.Abandoned.Session != idSession {
 			t.Errorf("the claim records %q and abandoned %q; want the fresh agent's %s, and %s still the one abandoned", c.Session, c.Abandoned.Session, newSession, idSession)
 		}
 		r.wantLost(SessionLossNotResumedByID)
 
-		r.connect()
-		if err := r.registerAs(newSession, newSessionFile, r.deps.PluginContract); err != nil {
-			t.Fatalf("the relaunched agent's registration on the daemon's contract = %v; want it accepted", err)
-		}
 		r.readyAs(newSession)
 		r.observe(runtime.Gone)
 

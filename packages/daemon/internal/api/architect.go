@@ -369,7 +369,7 @@ func (s *server) factTaken(w http.ResponseWriter, r *http.Request, eventID strin
 
 func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 	var req GateRegisterRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID},
 		field{"issue", req.Issue},
 		field{"artifactId", req.ArtifactID},
@@ -1242,7 +1242,7 @@ const releaseChildrenRoute = "release_children"
 // what the request did before that write stands.
 func (s *server) waveRelease(w http.ResponseWriter, r *http.Request) {
 	var req WaveReleaseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return
 	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)
@@ -1672,7 +1672,7 @@ func recordedOutside(tree string, children []releasedChild) []intake.AdoptedChil
 // Dispatch refuses is refused here, before any fact (backwardReasonRefused).
 func (s *server) phaseBackward(w http.ResponseWriter, r *http.Request) {
 	var req PhaseBackwardRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID},
 		field{"to", string(req.To)},
 		field{"reason", req.Reason},
@@ -1837,7 +1837,7 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 
 func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 	var req PhaseRetryRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r,
 		field{"grantId", req.GrantID},
 		field{"issue", req.Issue},
 		field{"decision", string(req.Decision)},
@@ -1872,7 +1872,7 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 // applied as any fact.
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	var req SignOffRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -1907,7 +1907,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 // signOff writes retro, so Dispatch refuses it while a child of another project is open.
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -2923,7 +2923,7 @@ type treeChild struct {
 // the rerun's status write names the claim it was minted for (callerOf).
 func (s *server) childOfTree(w http.ResponseWriter, r *http.Request) (treeChild, bool) {
 	var req ChildRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return treeChild{}, false
 	}
 	if !claim.IsIssueKey(req.Issue) {

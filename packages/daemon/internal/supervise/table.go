@@ -292,30 +292,22 @@ type Timer struct {
 	DeliveryID string
 }
 
-// StalePlugin is a re-adopted claim found still speaking a plugin contract this daemon does not,
-// posted once at boot for every restored claim in that state (refreshStalePlugins in
-// internal/daemon), before any of them is relaunched, and again at every orphan sweep for a claim
-// still live whose contract still differs: the sweep is the one periodic pass that already reads
-// every claim, so a relaunch the tree lifecycle or the store refuses — which leaves the claim
-// live, its contract unchanged, and nothing else re-tried — rides that same pass rather than a
-// timer of its own; without the sweep's re-post the claim would stay stale for the rest of the
-// daemon's life. Trigger says which pass posted it — "boot" or "sweep" — for the log line the
-// relaunch writes; a claim still launching is left to its own registration, which decides the
-// comparison the moment it arrives.
+// StalePlugin tells a claim with work left that its adopted process is on an
+// older plugin contract. Trigger names the boot or sweep that found it.
+// The machine confirms the work is still owed before it replaces the process.
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
-	// Credit is the credit of the stale-plugin refresh gate the pass that posted this took for
-	// this claim, or nil: the pass posts the controller's claim and a claim it read in a turn
-	// with none (internal/daemon's refreshStalePlugins). The decision of this post gives the
-	// credit back unless the machine takes it as its own (Machine.Handle, settleUntakenCredit,
-	// refreshPlugin): a row that ignores the post, a settle or fence that returns first, and a
-	// post over a credit already held all give it back as that decision ends. A credit the
-	// machine takes goes back at the end of the first decision that ends with no launch of the
-	// relaunch it raised still owed on this claim — no wake of the lane's kind, in the pacing or
-	// held by a gate, and no retry of that launch (laneLaunchOwed, endRefreshLane) — and so at
-	// once where its decision raises none.
-	Credit *RefreshCredit
+}
+
+// StaleTask is a task waiting for a ready or idle claim whose plugin is stale, which the machine
+// posts to itself (raiseStaleTaskRelaunch) where a send finds one (sendPending): the row relaunches
+// the claim onto the current plugin, and the new process's ready sends the task behind the
+// relaunch's record. Generation is the launch it was raised over, so a claim a launch has moved on
+// since is decided nothing (relaunchForStaleTask).
+type StaleTask struct {
+	Claim      claim.Token
+	Generation uint64
 }
 
 // RecordedDeath is a restored claim whose stored record says the end of the process it records is
@@ -966,11 +958,12 @@ type RequestForgetSession struct {
 // that phase, retires it. The workflow names it; an operator's own delivery names none, is never
 // dropped for its issue's phase, and waits out a suspension to be sent on the resume.
 type RequestDeliver struct {
-	Claim  claim.Token
-	Task   string
-	ID     string
-	Branch string
-	Phase  phase.Phase
+	Claim             claim.Token
+	Task              string
+	ID                string
+	MinPluginContract int
+	Branch            string
+	Phase             phase.Phase
 	// Generation is the issue generation the task belongs to, and is what a completion reported
 	// for it is attributed to. An operator's own task names none.
 	Generation uint64
@@ -1141,6 +1134,7 @@ func (PromptAcked) isEvent()          {}
 func (PromptRefused) isEvent()        {}
 func (Timer) isEvent()                {}
 func (StalePlugin) isEvent()          {}
+func (StaleTask) isEvent()            {}
 func (RecordedDeath) isEvent()        {}
 func (StallBackstop) isEvent()        {}
 func (ReviewHeadMoved) isEvent()      {}
@@ -1236,6 +1230,7 @@ const (
 	onCompactEnded eventKind = "compact_ended"
 
 	onStalePlugin   eventKind = "stale_plugin"
+	onStaleTask     eventKind = "stale_task"
 	onRecordedDeath eventKind = "recorded_death"
 	onStallBackstop eventKind = "stall_backstop"
 	onReviewHead    eventKind = "review_head_moved"
@@ -1285,6 +1280,8 @@ func kindOf(ev Event) eventKind {
 		return timerPrefix + eventKind(ev.Kind)
 	case StalePlugin:
 		return onStalePlugin
+	case StaleTask:
+		return onStaleTask
 	case RecordedDeath:
 		return onRecordedDeath
 	case StallBackstop:
@@ -1504,7 +1501,7 @@ func fillTable(t *builder) {
 	// verdict took for dead during a compaction gives the claim back as that compaction's end does
 	// (judge, returnDroppedCompaction), in ready or idle, the state the compaction took it from
 	// (compacting.back).
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting, as does an uncertain reading of a stale process; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
@@ -1697,11 +1694,21 @@ func fillTable(t *builder) {
 		unready...)
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
-	// A re-adopted claim found still speaking another plugin contract, at boot or at a later sweep.
+	// Recheck the work and the plugin contract before replacing the process.
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
 		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
+
+	// A task waiting for a ready or idle claim whose plugin is stale (StaleTask, raised by
+	// sendPending): the claim is relaunched onto the current plugin, and the new process's ready
+	// sends the task. The launch can be refused or fail, so suspended and failed are among the
+	// destinations.
+	t.row(onStaleTask, "a task waits for a claim on another plugin contract: relaunch it onto the current one, whose ready sends the task", relaunchForStaleTask,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+	t.ignore(onStaleTask, "the claim is in a turn; the end of that turn sends the task again, which raises the relaunch again", StateWorking)
+	t.ignore(onStaleTask, "a launch is under way or none is made, and the process it starts speaks this daemon's contract", unready...)
+	t.ignore(onStaleTask, noProcess, gone...)
 
 	// A restored claim whose stored record says its process's end is decided, at boot
 	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
@@ -3305,26 +3312,15 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // acknowledgement that says the prompt ran no turn (promptFailed, recordBusyTurn), and not a
 // result whose turn ended in a provider error (providerErrored). After a busy answer the claim is
 // recorded working, and the end of the turn it names comes here through turnEnded. After any
-// other, a stale-plugin relaunch held for the turn waits for its lane: the next sweep posts
-// StalePlugin for the claim, idle by then (refreshStalePlugin), as it does for a relaunch the
-// refresh gate refuses below, except for a claim in a pod round, which the lane leaves until that
-// round ends (staleForTheLane in internal/daemon). Meanwhile sendPending hands no task to a claim
-// whose calls this daemon refuses for its plugin (staleRefusesClaim), which is every claim such a
-// relaunch is held for unless it is in an update round; a claim in an update round is served on
-// its old contract (StaleRefusesCalls), so a task can reach its stale process.
+// other, a stale-plugin relaunch held for the turn stays held: the end of the claim's next turn
+// runs it, or its next task raises the claim's relaunch first (sendPending, StaleTask).
 //
-// The held relaunch is the refresh gate's second asker (RefreshGate, dispatch://INFRA-2712 R1):
-// the claim took no credit while its turn ran (holdStaleRelaunch), so the relaunch run here
-// reaches refreshPlugin with none and asks the gate at that guard, which is where every
-// uncredited relaunch of this lane asks: refreshPlugin's doc names the three roads that reach it
-// holding none, this one among them. The claim here is never the controller's, which that guard
-// spares: m.staleRelaunch is written by holdStaleRelaunch alone, and that is reached under
-// StateWorking and no controller.
-// Refused, the relaunch is left to the next sweep, which posts StalePlugin for a claim that is
-// idle by then and relaunches it on the first credit that comes free — a minute at the rate the
-// lane is held to, against the hours a lane with no gate costs every other wake of the daemon.
-// The mark is not re-armed for that: it waits for a turn, and this turn has ended. The pending
-// send does not wait on the answer either: it runs whichever way the gate answered.
+// The held relaunch runs here through refreshPlugin, which reads the claim again as the turn's
+// end left it, idle or ready, and relaunches it: the turn-end relaunch of a claim whose turn the
+// lane waited out. It takes its wake as any relaunch does, paced where a rate is set
+// (reserveWake). The claim here is never the controller's: m.staleRelaunch is written by
+// holdStaleRelaunch alone, and that is reached under StateWorking and no controller. The mark is
+// not re-armed: it waits for a turn, and this turn has ended.
 //
 // A stale address held for the turn (holdRepoint) runs here too, before the send, as repoint over
 // the process it was observed of while the claim still records that process and no turn of it
@@ -3341,7 +3337,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 func (m *Machine) afterTurn(ctx context.Context) error {
 	if held := m.staleRelaunch; held != nil {
 		m.staleRelaunch = nil
-		if err := m.refreshPlugin(ctx, *held, nil); err != nil {
+		if err := m.refreshPlugin(ctx, *held); err != nil {
 			return err
 		}
 	}
@@ -4041,8 +4037,10 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // boot intervals end with the registration, but not the deadline: it is armed again at its base
 // bound, and only the agent's ready ends it. A registration whose answer never reached its agent
 // leaves a claim no ready will ever come for, and from here that looks exactly like an agent slow
-// to boot. A registration whose plugin still differs from the daemon's is relaunched at once and
-// refused (staleRegistration): the agent that just registered is not the one that relaunch starts.
+// to boot. A registration on an older plugin stands, below its work's minimum contract as well
+// (R43): the claim records the contract it declared, and the work's delivery decides a restart
+// (gatePluginTask). One on this daemon's own contract ends a plugin round an earlier daemon left
+// (endCurrentPluginRound).
 //
 // The registering process's pod is one an agent of the claim registered a session in, so it goes
 // in the claim's set (Claim.RegisteredPods) and stays there, whatever the claim does next. A
@@ -4061,9 +4059,6 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.AgentResumeGeneration = 0
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	m.claim.State = StateRegistered
 	m.disarm(TimerBoot)
 	m.armRegistration()
@@ -4071,10 +4066,10 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.registered(ctx)
-	// A stale registration's process is let go by its relaunch, so it is never enrolled: the
-	// refusal returns before the enrollment a current registration gets.
-	if err := m.staleRegistration(ctx, r.PluginContract); err != nil {
-		return err
+	if r.PluginContract == m.deps.PluginContract {
+		if err := m.endCurrentPluginRound(ctx); err != nil {
+			return err
+		}
 	}
 	return m.ensureEnrolled(ctx)
 }
@@ -4085,8 +4080,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 // it: one the claim recorded before the daemon held sessions is the claim's, unless another claim
 // recorded it too, when it is held for neither (the claim_sessions migration). It writes the file
 // alone, since the session is the one register recorded with a file at this launch's first
-// registration. A registration whose plugin still differs from the daemon's is relaunched at once
-// and refused the same way register's is (staleRegistration).
+// registration. A retry of an adopted registration is not a replacement request, on any contract
+// (R43); one on this daemon's own contract ends a plugin round an earlier daemon left.
 func reregister(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestRegister)
 	if err := checkSessionNames(r.Session, r.SessionFile, m.paneDataDirs()); err != nil {
@@ -4098,20 +4093,30 @@ func reregister(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.SessionFile = r.SessionFile
 	m.claim.CapabilityHash = bytes.Clone(r.CapabilityHash)
 	m.claim.PluginContract = r.PluginContract
-	if r.PluginContract == m.deps.PluginContract {
-		m.claim.PluginRelaunchFor = 0
-	}
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
 	m.registered(ctx)
-	return m.staleRegistration(ctx, r.PluginContract)
+	if r.PluginContract == m.deps.PluginContract {
+		return m.endCurrentPluginRound(ctx)
+	}
+	return nil
 }
 
 // ready is the agent saying it can be prompted. The time is kept on the claim (Claim.LastReady),
 // since a death recorded before this ready (Claim.LastDeathAt) is one the agent running now has
 // survived (machine.go's Claim).
+//
+// The launch's own floor ends here: the work it was raised for is the claim's delivery from now
+// on, which carries its own. The mark of a stale-plugin relaunch ends where the process meets the
+// floor of the work the claim holds, and stays where it does not: the relaunch onto this daemon's
+// plugin has run for that work and started a process that is still below it, so another would
+// start the same plugin again (Claim.PluginRelaunchSpent).
 func ready(m *Machine, ctx context.Context, _ Event) error {
+	if !m.claim.NeedsPluginContract(m.claim.PluginContractFloor()) {
+		m.claim.PluginRelaunchFor = 0
+	}
+	m.claim.Start.MinPluginContract = 0
 	m.keptPlace = wakepace.KeptPlace{}
 	m.claim.WakePlace = nil
 	m.claim.State = StateReady
@@ -4162,6 +4167,10 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 // readyWorkerTask). A claim that holds a delivery is sent it with the sentence in front, and one
 // whose held task that send drops instead is given the daemon's own delivery there
 // (sendPending's relaunchAfterDrop).
+//
+// Work the process cannot take, whose plugin contract no relaunch can bring (gatePluginTask,
+// PluginContractUnavailable), is no failure of the ready: the agent is ready, the work stays owed
+// unsent, and one Warn line names both contracts and why no relaunch can bring the newer one.
 func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
@@ -4169,7 +4178,15 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.queueRelaunch(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	err := m.sendPending(ctx)
+	var unavailable *PluginContractUnavailable
+	if errors.As(err, &unavailable) {
+		m.log.Warn("supervise: the ready process cannot take the work it owes; the work stays owed",
+			"delivery", pendingID(m.claim.Pending), "registered", unavailable.Registered, "required", unavailable.Required,
+			"error", unavailable.Cause)
+		return nil
+	}
+	return err
 }
 
 // reready persists the in-memory ready state before answering an agent retry: a prior ready's

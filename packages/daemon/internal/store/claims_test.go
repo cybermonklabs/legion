@@ -572,6 +572,46 @@ func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
 	}
 }
 
+func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-reviewer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	marked := supervise.Delivery{
+		ID: "outbox:43", Task: "Review the commit.", Phase: phase.Reviewing,
+		QueuedAt: at(1), MinPluginContract: 350,
+	}
+	check := func(id string, want int) {
+		t.Helper()
+		got := onlyClaim(t, store).Pending
+		if got == nil || got.ID != id || got.MinPluginContract != want {
+			t.Fatalf("read back delivery = %+v, want %s with minimum plugin contract %d", got, id, want)
+		}
+	}
+	if err := store.PutDelivery(ctx, c.Token, marked); err != nil {
+		t.Fatalf("put marked delivery: %v", err)
+	}
+	check("outbox:43", 350)
+	// A daemon of an older release replaces the delivery of the same claim
+	// without naming this field.
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries
+		set delivery_id = 'outbox:44', task = 'Review it.' where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatalf("replace delivery as the previous release: %v", err)
+	}
+	check("outbox:44", 0)
+	if err := store.PutDelivery(ctx, c.Token, marked); err != nil {
+		t.Fatalf("put marked delivery again: %v", err)
+	}
+	unmarked := supervise.Delivery{ID: "outbox:45", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(2)}
+	if err := store.PutDelivery(ctx, c.Token, unmarked); err != nil {
+		t.Fatalf("replace delivery without a floor: %v", err)
+	}
+	check("outbox:45", 0)
+}
+
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
@@ -943,7 +983,7 @@ func TestAClaimsStartWorkRoundTrips(t *testing.T) {
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
 	want.State, want.Generation, want.Locator = supervise.StateLaunching, 3, nil
-	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3}
+	want.Start = supervise.StartWork{Phase: phase.Testing, Generation: 3, MinPluginContract: 351}
 	if err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -3080,7 +3081,9 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // the row's own issue (noticeArchitect; QueueCatchUp writes the row on that issue), spelled as a
 // machine's own lines spell a claim, since this logger is the runner's and carries no claim of its
 // own — where a machine's logger carries one already, which is why the field is this caller's to
-// add.
+// add. The row after it is the one the pacing held: the row itself, or for a copy a re-hold
+// queued, the row it copies (record.Notice.ResendOf), which is the row a restart's restore line
+// names (catchUpPacing.restore).
 //
 // The line is written on the attempt that publishes, and so once for the row: a row that waits
 // behind an earlier notice of the same architect (errNoticeWaits, wait.Until), finds its role
@@ -3107,9 +3110,9 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // openSupervision), the rate and the burst alone. The queue is the pacer's second, which every
 // catch-up waits in (catchUpPacing, dispatch://INFRA-5682 R2), and the turns are the ones its
 // let-out recorded on the notice (record.Notice.PacedTurns), which a re-held copy keeps. A
-// catch-up carries no message, so the line never says it came late for one. A test that builds
-// the runner by hand over a supervisor with no pace reads the pacing off, which is that line's
-// own reading of it.
+// catch-up carries no message, so the line never says it came late for one. With no pacer, a
+// catch-up left held by an earlier daemon is made due at once; its line is unpaced and names
+// no queue or wait, as a machine's wake that no pacing could hold does.
 //
 // A catch-up that waited in the queue names what a machine's paced launch names of its wait
 // (supervise.WakeWait): the due time its join was given, the wakes that
@@ -3119,14 +3122,19 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 	architect, _ := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
 	pace := r.supervisor.deps.WakePace
+	paced := pace.Pacer != nil
 	var waitedFor time.Duration
-	if notice.PacedTurns > 0 {
-		waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+	var let wakepace.Let
+	var wait supervise.WakeWait
+	if paced {
+		if notice.PacedTurns > 0 {
+			waitedFor = notice.PacedAt.Sub(notice.PacedFrom)
+		}
+		let = wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}
+		wait = supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()}
 	}
-	fields := append([]any{"claim", string(architect)},
-		supervise.WakeRanFields(supervise.WakeCatchUp, true, waitedFor,
-			wakepace.Let{At: notice.PacedAt, Queue: wakepace.Second, Turns: notice.PacedTurns, Late: notice.PacedLate}, "", false, pace.Rate, pace.Burst,
-			supervise.WakeWait{DueAtJoin: notice.PacedDue, PassedBy: notice.PacedPassedBy, LeftAhead: notice.PacedLeftAhead, RanAt: r.now()})...)
+	fields := append([]any{"claim", string(architect), "row", cmp.Or(notice.ResendOf, row.ID)},
+		supervise.WakeRanFields(supervise.WakeCatchUp, paced, waitedFor, let, "", false, pace.Rate, pace.Burst, wait)...)
 	r.log.Info(supervise.WakeRanMessage, fields...)
 }
 
@@ -4177,7 +4185,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	summary := noticeSummary(payload.Kind, row.Issue)
+	if len(payload.ProviderErrors) > 1 {
+		summary = string(record.ProviderErrorsNotice) + " in " + r.dispatchProject
+	}
+	err = r.publish(ctx, topic, summary, marked, key)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
@@ -4469,6 +4481,37 @@ func startRetry(token claim.Token, payload record.SuperviseRequest, work supervi
 		Readmission: readmissionOf(payload), Start: work}
 }
 
+func keptPluginBlockedTask(machine *supervise.Machine, task *supervise.RequestDeliver, err error) bool {
+	var blocked *supervise.PluginContractUnavailable
+	if task == nil || !errors.As(err, &blocked) {
+		return false
+	}
+	pending := machine.Claim().Pending
+	return pending != nil && pending.ID == task.ID && pending.MinPluginContract == task.MinPluginContract
+}
+
+// reportGivesItsLookIDEntry is the API contract entry whose look report gives its look's id (api's
+// report-gives-its-look-id): the check route takes a production look's report only with that id,
+// which no plugin built before the entry sends.
+const reportGivesItsLookIDEntry = 20261127185859
+
+// lookTaskFloor is the plugin contract floor of work whose start row or delivery carries floor and
+// gives the look id lookID: a production look's task (one that gives a look id, which only a
+// look's start row names, record.SuperviseRequest.LookID) needs at least the number this build's
+// registry gives reportGivesItsLookIDEntry (api.ContractNumber), and any other work keeps its own
+// floor. The start of such a row gives it to the claim's start and its delivery (the outbox's
+// start), and the boot gives it to such a delivery that no turn has confirmed and that a release
+// before this one wrote without it (supervisor.restore), so the claim's sends read it from the
+// stored work, never from the task's text. The start row itself carries none, so the release
+// before reads every look start this one queues.
+func lookTaskFloor(floor int, lookID string) int {
+	if lookID == "" {
+		return floor
+	}
+	number, _ := api.ContractNumber(reportGivesItsLookIDEntry)
+	return max(floor, number)
+}
+
 // readmissionOf is the person's re-admission a start row names (record.SuperviseRequest.Readmission)
 // as the machine reads it (supervise.Readmission), the zero value for a row that names none.
 func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
@@ -4538,19 +4581,15 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 	return nil
 }
 
-// awaitFirstMessageTurn holds a first-message start's row (record.SuperviseRequest.FirstMessage),
-// once the start ran, until its message starts a turn of the claim, c's turn after the row was
-// made: until then the claim's starts that carry a phase or a task wait behind the row (store's
-// outboxInOrder), so the message is the first thing the role reads. The wait is routine
-// (routineWaiting): the turn ends it. It ends too once the message can no longer arrive, past
-// firstMessageKeepBound from the row's making, whatever the claim's state: a reviewer whose pull
-// request was recorded after the keep, or a launch the pause or the wake pacing held past it,
-// starts with nothing to read, and its phase start must not wait for a turn that never comes. That
-// release is logged at INFO, naming the row, the claim and its state, so an operator reads why the
-// role's phase work went ahead without its first message.
+// awaitFirstMessageTurn keeps a message-started claim wanted through its first turn. The
+// queued row also orders any phase or task start behind the message. The keep bounds the wait
+// for a turn to begin, not the length of a turn already in progress.
 func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token claim.Token, c supervise.Claim) error {
-	if c.LastTurnStart.After(row.CreatedAt) {
+	if c.LastTurnEnd.After(row.CreatedAt) {
 		return nil
+	}
+	if c.LastTurnStart.After(row.CreatedAt) {
+		return routineWaiting{err: wait.Errorf("first message for %s started a turn that has not ended", token)}
 	}
 	if ends := row.CreatedAt.Add(firstMessageKeepBound); r.now().Before(ends) {
 		return routineWaiting{err: wait.Errorf("first message for %s has not started a turn; its keep ends by %s",
@@ -5017,9 +5056,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		// The work this start brings its claim back for: the phase and run it was queued for, and
-		// the agent of its step (supervise.StartWork).
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		// The work this start brings its claim back for: the phase and run it was queued for, the
+		// agent of its step and the plugin contract its task needs (supervise.StartWork), which a
+		// look's start raises to the look report's (lookTaskFloor), for the start and its task alike.
+		floor := lookTaskFloor(payload.MinPluginContract, payload.LookID)
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent,
+			PlanTask: payload.PlanTask, MinPluginContract: floor}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -5143,7 +5185,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
+			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: floor,
+				Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
@@ -5168,7 +5211,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
+		if err := machine.StartedBy(ctx, row.ID, task); err != nil && !keptPluginBlockedTask(machine, task, err) {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
@@ -5431,7 +5474,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.beforeStartTask(ctx, row, payload)
 			}
 			if err := machine.Handle(ctx, *task); err != nil {
-				return fmt.Errorf("deliver to claim %s: %w", token, err)
+				if !keptPluginBlockedTask(machine, task, err) {
+					return fmt.Errorf("deliver to claim %s: %w", token, err)
+				}
+				r.log.Warn("outbox: the task remains owed because this process cannot run it", "row", row.ID, "claim", token, "error", err)
 			}
 			gave = true
 		}

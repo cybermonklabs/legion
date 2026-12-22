@@ -114,7 +114,7 @@ type githubReviewCreate struct {
 // record, so a push during a reviewer's turn cannot credit its approval to unread code.
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return
 	}
 	if refusal := reviewRequestRefusal(req); refusal != nil {

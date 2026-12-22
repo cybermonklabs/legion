@@ -524,45 +524,53 @@ func TestARatedRetroSentAgainKeepsItsFirstRating(t *testing.T) {
 }
 
 // A plugin of the release before PlanRatingContract never sends a rating. Where the daemon serves
-// its claim — here a claim in a turn, which the stale-caller rule serves so the turn can push what
-// it holds (staleClaim) — its retro's completion is taken with no rating, and the fact carries
-// none and says the claim need not rate, which is what lets the workflow end its retro unrated.
+// its claim — a claim in a turn, which the stale-caller rule serves so the turn can push what it
+// holds, and an idle one, which it serves until its next task relaunches it (staleClaim) — its
+// retro's completion is taken with no rating, and the fact carries none and says the claim need
+// not rate, which is what lets the workflow end its retro unrated.
 func TestAnOldPluginRetroStillCompletesWhereItIsServed(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+	}{{"in a turn", supervise.StateWorking}, {"idle", supervise.StateIdle}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Retro)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			grantID := implementer.grant(t)
+			if tc.state == supervise.StateIdle {
+				endTurn(t, h, implementer.token)
+			}
+			h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract-1)
+			if c := h.stored(implementer.token); c.State != tc.state || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
+				t.Fatalf("the claim is %s in round %q at contract %d, want %s in no round at %d: this case proves nothing",
+					c.State, c.UpdateRound, c.PluginContract, tc.state, PlanRatingContract-1)
+			}
+
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
+			if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.MustRate || fact.Summary != "retro done" {
+				t.Fatalf("the old plugin's retro fact = %+v, want it with no rating from a claim that need not rate", fact)
+			}
+		})
+	}
+}
+
+// The same older plugin may complete under the old rating contract after the
+// daemon adopts an already registered claim. A release did not replace it.
+func TestAnOldPluginAdoptedBeforeReadyCanCompleteItsRetro(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	implementer := newRegisteredClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	grantID := implementer.grant(t)
 	h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract-1)
-	if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
-		t.Fatalf("the claim is %s in round %q at contract %d, want working in no round at %d: this case proves nothing",
+	if c := h.stored(implementer.token); c.State != supervise.StateRegistered || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
+		t.Fatalf("the claim is %s in round %q at contract %d, want registered in no round at %d: this case proves nothing",
 			c.State, c.UpdateRound, c.PluginContract, PlanRatingContract-1)
 	}
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}))
 	if fact := lastCompletion(t, facts); fact.PlanRating != nil || fact.MustRate || fact.Summary != "retro done" {
-		t.Fatalf("the old plugin's retro fact = %+v, want it with no rating from a claim that need not rate", fact)
-	}
-}
-
-// The control of TestAnOldPluginRetroStillCompletesWhereItIsServed: the same claim out of its turn
-// is not served at all, and its completion is refused STALE_PLUGIN_CONTRACT before any rule of the
-// rating is read.
-func TestAnOldPluginOutsideATurnIsRefusedStale(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Retro)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	grantID := implementer.grant(t)
-	endTurn(t, h, implementer.token)
-	h.makeStale(t, implementer.token, implementer.session, implementer.secret, PlanRatingContract-1)
-	if c := h.stored(implementer.token); c.State == supervise.StateWorking || c.UpdateRound != "" || c.PluginContract != PlanRatingContract-1 {
-		t.Fatalf("the claim is %s in round %q at contract %d, want out of its turn in no round at %d: this case proves nothing",
-			c.State, c.UpdateRound, c.PluginContract, PlanRatingContract-1)
-	}
-
-	refused(t, h.complete(HandoffCompleteRequest{GrantID: grantID, Summary: "retro done", Commit: "c0ffee"}),
-		http.StatusConflict, "STALE_PLUGIN_CONTRACT")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the refusal = %#v, want none applied", got)
+		t.Fatalf("the adopted plugin's retro fact = %+v, want it without a rating", fact)
 	}
 }
 
