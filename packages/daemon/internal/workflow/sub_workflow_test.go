@@ -145,10 +145,19 @@ func TestParentCloseWaitNamesSeparatelyRunningBoundChild(t *testing.T) {
 	}
 }
 
-// The same view reads passing checks while its declaring task is still running, then reads failing
-// checks once that task is done. Neither is sufficient to close it, and no view starts a checker.
+// Passing checks do not close a view while the group still works. A pending check
+// holds its view both after a merge and when the work ends without a merge.
 func TestInlineViewClosesOnlyOnceItsTaskAndChecksPass(t *testing.T) {
 	t.Parallel()
+	for _, state := range []record.TaskState{record.TaskDone, record.TaskVerifying} {
+		t.Run(string(state), func(t *testing.T) {
+			testInlineViewClosesOnlyOnceItsTaskAndChecksPass(t, state)
+		})
+	}
+}
+
+func testInlineViewClosesOnlyOnceItsTaskAndChecksPass(t *testing.T, state record.TaskState) {
+	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Merging, "retro")
 	ctx := t.Context()
@@ -193,7 +202,11 @@ func TestInlineViewClosesOnlyOnceItsTaskAndChecksPass(t *testing.T) {
 	}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, task), stepPlace(1), record.TaskDone)
+		place := stepPlace(1)
+		if state == record.TaskVerifying {
+			place = record.TaskPlace{Kind: record.PlaceMerge}
+		}
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, waitRoot, waitGeneration, task), place, state)
 	})
 	read(answerOf(waitChild, nil, dispatch.CheckBlock{BlockID: "pending",
 		When: dispatch.CheckBeforeMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}))
