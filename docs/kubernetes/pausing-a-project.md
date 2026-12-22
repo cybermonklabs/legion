@@ -126,18 +126,21 @@ These rules pass over a held pod:
   A role of such a pod that runs again ends its hold (`ready`, below), but the pause's stop still covers the pod, so every later removal of it still waits for that read, and on such an image the pod stays until a close, a park, a linger, the end of a production check's look or a tree's teardown takes it (below);
 
 - an update round neither replaces a held pod nor reaches its bound while the pod is still needed, except where only launches that wait for that round need it.
-  The round waits and tells nobody. Neither the owning architect nor the controller can open a round with `replace_pod` over such a pod.
+  The round waits and tells nobody.
+  Neither the owning architect nor the controller can open a round with `replace_pod` over such a pod.
   While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked.
   Over such a pod it is refused 409 `POD_HELD_BY_PAUSE` where a claim of the issue records the pod, by its process or a launch that waits on the pod, and 404 `NO_POD` where no claim records it (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
   The exception is a launch that the runtime refuses until the pod's round replaces the pod (`AwaitingPodRound`): it keeps its claim launching, which counts as a claim that may run, so a hold kept for it would keep the launch and the round waiting for ever.
   So a round reads a hold that only such launches need as it reads one that nothing needs (`podHolds.awaited`, `internal/daemon/podupdate.go`).
-  After the resume, a held pod that only such launches need, or that nothing needs, holds no round. An open round goes on, and an authorized `replace_pod` request opens a round; neither starts a role.
+  After the resume, a held pod that only such launches need, or that nothing needs, holds no round.
+  An open round goes on, and an authorized `replace_pod` request opens a round; neither starts a role.
   A launch that the pause owes such a role keeps the pod until the round's bound.
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round, and so does a round over any pod in which a pause stopped a role (below).
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
   Where a launch waits for that round, the daemon sends the issue's architect an update-stalled notice that names the pod, the waiting roles and the read's result.
   For the no-reader case and its notices, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-  The store suppresses a repeat only while it still records that it sent notice of the same pod and reason (`told_pod` and `told_reason` in `internal/store/idle.go`). A read that changes the reason without sending a notice leaves that record unchanged.
+  The store suppresses a repeat only while it still records that it sent notice of the same pod and reason (`told_pod` and `told_reason` in `internal/store/idle.go`).
+  A read that changes the reason without sending a notice leaves that record unchanged.
   A failed read can open another round after an hour, and the end of a later pause can make the earlier decline stale (`podHolds.keptForWaitingLaunch`, `internal/daemon/podupdate.go`).
   If the read found work, push that work before requesting another round with `replace_pod`.
   If the disk remains unreadable to the launcher, use [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) instead of repeating the same request.
@@ -227,7 +230,8 @@ Where a launch waits for that round, the issue's owning architect gets the updat
 Over drift that breaks the pod, the sweep then opens no round over it while the issue's decline of that pod stands (`podDeclineStands`, `internal/daemon/podkeep.go`).
 At each such sweep it logs `supervise: a project's pause stopped a role in this issue's pod, and the issue's decline of the pod stands, after a read found work that origin lacks or could not be made; the sweep opens no update round over the pod until a live claim of the issue starts a turn, a claim's process is started again, the claims record another pod, or, for a read that could not be made, the retry time passes`, with the decline's reason, its last read and, for a read that could not be made, `retryAt`, an hour after that read (`logStoppedPodKept`, `internal/daemon/podupdate.go`).
 A decline that sent no notice, such as a launch's silent keep below, holds the round back only while no claim of the issue waits for it.
-While a claim waits, the sweep opens a round over drift that breaks the pod. The round's keep tells the architect and records that it did, so the next sweep does not reopen that round over the same decline (`reconcileIssuePodUpdate`, `internal/daemon/podupdate.go`).
+While a claim waits, the sweep opens a round over drift that breaks the pod.
+The round's keep tells the architect and records that it did, so the next sweep does not reopen that round over the same decline (`reconcileIssuePodUpdate`, `internal/daemon/podupdate.go`).
 The owning architect or the controller can still request a round with `replace_pod` where no hold prevents it; the round's own read decides.
 A launch that keeps the pod rather than replace or relabel it touches nothing of the pod and answers `AwaitingPodRound` naming the pod, so its claim waits for the pod's update round.
 It logs `sandbox runtime: a project's pause stopped a role in this pod, and the read of every head of its disk found work that origin lacks or could not be made; the launch keeps the pod and waits for its update round`.
