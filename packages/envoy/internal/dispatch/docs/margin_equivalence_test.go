@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -25,35 +26,65 @@ import (
 // browser edit landed in its transaction would version, and refresh anchors against, a document
 // that never existed.
 //
-// The two writes run on two services with a database each, every flow on a document of its own,
-// seeded on both sides from the same bytes under the same ids, so the stored histories match byte
-// for byte before each flow and every difference after it is the write's. When
+// Each source uses two services with a database each. Each flow starts from the same bytes and
+// ids on both sides, so any difference after it comes from the write. The generated documents run
+// in separate tests by size and operation: a shard need not run the whole matrix at once. When
 // DISPATCH_TEST_SPEC_CORPUS names a directory, every *.md in it is one more document. Those may be
 // private specs: the test logs only their size, sha256 and anchor count, and a difference on one
 // names only lengths and sha256s.
 func TestAMarginWriteMatchesTheWholeDocumentWrite(t *testing.T) {
 	t.Parallel()
-	sources := []equivalenceSource{
-		{name: "generated-390KiB", markdown: generatedSpec(390 << 10)},
-		{name: "generated-600KiB", markdown: generatedSpec(600 << 10)},
+	runGeneratedMarginEquivalence(t, 390, anchoredCommentFlows())
+	for _, source := range corpusSpecs(t) {
+		t.Run(source.name, func(t *testing.T) {
+			runMarginEquivalence(t, source, append(append(anchoredCommentFlows(), existingCommentFlows()...), invalidSchemaMarginFlows()...))
+		})
 	}
-	sources = append(sources, corpusSpecs(t)...)
+}
+
+func TestAMarginWriteMatchesTheWholeDocumentWriteOnALargeAnchoredComment(t *testing.T) {
+	t.Parallel()
+	runGeneratedMarginEquivalence(t, 600, anchoredCommentFlows())
+}
+
+func TestAMarginWriteMatchesTheWholeDocumentWriteOnExistingComments(t *testing.T) {
+	t.Parallel()
+	runGeneratedMarginEquivalence(t, 390, existingCommentFlows())
+}
+
+func TestAMarginWriteMatchesTheWholeDocumentWriteOnLargeExistingComments(t *testing.T) {
+	t.Parallel()
+	runGeneratedMarginEquivalence(t, 600, existingCommentFlows())
+}
+
+func TestAMarginWriteMatchesTheWholeDocumentWriteOutsideTheSchema(t *testing.T) {
+	t.Parallel()
+	runGeneratedMarginEquivalence(t, 390, invalidSchemaMarginFlows())
+}
+
+func TestAMarginWriteMatchesTheWholeDocumentWriteOnALargeDocumentOutsideTheSchema(t *testing.T) {
+	t.Parallel()
+	runGeneratedMarginEquivalence(t, 600, invalidSchemaMarginFlows())
+}
+
+func runGeneratedMarginEquivalence(t *testing.T, sizeKiB int, flows []equivalenceFlow) {
+	t.Helper()
+	name := fmt.Sprintf("generated-%dKiB", sizeKiB)
+	t.Run(name, func(t *testing.T) {
+		runMarginEquivalence(t, equivalenceSource{name: name, markdown: generatedSpec(sizeKiB << 10)}, flows)
+	})
+}
+
+func runMarginEquivalence(t *testing.T, source equivalenceSource, flows []equivalenceFlow) {
+	t.Helper()
 	sides := [2]*equivalenceSide{
 		newEquivalenceSide(t, "margin write", true, projectMarginRecord),
 		newEquivalenceSide(t, "whole-document write", false, wholeDocumentWrite),
 	}
-	flows := equivalenceFlows()
-	number := 0
-	for _, source := range sources {
-		t.Run(source.name, func(t *testing.T) {
-			document := prepareEquivalenceDocument(t, source)
-			for _, flow := range flows {
-				number++
-				ids := flowIDsFor(number)
-				t.Run(flow.name, func(t *testing.T) {
-					compareFlow(t, sides, document, flow, ids)
-				})
-			}
+	document := prepareEquivalenceDocument(t, source)
+	for i, flow := range flows {
+		t.Run(flow.name, func(t *testing.T) {
+			compareFlow(t, sides, document, flow, flowIDsFor(i+1))
 		})
 	}
 }
