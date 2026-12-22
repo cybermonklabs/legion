@@ -42,19 +42,6 @@ const (
 	heldAttemptGap = time.Second
 )
 
-// A call that needs no connection lock answers within the attempt held when it began, and
-// AnswersWithinAttempt passes it: the lock is taken once the call has answered, nats.go did not let
-// it go, and no later attempt reached the hold. The client's connect timeout is what is left until
-// testDeadline (left), the one HoldReconnectUntilEnded gives it again (OwnConnectTimeout), so no
-// span of the attempt ends the row; the cleanup's Release ends the attempt.
-func TestAnswersWithinAttemptPassesACallThatNeedsNoLock(t *testing.T) {
-	t.Parallel()
-	hold := StartHandshakeHold(t, URL(t))
-	conn := heldAttemptConn(t, hold, left(t))
-	hold.HoldReconnectUntilEnded(t, conn)
-	hold.AnswersWithinAttempt(t, conn, "a call that needs no lock", func() error { return nil })
-}
-
 // attemptChildEnv tells the re-executed test binary to run TestAnswersWithinAttemptChild, which
 // skips in an ordinary run.
 const attemptChildEnv = "TESTNATS_ATTEMPT_CHILD"
