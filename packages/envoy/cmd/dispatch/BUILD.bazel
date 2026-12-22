@@ -622,7 +622,7 @@ go_test_part(
         "-test.run",
         anchored(HOLD_BOUNDS),
     ],
-    deadline = 600,
+    deadline = 720,
     tags = ["exclusive"],
 )
 

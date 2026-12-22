@@ -2,12 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -30,14 +39,14 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCredentialsRig(t, rigOptions{})
 			p := boundCredentials(r, tc.email)
-			reads := boundReads(t, r, p)
+			reads := boundReads(r, p)
 			r.google.DelayRefreshOf(p.email, tc.googleWait)
 			r.google.RefuseRefreshOf(p.email)
 
 			setConfirmationAge(t, r.people.pool, p.email, time.Hour-time.Second)
 			before := len(r.google.TokenRequests())
 			for _, read := range reads {
-				if held, err := read.held(); held || err != nil {
+				if held, err := read.held(t.Context()); held || err != nil {
 					t.Fatalf("%s before the lapse: %s must work (held=%v, error=%v)", p.email, read.name, held, err)
 				}
 			}
@@ -63,13 +72,49 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 			if tc.alreadyLapsed {
 				start = time.Now()
 			}
-			pollBoundReads(t, p.email, start, tc.bound, reads)
+			pollBoundReads(t, p.email, start, start, tc.bound, reads)
 		})
 	}
 }
 
 func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 	// Not parallel: the assertions bound real ticks, PostgreSQL writes and network waits.
+	t.Run("worst schedule", testHoldBoundWorstSchedule)
+	t.Run("compiled default sweep", testHoldBoundCompiledDefaultSweep)
+}
+
+func testHoldBoundCompiledDefaultSweep(t *testing.T) {
+	google := newProcessGoogle(t)
+	broker := newBrokerStandIn(t)
+	database := storetest.Open(t)
+	first := startMembershipPassProcess(t, database, google, broker, sweepAfterADay)
+	processSignIn(t, first, google, rigAda, googleSubject(rigAda))
+	stopDispatch(t, first)
+	google.RefuseRefreshOf(rigAda)
+	setConfirmationAge(t, database.Pool, rigAda, 2*time.Hour)
+	before := google.Refreshes()
+
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), domainSignInOptions(google,
+		dispatchOptions{SigningKey: membershipPassSigningKey, Env: broker.env(t)}))
+	process.waitHealthy(t)
+	ready := time.Now()
+	const limit = 90 * time.Second
+	for time.Since(ready) < limit {
+		if google.Refreshes() > before && readPassRow(t, database.Pool, rigAda).held() {
+			t.Logf("compiled Dispatch refreshed and held idle %s %.3f seconds after readiness", rigAda, time.Since(ready).Seconds())
+			return
+		}
+		select {
+		case <-process.Exited:
+			t.Fatalf("compiled Dispatch exited before the default sweep: %s", process.Output.String())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	t.Fatalf("default sweep did not refresh and hold idle %s within %s after readiness (refreshes=%d)",
+		rigAda, limit, google.Refreshes()-before)
+}
+
+func testHoldBoundWorstSchedule(t *testing.T) {
 	r := newCredentialsRig(t, rigOptions{})
 	ada := boundCredentials(r, rigAda)
 	var ahead, signedOut []string
@@ -143,9 +188,10 @@ func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 	}
 	// Wait beyond the bound so a late refresh is distinguished from a sweep that never runs.
 	latest := lap.at.Add(210 * time.Second)
+	var claim boundClaim
 	var arrived time.Time
 	for _, email := range append(slices.Clone(ahead), ada.email) {
-		claim := receiveBound(t, claimed, latest, "the pass to claim "+email)
+		claim = receiveBound(t, claimed, latest, "the pass to claim "+email)
 		if claim.email != email {
 			t.Fatalf("the pass claimed %s ahead of %s", claim.email, email)
 		}
@@ -153,6 +199,13 @@ func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 		if arrived.Before(claim.at) {
 			t.Fatalf("the fake issuer received an extra request before the pass claimed %s", email)
 		}
+	}
+	// The claim returns immediately before Membership.Confirm; its time includes
+	// the confirmation's database reads before any request can reach Google.
+	const refusalBound = 55 * time.Second
+	if !arrived.Before(claim.at.Add(refusalBound)) {
+		t.Fatalf("%s's 55-second refusal deadline from the confirmation claim expired before Google received the refresh (%s after claim)",
+			ada.email, arrived.Sub(claim.at))
 	}
 	delay := arrived.Sub(lap.at)
 	t.Logf("the fake issuer received %s's refresh %s after the lapse", ada.email, delay.Round(time.Millisecond))
@@ -168,11 +221,7 @@ func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 		}
 	}
 
-	// The issuer's first second of waiting is also the interval before the first poll.
-	if err := clock.Real().Sleep(t.Context(), time.Until(arrived.Add(time.Second))); err != nil {
-		t.Fatal(err)
-	}
-	pollBoundReads(t, ada.email, arrived, 55*time.Second, []boundRead{boundSessionRead(t, r, ada)})
+	pollBoundReads(t, ada.email, claim.at, arrived.Add(time.Second), refusalBound, []boundRead{boundSessionRead(r, ada)})
 	if n := receiveBound(t, counts, time.Now().Add(time.Second), "the membership pass result"); n != (identity.PassCounts{Confirmed: len(ahead), Held: 1, Forgot: len(signedOut)}) {
 		t.Errorf("the membership pass counted %+v; want %d confirmations, one hold and %d forgotten tokens", n, len(ahead), len(signedOut))
 	}
@@ -254,30 +303,90 @@ func boundCredentials(r *credentialsRig, email string) *rigPerson {
 
 type boundRead struct {
 	name string
-	held func() (bool, error)
+	held func(context.Context) (bool, error)
 }
 
-func boundReads(t *testing.T, r *credentialsRig, p *rigPerson) []boundRead {
+func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
+	dispatch := &http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, boundRouterTransport{r.handler})}
+	broker := &http.Client{Transport: r.transport}
 	return []boundRead{
-		{"broker token at Dispatch", func() (bool, error) {
-			return boundHeld(r.brokerTokenGet(p, p.brokerToken, "/api/v1/whoami"), http.StatusUnauthorized)
+		{"broker token at Dispatch", func(ctx context.Context) (bool, error) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, rigOrigin+"/api/v1/whoami", nil)
+			if err != nil {
+				return false, err
+			}
+			req.Header.Set("Authorization", "DPoP "+p.brokerToken)
+			status, body, err := boundRequest(dispatch, req)
+			if err != nil {
+				return false, err
+			}
+			return boundHeld(answerOf(status, body), http.StatusUnauthorized)
 		}},
-		{"broker introspection", func() (bool, error) {
-			a := r.broker.Introspect(t, p.brokerToken)
+		{"broker introspection", func(ctx context.Context) (bool, error) {
+			form := url.Values{"token": {p.brokerToken}}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.broker.URL+"/v1/oauth/introspect", strings.NewReader(form.Encode()))
+			if err != nil {
+				return false, err
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Authorization", "Bearer "+r.broker.ListenerToken)
+			status, body, err := boundRequest(broker, req)
+			if err != nil {
+				return false, err
+			}
+			if status != http.StatusOK {
+				return false, fmt.Errorf("introspection answered %s, want 200", answerOf(status, body))
+			}
+			var a oauthwire.Introspection
+			if err := json.Unmarshal(body, &a); err != nil {
+				return false, err
+			}
 			if !a.Active || a.Person != p.email {
 				return false, fmt.Errorf("introspection returned active=%v and person=%q, want an active token of %s", a.Active, a.Person, p.email)
 			}
 			return a.Held, nil
 		}},
-		boundSessionRead(t, r, p),
+		boundSessionRead(r, p),
 	}
 }
 
-func boundSessionRead(t *testing.T, r *credentialsRig, p *rigPerson) boundRead {
-	return boundRead{"session route at the broker", func() (bool, error) {
-		status, body := r.client.Session(t, p.sessionKey, p.enrollment, http.MethodGet, "/v1/enrollments/self", nil)
+type boundRouterTransport struct{ handler http.Handler }
+
+func (r boundRouterTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, req)
+	return response.Result(), nil
+}
+
+func boundSessionRead(r *credentialsRig, p *rigPerson) boundRead {
+	broker := &http.Client{Transport: r.transport}
+	return boundRead{"session route at the broker", func(ctx context.Context) (bool, error) {
+		const path = "/v1/enrollments/self"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.broker.URL+path, nil)
+		if err != nil {
+			return false, err
+		}
+		signed, err := proof.Sign(p.sessionKey, p.enrollment, http.MethodGet, r.client.PublicURL+path, time.Now())
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Proof", signed)
+		status, body, err := boundRequest(broker, req)
+		if err != nil {
+			return false, err
+		}
 		return boundHeld(answerOf(status, body), http.StatusForbidden)
 	}}
+}
+
+func boundRequest(client *http.Client, req *http.Request) (int, []byte, error) {
+	response, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	return response.StatusCode, body, err
 }
 
 func boundHeld(answer credentialAnswer, refusalStatus int) (bool, error) {
@@ -290,40 +399,83 @@ func boundHeld(answer credentialAnswer, refusalStatus int) (bool, error) {
 	return false, fmt.Errorf("unexpected answer %s, want 200 or %d MEMBERSHIP_HELD", answer, refusalStatus)
 }
 
-func pollBoundReads(t *testing.T, email string, start time.Time, bound time.Duration, reads []boundRead) {
+type boundSample struct {
+	due, started, finished time.Time
+	held                   bool
+	err                    error
+}
+
+func pollBoundReads(t *testing.T, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead) {
 	t.Helper()
-	ticks := time.NewTicker(time.Second)
-	defer ticks.Stop()
-	first := make([]time.Time, len(reads))
 	deadline := start.Add(bound)
-	for {
-		round := time.Now()
-		for i, read := range reads {
-			held, err := read.held()
-			at := time.Now()
-			if err != nil {
-				t.Fatalf("%s's %s at second %.3f: %v", email, read.name, at.Sub(start).Seconds(), err)
-			}
-			if held && first[i].IsZero() {
-				first[i] = at
-				t.Logf("%s's %s first refused at second %.3f", email, read.name, at.Sub(start).Seconds())
-			}
-			if !held && (!first[i].IsZero() || !round.Before(deadline)) {
-				t.Fatalf("%s's %s is still served at second %.3f (bound %s, first refusal %v)", email, read.name, at.Sub(start).Seconds(), bound, !first[i].IsZero())
-			}
-		}
-		if !round.Before(deadline) {
+	samples := make([][]boundSample, len(reads))
+	var schedulers sync.WaitGroup
+	for i, read := range reads {
+		schedulers.Go(func() {
+			samples[i] = sampleBoundRead(t.Context(), read, firstSlot, deadline)
+		})
+	}
+	schedulers.Wait()
+	for i, read := range reads {
+		checkBoundSamples(t, email, read.name, start, deadline, samples[i])
+	}
+}
+
+func sampleBoundRead(ctx context.Context, read boundRead, firstSlot, deadline time.Time) []boundSample {
+	const period = time.Second
+	last := max(0, int((deadline.Sub(firstSlot)+period-1)/period))
+	samples := make([]boundSample, last+1)
+	var inFlight sync.WaitGroup
+	for i := range samples {
+		due := firstSlot.Add(time.Duration(i) * period)
+		samples[i].due = due
+		if err := clock.Real().Sleep(ctx, time.Until(due)); err != nil {
 			break
 		}
-		select {
-		case <-ticks.C:
-		case <-t.Context().Done():
-			t.Fatal(t.Context().Err())
+		// A pending response must not consume a later slot, even on this same credential.
+		inFlight.Go(func() {
+			request, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			sample := &samples[i]
+			sample.started = time.Now()
+			sample.held, sample.err = read.held(request)
+			sample.finished = time.Now()
+		})
+	}
+	inFlight.Wait()
+	return samples
+}
+
+func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Time, samples []boundSample) {
+	t.Helper()
+	// A quarter-slot allows scheduler jitter without allowing a request in a later slot
+	// to stand for one we missed.
+	const startSlack = 250 * time.Millisecond
+	var firstRefusal time.Time
+	for _, sample := range samples {
+		if sample.started.IsZero() || sample.started.Sub(sample.due) > startSlack {
+			t.Errorf("%s's %s missed its one-second probe interval at second %.3f (probe start %v; tolerance %s)",
+				email, name, sample.due.Sub(start).Seconds(), sample.started, startSlack)
+			return
+		}
+		if sample.err != nil {
+			t.Errorf("%s's %s at second %.3f: %v", email, name, sample.started.Sub(start).Seconds(), sample.err)
+			return
+		}
+		if sample.held && (firstRefusal.IsZero() || sample.finished.Before(firstRefusal)) {
+			firstRefusal = sample.finished
 		}
 	}
-	for i, at := range first {
-		if at.After(deadline) {
-			t.Errorf("%s's %s first refused at second %.3f, beyond the %s bound", email, reads[i].name, at.Sub(start).Seconds(), bound)
+	if !firstRefusal.IsZero() {
+		t.Logf("%s's %s first refused at second %.3f", email, name, firstRefusal.Sub(start).Seconds())
+	}
+	for _, sample := range samples {
+		if !sample.held && (!sample.started.Before(deadline) || (!firstRefusal.IsZero() && !sample.started.Before(firstRefusal))) {
+			t.Errorf("%s's %s is still served at second %.3f (bound %s)", email, name, sample.started.Sub(start).Seconds(), deadline.Sub(start))
+			return
 		}
+	}
+	if firstRefusal.IsZero() || firstRefusal.After(deadline) {
+		t.Errorf("%s's %s had no refusal by the %s bound", email, name, deadline.Sub(start))
 	}
 }
