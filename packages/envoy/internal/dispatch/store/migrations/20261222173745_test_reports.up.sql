@@ -75,3 +75,6 @@ begin
   perform check_states_owe_project(new.key);
   return null;
 end $$;
+
+-- The same public test_not_run state covers both waiting for a report and a terminal report.
+alter table check_states add column awaiting_test_report boolean not null default false;

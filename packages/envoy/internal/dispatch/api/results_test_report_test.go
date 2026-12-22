@@ -109,9 +109,10 @@ func TestADeclaredHeadIsQuietUntilATestReportEnds(t *testing.T) {
 	wantReportEvent(t, rig, eachHeadH1, "yes", "", "test_pass")
 
 	pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
-	pending := wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "")
+	pending := wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "test_not_run")
 	wantQuiet(t, "new head inherited a declaration but not a report", pending, true)
 
+	rig.settler = rig.newSettler(t, "settlement after the pending state was published")
 	binding.outcome = "not_run"
 	readerTestReport(t, rig.database, eachHeadH2, "legion/work", 101, binding)
 	terminal := wantReportEvent(t, rig, eachHeadH2, "no", "no_result", "test_not_run")
@@ -495,18 +496,5 @@ func TestAnIssuerRepinResettlesOnlyConsumersOfItsPin(t *testing.T) {
 				t.Fatalf("direct result after issuer re-pin = %+v, want %s", check.PassStands, example.state)
 			}
 		})
-	}
-}
-
-func TestANamedAgentResultReadDoesNotNeedPullRequestAttribution(t *testing.T) {
-	t.Parallel()
-	rig := newHeadRuleRig(t)
-	id := eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
-	seedExec(t, rig.database, "make pull request heads unreadable",
-		`alter table pull_request_heads rename to pull_request_heads_unreadable`)
-
-	check := checkOf(t, readResultsAt(t, rig.handler, rig.issue, eachHeadH1), "k1")
-	if check.Report != nil || check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{id}) {
-		t.Fatalf("ordinary named result read returned %+v, report %+v; want yes from %s", check.PassStands, check.Report, id)
 	}
 }

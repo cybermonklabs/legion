@@ -297,7 +297,7 @@ func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
 		return held
 	}
 	rows, err := c.pool.Query(ctx, `
-		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case
+		select issue_key, repo, head_sha, check_block_id, state, reason, roles, ci_case, awaiting_test_report
 		from check_states where event_seq = 0`)
 	if err != nil {
 		return fmt.Errorf("read the check states no event carried: %w", err)
@@ -306,7 +306,8 @@ func (c *checkStatesSettler) readBacklog(ctx context.Context) error {
 		var issue string
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
+		if err := rows.Scan(&issue, &key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase,
+			&row.awaitingTestReport); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the check states no event carried: %w", err)
 		}
@@ -352,7 +353,7 @@ func (b *checkStatesBacklog) heldState(issue string, key checkStateKey, row publ
 	}
 	stored, ok := held.states[key]
 	return ok && stored.state == row.state && stored.reason == row.reason && stored.ciCase == row.ciCase &&
-		sameStringSet(stored.roles, row.roles)
+		stored.awaitingTestReport == row.awaitingTestReport && sameStringSet(stored.roles, row.roles)
 }
 
 // heldSet reports whether checks, the set of a row no event carried, is the set the backlog holds
@@ -691,6 +692,7 @@ type checkStateAt struct {
 	check, state, reason, ciCase string
 	version                      int
 	roles, results               []string
+	awaitingTestReport           bool
 }
 
 // checkStatesComputed is one compute of an issue: the Verification document's id (nil where the
@@ -836,6 +838,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				head.states = append(head.states, checkStateAt{
 					check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 					roles: nonNilStrings(state.Roles), results: []string{}, ciCase: ciCase,
+					awaitingTestReport: evidence.answer.State == "" || evidence.answer.State == "none",
 				})
 				continue
 			}
@@ -1196,11 +1199,12 @@ type checkSetKey struct {
 // publishedCheckState is one row of check_states as the settler compares it. eventSeq is the seq
 // of the event that carried its state, 0 where no event did (check_states.go's header).
 type publishedCheckState struct {
-	state    string
-	reason   string
-	roles    []string
-	ciCase   string
-	eventSeq int64
+	awaitingTestReport bool
+	state              string
+	reason             string
+	roles              []string
+	ciCase             string
+	eventSeq           int64
 }
 
 // publishedCheckSet is one row of check_state_sets as the settler compares it: the head's set of
@@ -1210,20 +1214,18 @@ type publishedCheckSet struct {
 	eventSeq int64
 }
 
-// sameState reports whether the published row holds the state computed: a change of the state,
-// its reason, its roles or its CI case is a change, and a change of its results or its check's
-// version alone is none.
+// sameState compares the public state and whether it is still waiting for a report. A
+// terminal not_run has the same public tuple as the pending state but merits its own event.
 func (p publishedCheckState) sameState(state checkStateAt) bool {
 	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+		p.awaitingTestReport == state.awaitingTestReport && sameStringSet(p.roles, state.roles)
 }
 
-// noResultYet reports whether state is no for no result while no CI run of its check has ended at
-// the head (cicase.Ended): an ordinary check's, or that of a check CI proves whose run has not
-// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled) is a
-// change a follower acts on.
+// noResultYet distinguishes a pending declaration from a completed run or report that
+// supplied no verdict, because followers should see only the latter.
 func noResultYet(state checkStateAt) bool {
-	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
+	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
+		(state.awaitingTestReport || !cicase.Ended(state.ciCase))
 }
 
 // readyByRemoval reports whether the checks a head's set lost, from before (the set stored), made
@@ -1448,7 +1450,7 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 // issue, by head, read under its owner lock.
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
+		select repo, head_sha, check_block_id, state, reason, roles, ci_case, awaiting_test_report, event_seq
 		from check_states where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
@@ -1457,7 +1459,8 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase,
+			&row.awaitingTestReport, &row.eventSeq); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}
@@ -1515,13 +1518,14 @@ func refusedForGood(err error, key checkStateKey) error {
 func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
-			reason, roles, ci_case, event_seq)
-		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11)
+			reason, roles, ci_case, awaiting_test_report, event_seq)
+		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11, $12)
 		on conflict (issue_key, repo, head_sha, check_block_id) do update set
 			check_artifact_id = excluded.check_artifact_id, check_version = excluded.check_version,
 			state = excluded.state, reason = excluded.reason, roles = excluded.roles, ci_case = excluded.ci_case,
-			event_seq = excluded.event_seq`,
-		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles), state.ciCase, seq); err != nil {
+			awaiting_test_report = excluded.awaiting_test_report, event_seq = excluded.event_seq`,
+		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles),
+		state.ciCase, state.awaitingTestReport, seq); err != nil {
 		return refusedForGood(fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err), key)
 	}
 	return nil
