@@ -60,8 +60,8 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 	if err := json.Unmarshal(frame.data(t), &item); err != nil || item.EventID != stored.EventID {
 		t.Fatalf("the frame carries %q (%v), want the stored event %s", frame.data(t), err, stored.EventID)
 	}
-	if got := frame.Headers[relayHeaderSubject]; !slices.Equal(got, []string{contracts.LegacyAgentSubject(session)}) {
-		t.Fatalf("the frame's %s header is %q, want the stored subject", relayHeaderSubject, got)
+	if got := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(got, []string{contracts.LegacyAgentSubject(session)}) {
+		t.Fatalf("the frame's %s header is %q, want the stored subject", bus.RelayHeaderSubject, got)
 	}
 
 	client.pub(frame.Reply, relayReplyReceived)
@@ -142,7 +142,7 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 	client.pub(frame.Reply, "refused:busy")
 	client.pub(frame.Reply, relayReplyNak)
 	again := client.next(30 * time.Second)
-	if again.Op != "msg" || !slices.Equal(again.Headers[relayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
+	if again.Op != "msg" || !slices.Equal(again.Headers[bus.RelayHeaderStreamSeq], []string{strconv.FormatUint(seq, 10)}) {
 		t.Fatalf("the socket sent %s after the nak, want the refused message at %d again", again.raw, seq)
 	}
 	const summary = "refusal:taken:1234:0:1:busy"
@@ -1350,8 +1350,8 @@ func TestARelaySocketCarriesEveryValueOfAHeaderInOrder(t *testing.T) {
 
 	bare := publishRelayFrame(t, rig.owner.url, session, nil)
 	frame = client.next(testwait.UntilGiveUp(t))
-	if subjects := frame.Headers[relayHeaderSubject]; len(frame.Headers) != 1 || !slices.Equal(subjects, bare.Header.Values(relayHeaderSubject)) {
-		t.Fatalf("a frame of a message carrying only the relay's header is %s, want exactly %s %v", frame.raw, relayHeaderSubject, bare.Header.Values(relayHeaderSubject))
+	if subjects := frame.Headers[bus.RelayHeaderSubject]; len(frame.Headers) != 1 || !slices.Equal(subjects, bare.Header.Values(bus.RelayHeaderSubject)) {
+		t.Fatalf("a frame of a message carrying only the relay's header is %s, want exactly %s %v", frame.raw, bus.RelayHeaderSubject, bare.Header.Values(bus.RelayHeaderSubject))
 	}
 }
 

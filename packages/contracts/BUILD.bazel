@@ -196,6 +196,7 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-ci-follow.json",
+        "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -331,6 +332,21 @@ exports_files(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# A run's step.recorded and plan.recorded events as the bus carries them on the record family,
+# which outbox_test captures under -update and holds the committed copies to otherwise, and which
+# telemetry_test holds the event store's dispatch-record case to.
+# keep
+exports_files(
+    [
+        "fixtures/dispatch-events/plan-recorded.json",
+        "fixtures/dispatch-events/step-recorded.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+        "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
 )
 
@@ -553,6 +569,7 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/relay-too-large-notice.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

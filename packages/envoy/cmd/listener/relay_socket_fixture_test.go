@@ -136,6 +136,9 @@ type relaySocketRigConfig struct {
 	// (withBrokerHTTP); otherwise the verifier's own, which the rig's WaitArm bounds at the test's
 	// give-up.
 	brokerHTTP *http.Client
+	// connectOptions are options on the socket replica's own NATS connection, such as the max
+	// payload a notice row holds it to (bus.WithMaxPayloadCap); none by default.
+	connectOptions []bus.ConnectOption
 }
 
 func withSocketNATSLatency(rtt time.Duration) relaySocketRigOption {
@@ -265,7 +268,7 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 // the session's socket is offered.
 func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
 	t.Helper()
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, config.connectOptions...)
 	if err != nil {
 		t.Fatalf("connect the socket's replica: %v", err)
 	}
@@ -765,7 +768,7 @@ func publishRelayFrame(t *testing.T, url, session string, header natsgo.Header) 
 		header = natsgo.Header{}
 	}
 	subject := "notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"
-	header.Set(relayHeaderSubject, subject)
+	header.Set(bus.RelayHeaderSubject, subject)
 	msg := &natsgo.Msg{
 		Subject: bus.DeliverSubject(session),
 		Reply:   relayFrameReceipt(session),
@@ -839,7 +842,7 @@ func publishFlood(t *testing.T, url, session string, n int) *natsgo.Conn {
 	publisher := testnats.Connect(t, url)
 	t.Cleanup(publisher.Close)
 	data := bytes.Repeat([]byte("x"), 512<<10)
-	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
+	header := natsgo.Header{bus.RelayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
 		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: header, Data: data}); err != nil {
 			t.Fatalf("publish frame %d: %v", i, err)

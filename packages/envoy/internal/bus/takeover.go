@@ -209,7 +209,7 @@ func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, "", expectLastSubjectSequence(0))
+	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
 	if err == nil {
 		return nil
 	}
@@ -247,7 +247,7 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, "", expectLastSubjectSequence(0))
+	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
 	if err == nil || IsCASConflict(err) {
 		return nil
 	}
@@ -285,7 +285,7 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	if err != nil {
 		return 0, err
 	}
-	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, "", expectLastSubjectSequence(stored.Sequence))
+	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, expectLastSubjectSequence(stored.Sequence))
 	if err != nil {
 		if preconditionLost(err) {
 			return 0, fmt.Errorf("%w: %s after %d: %w", ErrTakeoverRecordMoved, stored.Subject, stored.Sequence, err)

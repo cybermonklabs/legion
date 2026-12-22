@@ -57,7 +57,7 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // duplicate verdict (PublishStoredAck, PublishAckWithin, PublishAckOn,
 // PublishReportingDuplicateWithin, PublishRetained) or not (PublishStoredAs, a raw write under one
 // and no precondition, as the session resume record is written, and PublishWithin of an envelope
-// under a key its caller chose, whose id is its event id: envelopeMsgID). An acknowledgement the
+// under a key its caller chose, whose id is its event id: StoredMsgID). An acknowledgement the
 // caller reads is then a duplicate marked Resent, which tells it the copy may be its own first
 // send's. A cursor write under an expected last sequence (PublishCursorAt) answers
 // ErrRequestLostWithConnection and is not sent again, since a second send of one that landed would
@@ -74,7 +74,7 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 // answered ErrCursorMoved, the stream refusing the second send because the first had landed; the
 // no-id rows with sendStored sending a write with no id again, each of which stores a second copy;
 // sendStored sending a publish whose caller reads the verdict once, so each of those rows answers
-// ErrRequestLostWithConnection; and the event-id row with envelopeMsgID giving it none, and the raw
+// ErrRequestLostWithConnection; and the event-id row with StoredMsgID giving it none, and the raw
 // row under a message id with publishStoredRaw passing sendStored none, each of which sendStored
 // then sends once, so it answers ErrRequestLostWithConnection and the stream holds the one copy its
 // first send stored; and PublishReportingDuplicateWithin answering no duplicate whatever the stream
@@ -127,11 +127,11 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			return StoredAck{}, err
 		}, true, false, 1},
 		{"a raw write under a message id and no precondition", SessionResumeSubject("ses_lost_raw_id"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "lost-raw-id", lastSubjectSequence{})
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), msgIDHeader("lost-raw-id"))
 			return StoredAck{}, err
 		}, false, false, 1},
 		{"a raw write with no message id and no precondition", SessionResumeSubject("ses_lost_raw"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), "", lastSubjectSequence{})
+			_, err := c.publishStoredRaw(ctx, subject, []byte(`{"floor":3}`), nil)
 			return StoredAck{}, err
 		}, true, false, 1},
 		{"a publish given no message id whose caller reads no verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_no_id"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {

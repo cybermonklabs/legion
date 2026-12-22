@@ -290,7 +290,7 @@ func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
 func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
 	var logged logtest.Recorder
 	logtest.SetDefault(t, &logged)
-	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility", failures: 1}
+	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility (", failures: 1}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
 	var reads atomic.Int32
