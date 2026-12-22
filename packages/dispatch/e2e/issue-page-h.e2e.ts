@@ -1988,6 +1988,9 @@ test("a blocked-by save that lands after a live update took away the control the
   test.setTimeout(120_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, parent, three, two } = seeded.keys;
+    // Install the hold before the page loads. A PATCH sent past a late route can save
+    // successfully without giving the test a chance to move focus before the save lands.
+    const issue = await holdIssue(page, one, true);
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
     const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
@@ -1998,10 +2001,9 @@ test("a blocked-by save that lands after a live update took away the control the
     await expect(box).toHaveValue(three);
     await page.keyboard.press("End");
     await page.keyboard.type(` ${two}`);
-    const issue = await holdIssue(page, one, true);
     // The box's Enter sends the list, and the focus stays in the box as the save goes out.
     await page.keyboard.press("Enter");
-    await issue.writeOut;
+    await expect.poll(issue.writes, { message: "the route did not hold the save" }).toBe(1);
 
     // While the save is out the reader moves to the parent's link, and the parent is cleared.
     await liveUpdateTakesTheParentLink(page, one, parent);
@@ -2009,7 +2011,6 @@ test("a blocked-by save that lands after a live update took away the control the
     const before = await offsets();
 
     issue.releaseWrite();
-    await issue.landed;
     // The save's answer is drawn as it lands: the editor closes, and ONE waits on TWO too.
     await expect(box, "the save landed and its editor is still open").toHaveCount(0);
     await expect(row.getByRole("link", { exact: true, name: two })).toBeVisible();
