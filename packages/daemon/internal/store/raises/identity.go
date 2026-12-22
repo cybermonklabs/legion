@@ -69,56 +69,65 @@ type Conflict struct {
 	Head       string `json:"head"`
 }
 
-// payloadIDs is every key of a message payload Identity reads, as internal/record writes them.
-type payloadIDs struct {
-	Kind        string          `json:"kind"`
-	Role        string          `json:"role"`
-	Claim       string          `json:"claim"`
-	Step        string          `json:"step"`
-	Head        string          `json:"head"`
-	Repo        string          `json:"repo"`
-	Number      int             `json:"number"`
-	PullRequest int             `json:"pullRequest"`
-	Round       string          `json:"round"`
-	Pod         string          `json:"pod"`
-	Decision    string          `json:"decision"`
-	ResendOf    int64           `json:"resend_of"`
-	OwnerStep   *OwnerStep      `json:"ownerStep"`
-	Conflict    *Conflict       `json:"conflict"`
-	CatchUp     *payloadCatchUp `json:"catch_up"`
-}
-
+// payloadCatchUp is a catch-up's keys as internal/record writes them: Kept is a list of decisions,
+// read only for whether it names any.
 type payloadCatchUp struct {
 	Generation uint64          `json:"generation"`
 	Launch     uint64          `json:"launch"`
 	Kept       json.RawMessage `json:"kept"`
 }
 
-// IdentityOf is the identity of a raise of kind carrying payload.
+// IdentityOf is the identity of a raise of kind carrying payload. It reads only the keys kind's
+// payload names, because one key name has a different type in different kinds (a hook prompt's
+// pullRequest is the text "owner/repo#n", a merge forward's is a number).
 func IdentityOf(kind string, payload []byte) (Identity, error) {
-	var p payloadIDs
-	if err := json.Unmarshal(payload, &p); err != nil {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &keys); err != nil {
 		return Identity{}, fmt.Errorf("read the record ids of a %s message: %w", kind, err)
 	}
-	id := Identity{Role: p.Role, Claim: p.Claim}
+	var failed error
+	read := func(key string, into any) {
+		raw, ok := keys[key]
+		if !ok || failed != nil || string(raw) == "null" {
+			return
+		}
+		if err := json.Unmarshal(raw, into); err != nil {
+			failed = fmt.Errorf("read the record ids of a %s message: %s: %w", kind, key, err)
+		}
+	}
+	var id Identity
+	read("role", &id.Role)
+	read("claim", &id.Claim)
 	switch kind {
 	case "notice", "controller_notice":
-		id.SubKind = p.Kind
-		id.Refs.OwnerStep, id.Refs.ResendOf, id.Refs.Decision = p.OwnerStep, p.ResendOf, p.Decision
-		if p.CatchUp != nil {
-			kept := len(p.CatchUp.Kept) != 0 && string(p.CatchUp.Kept) != "null"
-			id.Refs.CatchUp = &CatchUp{Generation: p.CatchUp.Generation, Launch: p.CatchUp.Launch, Kept: kept}
+		read("kind", &id.SubKind)
+		read("ownerStep", &id.Refs.OwnerStep)
+		read("resend_of", &id.Refs.ResendOf)
+		read("decision", &id.Refs.Decision)
+		var catchUp *payloadCatchUp
+		read("catch_up", &catchUp)
+		if catchUp != nil {
+			kept := len(catchUp.Kept) != 0 && string(catchUp.Kept) != "null"
+			id.Refs.CatchUp = &CatchUp{Generation: catchUp.Generation, Launch: catchUp.Launch, Kept: kept}
 		}
 	case "role_message":
-		id.Refs.Conflict = p.Conflict
+		read("conflict", &id.Refs.Conflict)
 	case "update_ask":
-		id.Refs.Round, id.Refs.Pod = p.Round, p.Pod
+		read("round", &id.Refs.Round)
+		read("pod", &id.Refs.Pod)
 	case "merge_queue_removal":
 		id.Role = "merger"
-		id.Refs.Repo, id.Refs.Number, id.Refs.Head = p.Repo, p.Number, p.Head
+		read("repo", &id.Refs.Repo)
+		read("number", &id.Refs.Number)
+		read("head", &id.Refs.Head)
 	case "merge_forward":
-		id.SubKind = p.Step
-		id.Refs.Repo, id.Refs.PullRequest, id.Refs.Head = p.Repo, p.PullRequest, p.Head
+		read("step", &id.SubKind)
+		read("repo", &id.Refs.Repo)
+		read("pullRequest", &id.Refs.PullRequest)
+		read("head", &id.Refs.Head)
+	}
+	if failed != nil {
+		return Identity{}, failed
 	}
 	return id, nil
 }
