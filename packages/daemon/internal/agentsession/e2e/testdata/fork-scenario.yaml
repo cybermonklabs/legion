@@ -11,11 +11,15 @@ rules:
     match: g10-parent-next
     steps:
       - text: The parent can still answer.
+  - name: g10-fork-reply-held
+    match: g10-fork-reply-held
+    steps:
+      - text: The fork can answer.
+        delay_ms: 10000
   - name: g10-fork-reply
     match: g10-fork-reply
     steps:
       - text: The fork can answer.
-        delay_ms: 10000
   - name: g10-open-call
     match: g10-open-call
     steps:
@@ -23,6 +27,13 @@ rules:
           - name: bash
             input: {command: "echo start >> open-call.marks; sleep 20; echo open-call-finished"}
       - text: The parent collected its tool result.
+  - name: g10-subagent-held
+    match: g10-subagent-held
+    steps:
+      - calls:
+          - name: task
+            input: {fork: true, task: g10-child-fork-task-held, tools: [read]}
+      - text: The parent started its forked child.
   - name: g10-subagent
     match: g10-subagent
     steps:
@@ -30,11 +41,15 @@ rules:
           - name: task
             input: {fork: true, task: g10-child-fork-task, tools: [read]}
       - text: The parent started its forked child.
+  - name: g10-child-fork-task-held
+    match: g10-child-fork-task-held
+    steps:
+      - text: The forked child answered.
+        delay_ms: 10000
   - name: g10-child-fork-task
     match: g10-child-fork-task
     steps:
       - text: The forked child answered.
-        delay_ms: 10000
   - name: rewind-child
     match: g10-rewind-child
     steps:
@@ -68,11 +83,15 @@ rules:
           - name: read
             input: {path: btw.txt}
       - text: The by-the-way reply after reading.
+  - name: btw-question-held
+    match: g10-btw-question-held
+    steps:
+      - text: The by-the-way reply.
+        delay_ms: 10000
   - name: btw-question
     match: g10-btw-question
     steps:
       - text: The by-the-way reply.
-        delay_ms: 10000
   - name: btw-source
     match: g10-btw-source
     steps:

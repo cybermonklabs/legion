@@ -177,7 +177,7 @@ func checkBTW(t *testing.T, m mode, provider, model string, kill bool) {
 		t.Fatal("the source was not running at the fork point")
 	}
 	base := readBTWWire(t, source)
-	q := legionacp.BTWParams{SessionID: sid.String(), Question: "g10-btw-question", DeliveryID: "question"}
+	q := legionacp.BTWParams{SessionID: sid.String(), Question: heldPrompt("g10-btw-question", kill), DeliveryID: "question"}
 	var initialFork uuid.UUID
 	if kill {
 		ctx, cancel := context.WithCancel(c.ctx)

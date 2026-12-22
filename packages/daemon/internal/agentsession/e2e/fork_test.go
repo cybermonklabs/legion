@@ -33,18 +33,19 @@ func TestForkAtCommittedEvent(t *testing.T) {
 			t.Fatalf("fork answered point %d, want the first turn end at %d", point, first.Seq)
 		}
 
+		forkPrompt := heldPrompt("g10-fork-reply", kill)
 		release := r.denyReads(parent)
 		func() {
 			defer r.requireNoDeniedReads()
 			defer release()
-			c = r.promptFork(c, fork, kill)
+			c = r.promptFork(c, fork, forkPrompt, kill)
 		}()
 		promptDone(t, c, parent, "g10-parent-next", "parent-next")
 		r.requireForkCheckpoint(fork, parent, first.Seq)
 
 		firstWire := decodeProviderRequest(t, r.completedModelRequest("g10-first", 0))
 		secondWire := decodeProviderRequest(t, r.completedModelRequest("g10-second", 0))
-		forkWire := decodeProviderRequest(t, r.completedModelRequest("g10-fork-reply", 0))
+		forkWire := decodeProviderRequest(t, r.completedModelRequest(forkPrompt, 0))
 		nextWire := decodeProviderRequest(t, r.completedModelRequest("g10-parent-next", 0))
 		requireSameRequestHead(t, secondWire, forkWire)
 		firstMessages := providerMessagesWithoutCache(t, firstWire["messages"])
@@ -67,7 +68,7 @@ func TestForkAtCommittedEvent(t *testing.T) {
 		if len(forkMessages) != len(secondMessages) {
 			t.Fatalf("fork should add only its new prompt to the copy of turn 1: %v", forkMessages)
 		}
-		requireLastPrompt(t, forkMessages, "g10-fork-reply")
+		requireLastPrompt(t, forkMessages, forkPrompt)
 		requireMessagePrefix(t, nextMessages, secondMessages)
 		requireLastPrompt(t, nextMessages, "g10-parent-next")
 
@@ -98,10 +99,11 @@ func TestForkAtOpenCall(t *testing.T) {
 		want := fmt.Sprintf(reqctx.OpenCallText, point, parent)
 		requireCopiedCall(t, cp, call, want)
 
-		r.promptFork(c, fork, kill)
-		forkReq := r.completedModelRequest("g10-fork-reply", 0)
+		forkPrompt := heldPrompt("g10-fork-reply", kill)
+		r.promptFork(c, fork, forkPrompt, kill)
+		forkReq := r.completedModelRequest(forkPrompt, 0)
 		requireWireCallAnswer(t, forkReq, call, want)
-		requireLastPrompt(t, providerMessagesWithoutCache(t, decodeProviderRequest(t, forkReq)["messages"]), "g10-fork-reply")
+		requireLastPrompt(t, providerMessagesWithoutCache(t, decodeProviderRequest(t, forkReq)["messages"]), forkPrompt)
 		if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
 			t.Fatalf("parent's turn ended %s, want done", end.Code)
 		}
@@ -133,14 +135,15 @@ func TestSubagentFork(t *testing.T) {
 		c := r.dial()
 		// A session's own history and notes tools are inherited unless the parent lacks them.
 		parent := r.session(c, "read", "write", "task")
-		c.submit(t, parent, "g10-subagent", "subagent")
+		parentPrompt, childPrompt := heldPrompt("g10-subagent", kill), heldPrompt("g10-child-fork-task", kill)
+		c.submit(t, parent, parentPrompt, "subagent")
 		planned := r.waitForkEvent(parent, event.KindToolPlanned, func(ev event.Event) bool {
 			return decode[event.ToolPlanned](t, ev).Name == "task"
 		})
 		call := decode[event.ToolPlanned](t, planned).CallID
 		child := r.child(parent)
 		r.trackSession(child)
-		r.finishForkTurn(child, "g10-child-fork-task", kill)
+		r.finishForkTurn(child, childPrompt, kill)
 		if end := r.waitTurnEnd(parent, 1); end.Code != event.CodeDone {
 			t.Fatalf("parent's task turn ended %s, want done", end.Code)
 		}
@@ -159,15 +162,29 @@ func TestSubagentFork(t *testing.T) {
 		cp := r.requireForkCheckpoint(child, parent, planned.Seq)
 		want := fmt.Sprintf(reqctx.SelfCallText, child)
 		requireCopiedCall(t, cp, call, want)
-		parentWire := decodeProviderRequest(t, r.completedModelRequest("g10-subagent", 1))
-		childReq := r.completedModelRequest("g10-child-fork-task", 0)
+		// The child's end may join the parent's turn. Find the parent's own task
+		// result instead of assuming its follow-up request kept the original prompt.
+		var parentReq modelRequest
+		testwait.WithinPolling(t, forkTestBound, testwait.Poll, "the parent to send its task result", func() bool {
+			for _, req := range r.model.requests(t) {
+				if slices.ContainsFunc(req.toolResults(), func(result toolResultBlock) bool {
+					return result.call == call && !result.isError
+				}) {
+					parentReq = req
+					return true
+				}
+			}
+			return false
+		})
+		parentWire := decodeProviderRequest(t, parentReq)
+		childReq := r.completedModelRequest(childPrompt, 0)
 		childWire := decodeProviderRequest(t, childReq)
 		requireSameRequestHead(t, parentWire, childWire)
 		parentMessages := providerMessagesWithoutCache(t, parentWire["messages"])
 		childMessages := providerMessagesWithoutCache(t, childWire["messages"])
 		requireTaskPrefix(t, parentMessages, childMessages, call)
 		requireWireCallAnswer(t, childReq, call, want)
-		requireToolWithdrawals(t, childWire["tools"], childMessages, "read")
+		requireToolWithdrawals(t, childWire["tools"], childMessages, "read", childPrompt)
 
 		requireDeliveries(r, parent, "subagent")
 		requireDeliveries(r, child, "task:"+child.String())
@@ -226,10 +243,17 @@ func (r *rig) forkSession(c *client, parent uuid.UUID, cursor string) (uuid.UUID
 	return fork, point
 }
 
-func (r *rig) promptFork(c *client, fork uuid.UUID, kill bool) *client {
+func heldPrompt(text string, kill bool) string {
+	if kill {
+		return text + "-held"
+	}
+	return text
+}
+
+func (r *rig) promptFork(c *client, fork uuid.UUID, text string, kill bool) *client {
 	t := r.t
 	t.Helper()
-	const text, delivery = "g10-fork-reply", "fork-reply"
+	const delivery = "fork-reply"
 	pending := c.prompt(fork, text, delivery)
 	r.finishForkTurn(fork, text, kill)
 	if kill && r.mode == together {
@@ -442,7 +466,7 @@ func requireTaskPrefix(t *testing.T, parent, child []map[string]any, call string
 	t.Fatalf("parent request does not answer task call %s: %v", call, parent)
 }
 
-func requireToolWithdrawals(t *testing.T, tools json.RawMessage, msgs []map[string]any, keep string) {
+func requireToolWithdrawals(t *testing.T, tools json.RawMessage, msgs []map[string]any, keep, prompt string) {
 	t.Helper()
 	var declared []struct{ Name string }
 	if err := json.Unmarshal(tools, &declared); err != nil {
@@ -467,7 +491,7 @@ func requireToolWithdrawals(t *testing.T, tools json.RawMessage, msgs []map[stri
 		}
 		systems++
 		if i != len(msgs)-1 || i == 0 || msgs[i-1]["role"] != "user" || !slices.ContainsFunc(messageBlocks(msgs[i-1]), func(b map[string]any) bool {
-			return b["type"] == "text" && b["text"] == "g10-child-fork-task"
+			return b["type"] == "text" && b["text"] == prompt
 		}) {
 			t.Fatalf("tool withdrawal must follow the child's task prompt: %v", msgs)
 		}
