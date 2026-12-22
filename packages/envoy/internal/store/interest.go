@@ -47,7 +47,6 @@ type Interest struct {
 func (item Interest) Wire() listenerwire.Interest {
 	return listenerwire.Interest{
 		SessionID: item.SessionID,
-		MachineID: item.MachineID,
 		Dir:       item.Dir,
 		Topics:    item.Topics,
 		UpdatedAt: item.UpdatedAt,
