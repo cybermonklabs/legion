@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Suspend of a role's current process stops that child through its launcher and nothing else: the
@@ -226,7 +227,7 @@ func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *test
 		t.Fatal("a sandbox still launching was swept as an orphan")
 	}
 	g.setHold(false)
-	if err := <-launching; err != nil {
+	if err := testwait.Receive(t, "the child issue's launch", launching); err != nil {
 		t.Fatalf("the child issue's launch: %v", err)
 	}
 }
@@ -279,7 +280,7 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	if armed.Load() {
 		t.Fatal("the sweep never deleted the leftover")
 	}
-	if err := <-launching; err != nil {
+	if err := testwait.Receive(t, "the launch begun during the delete", launching); err != nil {
 		t.Fatalf("the launch begun during the leftover's delete: %v", err)
 	}
 	if s := g.sandbox(leftover); s == nil || s.UID == "uid-sandbox-leftover" {
