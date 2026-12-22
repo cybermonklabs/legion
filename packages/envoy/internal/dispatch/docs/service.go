@@ -358,11 +358,12 @@ type Service struct {
 	// the in-flight credits a version of the write lists (liveWrite.forkSeq) and before it reads
 	// the room. Nil outside tests; tests use it to edit the room in that window.
 	afterForkAuthorsTake func(room string)
-	// whileCaptureMeasures runs while a version's capture has let go of its room's state lock to
-	// measure, on the room's shadow, the updates the version's transaction stores itself
-	// (withStoredLocked), once it has measured them and before it takes the lock back. Nil outside
-	// tests; tests use it to commit an update to the room in that window.
-	whileCaptureMeasures func(room string)
+	// beforeCaptureMeasure runs once a version's capture has copied the room's shadow window and
+	// the updates its transaction stores itself under the state's lock and released that lock, and
+	// before it measures them on the shadow (readCreditBound, storedClasses), as beforeFlushMeasure
+	// does for a flush. Nil outside tests; tests use it to commit an update to the room in that
+	// window.
+	beforeCaptureMeasure func(room string)
 	// afterCaptureFork runs once a version's capture of the calling transaction's own write
 	// (captureWrite) has taken its authors and checked the write against what the room committed
 	// since the write read it (refuseLostWrite), and before it renders the write's fork. Nil
@@ -2166,12 +2167,13 @@ func (credit settlementVersionCredit) versionActor() model.Actor {
 	return credit.actor
 }
 
-// settlementRead is one read of a settlement's room (readSettlementTree): the tree, and how far
-// the read reaches into the room's in-flight credits its version lists (settlementCredit): the
-// commit position the tree is the room at and the credit sequence loaded before it.
+// settlementRead is one read of a settlement's room (readSettlementTree): the tree, the commit
+// position it is the room at, and the credit sequence the in-flight credits its version lists are
+// bounded by (settlementCredit).
 type settlementRead struct {
-	tree *pmdoc.Node
-	creditBound
+	tree    *pmdoc.Node
+	point   roomPoint
+	through uint64
 }
 
 // readSettlementTree is a read of doc, the room instance a settlement holds, for that settlement:
@@ -2201,23 +2203,23 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 	if err != nil {
 		return settlementRead{}, err
 	}
-	return settlementRead{tree: tree, creditBound: creditBound{through: through, point: point}}, nil
+	return settlementRead{tree: tree, point: point, through: through}, nil
 }
 
 // settlementCredit is whom a settlement's version of read, a read of room, lists
 // (settlementAuthors): the pending authors, the edit source the document's pending-settlement row
 // names and whether it is the document's closed edit source (readSettlementEditSource), and the
 // latest person sender the row names, all read in tx under the document's advisory lock, and the
-// room's in-flight credits no committed version has listed that the read reaches (captureAuthors):
-// those observed before the read, and for each update of the read the settlement stores itself,
-// whose append, queued in its transaction, leaves the row read here as it was, the credit it
-// stores the update with (takenCreditsLocked, withStoredLocked). Those name whom they would name
-// had the room stored their updates first, both when the settlement takes its credit before it
-// stores anything, for the reconciliation of its ask and check blocks, and when it takes it again
-// once it has stored the room's updates through the read (Ledger.flushThrough), whose pending
-// authors then hold the authors those appends wrote, the ones its queue has yet to write among
-// them (transactionPendingAuthors). A credit whose update the read lacks stays pending for the
-// next version.
+// room's credits that the read reaches (captureAuthors, readCreditBound): the in-flight credits no
+// committed version has listed that were observed before the read, and for each update of the
+// read the settlement stores itself, whose append, queued in its transaction, leaves the row read
+// here as it was, the credit it stores the update with. Those name whom they would name had the
+// room stored their updates first, both when the settlement takes its credit before it stores
+// anything, for the reconciliation of its ask and check blocks, and when it takes it again once it
+// has stored the room's updates through the read (Ledger.flushThrough), whose pending authors then
+// hold the authors those appends wrote, the ones its queue has yet to write among them
+// (transactionPendingAuthors). A credit whose update the read lacks stays pending for the next
+// version.
 func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
@@ -2231,9 +2233,10 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
+	bound := s.readCreditBound(room, read.through, read.point)
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return settlementAuthors(state, owed, recorded, recordedKept, durableLatest, s.withStoredLocked(room, state, read.creditBound)), nil
+	return settlementAuthors(state, owed, recorded, recordedKept, durableLatest, bound), nil
 }
 
 // settlementAuthors takes the authors a settlement's version lists (captureAuthors), with the

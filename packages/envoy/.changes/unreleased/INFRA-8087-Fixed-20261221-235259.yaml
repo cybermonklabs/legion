@@ -10,7 +10,11 @@ body: |-
   still names nobody. An agent's named or snapshot version that stores such an edit now names
   that person as its edit notice's last editor too. A version that stores a browser edit an
   agent's write removed, which therefore changes nothing, no longer lists or names its sender, as
-  the room-stored case does not.
+  the room-stored case does not; and a version that stores a browser edit the room measured as no
+  change and an agent's write turns into a change now names its sender, as the room-stored case
+  does. A write that holds a person's browser deletion of an answered ask as their removal
+  (an upload, or the decisions step's read of the decisions document) now names that person by
+  the same rule, where it named an earlier editor or someone whose edit changed nothing.
 time: 2026-12-21T23:52:59Z
 custom:
   Issue: INFRA-8087

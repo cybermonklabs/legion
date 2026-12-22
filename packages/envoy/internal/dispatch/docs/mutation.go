@@ -1323,7 +1323,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	// that person: it is held as that person's removal before the version is written, as the
 	// settlement this version stands in for holds it (holdRoomRemovals).
 	if roomRead != nil {
-		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
+		authors, err := s.pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 		if err == nil {
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
 		}
@@ -3170,7 +3170,8 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, creditBound{through: through, point: point})
+	bound := s.readCreditBound(room, through, point)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3298,7 +3299,8 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, creditBound{through: write.forkSeq, point: write.point})
+	bound := s.readCreditBound(room, write.forkSeq, write.point)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}

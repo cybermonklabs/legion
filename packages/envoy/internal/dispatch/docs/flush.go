@@ -346,14 +346,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 	if state == nil {
 		return nil, nil
 	}
-	var taking []*queuedClass
-	for _, class := range state.updateClasses {
-		if class.cursor != flush.cursor || !class.durable || class.seq > through || class.stored.Load() ||
-			class.seq <= flush.through {
-			continue
-		}
-		taking = append(taking, class)
-	}
+	taking := state.unstoredClassesLocked(flush.cursor, flush.through, through)
 	window := state.shadowWindowLocked()
 	s.unlockState(flush.room, state)
 	flush.state = state
@@ -376,6 +369,23 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 		}
 	}
 	return updates, taking
+}
+
+// unstoredClassesLocked is the durable classes of cursor's room instance at commit positions after
+// `after` and through `through` that no writer has stored, in commit order: what a flush through
+// `through` stores, `after` being how far its transaction has stored already (flushRun), and,
+// after 0, every update a transaction that reads the room at `through` stores through that read
+// (readCreditBound). A durable class takes a position from 1 on (roomRendering.note), so 0 leaves
+// none out. The caller holds state.mu.
+func (state *roomState) unstoredClassesLocked(cursor *roomCursor, after, through uint64) []*queuedClass {
+	var classes []*queuedClass
+	for _, class := range state.updateClasses {
+		if class.cursor != cursor || !class.durable || class.seq <= after || class.seq > through || class.stored.Load() {
+			continue
+		}
+		classes = append(classes, class)
+	}
+	return classes
 }
 
 // appendedRun records on f the run its transaction appended, taking's classes stored as updates at
