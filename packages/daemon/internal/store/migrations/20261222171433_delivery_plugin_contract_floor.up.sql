@@ -25,6 +25,6 @@
 -- where kind = 'controller_notice' and payload ? 'provider_errors' and jsonb_array_length(payload->'provider_errors') > 1;
 -- update outbox set payload = payload - 'provider_errors'
 -- where kind = 'controller_notice' and payload ? 'provider_errors';
--- delete from schema_version where version=20261222091903;
+-- delete from schema_version where version=20261222171433;
 -- commit;
 alter table pending_task_deliveries add column plugin_contract_floor jsonb;

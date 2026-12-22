@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Add the daemon contract fixtures for entries 20261222091246 (`pause-without-pacing`) and
-  20261222091247 (`lazy-plugin-relaunch`). The state goldens `state-stage3.json`,
+  Add the daemon contract fixtures for entries 20261222171431 (`pause-without-pacing`) and
+  20261222171432 (`lazy-plugin-relaunch`). The state goldens `state-stage3.json`,
   `state-operator-claim.json` and `state-events.json` read `worker_wakes_per_minute: 0` when no
   rate is set. `claimsToRefresh` counts stale claims that reached ready and hold work.
   A release alone does not relaunch an adopted session. The daemon serves the adopted session

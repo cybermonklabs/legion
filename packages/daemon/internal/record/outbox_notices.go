@@ -29,7 +29,7 @@ type Notice struct {
 	Claim claim.Token `json:"claim,omitempty"`
 	// ProviderErrors lists the claims of one controller notice, collected until it is due. A
 	// release before this field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of 20261222091903_delivery_plugin_contract_floor takes it off every controller notice,
+	// back of 20261222171433_delivery_plugin_contract_floor takes it off every controller notice,
 	// and keeps each member of a batch of more than one as `<claim>: <reason>` in the notice's
 	// Reason.
 	ProviderErrors []ProviderErrorMember `json:"provider_errors,omitempty"`

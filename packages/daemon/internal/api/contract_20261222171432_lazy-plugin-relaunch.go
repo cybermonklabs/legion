@@ -1,6 +1,6 @@
 package api
 
-// 20261222091247 lazy-plugin-relaunch: a release alone does not restart an adopted
+// 20261222171432 lazy-plugin-relaunch: a release alone does not restart an adopted
 // process. The daemon serves its ordinary work and calls on its recorded contract.
 // Only a task with a minimum plugin contract can require a replacement, and an
 // existing registration at or above that minimum is sufficient. The daemon does
@@ -14,7 +14,7 @@ package api
 // `claimsToRefresh` in `GET /legion/v1/state` counts ready claims that hold work
 // requiring a higher plugin contract and are eligible for the refresh lane.
 // No wire shape or API floor changes.
-const lazyPluginRelaunchContract = 20261222091247
+const lazyPluginRelaunchContract = 20261222171432
 
 func init() {
 	registerEntry(contractEntry{id: lazyPluginRelaunchContract, slug: "lazy-plugin-relaunch"})

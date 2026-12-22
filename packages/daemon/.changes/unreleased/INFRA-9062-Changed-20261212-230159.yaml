@@ -3,7 +3,7 @@ body: |-
   The wake pacing is off unless `worker_wakes_per_minute` is set. A positive rate bounds the
   wakes the daemon causes a minute. A project pause and resume work with no rate set, and the
   resume releases held work at once. A deployment can set a rate before it resumes a large
-  project. Contract entry 20261222091246 (`pause-without-pacing`) records that change.
+  project. Contract entry 20261222171431 (`pause-without-pacing`) records that change.
 
   A new plugin contract alone restarts no session, the daemon-managed controller included.
   Work that needs no newer plugin runs on the plugin its session registered, however old, and the
@@ -27,7 +27,7 @@ body: |-
   session's minimum, or whose relaunch onto its plugin already ran for that work, logs, at boot,
   `supervise: the daemon cannot install a plugin that meets the claim's work` with `registered`
   and `required`, in place of the earlier line naming no plugin versions to relaunch onto.
-  Contract entry 20261222091247 (`lazy-plugin-relaunch`) records the rule.
+  Contract entry 20261222171432 (`lazy-plugin-relaunch`) records the rule.
 
   At its start the daemon logs each held catch-up row it restores, with `row`, `issue` and
   `heldFrom`, before `legion daemon started`; a row whose payload does not decode is restored

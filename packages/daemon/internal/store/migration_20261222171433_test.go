@@ -13,7 +13,7 @@ import (
 )
 
 // deliveryPluginContractFloorRelease names the release whose way back the header of
-// 20261222091903_delivery_plugin_contract_floor carries, as a failure to read that block names it.
+// 20261222171433_delivery_plugin_contract_floor carries, as a failure to read that block names it.
 const deliveryPluginContractFloorRelease = "the release that holds work to its minimum plugin contract"
 
 // The fields that release added to the outbox payloads the release before decodes strictly
@@ -25,7 +25,7 @@ var (
 	minPluginContractFields  = []string{"MinPluginContract"}
 )
 
-// The way back of 20261222091903 is its block alone: the last paragraph of the header, after the
+// The way back of 20261222171433 is its block alone: the last paragraph of the header, after the
 // blank "--" line that ends the prose above it (migrations.WayBack). Without that line the paragraph
 // starts with the prose, and PostgreSQL refuses the whole block before it runs one statement of it.
 func TestThePluginContractFloorWayBackIsItsBlockAlone(t *testing.T) {
@@ -37,7 +37,7 @@ func TestThePluginContractFloorWayBackIsItsBlockAlone(t *testing.T) {
 	}
 }
 
-// The way back of 20261222091903 leaves every queued row in a shape the release before decodes.
+// The way back of 20261222171433 leaves every queued row in a shape the release before decodes.
 // That release refuses a row that carries a key it does not know, at every attempt, for good. The
 // way back takes minPluginContract off each queued supervise start and provider_errors off each
 // provider-errors controller notice. A notice whose batch names one claim is that release's own
