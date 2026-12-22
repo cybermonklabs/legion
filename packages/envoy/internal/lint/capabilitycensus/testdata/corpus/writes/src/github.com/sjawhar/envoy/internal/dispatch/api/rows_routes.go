@@ -176,7 +176,22 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := copyStepScratch(ctx, q); err != nil {
 		return nil, err
 	}
-	if err := refusedStepWrites(ctx, q, step.key); err != nil {
+	if err := refusedStepDDL(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := noteStepIssue(ctx, q, step.key); err != nil {
+		return nil, err
+	}
+	if err := countGoneDrafts(ctx, q, step.key); err != nil {
+		return nil, err
+	}
+	if err := bumpCommentWatermarkOnCheck(ctx, q, step.key); err != nil {
+		return nil, err
+	}
+	if err := copyStepKeys(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := archiveSteps(ctx, pool); err != nil {
 		return nil, err
 	}
 	if err := nextStepNumberEscaped(ctx, q); err != nil {
