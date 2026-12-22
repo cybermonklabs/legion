@@ -55,8 +55,9 @@
 // holds only the checksums its replaces lines name, not those texts, so the store says which text
 // has the file's statements. Dispatch's pre-merge check refuses an edit of a landed migration that
 // changes a statement (StatementRule, below), so its runner records each edited file's first text,
-// but for the few files edited in a statement before that rule, which it lists with the earliest
-// text of their chain whose statements they hold. The broker's check keeps the replaces rule
+// but for the few files whose statements differ from their first text, such as
+// 20261204090404_message_send_request_key, which it lists with the earliest text of their chain
+// whose statements they hold. The broker's check keeps the replaces rule
 // alone, so its runner records a file's own text but where it lists an earlier one.
 //
 // Under the runner's advisory lock, the runner creates the version table if missing.
@@ -133,7 +134,8 @@
 //
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
 // ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
-// and head files of each version in both stores. It refuses a removed version or a changed file
+// and head files of each version in each store the command checks: Dispatch's, the broker's and
+// the event store's, whose migrations ClickHouse runs. It refuses a removed version or a changed file
 // whose replaces lines do not begin with the base's lines in order followed by the base file's own
 // name and checksum. This includes a comment edit or its revert: a database may already have
 // applied the edited text. The built command exits 2 if it could not check; go run reports that
@@ -149,9 +151,7 @@
 // although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
 // return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
 // line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
-// ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
-// that changed a statement and took replaces lines, such as
-// 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
+// ([ReplacesRule]), so an edit there passes with its replaces lines.
 //
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
