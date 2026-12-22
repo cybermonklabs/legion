@@ -26,7 +26,7 @@ create table if not exists credential_request_events (
   at timestamptz not null default now()
 );
 create unique index if not exists credential_request_decision on credential_request_events (record_id)
-  where event in ('approved','denied','expired','cancelled');
+  where event in ('approved','denied','expired');
 
 create table if not exists approver_keys (
   credential_id text primary key,
