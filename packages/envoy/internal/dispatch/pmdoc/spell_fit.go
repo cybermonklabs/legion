@@ -35,6 +35,16 @@ type fitCandidate struct {
 	node  *ladderNode
 }
 
+// bind takes c's node into the byte bound (bound), recording, where the bound first takes it,
+// whether the work bound cut it (cutWhenBound): it stands lossy in a block the stop cut
+// (stoppedShort). The caller moves it after.
+func (s *documentSpeller) bind(c fitCandidate) {
+	if n := c.node; !n.bound {
+		n.cutWhenBound = !n.faithful() && s.blocks[c.block].stoppedShort()
+	}
+	c.node.bound = true
+}
+
 // takeFrom walks candidates from at, passing take each whose node moves, until their moves' upper
 // bounds (ladderNode.upper) cover excess. It reports where it stopped and whether a node moved.
 func takeFrom(candidates []fitCandidate, at, excess int, moves func(*ladderNode) bool, take func(fitCandidate)) (int, bool) {
@@ -105,8 +115,8 @@ func (s *documentSpeller) fit(room int) (bool, error) {
 		}
 		var touched []int
 		next, took := takeFrom(candidates, fallback, excess, (*ladderNode).movesToFallback, func(c fitCandidate) {
+			s.bind(c)
 			c.node.toFallback()
-			c.node.bound = true
 			touched = appendBlock(touched, c.block)
 		})
 		if fallback = next; took {
@@ -187,8 +197,8 @@ func (s *documentSpeller) pastFallbacks(trial *boundRendering, later *[]fitCandi
 			s.blocks[index].setRungs(held[at])
 		}
 		for _, c := range steps[:count] {
+			s.bind(c)
 			c.node.at++
-			c.node.bound = true
 		}
 		if err := s.readBound(trial, touched, base); err != nil {
 			return 0, err

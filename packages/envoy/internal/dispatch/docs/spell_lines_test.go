@@ -74,6 +74,53 @@ func TestAWorkBoundStopThatCutNoNodeIsLoggedAndCountedOnce(t *testing.T) {
 	}
 }
 
+// Each node the work bound cut has a work-bound line of its own, by pmdoc's report of the nodes the
+// stop cut (Loss.Cut), a node the byte fit then moved to its fallback among them, whose loss names
+// the fit's cause; a loss the stop did not cut has none, and the stop is counted once.
+func TestAWorkBoundLineNamesEachNodeTheStopCut(t *testing.T) {
+	t.Parallel()
+	var written bytes.Buffer
+	service := &Service{logger: slog.New(slog.NewTextHandler(&written, nil))}
+	registry := metrics.New()
+	service.RegisterSpellingEvents(registry)
+	service.logBounds("INFRA-1", "0b6f1c2e-0000-4000-8000-000000000001", "upload", pmdoc.DocumentSpelling{Rendered: true, Stopped: true, Losses: []pmdoc.Loss{
+		{BlockID: "fitted", Writer: pmdoc.WriterTitle, Shape: "line-break", Cause: pmdoc.CauseBound, Cut: true},
+		{BlockID: "cut", Writer: pmdoc.WriterCode, Shape: "line-feed", Cause: pmdoc.CauseWorkBound, Cut: true},
+		{BlockID: "nearest", Writer: pmdoc.WriterHTML, Shape: "line-break", Cause: pmdoc.CauseNearestSpelling},
+	}})
+	lines := strings.Count(written.String(), workBoundStopMessage)
+	if counts := spellingEventCounts(t, registry); lines != 2 || counts[spellingEventWorkBound] != 1 {
+		t.Fatalf("the stop wrote %d work-bound lines and counted %d, want a line for each of the two cut nodes and one count:\n%s", lines, counts[spellingEventWorkBound], written.String())
+	}
+	for _, node := range []string{"writer=title shape=line-break block=fitted", "writer=code shape=line-feed block=cut"} {
+		if !strings.Contains(written.String(), "cause=work-bound "+node) {
+			t.Fatalf("no work-bound line names %s:\n%s", node, written.String())
+		}
+	}
+	if strings.Contains(written.String(), "block=nearest") {
+		t.Fatalf("a work-bound line names the node the stop did not cut:\n%s", written.String())
+	}
+}
+
+// A write's text is judged as its spelling stores each block the work bound stopped
+// (boundedAsStored), a block whose cut node the byte fit then moved among them, whose loss names
+// the fit's cause; a block holding only a loss the stop did not cut is judged as written.
+func TestABlockWhoseCutNodeTheFitMovedIsJudgedAsStored(t *testing.T) {
+	t.Parallel()
+	block := func(id, text string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}, Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+	}
+	written := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block("fitted", "as written"), block("nearest", "as written")}}
+	stored := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block("fitted", "as stored"), block("nearest", "as stored")}}
+	judged := boundedAsStored(written, pmdoc.DocumentSpelling{Tree: stored, Losses: []pmdoc.Loss{
+		{BlockID: "fitted", Writer: pmdoc.WriterTitle, Shape: "line-break", Cause: pmdoc.CauseBound, Cut: true},
+		{BlockID: "nearest", Writer: pmdoc.WriterCode, Shape: "line-feed", Cause: pmdoc.CauseNearestSpelling},
+	}})
+	if judged.Children[0] != stored.Children[0] || judged.Children[1] != written.Children[1] {
+		t.Fatalf("judged %q and %q, want the fitted block as stored and the other as written", pmdoc.TextContent(judged.Children[0]), pmdoc.TextContent(judged.Children[1]))
+	}
+}
+
 // fixedTimeHandler stamps each record with the examples' time, 2026-12-20T18:00:00Z, before its
 // handler writes it, so the cloud handler's own time attribute renders as the examples do.
 type fixedTimeHandler struct {

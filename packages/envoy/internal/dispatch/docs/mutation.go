@@ -699,12 +699,12 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 }
 
 // boundedAsStored is written, the tree a write wrote, with each top-level block the work bound
-// stopped (a loss of pmdoc.CauseWorkBound in it) or the hold path held (pmdoc.HeldSpelling)
+// stopped (a loss in it the stop cut, pmdoc.Loss.Cut) or the hold path held (pmdoc.HeldSpelling)
 // taken as spelling, written's spelling, stores it, and every other block as written.
 func boundedAsStored(written *pmdoc.Node, spelling pmdoc.DocumentSpelling) *pmdoc.Node {
 	bounded := map[string]bool{}
 	for _, loss := range spelling.Losses {
-		if loss.Cause == pmdoc.CauseWorkBound {
+		if loss.Cut {
 			bounded[loss.BlockID] = true
 		}
 	}
@@ -1017,13 +1017,13 @@ func (s *Service) logUnspelledLosses(w writeSearches, artifactID string, tree *p
 	staged := make(map[pmdoc.Loss]bool)
 	if spelled != nil {
 		for _, loss := range spelled.spelling.Losses {
-			loss.Cause = ""
+			loss.Cause, loss.Cut = "", false
 			staged[loss] = true
 		}
 	}
 	for _, loss := range losses {
 		key := loss
-		key.Cause = ""
+		key.Cause, key.Cut = "", false
 		if staged[key] {
 			continue
 		}

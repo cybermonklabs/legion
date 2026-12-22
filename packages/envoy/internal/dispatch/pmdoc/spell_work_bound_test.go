@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,9 @@ func workBoundSlack(firstChoice int) uint64 {
 // the step that crossed it (workBoundSlack), each node that stands lossy in a block that is the
 // stop's (blockSpeller.stoppedShort) is named with CauseWorkBound, or with CauseBound where the
 // room's fit took it, and no other loss is named. A node the stop names holds its nearest
-// spelling: it stands at its removal only where its removal is its nearest lossy rung.
+// spelling: it stands at its removal only where its removal is its nearest lossy rung. Which
+// losses report a node the stop cut (Loss.Cut) is held by
+// TestTheNodesTheStopCutAreReportedWhateverTheFitDoes.
 func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelling, s *documentSpeller, first int) {
 	t.Helper()
 	if !spelling.Stopped || spelling.Bound != WorkBound(first) || s.budget.under > spelling.Bound || spelling.Work <= spelling.Bound ||
@@ -77,6 +80,7 @@ func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelli
 		t.Fatalf("%s: stopped, and no block was cut", name)
 	}
 	for _, loss := range spelling.Losses {
+		loss.Cut = false
 		if want[loss] == 0 {
 			t.Fatalf("%s: loss %+v names no node standing so", name, loss)
 		}
@@ -287,6 +291,71 @@ func TestAPlainBlocksFirstReadingCostsNoWork(t *testing.T) {
 	long, _ := spelledWithin(t, fencedThenPlain(strings.Repeat("after ", 500)+"end"), math.MaxUint64)
 	if short.Stopped || long.Stopped || short.Work != long.Work {
 		t.Fatalf("Work=%d with a short plain paragraph and %d with a long one (stopped %v, %v), want the same", short.Work, long.Work, short.Stopped, long.Stopped)
+	}
+}
+
+// A node a reading read back at its nearest spelling, which the step after that reading takes on to
+// its fallback because every node the reading names stands at its last rung (stepNodes), takes its
+// nearest spelling again where the next reading passes the work bound. The stop puts each node the
+// last reading it took read back at the rung that reading read it at, so a faithful title moved on
+// with it returns to its faithful rung, and takes each node that reading named, not read back, to
+// its nearest spelling, down from its last rung. No reading of the crafted trees reaches this, so
+// the row writes its two readings' verdicts itself: the first misreads the second paragraph alone,
+// whose title stands at its last rung, and the second reads back past the bound.
+func TestAStopLowersANodeTheFallbackSteppedPastItsNearestSpelling(t *testing.T) {
+	t.Parallel()
+	block := seededQuote(
+		seededParagraph(seededText("x "), seededCodeSpan("a\n~~~"), seededText(" "), seededLink("c", "a\nb"), seededText(" y")),
+		seededParagraph(seededText("see "), seededLink("x", "a\n# b")),
+	)
+	doc := roundTripDoc(block)
+	EnsureBlockIDs(doc)
+	budget := &spellBudget{bound: math.MaxUint64}
+	b := newBlockSpellerIn(doc.Children[0], true, budget)
+	if len(b.nodes) != 3 || b.nodes[0].kind != ladderCode || b.nodes[1].kind != ladderLinkTitle || b.nodes[2].kind != ladderLinkTitle {
+		t.Fatalf("the quote holds %d ladder nodes, want its code span, its title and the second paragraph's title", len(b.nodes))
+	}
+	code, title, last := b.nodes[0], b.nodes[1], b.nodes[2]
+	references := slices.Index(title.ladder, rungReferences)
+	code.at, title.at, last.at = code.nearestLossy(), references, len(last.ladder)-1
+	b.build()
+	if !b.step(blockVerdict{misread: []misreadAt{{path: last.path}}, parsed: []*Node{b.want}}) {
+		t.Fatal("the step after a reading naming the title at its last rung moved no node")
+	}
+	if code.at != code.nearestLossy()+1 || title.at != references+1 || last.at != len(last.ladder)-1 {
+		t.Fatalf("after the step the code span stands at %d (nearest %d), the title at %d (references %d) and the last title at %d of %d, want the first two stepped on and the last kept",
+			code.at, code.nearestLossy(), title.at, references, last.at, len(last.ladder))
+	}
+	budget.bound, budget.work = 1, 2
+	moved := b.step(blockVerdict{readsBack: true, parsed: []*Node{b.want}})
+	if !moved || !b.cut || code.at != code.nearestLossy() || title.at != references || last.at != last.nearestLossy() {
+		t.Fatalf("the stop moved %v (cut %v): the code span stands at %d, want its nearest %d; the title at %d, want references %d; the last title at %d, want its nearest %d",
+			moved, b.cut, code.at, code.nearestLossy(), title.at, references, last.at, last.nearestLossy())
+	}
+}
+
+// The losses report each node the work bound cut (Loss.Cut), whatever cause the byte fit then gives
+// it: within a room one byte under its first choice, the crafted paragraph's fit takes on to their
+// fallbacks nodes its stop left in their nearest spelling, each named with CauseBound and still
+// reported cut, as at least one is; every loss named with CauseWorkBound is reported cut, and none
+// named with the nearest spelling.
+func TestTheNodesTheStopCutAreReportedWhateverTheFitDoes(t *testing.T) {
+	t.Parallel()
+	doc := craftedDocument()
+	spelling, _, _ := spelledWith(t, doc, firstChoiceSize(t, doc)-1)
+	fitted := 0
+	for _, loss := range spelling.Losses {
+		switch {
+		case loss.Cause == CauseWorkBound && !loss.Cut:
+			t.Fatalf("loss %+v names the work bound and is not reported cut", loss)
+		case loss.Cause == CauseNearestSpelling && loss.Cut:
+			t.Fatalf("loss %+v is reported cut and names its nearest spelling", loss)
+		case loss.Cause == CauseBound && loss.Cut:
+			fitted++
+		}
+	}
+	if !spelling.Stopped || !spelling.Fitted || fitted == 0 {
+		t.Fatalf("Stopped=%v Fitted=%v with %d losses of the fit reported cut, want the fit to take a node the stop cut", spelling.Stopped, spelling.Fitted, fitted)
 	}
 }
 

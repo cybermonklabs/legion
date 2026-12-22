@@ -35,12 +35,14 @@ const (
 
 // Loss is one node a write stores otherwise than it was written: the id of the block holding it
 // (the node's own, or the nearest block around it that carries one), its writer, its shape and the
-// cause.
+// cause. Cut reports a node the work bound stopped before a reading read it back (Spell), whatever
+// its cause: the byte bound may take such a node on to its fallback, which names CauseBound.
 type Loss struct {
 	BlockID string
 	Writer  string
 	Shape   string
 	Cause   string
+	Cut     bool
 }
 
 // DocumentSpelling is what Spell makes of a document: the tree the write stores, which is what its

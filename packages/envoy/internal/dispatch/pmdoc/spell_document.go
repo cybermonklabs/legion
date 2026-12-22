@@ -260,7 +260,9 @@ func (s *documentSpeller) finish(r *renderer, doc *Node, layout bool) (*renderer
 	return r, false
 }
 
-// losses is every node the spelling stores otherwise than written, in document order.
+// losses is every node the spelling stores otherwise than written, in document order, each node
+// the stop cut reported so (Loss.Cut): one it names with CauseWorkBound, and one the byte bound took
+// from where the stop left it lossy (cutWhenBound).
 func (s *documentSpeller) losses() []Loss {
 	var losses []Loss
 	for _, b := range s.blocks {
@@ -269,8 +271,14 @@ func (s *documentSpeller) losses() []Loss {
 		}
 		losses = append(losses, b.deleted...)
 		for _, n := range b.nodes {
-			for _, shape := range n.shapes() {
-				losses = append(losses, Loss{BlockID: n.blockID, Writer: n.kind.writer(), Shape: shape, Cause: b.cause(n)})
+			shapes := n.shapes()
+			if len(shapes) == 0 {
+				continue
+			}
+			cause := b.cause(n)
+			cut := cause == CauseWorkBound || n.bound && n.cutWhenBound
+			for _, shape := range shapes {
+				losses = append(losses, Loss{BlockID: n.blockID, Writer: n.kind.writer(), Shape: shape, Cause: cause, Cut: cut})
 			}
 		}
 	}
@@ -368,7 +376,7 @@ func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, e
 	spelling.Tree = s.storedTree(taken)
 	// Checked after the losses: a stop at the whole reading cuts no node, so it names none with its
 	// cause (stoppedShort).
-	s.budget.over()
+	spelling.Stopped = s.budget.over()
 	return spelling, missed, nil
 }
 

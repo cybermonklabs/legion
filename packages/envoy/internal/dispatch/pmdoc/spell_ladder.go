@@ -106,8 +106,10 @@ type ladderNode struct {
 	// first is the rung the node starts at (startAt): a faithful node is never restored past it,
 	// so a node a parse read keeps the spelling its markdown wrote wherever that reads back.
 	first int
-	// bound reports that the document byte bound took the node to its fallback (documentSpeller.fit).
-	bound bool
+	// bound reports that the document byte bound took the node to its fallback (documentSpeller.fit),
+	// and cutWhenBound that it stood lossy in a block the work bound stopped (stoppedShort) when the
+	// bound first took it, so it stays a node the stop cut (Loss.Cut).
+	bound, cutWhenBound bool
 	// untried reports that each faithful rung of the node writes a line no paragraph keeps
 	// (holdsUnkeptLine): it starts at its first lossy rung, and no restore tries a faithful one.
 	untried bool
