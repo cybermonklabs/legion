@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
@@ -117,23 +118,28 @@ func TestOpenPullRequestsOnTakesEachHeadInItsOwnBaseRepository(t *testing.T) {
 // implementer's completion see only the pull request onto the other base.
 func TestOpenPullRequestsOnReadsEveryPageGitHubAnswers(t *testing.T) {
 	t.Parallel()
-	// pull is pull request number as GitHub lists it: open onto onto of acme/widgets, from
-	// legion/LEGION-208 of head.
-	pull := func(number int, onto, head string) string {
-		return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/LEGION-208","sha":"head-%d","repo":{"full_name":%q}}}`,
-			number, onto, number, head)
+	pull := func(number int, onto, ref, head string) string {
+		return fmt.Sprintf(`{"number":%d,"state":"open","created_at":"2026-01-02T03:04:05Z","base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"head":{"ref":%q,"sha":"head-%d","repo":{"full_name":%q}}}`,
+			number, onto, ref, number, head)
 	}
+	const merged = `{"number":40,"state":"closed","created_at":"2026-01-01T03:04:05Z","closed_at":"2026-01-02T03:04:07Z","merged_at":"2026-01-02T03:04:07Z","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/LEGION-208","repo":{"full_name":"acme/widgets"}}}`
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("head") != "acme:legion/LEGION-208" || r.URL.Query().Get("state") != "open" {
-			t.Errorf("listed pull requests by %q, want the open ones on acme:legion/LEGION-208", r.URL.RawQuery)
+		state := r.URL.Query().Get("state")
+		if r.URL.Query().Get("head") != "acme:legion/LEGION-208" || (state != "open" && state != "all") {
+			t.Errorf("listed pull requests by %q, want open or all on acme:legion/LEGION-208", r.URL.RawQuery)
 		}
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls":
 			w.Header().Set("Link", "<"+server.URL+"/repositories/42/pulls?"+r.URL.RawQuery+`&page=2>; rel="next"`)
-			_, _ = fmt.Fprintf(w, "[%s]", pull(44, "legion/LEGION-208-base", "acme/widgets"))
+			_, _ = fmt.Fprintf(w, "[%s]", pull(44, "legion/LEGION-208-base", "legion/LEGION-208", "acme/widgets"))
 		case "/repositories/42/pulls":
-			_, _ = fmt.Fprintf(w, "[%s,%s]", pull(43, "main", "acme/widgets-fork"), pull(42, "main", "acme/widgets"))
+			pulls := []string{pull(43, "main", "legion/LEGION-208", "acme/widgets-fork"),
+				pull(42, "main", "legion/LEGION-208", "acme/widgets"), pull(41, "main", "", "")}
+			if state == "all" {
+				pulls = append(pulls, merged)
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(pulls, ","))
 		default:
 			http.NotFound(w, r)
 		}
@@ -151,5 +157,37 @@ func TestOpenPullRequestsOnReadsEveryPageGitHubAnswers(t *testing.T) {
 	if want := []int{44, 42}; !slices.Equal(numbers, want) {
 		t.Fatalf("the list answered %v, want %v: each pull request of both pages whose head is legion/LEGION-208 in its own base repository, in GitHub's order",
 			numbers, want)
+	}
+	for _, tc := range []struct {
+		state string
+		want  []int
+	}{
+		{"open", []int{44, 43, 42, 41}},
+		{"all", []int{44, 43, 42, 41, 40}},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			candidates, err := github.PullRequestCandidatesOn(t.Context(), "acme", "legion/LEGION-208", tc.state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			numbers := make([]int, len(candidates))
+			for i, candidate := range candidates {
+				numbers[i] = candidate.Number
+			}
+			if !slices.Equal(numbers, tc.want) || candidates[3].HeadRepository() != "" || candidates[3].Head.Ref != "" {
+				t.Fatalf("raw candidates = %+v, want %v in order with no head repository or branch for #41", candidates, tc.want)
+			}
+			if got := candidates[3].CreatedAt; !got.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
+				t.Fatalf("candidate #41 was created at %s, want the timestamp GitHub answered", got)
+			}
+			if tc.state == "all" {
+				pull := candidates[4]
+				closed := time.Date(2026, 1, 2, 3, 4, 7, 0, time.UTC)
+				if pull.State != "closed" || pull.ClosedAt == nil || !pull.ClosedAt.Equal(closed) ||
+					pull.MergedAt == nil || !pull.MergedAt.Equal(closed) {
+					t.Fatalf("raw candidate #40 = %+v; want closed and merged at %s", pull, closed)
+				}
+			}
+		})
 	}
 }

@@ -146,7 +146,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				personsTodoOnChild(t, pool, engine, "LEGION-211", "LEGION-209")
 				walkTargetTo(t, pool, engine, "LEGION-211", request.at)
 			}, func(_, now record.Issue, _ record.StepEntry, fact intake.Fact) *intake.Refusal {
-				return fact.(intake.ArchitectRequest).StaleGeneration(now.Generation)
+				return staleGenerationOf(fact, now.Generation)
 			}},
 		}
 		if request.at == phase.Accepting {
@@ -154,7 +154,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				move(t, pool, engine, "LEGION-211", TriggerBackward, stepPlace(1), record.PhaseRow{})
 				move(t, pool, engine, "LEGION-211", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			}, func(_, _ record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal {
-				return fact.(intake.EnteredRequest).StaleEntry(nowEntry)
+				return staleEntryOf(fact, nowEntry)
 			}})
 		}
 		if request.name == "sign_off" {
@@ -198,6 +198,38 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
+// staleGenerationOf returns the expected refusal for an architect's request read at an earlier
+// issue generation. It uses StaleGeneration for other requests and the workflow core's unspent
+// refusal for a backward move.
+func staleGenerationOf(fact intake.Fact, now uint64) *intake.Refusal {
+	move, ok := fact.(intake.BackwardMove)
+	if !ok {
+		return fact.(intake.ArchitectRequest).StaleGeneration(now)
+	}
+	return &intake.Refusal{Status: 409, Code: "BACKWARD_STALE_GENERATION", Message: fmt.Sprintf(
+		"the backward move was asked for generation %d of %s, and %s is on generation %d now. Read the issue again before you move it back. This move changed nothing.",
+		move.Generation, move.Issue, move.Issue, now)}
+}
+
+// staleEntryOf is the refusal of fact, an architect's request about accepting its route read at an
+// earlier run of accepting than now: the request's own (intake.EnteredRequest's StaleEntry), and
+// for the move back the workflow core's, in the same words.
+func staleEntryOf(fact intake.Fact, now record.StepEntry) *intake.Refusal {
+	move, ok := fact.(intake.BackwardMove)
+	if !ok {
+		return fact.(intake.EnteredRequest).StaleEntry(now)
+	}
+	describe := func(e record.StepEntry) string {
+		if e == (record.StepEntry{}) {
+			return "no run of a step"
+		}
+		return fmt.Sprintf("run %d of the %s at place %d of task %s", e.Starts, e.Place.Kind, e.Place.Place, e.Place.Task)
+	}
+	return &intake.Refusal{Status: 409, Code: "BACKWARD_STALE_ENTRY", Message: fmt.Sprintf(
+		"the backward move was asked of %s of %s, and %s stands at %s now. Read the run that stands before you move it back. This move changed nothing.",
+		describe(move.Entry), move.Issue, move.Issue, describe(now))}
+}
+
 // The same requests on an issue held for its plan (record.HoldPlanSinks), whose answer names the
 // plan's tasks and their needs: the record judges each request before the hold does (Engine.apply:
 // requestRefusal, then sinksHeldCall), and so does the sign_off route's judgement before it writes
@@ -207,9 +239,13 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 // a fact of the generation before the one the issue stands at answers the request's own
 // STALE_GENERATION, each unspent with nothing changed and none of the hold's words; the control,
 // the owning architect's request of the generation the issue stands at, with the open run its
-// route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as
-// the route builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root, whose
-// route sends it for a tree's root alone, is TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
+// route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. The move back is the one
+// exception to the stale row: its request names no generation for the record to judge, since the
+// workflow core fences it, and the core steps nothing of a held issue, so a held issue answers its
+// stale fact 409 PLAN_SINKS_HELD before any stale fence, as the control does.
+// Each route's fact is built as the route builds it (api's signOff, phaseBackward, phaseRetry and
+// stopTask). close_root, whose route sends it for a tree's root alone, is
+// TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
 func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
 	requests := []struct {
@@ -245,6 +281,12 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 			return intake.IssueOutsideTree(read.Key, subArchitect(t, "LEGION-209"), name)
 		}},
 		{name: "the route read the generation before the one the issue stands at", stale: true, want: func(_ string, read record.Issue, fact intake.Fact) *intake.Refusal {
+			if _, ok := fact.(intake.BackwardMove); ok {
+				// nil is the hold's 409 PLAN_SINKS_HELD (refusedAsTheRecordSays): the move back's
+				// generation is the workflow core's fence, and the core steps nothing of a held issue,
+				// so the hold answers before any stale fence.
+				return nil
+			}
 			return fact.(intake.ArchitectRequest).StaleGeneration(read.Generation)
 		}},
 	}

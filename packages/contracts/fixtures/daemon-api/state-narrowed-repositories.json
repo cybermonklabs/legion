@@ -1295,6 +1295,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",

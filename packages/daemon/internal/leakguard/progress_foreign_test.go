@@ -70,7 +70,7 @@ func TestAnotherWorktreesFetchOnDiskHoldsNothingUp(t *testing.T) {
 			}
 			t.Cleanup(func() {
 				_ = syscall.Kill(-quiet.Process.Pid, syscall.SIGKILL)
-				_ = quiet.Wait()
+				testwait.Returns(t, "the quiet process to end after its group's kill", func() { _ = quiet.Wait() })
 			})
 			proc := row.proc(t, quiet.Process.Pid)
 			packs := t.TempDir()
@@ -132,7 +132,7 @@ func TestAPackGoneWhileAProcessCannotBeReadCountsOnlyWhileItCannot(t *testing.T)
 			}
 			t.Cleanup(func() {
 				_ = syscall.Kill(-quiet.Process.Pid, syscall.SIGKILL)
-				_ = quiet.Wait()
+				testwait.Returns(t, "the quiet process to end after its group's kill", func() { _ = quiet.Wait() })
 			})
 			proc := t.TempDir()
 			fds := filepath.Join(proc, strconv.Itoa(quiet.Process.Pid), "fd")
@@ -204,7 +204,7 @@ if [ -n "$3" ]; then sleep 0.2; mv "$1" "$3"; fi
 	}()
 	t.Cleanup(func() {
 		_ = syscall.Kill(-writer.Process.Pid, syscall.SIGKILL)
-		<-exited
+		testwait.Receive(t, "the pack writer to end after its group's kill", exited)
 	})
 	return writer, exited
 }

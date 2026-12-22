@@ -25,7 +25,9 @@ import (
 // snapshot delivered to a protected key, and a create of an absent ENVOY_MEASURE whose republish
 // targets a protected key followed by a publish the grant holds, are each refused, and both keys
 // are unchanged; it creates, changes and deletes no protected stream, its consumer creates are
-// refused, and the retired hold bucket is not reachable. Each refused request waits through
+// refused, the notification stream's purge and stored-message get, which envoy-dispatch ci-purge
+// sends under a writer hold, are refused, and the retired hold bucket is not reachable. Each
+// refused request waits through
 // outcome for its own publish permissions violation rather than an answer or no-responders, and
 // each protected key is read once both writes have settled. What the grant can still store is what
 // any JetStream request in $G can: the server's JSON answer, on a subject it names as the
@@ -121,6 +123,8 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 		{"$JS.API.STREAM.DELETE." + kvBucket(bus.SessionBucket), nil},
 		{"$JS.API.STREAM.SNAPSHOT." + kvBucket(sessionConsumers), map[string]any{"deliver_subject": operator.NewRespInbox()}},
 		{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".x", map[string]any{"stream_name": bus.Stream, "config": map[string]any{"name": "x"}}},
+		{"$JS.API.STREAM.PURGE." + bus.Stream, nil},
+		{"$JS.API.STREAM.MSG.GET." + bus.Stream, map[string]any{"seq": 1}},
 		{retiredHoldBucketKV, []byte("released")},
 	} {
 		operator.refused(t, request.subject, request.body)

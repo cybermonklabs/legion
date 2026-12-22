@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -101,7 +102,9 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := exec.Command(plan.Self, "-test.run=^TestReviewStageHelper$")
+	// The stage's own -test.timeout ends it (reentry), so the wait for its end below needs no bound
+	// of its own.
+	stage := exec.Command(plan.Self, reentry(t, "TestReviewStageHelper")...)
 	stage.Env = append(os.Environ(), reviewStageEnv+"="+string(encoded))
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET,
@@ -396,9 +399,10 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		if err := process.start(); err != nil {
 			return err
 		}
-		status, _ := io.ReadAll(process.status)
+		var status []byte
+		testwait.Returns(t, label+"'s role-init to report its shim's status", func() { status, _ = io.ReadAll(process.status) })
 		_ = process.status.Close()
-		_ = process.cmd.Wait()
+		testwait.Returns(t, label+"'s role-init to exit after its status", func() { _ = process.cmd.Wait() })
 		reportedStatus := "none"
 		if parsed := parseStatus(status); parsed != nil {
 			reportedStatus = strconv.Itoa(parsed.ExitStatus())
@@ -691,9 +695,9 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	if err := process.start(); err != nil {
 		return err
 	}
-	_, _ = io.ReadAll(process.status)
+	testwait.Returns(t, "role-init's status pipe to end", func() { _, _ = io.ReadAll(process.status) })
 	_ = process.status.Close()
-	_ = process.cmd.Wait()
+	testwait.Returns(t, "role-init's exit after its drain of the preparation's leftovers", func() { _ = process.cmd.Wait() })
 	child, _ := os.ReadFile(filepath.Join(record, setupChildPidFile))
 	report, err := json.Marshal(reviewLeftoverReport{
 		Exit: process.cmd.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String(),

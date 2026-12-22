@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -48,7 +48,7 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := r.CreateCheckRun(ctx, token, "o", "r", githubapp.CheckRunPost{Name: mergewindow.CheckRunName, HeadSHA: x.p, Conclusion: "failure",
+	run, err := r.CreateCheckRun(ctx, token, "o", "r", githubapp.CheckRunPost{Name: checknames.MergeWindowCheck, HeadSHA: x.p, Conclusion: "failure",
 		Title: "Held by #2", Summary: "R", ExternalID: x.p + ":" + strconv.FormatInt(rid, 10)})
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s2.CreateCheckRun(ctx, token, "o", "r", githubapp.CheckRunPost{Name: mergewindow.CheckRunName, HeadSHA: x.p, Conclusion: "success",
+	if _, err := s2.CreateCheckRun(ctx, token, "o", "r", githubapp.CheckRunPost{Name: checknames.MergeWindowCheck, HeadSHA: x.p, Conclusion: "success",
 		Title: freeTitle(1), Summary: "S2", ExternalID: x.p + ":" + strconv.FormatInt(sid, 10)}); err != nil {
 		t.Fatal(err)
 	}
