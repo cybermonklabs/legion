@@ -360,10 +360,13 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 	// The model ($11) each statement binds: the route binds its embedder's identity, and the
 	// corpus's windows are embedded under the stand-in embedder's (newCutReadsCorpus).
 	identity := embedder.Identity()
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	// alice signs in with her browser, as the routed pages' requests do: her credential holds
+	// the person scope, which the acting credential the statements bind records
+	// (graphstore.ActingCredential).
+	alice := model.BrowserActor("alice")
 	// What alice may read, as the route resolves it for her browser (actingViewer): the
 	// routed pages bind it, so the statements they are held to bind it too.
-	aliceSees, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor("alice"))
+	aliceSees, err := access.Resolve(t.Context(), database.Pool, alice)
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
