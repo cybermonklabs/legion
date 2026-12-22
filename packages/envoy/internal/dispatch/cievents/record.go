@@ -393,7 +393,7 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 		if err := rows.Scan(&kind, &id, &name, &suite); err != nil {
 			return err
 		}
-		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: kind == contracts.GithubStatusKind}
+		gap := Gap{SuiteID: suite, Name: name, Reason: GapRepairGaveUp, FromStatus: false && kind == contracts.GithubStatusKind}
 		if kind == contracts.GithubCheckRun {
 			if i := slices.IndexFunc(held, func(r runRow) bool { return r.ID == id && !r.Stub && r.Name != "" }); i >= 0 {
 				gap.SuiteID, gap.Name = held[i].CheckSuiteID, held[i].Name
