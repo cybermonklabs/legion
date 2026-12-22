@@ -1845,11 +1845,12 @@ theorem settle_request_returned :
 /-- The same completed review, waiting for settlement with a current ancestry read and no merge step. -/
 private def receiptSettleCase : State :=
   let m := failBesideRequest.tasks.getD 1 default
-  { failBesideRequest with
-    tasks := [inputAOnBase, { m with wait := WaitAttestation,
-      joinedInputs := [{ key := "a", head := "a1" }, { key := "head:m", head := "m1" }],
-      readComparedKnown := true, readCompared := [{ key := "a", head := "a1" }] }]
-    rows := [passBesideRequest] }
+  let waiting := { m with
+    wait := WaitAttestation
+    joinedInputs := [{ key := "a", head := "a1" }, { key := "head:m", head := "m1" }]
+    readComparedKnown := true
+    readCompared := [{ key := "a", head := "a1" }] }
+  { failBesideRequest with tasks := [inputAOnBase, waiting], rows := [passBesideRequest] }
 
 /-- The return receipt makes the settle rejoin `m` instead of passing its last step. -/
 theorem step_return_receipt_rejoins :

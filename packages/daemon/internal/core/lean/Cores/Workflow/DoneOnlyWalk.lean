@@ -854,14 +854,20 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   split
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-    exact KeepsDone.receipt (KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-      (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
-        (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))) id t.id t.«at»
+    have hp : TaskOK a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) :=
+      TaskOK.notDone (h.task _) rfl hs
+    have he : EnterOK a (returnedInput p.s id) :=
+      EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs
+    apply KeepsDone.receipt
+    apply KeepsDone.markAgentWait
+    apply KeepsDone.oweFailedFrom
+    refine KeepsDone.enter ?_ he
+    exact KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl hp
 
 private def receiptReturnCase : Stepping :=
-  { SettleAttest.completeCase with s.evidence :=
-    [{ (default : Attestation) with task := "x", attester := "review", position := 1, entry := 1, attempt := 1,
-       verdict := VerdictFail }] }
+  let failure : Attestation := { (default : Attestation) with
+    task := "x", attester := "review", position := 1, entry := 1, attempt := 1, verdict := VerdictFail }
+  { SettleAttest.completeCase with s.evidence := [failure] }
 
 private def receiptReturnAttester : Task := { (default : Task) with id := "review", «at» := 1 }
 
