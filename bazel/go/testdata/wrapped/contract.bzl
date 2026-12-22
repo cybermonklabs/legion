@@ -43,7 +43,11 @@ def _exit_policy_test_impl(ctx):
     asserts.true(env, "USER_INPUT" in inherited)
     return unittest.end(env)
 
-_exit_policy_test = unittest.make(_exit_policy_test_impl)
+# Every test target holds //:bazel_pins (.bazelversion), so a new Bazel runs it again; a unittest
+# rule has no data, so the pins come through an attribute.
+_PINS = {"pins": attr.label_list(default = ["//:bazel_pins"], allow_files = True)}
+
+_exit_policy_test = unittest.make(_exit_policy_test_impl, attrs = _PINS)
 
 def _declaration_test_impl(ctx):
     env = unittest.begin(ctx)
@@ -68,7 +72,7 @@ def _declaration_test_impl(ctx):
         asserts.equals(env, accepted, not shared_deadline_refusal("base", {"tags": tags}, deadline), "shared deadline %r %r" % (tags, deadline))
     return unittest.end(env)
 
-_declaration_test = unittest.make(_declaration_test_impl)
+_declaration_test = unittest.make(_declaration_test_impl, attrs = _PINS)
 
 def wrapper_contract_tests():
     _exit_policy_test(name = "exit_policy_test", size = "small")
