@@ -445,6 +445,63 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	}
 }
 
+// Taking the legion label off a root that waits on a person is a Dispatch backlog of it (R36 of
+// dispatch://INFRA-3570/spec): Dispatch moves the root to backlog in the same write, so the daemon
+// stops it and keeps it in the workflow, at its wait, and releases nothing of it while it stands
+// there. A person's todo then returns it to that wait — the same generation, the same question,
+// its slot given back — with the label still off: an explicit todo restores the same run. Only a
+// root that never ran needs the label, since no first admission is unlabelled: set back to todo
+// without it, it stands held as label_off and is not promoted.
+func TestAnAwaitingRootWhoseLabelAPersonTookOffReturnsToItsWaitOnTheirTodo(t *testing.T) {
+	t.Parallel()
+	const waiting, neverRan = "LEGION-208", "LEGION-300"
+	pool := migratedPool(t)
+	admission := awaitingRig(t, pool, 1)
+	engine := admission.engine
+	tick(t, pool, admission, "tick-1")
+	if got := issue(t, pool, waiting); got.Phase != phase.AwaitingPerson || !holdsSlot(t, pool, waiting) {
+		t.Fatalf("fixture: %s = %+v, want it waiting on a person in its slot", waiting, got)
+	}
+	if got := issue(t, pool, neverRan); got.Phase != phase.Admitted || holdsSlot(t, pool, neverRan) {
+		t.Fatalf("fixture: %s = %+v, want it in the line with no slot: it never ran", neverRan, got)
+	}
+	// Every move below is a person's, with the label off from the removal on.
+	move := func(key, rank string, seq int64, status string) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: key, Rank: rank}
+	}
+
+	apply(t, pool, admission, "never-ran-label-off", move(neverRan, "V", 30, "backlog"), engine)
+	apply(t, pool, admission, "waiting-label-off", move(waiting, "U", 30, "backlog"), engine)
+	if got := issue(t, pool, waiting); got.Phase != phase.AwaitingPerson || got.Awaiting == nil || got.Generation != 1 || got.HandedOver || got.BacklogAt == nil {
+		t.Fatalf("fixture: %s after its label came off = %+v (awaiting %+v), want it stopped in backlog at its wait, at generation 1, the label off",
+			waiting, got, got.Awaiting)
+	}
+	finishBacklogStop(t, pool, admission, engine, neverRan)
+	finishBacklogStop(t, pool, admission, engine, waiting)
+	if holdsSlot(t, pool, waiting) {
+		t.Fatalf("fixture: %s keeps its slot after its backlog stop ended", waiting)
+	}
+
+	apply(t, pool, admission, "never-ran-todo", move(neverRan, "V", 31, "todo"), engine)
+	apply(t, pool, admission, "waiting-todo", move(waiting, "U", 31, "todo"), engine)
+	tick(t, pool, admission, "tick-after-the-todos")
+
+	root := issue(t, pool, waiting)
+	if root.Phase != phase.AwaitingPerson || root.Generation != 1 || root.Awaiting == nil || root.Awaiting.Ask != "ask-q" ||
+		root.Awaiting.Since.Seq != 5 || root.BacklogAt != nil {
+		t.Fatalf("%s after a person's todo with the label still off = %+v (awaiting %+v), want it back at its wait on ask-q from 5, at generation 1, its backlog episode over",
+			waiting, root, root.Awaiting)
+	}
+	if !holdsSlot(t, pool, waiting) {
+		t.Fatalf("%s back at its wait holds no slot, want the one its stop gave back: slots %+v", waiting, slots(t, pool))
+	}
+	if got := issue(t, pool, neverRan); got.Phase != phase.Admitted || got.Generation != 1 || holdsSlot(t, pool, neverRan) || architectStarts(t, pool, neverRan) != 0 {
+		t.Fatalf("%s set back to todo with the label off = %+v, slot %t, %d architect starts; want it at admitted, generation 1, with no slot and no start",
+			neverRan, got, holdsSlot(t, pool, neverRan), architectStarts(t, pool, neverRan))
+	}
+	assertHeld(t, pool, admission, record.HeldLabelOff, neverRan)
+}
+
 // A root waiting on a person is a running tree: a session's lifecycle write on it is set back and
 // its architect told, as on a root that holds its slot.
 func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
