@@ -216,7 +216,7 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
 // looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
-// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
+// row holds, closed or open, as the sight gate in front of it answers it (holdToSight).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -870,6 +870,17 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
+func (s *server) withDocumentWriter(r *http.Request) *http.Request {
+	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
+		r = s.withResolvedCaller(r)
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		return r
+	}
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller))
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -885,6 +896,9 @@ func (s *server) storeArtifact(
 	// would make have been made (putUploadedFile, artifact_files.go).
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
 		return
+	}
+	if kind == "doc" {
+		r = s.withDocumentWriter(r)
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	tx, err := s.begin(r.Context())
@@ -2400,6 +2414,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	r = s.withDocumentWriter(r)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return

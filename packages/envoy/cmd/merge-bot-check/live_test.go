@@ -710,3 +710,37 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 		})
 	}
 }
+
+// TestStagingLiveSlowArtifactOutlastsTheRequestTimeout serves a leg archive more slowly than the
+// request timeout allows, as a large archive on a slow link comes: half, a pause longer than the
+// timeout, then the rest. The test lowers the timeout so the pause takes seconds, not minutes.
+func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	archive := httptest.NewRecorder()
+	stagingCacheArchive(t, archive, fixture.Caches["bazel-bep-test-arm64-1"])
+	timeout := requestTimeout
+	requestTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { requestTimeout = timeout })
+	live := stagingLiveHandler(t, fixture)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/artifacts/601/zip" {
+			live(w, r)
+			return
+		}
+		b := archive.Body.Bytes()
+		_, _ = w.Write(b[:len(b)/2])
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(4 * requestTimeout):
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(b[len(b)/2:])
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	if output := stdout.String() + stderr.String(); code != 0 || !strings.Contains(output, "PASS: staging") {
+		t.Errorf("exit %d, want 0 with PASS: %s", code, output)
+	}
+}

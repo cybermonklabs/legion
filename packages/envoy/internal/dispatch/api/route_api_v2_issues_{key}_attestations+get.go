@@ -10,7 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Auth: authAny,
-		Read: readNoHistory,
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "Read the issue's attestations in generation, attested task, attesting task and place order. " +
 			"The latest registered plan of each generation selects evidence by both task slugs and block IDs. " +
 			"Where that plan names no task block IDs or no plan is registered, only evidence without block IDs is visible. " +
