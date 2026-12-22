@@ -111,7 +111,7 @@ readonly root
 build_binary() {
   if [[ -z "$binary" ]]; then
     binary="${workdir}/envoy-dispatch"
-    (cd "$(dirname "$0")/.." && go build -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
+    (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
     [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
   fi
 }

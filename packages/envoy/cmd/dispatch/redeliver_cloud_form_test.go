@@ -99,7 +99,7 @@ func runRedeliverWebhooks(t *testing.T, env map[string]string, args ...string) r
 	t.Helper()
 	home := t.TempDir()
 	ctx := testwait.Context(t)
-	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch"), append([]string{"redeliver-webhooks"}, args...)...)
+	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch", serverTag), append([]string{"redeliver-webhooks"}, args...)...)
 	cmd.Dir = home
 	environment := map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
 	maps.Copy(environment, env)

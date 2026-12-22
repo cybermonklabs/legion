@@ -318,7 +318,7 @@ func startDispatchStreamsApart(t *testing.T, database *store.Store, natsURL stri
 		environment["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(budget)
 	}
 	maps.Copy(environment, env)
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch"))
+	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
 	cmd.Dir = home
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)

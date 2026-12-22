@@ -86,6 +86,121 @@ func TestAPushShowsAFollowerNoCheckThatHoldsNoResult(t *testing.T) {
 	}
 }
 
+// TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult: ACME-1's Verification document holds
+// k1 and k2, its pull requests #70 at H1, #71 at H3 and #72 at H4 are open, each head holds the
+// states of both, and the implementer has passed k1 at H1. One version of the document adds k3,
+// removes k2 and moves k1's words. The settle publishes k3's state at each of the three heads, no
+// for no_result, each naming the head's new set of checks, [k1 k3], with no set form beside it,
+// and the log holds each of them, but each is quiet as the outbox puts it on the wire, so a
+// session that follows ACME-1's topic, its owner among them, is shown none of them as a card: no
+// head became ready, since each waits on k3. The same settle takes back the implementer's pass of
+// k1 at H1, and that event is shown. Then the tester's pass of k3 at H3 publishes one event, which
+// is shown too. It fails at a settler that shows the state of no result of a check added at a head
+// that holds states, where one version shows a follower one card for each open head.
+func TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 72, eachHeadH4, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+	settleOwed(t, rig)
+
+	rig.upload(t, rig.issue, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check, named by its block id.")+"\n"+
+		checkStatesBlock("k3", ciCheckOrdinary, "The server answers a read of one check."))
+	versioned := settleOwed(t, rig)
+	wantEventSet(t, "the version that adds k3, removes k2 and moves k1's words", versioned,
+		stateWant{"k1", eachHeadH1, "no", "no_result"},
+		stateWant{"k3", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH3, "no", "no_result"}, stateWant{"k3", eachHeadH4, "no", "no_result"})
+	added := slices.DeleteFunc(slices.Clone(versioned), func(event checkStatesEvent) bool { return event.check() != "k3" })
+	for _, event := range added {
+		if !slices.Equal(event.Payload.Checks, []string{"k1", "k3"}) {
+			t.Fatalf("the event %s names the checks %v, want [k1 k3]", event.line(), event.Payload.Checks)
+		}
+	}
+	wantQuiet(t, "k3 added at the three heads", added, true, true, true)
+	wantQuiet(t, "the implementer's pass of k1 at H1 taken back", eventsOfCheck(versioned, "k1", eachHeadH1), false)
+
+	eachHeadResult(t, rig.handler, rig.issue, "k3", "tester", "pass", eachHeadH3)
+	tested := settleOwed(t, rig)
+	wantEvents(t, "the tester's pass of k3 at H3", tested, stateWant{"k3", eachHeadH3, "yes", ""})
+	wantQuiet(t, "the tester's pass of k3 at H3", tested, false)
+}
+
+// TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady: ACME-1's Verification document
+// holds k1, k2 and k3, and its pull requests #70 at H1, #71 at H3 and #72 at H4 are open. At H1
+// k1 and k2 pass and k3 fails; at H3 k1 passes, k2 holds no result and k3 fails; at H4 all three
+// pass. A version of the document removes k3, and the settle publishes the set form of each of
+// the three heads, [k1 k2], and deletes k3's state there; the log holds each set form. Only H1's
+// is shown, since the removal made H1 ready: every state it still holds is yes, and k3, which it
+// lost, failed there. H3's is quiet, since k2 still holds no result there, and so is H4's, which
+// was ready before the version as after it. A session that follows ACME-1's topic is shown one
+// card, not one for each open head. It fails at a settler that shows the set form of every head
+// whose set lost a check.
+func TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady(t *testing.T) {
+	t.Parallel()
+	threeChecks := checkStatesTwoChecks + "\n" + checkStatesBlock("k3", ciCheckOrdinary, "The server answers a read of one check.")
+	rig := newCheckStatesRig(t, threeChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 72, eachHeadH4, "open", rig.issue)
+	for _, result := range []struct{ check, verdict, head string }{
+		{"k1", "pass", eachHeadH1}, {"k2", "pass", eachHeadH1}, {"k3", "fail", eachHeadH1},
+		{"k1", "pass", eachHeadH3}, {"k3", "fail", eachHeadH3},
+		{"k1", "pass", eachHeadH4}, {"k2", "pass", eachHeadH4}, {"k3", "pass", eachHeadH4},
+	} {
+		eachHeadResult(t, rig.handler, rig.issue, result.check, "tester", result.verdict, result.head)
+	}
+	settleOwed(t, rig)
+
+	rig.upload(t, rig.issue, checkStatesTwoChecks)
+	removed := settleOwed(t, rig)
+	wantEventSet(t, "the version that removes k3", removed,
+		stateWant{"", eachHeadH1, "", ""}, stateWant{"", eachHeadH3, "", ""}, stateWant{"", eachHeadH4, "", ""})
+	for _, event := range removed {
+		if !slices.Equal(event.Payload.Checks, []string{"k1", "k2"}) {
+			t.Fatalf("the set form %s names the checks %v, want [k1 k2]", event.line(), event.Payload.Checks)
+		}
+	}
+	if _, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH3, "k3"); held {
+		t.Fatal("the state of k3 at H3, which the document no longer holds, is still published")
+	}
+	wantQuiet(t, "H1, which the removal made ready", eventsOfCheck(removed, "", eachHeadH1), false)
+	wantQuiet(t, "H3, where k2 still holds no result", eventsOfCheck(removed, "", eachHeadH3), true)
+	wantQuiet(t, "H4, ready before the version as after it", eventsOfCheck(removed, "", eachHeadH4), true)
+}
+
+// TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady: ACME-1's Verification document holds
+// k1 and k2, its pull requests #70 at H1 and #71 at H3 are open, and the CI job k3 will name has
+// succeeded at both. The tester passes k1 at both heads and k2 at H3 alone. A version replaces k2
+// with k3, a check CI proves, so k3's first state at each head is yes. At H1 that version made the
+// head ready: k1 and k3 are yes, and k2, which it lost, held no result. So k3's event at H1, which
+// carries H1's new set, is shown. At H3, ready before the version as after it, k3's yes is quiet.
+// It fails at a settler that marks an added check's yes quiet without asking whether the same
+// version's removal made the head ready.
+func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	owner, name, _ := strings.Cut(ciJobRepository, "/")
+	at := time.Now().UTC().Format(time.RFC3339)
+	rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", at)
+	rig.ci.webhook(owner, name, 71, eachHeadH3, checkStatesJob, 902, "completed", "success", at)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH1)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "tester", "pass", eachHeadH3)
+	eachHeadResult(t, rig.handler, rig.issue, "k2", "tester", "pass", eachHeadH3)
+	settleOwed(t, rig)
+
+	rig.upload(t, rig.issue, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check.")+"\n"+
+		checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head."))
+	swapped := settleOwed(t, rig)
+	wantEventSet(t, "the version that replaces k2 with k3", swapped,
+		stateWant{"k3", eachHeadH1, "yes", ""}, stateWant{"k3", eachHeadH3, "yes", ""})
+	wantQuiet(t, "k3 at H1, which the version made ready", eventsOfCheck(swapped, "k3", eachHeadH1), false)
+	wantQuiet(t, "k3 at H3, ready before the version as after it", eventsOfCheck(swapped, "k3", eachHeadH3), true)
+}
+
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
 // that names no repository is refused before that head takes a serial, and the transaction rolls
 // back the event and the set of the head before it, so the issue's log holds no new
@@ -245,13 +360,21 @@ console.log("parsed " + payloads.length);`)
 // it, each in a rig of its own: a result recorded, a result retracted, the words of a check moved
 // by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run the listener's
 // record holds as concluded, success or cancelled, whose settlement the test stands in for with
-// check_states_owe, a check added, a check removed, which publishes the head's new set of checks
-// in the set form, and a read of the record that failed, which publishes unknown for read_failed
-// and leaves one mark for a later read. It fails at a settler that appends no
-// check.state_changed. A state of no result that replaces a fail or a pass, that follows a CI run
-// that ended cancelled, or of a check added at a head that holds states is not quiet, and the first
-// state of a CI run at a new head is: those cases fail at an events.Quiet that reads every state
-// of no result quiet.
+// check_states_owe, a check CI proves added after its run ended success, failure or cancelled, a
+// new head whose CI run already ended success, and a read of the record that failed, which
+// publishes unknown for read_failed and leaves one mark for a later read. An ordinary check added
+// is TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult's, and a check removed, which
+// publishes the head's new set of checks in the set form, is
+// TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady's. It fails at a settler that
+// appends no check.state_changed. A state of no result that replaces a fail or a pass, or that
+// follows a CI run that ended cancelled, is not quiet: those cases fail at an events.Quiet that
+// reads every state of no result quiet, and the added check whose run ended cancelled also at a
+// settler that marks quiet the state of no result of every check that held no state at the head,
+// without asking whether its run ended. The added check whose run ended failure is shown too, and
+// the yes of the new head's first state: they fail at a settler that marks quiet every state of a
+// check that held no state at the head. The yes of the added check whose run ended success is
+// quiet, since a check added alone makes no head ready: it fails at a settler that shows it. The
+// first state of a CI run at a new head is quiet: it fails at a settler that shows it.
 func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	t.Parallel()
 	t.Run("recorded", func(t *testing.T) {
@@ -342,33 +465,40 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 			wantQuiet(t, "k3's run concluded", events, false)
 		})
 	}
-	t.Run("an added check", func(t *testing.T) {
+	for _, ended := range []struct {
+		conclusion, state, reason string
+		quiet                     bool
+	}{
+		{"success", "yes", "", true},
+		{"failure", "no", "fail", false},
+		{"cancelled", "no", "no_result", false},
+	} {
+		t.Run("an added CI check whose run already ended "+ended.conclusion, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			owner, name, _ := strings.Cut(ciJobRepository, "/")
+			rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", ended.conclusion, time.Now().UTC().Format(time.RFC3339))
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			settleOwed(t, rig)
+			rig.upload(t, rig.issue, checkStatesWithCI)
+			events := settleOwed(t, rig)
+			what := "k3 added after its run ended " + ended.conclusion
+			wantEvents(t, what, events, stateWant{"k3", eachHeadH1, ended.state, ended.reason})
+			if events[0].Payload.CICase != ended.conclusion {
+				t.Fatalf("%s: the event names ci_case %q, want %s", what, events[0].Payload.CICase, ended.conclusion)
+			}
+			wantQuiet(t, what, events, ended.quiet)
+		})
+	}
+	t.Run("a new head whose CI run already ended success", func(t *testing.T) {
 		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesTwoChecks)
+		rig := newCheckStatesRig(t, checkStatesWithCI)
+		owner, name, _ := strings.Cut(ciJobRepository, "/")
+		rig.ci.webhook(owner, name, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", time.Now().UTC().Format(time.RFC3339))
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		settleOwed(t, rig)
-		rig.upload(t, rig.issue, checkStatesTwoChecks+"\n"+checkStatesBlock("k3", ciCheckOrdinary, "The server answers a read of one check."))
-		events := settleOwed(t, rig)
-		wantEvents(t, "k3 added", events, stateWant{"k3", eachHeadH1, "no", "no_result"})
-		if !slices.Equal(events[0].Payload.Checks, []string{"k1", "k2", "k3"}) {
-			t.Fatalf("k3's event names the checks %v, want [k1 k2 k3]", events[0].Payload.Checks)
-		}
-		wantQuiet(t, "k3 added", events, false)
-	})
-	t.Run("a removed check", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesTwoChecks)
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		settleOwed(t, rig)
-		rig.upload(t, rig.issue, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check."))
-		events := settleOwed(t, rig)
-		wantEvents(t, "k2 removed", events, stateWant{"", eachHeadH1, "", ""})
-		if !slices.Equal(events[0].Payload.Checks, []string{"k1"}) {
-			t.Fatalf("the set form names the checks %v, want [k1]", events[0].Payload.Checks)
-		}
-		if _, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k2"); held {
-			t.Fatal("the state of k2, which the document no longer holds, is still published")
-		}
+		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
+		wantEvents(t, "k3 at the new head H1", events, stateWant{"k3", eachHeadH1, "yes", ""})
+		wantQuiet(t, "k3 at the new head H1", events, false)
 	})
 	t.Run("a read that failed", func(t *testing.T) {
 		t.Parallel()

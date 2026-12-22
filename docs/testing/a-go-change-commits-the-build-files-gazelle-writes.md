@@ -20,5 +20,6 @@ The tags that stay undeclared on purpose, with each one's reason, are the check'
 
 Tests that read files from another package need explicit `data` dependencies.
 For one file, use that package's `exports_files` with visibility limited to the test's package.
+The root package is the exception: it exports every file of its own to every package, so a test names a root file in its own `data` and edits no other `BUILD.bazel`.
 Use a kept `filegroup` for a set of files.
 Mark manually declared labels and declarations with `# keep` so Gazelle preserves them.
