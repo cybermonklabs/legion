@@ -366,7 +366,7 @@ Work as your role says, with these facts of this deployment:
   An architect registers the gate on the issue's primary document unchanged, and writes no spec of its own.
 
 - Each issue's spec gives its plan as \`plan_task\` blocks in a fenced block.
-  Its architect writes those blocks into the issue's \`plan.md\` word for word, without the fence, and registers that version.
+  Its architect writes those blocks into the issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
   It adds, drops or changes no task, step or attribute.
   If Legion or Dispatch refuses the plan, the architect posts a comment on the issue that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue.
 
@@ -413,7 +413,7 @@ Add `multi-task/<this issue's key>/left.txt` holding the one line `left <this is
 Add `multi-task/<this issue's key>/right.txt` holding the one line `right <this issue's key>`. Commit it on this task's branch and push the branch. Change no other file.
 :::
 
-:::plan_task{#checks needs="early left right" steps="tester+reviewer acceptance:owner"}
+:::plan_task{#checks needs="dispatch://<this issue's key>/artifact/plan-md#b-early dispatch://<this issue's key>/artifact/plan-md#b-left dispatch://<this issue's key>/artifact/plan-md#b-right" steps="tester+reviewer acceptance:owner"}
 Test and review the work of early, left and right together: under `multi-task/<this issue's key>/`, each of `early.txt`, `left.txt` and `right.txt` holds exactly its one line, and nothing else of the repository changed. Pass when that holds.
 :::
 EOF
@@ -673,7 +673,8 @@ m_plan_taken() {
   fi
   until_true 600 "Dispatch's steps of M to name checks" m_steps_name_checks
   steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
-  checks=$(jq -c '.tasks[] | select(.task == "checks") | {needs: (.needs | sort), planned: [.planned[]?.name]}' <<<"$steps")
+  # A need reads as its task's id, or as the block reference the plan wrote, whose block is the task.
+  checks=$(jq -c '.tasks[] | select(.task == "checks") | {needs: (.needs | map(sub("^.*#b-"; "")) | sort), planned: [.planned[]?.name]}' <<<"$steps")
   [ "$checks" = '{"needs":["early","left","right"],"planned":["tester","reviewer","acceptance:owner"]}' ] ||
     fail "Dispatch's steps of M give checks $checks, want needs early, left and right and the steps tester, reviewer (joined) and acceptance:owner"
   note "M's plan, $(jq -c '[.tasks[] | select(.task == "checks") | .document][0]' <<<"$steps"), is in force with the tasks early, left, right and checks"

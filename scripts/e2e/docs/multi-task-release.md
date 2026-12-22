@@ -70,6 +70,7 @@ Nothing else of any agent's work is scripted: each role does what its release's 
   - `left` and `right`: `implementer` each, needing nothing, so both run at once.
 
   - `checks`: needs the three, and runs `tester+reviewer acceptance:owner`: the tester and the reviewer at one time, then the owner's acceptance; it merges the rest.
+    Its `needs` names each task as Dispatch's block reference to it in `plan.md`, `dispatch://<key>/artifact/plan-md#b-<task>`, the one form Dispatch stores; the spec writes `<this issue's key>` in the key's place, and the instructions have the architect put M's key there.
 
 - P, the parent, whose own plan is one task, `own` (`implementer acceptance:owner`), and its two children, C1 and C2, each a one-task issue (`implementer acceptance:owner`) the person files under P in `backlog`.
   P's spec tells its architect to start C1 when it begins and to leave C2 to the person, who moves it to `todo` only once P's own task has merged and M's checks have run, so P has no open task of its own while a child is open.
