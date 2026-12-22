@@ -108,7 +108,7 @@ func TestAStepThatFailedBeforeItsTasksImplementationRunsAgainOnceTheLastStepPass
 			owed := false
 			for _, e := range effects {
 				if e.Kind == EffectOweTask && e.Owe.Role == l.role && e.Owe.Place == 1 && e.Owe.Entry == 2 && !e.Owe.MovedBack &&
-					e.Owe.Reason == rerunWords("h2") {
+					e.Owe.Reason == RerunWords("h2") {
 					owed = true
 				}
 			}

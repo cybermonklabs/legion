@@ -666,7 +666,7 @@
 // row. A pass of T's last step, once its head is recorded, and a pass of such a step's run again,
 // enter the first such step whose row holds a failed completion, or whose evidence of T is no pass
 // at T's PassedHead (rerunOwed), not moved back, no Pass counted, with the pass's report and
-// rerunWords as its reason, mooting what is owed at T's place and ending the passed run; a run
+// RerunWords as its reason, mooting what is owed at T's place and ending the passed run; a run
 // again that passes with none owed puts T back at its last step, and the move on goes on from
 // there. A run again is T at such a step entered not moved back while its last step's row holds a
 // completion (rerunning); its fail that names no step returns to T's last implementation step as a

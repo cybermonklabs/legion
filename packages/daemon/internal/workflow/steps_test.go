@@ -97,7 +97,7 @@ func TestEndOfReadsTheTrigger(t *testing.T) {
 func TestTheEndOfAMoveReadsWhereTheIssueStands(t *testing.T) {
 	t.Parallel()
 	review := record.PhaseRow{Role: claim.RoleReviewer, HandoffRecord: "6f1d2c3b-review"}
-	end := endOfTransition(todaysWalk(), TriggerReviewRejected, phase.Reviewing, standingIn(phase.Implementing), review)
+	end := endOfTransition(todaysWalk(), TriggerReviewRejected, phase.Reviewing, standingIn(phase.Implementing), review, false)
 	if end.Result != ResultFailed || end.ReturnedTo == nil || *end.ReturnedTo != 2 || end.Report != review.HandoffRecord {
 		t.Errorf("the end of the review = %+v (returned to %v), want failed, returned to place 2, naming report %s",
 			end, end.ReturnedTo, review.HandoffRecord)

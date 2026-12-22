@@ -446,7 +446,7 @@ func rerunOwed(s State, t Task) int64 {
 // task. Where the task's last step passed, the head of that pass is recorded first
 // (recordPassHead), since the run again checks the task at its passed head; where a run again
 // passed, the next such step owed is run. Either enters the step owed (rerunOwed) not moved back,
-// counting no return, with the report of the pass and rerunWords, after mooting what is owed at the
+// counting no return, with the report of the pass and RerunWords, after mooting what is owed at the
 // place the task leaves, and ends the passed run. A run again that passes with none owed after it
 // puts the task back at its last step and answers false, so moveOn's own move takes the task past
 // that step as its pass did, through the merge's gate where the task merges.
@@ -473,7 +473,7 @@ func (st *stepping) rerunEarly(ti int, carried Handoff, ended Notice, worked Ste
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	t.At, t.Wait = owed, ""
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, false, carried, rerunWords(t.PassedHead), ended)
+	st.enter(t, false, carried, RerunWords(t.PassedHead), ended)
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 	return true
 }

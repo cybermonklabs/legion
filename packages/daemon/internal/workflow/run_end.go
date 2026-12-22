@@ -470,7 +470,7 @@ func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKi
 				continue
 			}
 		}
-		if err := e.nameEnd(ctx, s.issue, step, endOfTransition(s.walk, trigger, step.at, to, handoff)); err != nil {
+		if err := e.nameEnd(ctx, s.issue, step, endOfTransition(s.walk, trigger, step.at, to, handoff, s.returnsForward)); err != nil {
 			return err
 		}
 	}
