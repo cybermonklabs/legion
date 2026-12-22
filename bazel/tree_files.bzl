@@ -1,5 +1,5 @@
-"""tree_files: the files of a tree aggregate (a :tree filegroup, bazel/tree-aggregates.sh) that one
-check reads, as the data of its test in place of the whole tree.
+"""tree_files: the files of a tree aggregate (a package's :tree, which bazel/go/defs.bzl's
+all_files() declares) that one check reads, as the data of its test in place of the whole tree.
 
 A check that walks the tree reads only the files its walk keeps: gofmt -l keeps each *.go file, and
 a lint of the workflows keeps each workflow and action file. With the whole tree as its data, its

@@ -129,7 +129,7 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	ctx := context.Background()
 	// JIT off, as on production's Cloud SQL, so the boot this measures runs its statements as
 	// production's does: testdb.DatabaseOn turns it off on the database it makes (testdb.WithoutJIT;
-	// docs/testing.md, "A database a Go test creates"), and drops that database when the run ends.
+	// docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates"), and drops that database when the run ends.
 	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)

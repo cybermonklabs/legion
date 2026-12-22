@@ -12,7 +12,7 @@ Once this release has booted it has applied migrations 0033 to 0054 (`internal/s
   `Migrate` applies the migrations it has not recorded and compares nothing against the version the database is at (`internal/store/store.go`, the same at `legion-v10.0.0`), so it would boot and then fail row by row.
 
 **Nothing of an issue's disk survives the rollback; push first.**
-An issue's disk is its pod's own and goes when the pod ends ([The disk dies with its pod](../../kubernetes.md#the-disk-dies-with-its-pod)), a kept volume goes with its Sandbox ([A kept volume on a microVM pod](../../kubernetes.md#a-kept-volume-on-a-microvm-pod)), and the earlier release ends every one of them:
+An issue's disk is its pod's own and goes when the pod ends ([The disk dies with its pod](../../kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), a kept volume goes with its Sandbox ([A kept volume on a microVM pod](../../kubernetes/a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), and the earlier release ends every one of them:
 the dump was taken after the drain, so every claim in it is retired, and at boot the earlier release sweeps orphans with a grace of 0 (`reconcileBootOrphans` in `internal/daemon/daemon.go` at `legion-v10.0.0`), deleting every Sandbox labelled `legion.dev/project=<project>`, but the image probe's, whose name is not that of a claim it has not retired (`ReconcileOrphans` in `internal/runtime/sandbox/sandbox.go` at `legion-v10.0.0`).
 That is every Sandbox this release made:
 each issue's `legion-<project>-<issue key lowercased>`, the controller's and each repository cache's, each pod with it, each issue pod's disk with that pod and each kept volume with its Sandbox.
@@ -24,7 +24,7 @@ Do these steps in this order:
 
 1. **Have every running issue's work pushed, and confirm it, while this release still runs.**
    List the issue pods (`kubectl -n <namespace> get pods -l 'legion.dev/project=<project>,legion.dev/issue'
-   -L legion.dev/issue`), ask the role with work in hand on each, through Dispatch, to push it to `legion/<KEY>`, and confirm each push as the cutover does ([Cutting over to the pod-owned disk](../../kubernetes.md#cutting-over-to-the-pod-owned-disk), step 1).
+   -L legion.dev/issue`), ask the role with work in hand on each, through Dispatch, to push it to `legion/<KEY>`, and confirm each push as the cutover does ([Cutting over to the pod-owned disk](../../kubernetes/cutting-over-to-the-pod-owned-disk.md#cutting-over-to-the-pod-owned-disk), step 1).
    The pushed branch is the only copy of an issue's work the rollback keeps.
 
 2. **Stop this release's daemon and keep it stopped:**
@@ -39,7 +39,7 @@ Do these steps in this order:
    a crash restart, or a replica left running, after the restore boots this release on the restored database, and that one boot sweeps every issue Sandbox with a grace of 0.
    Stopping the daemon ends no pod: an issue pod keeps running, unsupervised, until the earlier release's boot deletes its Sandbox in step 5.
    That window is the last in which anything on an issue's disk can be read.
-   For an issue whose push step 1 could not confirm, copy what the workspace at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` holds that its branch on GitHub does not out of its still-running pod with `tar`, rebuild it in a throwaway container, and push the bundle from a clone of your own ([Carrying unpushed work out of an issue's pod](../../kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)).
+   For an issue whose push step 1 could not confirm, copy what the workspace at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` holds that its branch on GitHub does not out of its still-running pod with `tar`, rebuild it in a throwaway container, and push the bundle from a clone of your own ([Carrying unpushed work out of an issue's pod](../../kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod)).
    Run no git, jj or omp in the pod and bring no credential into it:
    a `kubectl exec -c roles` shell runs as user 1000, the launcher's own user, so it can read every role's credentials, and git, jj and omp there obey the configuration any role can write in the clone and workspace.
 

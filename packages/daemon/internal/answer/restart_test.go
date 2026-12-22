@@ -60,6 +60,7 @@ func recordOf(t *testing.T, question string, call GHCall) store.AnswerToolCall {
 // a clock, so a loaded host that is slow to end the process does not fail it, and an abort whose
 // answer the engine does not take does. After Close the engine starts no answer.
 func TestAnswerEndedAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		end    func(r *rig, cancel context.CancelFunc)

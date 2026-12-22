@@ -512,12 +512,12 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // session it names already had through the synchronous listener send, an ask edit that only moved
 // the version it names, a rewrite of an already closed ask's resolution, a document version nobody
 // named, a check state stored before the process that publishes it started (the backlog a release
-// that withheld check.state_changed left), a check's state of no result on a head that held no
-// state or after a state of no result there, an issue update that moved only the priority the
-// issue resolves to or the issue that priority comes from: a write to another issue above it
-// appends that one, which asks nobody anything and which one write appends on every issue under
-// it that takes its priority from it, or an issue update whose cause is another issue's board
-// move, which rewrote its rank and kept its place.
+// that withheld check.state_changed left), a check-state event the settler marks quiet (the switch
+// below gives the rule), an issue update that moved only the priority the issue resolves to or the
+// issue that priority comes from: a write to another issue above it appends that one, which asks
+// nobody anything and which one write appends on every issue under it that takes its priority
+// from it, or an issue update whose cause is another issue's board move, which rewrote its rank
+// and kept its place.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
@@ -608,13 +608,15 @@ func Quiet(e model.Event) bool {
 			return true
 		}
 	case model.CheckStateChangedEventType:
-		// The settler marks two kinds of state quiet in the payload
-		// (model.CheckStateChangedEventPayload.Quiet), neither a change anybody made now, so no
-		// follower of the issue is shown them: each state a release that withheld the event stored
-		// before the first start of a release that appends it, one event per check of every open
-		// head; and a state of no result before any CI run of its check ended, on a head that held
-		// no state (each check of a push's new head) or after a state of no result there. Every
-		// other change of state is not quiet.
+		// The settler marks quiet in the payload (model.CheckStateChangedEventPayload.Quiet) each
+		// event that tells a follower of no change it can act on, so no follower of the issue is
+		// shown it: each state a release that withheld the event stored before the first start of
+		// a release that appends it, one event per check of every open head; a state of no result
+		// before any CI run of its check ended, where the check held no state at the head (each
+		// check of a push's new head, a check a version of the Verification document adds) or after
+		// a state of no result there; the yes of a check new at a head that already holds states;
+		// and the set form of a head whose set lost checks. At a head a removal made ready no
+		// event is quiet, an added check's yes included. Every other change is not quiet.
 		if quietCheckState(e.Payload) {
 			return true
 		}
