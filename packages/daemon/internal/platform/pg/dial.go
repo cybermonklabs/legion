@@ -19,19 +19,24 @@ type Conn struct {
 	once    sync.Once
 }
 
-// Dial opens a connection outside the pool, counted in class in counts: its wait lands in the
-// class's histogram, and it counts in use until it is closed. A nil counts is for a caller that
-// holds no daemon pool, whose connection counts nowhere.
+// Dial opens a connection outside the pool. The wait lands in the class's histogram whether the
+// dial succeeds or fails; a successful connection counts in use until it is closed. A nil counts
+// is for a caller that holds no daemon pool, whose connection counts nowhere.
 func Dial(ctx context.Context, config *pgx.ConnConfig, class Class, counts *Counts) (*Conn, error) {
-	started := time.Now()
+	var counter *classCounter
+	var started time.Time
+	if counts != nil {
+		counter, _ = counts.of(class)
+		started = time.Now()
+	}
 	conn, err := pgx.ConnectConfig(ctx, config)
+	if counter != nil {
+		counter.observe(time.Since(started))
+	}
 	if err != nil {
 		return nil, err
 	}
-	var counter *classCounter
-	if counts != nil {
-		counter, _ = counts.of(class)
-		counter.observe(time.Since(started))
+	if counter != nil {
 		counter.inUse.Add(1)
 	}
 	return &Conn{conn: conn, counter: counter}, nil
