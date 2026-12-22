@@ -41,6 +41,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "comment.resolved": true,
   "decision.kept": true,
   "deploy.recorded": true,
+  "deploy.written": true,
   "document.retired": true,
   "github_repository.invalidated": true,
   "handoff.recorded": true,
