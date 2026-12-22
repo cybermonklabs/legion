@@ -5,7 +5,8 @@ package daemon
 import "testing"
 
 func TestControllerInboundTranscriptSeparatesReceiptsAndTurns(t *testing.T) {
-	const transcript = `{"type":"session","id":"controller"}
+	const transcript = `{"type":"title","v":1,"title":"Controller","updatedAt":"2026-11-20T00:00:00.000Z","pad":"   "}
+{"type":"session","id":"controller"}
 {"type":"custom_message","id":"a","parentId":null,"customType":"envoy-message","content":[{"type":"text","text":"first line\nsecond line"}],"details":{"event_id":"dispatch-42","dedupe_key":"one","handOver":"idle"}}
 {"type":"message","id":"b","parentId":"a","message":{"role":"assistant","provider":"rig-provider","model":"rig-model","stopReason":"stop","content":[{"type":"text","text":"Answered"}]}}
 {"type":"custom_message","id":"c","parentId":"b","customType":"envoy-message","content":"waiting"}
@@ -39,6 +40,9 @@ func TestControllerInboundTranscriptSeparatesReceiptsAndTurns(t *testing.T) {
 	}
 	if _, err := readControllerInboundTranscript(nil, "controller", "rig-provider/rig-model"); err == nil {
 		t.Fatal("an unreadable transcript satisfied the read")
+	}
+	if _, err := readControllerInboundTranscript([]byte(`{"type":"title","v":1,"title":"Controller"}`), "controller", "rig-provider/rig-model"); err == nil {
+		t.Fatal("title metadata alone satisfied the session identity check")
 	}
 }
 

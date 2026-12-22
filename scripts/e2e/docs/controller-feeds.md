@@ -17,7 +17,7 @@ The driver writes through the Dispatch HTTP application programming interface an
 - Project A gets six messages: issue creation, issue close, priority level, priority title, priority membership and priority deletion.
 - Project B gets three messages: priority title, priority membership and priority deletion.
 - A status change to in progress, a comment, a plan write and a priority owner change add no copy.
-- An issue created while A's role is unclaimed reaches the next controller once.
+- An issue created while A's role is unclaimed reaches the next controller once. The operator forgets the suspended session and retires the claim. The daemon's keeper launches its replacement.
 - An issue created while A's holder is unresponsive waits and reaches it once after its process restarts.
 
 Each control makes a scratch copy of the checkout, applies one source edit and builds Dispatch again.
