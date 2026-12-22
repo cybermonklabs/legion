@@ -641,7 +641,7 @@ theorem map_view_set {l : List Task} {i : Nat} {x : Task} (h : view x = view (l.
 
 theorem fr_task (a : Stepping) (i : Nat) (x : Task) (h : view x = view (a.s.tasks.getD i default)) :
     Fr a { a with s.tasks := putTask a.s.tasks i x } :=
-  ⟨⟨map_view_set h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  ⟨⟨map_view_set h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
     grows_of_eq rfl rfl⟩
 
 /-! ## The owed starts -/
@@ -1407,8 +1407,9 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
   · exact Or.inl (hb.grows (grows_putTask _ _ _))
   have hcore := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
+  have hU := hcore.noHolds.2.2.2.1 _ hTm
   refine putTask_keeps (Or.inr hI) hi _ rfl rfl rfl
-    (fun _ => hcore.noHolds.2.2.2.1 _ hTm)
+    (fun _ => ⟨hU.1, hU.2.1, hU.2.2.1, hU.2.2.2⟩)
     (fun hp => Ledger.always hcore.ledger (st.s.tasks.getD i default) hTm hp) (fun _ o hm he => ?_)
     (fun x hx _ => hx) ?_
   · exfalso
@@ -1529,7 +1530,7 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   · rw [hmt, hT]
   · rw [hmt, hT]
   · intro _
-    obtain ⟨-, -, -, -, n5, -⟩ := hc.noHolds
+    have n5 := hc.noHolds.2.2.2.1
     exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide, (n5 T hTm).2.2.2⟩
   · intro h; exact absurd h (by dsimp only; decide)
   · intro _ _ _ _

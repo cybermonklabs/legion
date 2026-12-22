@@ -691,17 +691,12 @@ theorem agentAvailable_lwKept (s : State) (t : Core.Time) (generation : Int64) (
   · exact lwKept_same s
   · simp only [id_bind, id_pure, id_run]
     split
-    · split
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
-        lw_pass
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1)
-          (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_) ?_)
-        · lw_pass
-        · lw_pass
-    · split
-      · exact lwKept_fst rfl h0
-      · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
-        lw_pass
+    · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1)
+        (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_) ?_)
+      · lw_pass
+      · lw_pass
+    · refine lwKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Lw s.lostWorkers b.1) h0 ?_)
+      lw_pass
 
 theorem awaitAgent_lwKept (s : State) (t : Core.Time) (start : Owe) : LwKept s (awaitAgent s t start) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t

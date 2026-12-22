@@ -3122,15 +3122,15 @@ theorem returnLacking_verifying_full (st : Stepping) (hnd : (st.s.tasks.map (·.
   rw [returnLacking_eq]
   split
   · rename_i hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hg
+    simp only [Bool.not_eq_true'] at hg
     refine ⟨st.s.tasks, rfl, rfl, fun j _ => ⟨fun hr _ => ?_, fun hu _ _ _ => ?_, fun _ => Or.inl rfl,
       fun _ _ => rfl⟩⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      simp [hg] at hu
   · let X := fun j => st.s.tasks.getD j default
     let P : Nat → Stepping → Prop := fun n x =>
       ∃ L : List Task, x = { st with s.tasks := L } ∧ L.map (·.id) = st.s.tasks.map (·.id) ∧

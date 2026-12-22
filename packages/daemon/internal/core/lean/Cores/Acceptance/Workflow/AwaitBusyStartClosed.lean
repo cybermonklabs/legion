@@ -53,7 +53,7 @@ theorem fires : busyStart s0 e0 ≠ step s0 e0 := by
 start. -/
 theorem refutes : ¬ AgentAvailableRule busyStart := by
   intro h
-  have h2 := (h s0 e0 rfl (by decide +kernel)).2 (by decide +kernel)
+  have h2 := h s0 e0 rfl (by decide +kernel)
   have hl : (reconciled s0 e0.«at»).s.agentWaiters.length = 1 := by decide +kernel
   rw [hl, at_point] at h2
   unfold StartPass at h2

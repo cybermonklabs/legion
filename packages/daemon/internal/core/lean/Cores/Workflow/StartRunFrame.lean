@@ -719,17 +719,12 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
   · exact runsKept_same s
   · simp only [id_bind, id_pure, id_run]
     split
-    · split
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
-          (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
-        · rf_pass
-        · rf_pass
-    · split
-      · exact runsKept_fst rfl h0
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
+    · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
+        (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
+      · rf_pass
+      · rf_pass
+    · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
+      rf_pass
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
