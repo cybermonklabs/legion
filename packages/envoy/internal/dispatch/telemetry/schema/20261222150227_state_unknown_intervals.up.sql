@@ -7,7 +7,7 @@
 -- names no issue: its event holds the interval's `from` and `until` and its `cause`, hole or cut.
 --
 -- An interval changes only the time it covers. events.issue_state_spans and events.stage_visits are
--- as 20261222123147_design_gate_stepless and the timeline migration write them: a span and a stage
+-- as 20261222150106_design_gate_stepless and the timeline migration write them: a span and a stage
 -- visit run through an interval as the records give them. events.issue_intervals, where an issue's
 -- time is counted, gives each moment of such an interval inside the issue's open time as kind and
 -- segment `unknown`, detail the cause, ahead of every other claim, a stage visit's among them, so a
@@ -15,7 +15,7 @@
 -- reads as before. events.state_unknown_intervals keeps the intervals, and events.timeline_changes
 -- takes every issue of the project at the insert of such a row, and of each project whose rows the
 -- migration copies, so the stored timeline computes those issues again. Each other rule of
--- events.issue_intervals is as 20261222123147_design_gate_stepless writes it; its _public twin
+-- events.issue_intervals is as 20261222150106_design_gate_stepless writes it; its _public twin
 -- reads it (SELECT *).
 
 -- The intervals of a project whose daemon state no source holds, one row each, from the history
@@ -45,7 +45,7 @@ FROM events.legion_state_events
 WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown';
 
 
--- Each issue's open time cut into the segments of its work, as 20261222123147_design_gate_stepless
+-- Each issue's open time cut into the segments of its work, as 20261222150106_design_gate_stepless
 -- writes it, with each unknown interval of the issue's project a claim of rank 0, ahead of every
 -- other claim, kind and segment `unknown`.
 CREATE OR REPLACE VIEW events.issue_intervals
