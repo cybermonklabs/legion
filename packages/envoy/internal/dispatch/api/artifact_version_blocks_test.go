@@ -101,8 +101,9 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 }
 
 // A version written by a build that creates merges lists the attribute when this build reads it.
+//
+//nolint:paralleltest // the writer installs a process-wide manifest at the version that creates merges.
 func TestAVersionReadListsATaskThatMerges(t *testing.T) {
-	// Not parallel: the writer installs a process-wide manifest at the version that creates merges.
 	merges, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "merges"}.Versions()
 	if !declared {
 		t.Fatal("this build's manifest does not declare plan_task's merges")
@@ -173,8 +174,9 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // upload and the read is proved on the version it wrote. The build before the one that creates it
 // reads the same block and refuses that upload: 400 INVALID_MARKDOWN, saying it cannot write it
 // yet.
+//
+//nolint:paralleltest // the build before the raise installs a process-wide manifest.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
-	// Not parallel: the build before the raise installs a process-wide manifest.
 	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
 	database := storetest.Open(t)
@@ -432,8 +434,9 @@ func theBuildBefore(t *testing.T, database *store.Store, element pmdoc.Element) 
 // reads parent, and that build refuses the declaration before it parses the version
 // (pmdoc.AdmitDeclared), naming the declaration and the version it reads. The test changes the
 // manifest, a package variable, so it stays serial.
+//
+//nolint:paralleltest // it changes pmdoc's schema manifest, a package variable, for the whole process.
 func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
-	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-default"
@@ -533,8 +536,9 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 // build refuses the declaration before it parses the version (pmdoc.AdmitDeclared), naming the
 // declaration and the version it reads. The test changes the manifest, a package variable, so it
 // stays serial.
+//
+//nolint:paralleltest // it changes pmdoc's schema manifest, a package variable, for the whole process.
 func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
-	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	const parent = "dispatch://ACME-1/artifact/plan-md#b-f"
@@ -744,8 +748,9 @@ func sizedPlanText(size string) string {
 // zero and more than the most. The build before the one that creates size takes an upload of a
 // size as the version-16 build of the release before does, 1h30m among them, and writes it as that
 // build does (size="90m").
+//
+//nolint:paralleltest // the build before the raise installs a process-wide manifest.
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	// Not parallel: the build before the raise installs a process-wide manifest.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	handler, stop := versionBlocksProcess(t, database)
