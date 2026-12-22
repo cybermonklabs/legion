@@ -1316,17 +1316,17 @@ const legionIssue = z.object({
    * names the old repository reads here why it does. */
   repoChangePending: nonEmptyString.optional(),
   repoChangeReason: nonEmptyString.optional(),
-  /** Why a held issue is held, when its hold has one: `escalated` once its architect sent it to
-   * the controller; and from contract 219 `task-stopped` once its owner stopped its task with
-   * stop_task, and `children` while a parent whose task's last step is not the owner's acceptance
-   * waits, before its retro, for the issues beneath it, the roots that rest on its approval or its
-   * open Dispatch children; and from the plan-sinks-hold entry `plan-sinks` while its change has
-   * not merged and its plan has two or more tasks with every stored needs array empty (and no one
-   * of them at its merge with every other done), which no writer of this release stores, until
-   * its architect registers a version that records them. A caller whose contract (the one it states,
-   * else its pod's lowest) is below the contract a reason arrived at is served an issue held for
-   * it with no `holdReason` (the daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom`
-   * beside it is the phase
+  /** Why a held issue is held, when its hold has one: from contract 219 `task-stopped` once its
+   * owner stopped its task with stop_task; and from the plan-sinks-hold entry `plan-sinks` while
+   * its change has not merged and its plan has two or more tasks with every stored needs array
+   * empty (and no one of them at its merge with every other done), which no writer of this release
+   * stores, until its architect registers a version that records them. Only earlier releases of
+   * the daemon wrote `escalated` (an architect sent the issue to the controller) and `children` (a
+   * parent waited before its retro for the issues beneath it); the daemon's migration
+   * 20261222065143_obsolete_holds releases each such hold, and the schema keeps both values so an
+   * older body parses. A caller whose contract (the one it states, else its pod's lowest) is below
+   * the contract a reason arrived at is served an issue held for it with no `holdReason` (the
+   * daemon's value strip `withoutUnadmittedHoldReason`). `heldFrom` beside it is the phase
    * the hold took the issue out of, and is absent for an issue that is not held and for a hold
    * whose origin the record does not know: a hold an earlier release left with no phase, which
    * the daemon keeps unknown rather than naming a phase for it. The linger suppression is

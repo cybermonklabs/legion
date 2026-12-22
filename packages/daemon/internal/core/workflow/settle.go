@@ -112,7 +112,7 @@ func (st *stepping) returnLacking() {
 }
 
 // settleSignOffs moves on each task the owner signed off at its acceptance (signedOff), in task
-// order, where the tree does not linger and none of the three holds on the acceptance holds it
+// order, where the tree does not linger and neither of the two holds on the acceptance holds it
 // (signOffHeld): the task moves as a pass of its acceptance moves it, carrying the report of the
 // step the owner accepted (acceptedReport), the acceptance's run ended passed, and tells the owner
 // nothing, since the owner signed off. On a plan that attests the move is moveOn's too: passAttested
@@ -145,7 +145,7 @@ func (st *stepping) settleSignOffs() {
 	}
 }
 
-// signOffHeld says whether one of the three holds on the issue's acceptance holds it
+// signOffHeld says whether one of the two holds on the issue's acceptance holds it
 // (acceptanceHoldOf, the one reader of the holds).
 func signOffHeld(s State) bool {
 	_, _, holds := acceptanceHoldOf(s, mergedToMain(s.PullRequest))

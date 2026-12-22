@@ -774,8 +774,8 @@
 //     hold: a running one for its attestation, a passed one for nothing. So the passes below do what
 //     the verifying held back, where the task still is in their case.
 //   - The attestations settle (To settle the attestations, above). Each of its rounds begins with the
-//     owner's sign-off pass: where Lingers is false and none of the three holds on the acceptance
-//     holds it (Beneath, Resting and OpenChildren all empty), each task signed off at its owner's
+//     owner's sign-off pass: where Lingers is false and neither of the two holds on the acceptance
+//     holds it (acceptanceHoldOf: Beneath, then OpenChildren), each task signed off at its owner's
 //     acceptance moves on, in task order: a task running at an accepting place of its line with Wait
 //     "" and the acceptance's row completed (the owner's sign-off, as the record presents it). It
 //     moves as a pass of its step moves, carrying the report of the step before the acceptance, the
@@ -841,7 +841,7 @@
 // task no task of the state is, and a named task that stands elsewhere are refused
 // TASK_NOT_AT_PHASE; with no task named, none at the acceptance is refused
 // SIGNOFF_OUTSIDE_ACCEPTING, naming where the issue stands, and two or more there TASK_REQUIRED,
-// naming them. Then the first of the three holds on the acceptance, in their order, refuses it with
+// naming them. Then the first of the two holds on the acceptance, in their order, refuses it with
 // its code, naming what holds it and, on its line, the start a held acceptance goes back to. A
 // refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise the task's acceptance
 // row completes at t, keeping a completion it holds, and the attestation settle
@@ -965,9 +965,7 @@
 // # What this step leaves to others
 //
 // The end of a deferred technical read (the merge-state read that decides it, or the entry sweep at
-// its deadline), the return of a parent out of its wait on its children, the release of a parent
-// held before its retro at the admission pass, what the engine's settle of a fact decides of the
-// tree's other issues (the end of their runs at a linger, their joins and the release of the held
-// parents above the issue), and the judge of a merged issue's close, which judge_close asks for,
-// are not decided here.
+// its deadline), the return of a parent out of its wait on its children, what the engine's settle
+// of a fact decides of the tree's other issues (the end of their runs at a linger and their joins),
+// and the judge of a merged issue's close, which judge_close asks for, are not decided here.
 package workflow
