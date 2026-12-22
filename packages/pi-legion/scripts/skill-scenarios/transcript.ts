@@ -5,59 +5,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { SessionEntry } from "./transcript-entry";
 
-/** One part of a message's content: a text, a tool call (id, tool name, arguments), or another
- * kind. */
-const ContentPart = z.looseObject({
-  type: z.string(),
-  text: z.string().optional(),
-  id: z.string().optional(),
-  name: z.string().optional(),
-  arguments: z.unknown().optional(),
-});
-type ContentPart = z.infer<typeof ContentPart>;
-
-/** An Oh My Pi session transcript line: a message, whose assistant content holds each tool call
- * whole (`toolCall`: id, tool name, arguments) and whose tool results name the call they answer,
- * whether the tool refused it (`isError`) and the tool's own record (`details`; a `bash` result's
- * holds its `exitCode`). Its `tool_execution_start` entries keep only the first 200 characters of
- * the arguments, so nothing here reads them. The first line is the header, `{"type":"session",
- * "id":"<session id>"}`. A background task's report arrives as a line of its own
- * (`"type":"custom_message"`, `"customType":"async-result"`) whose `content` is its text. A
- * message's `content` may be a string, as in the `custom` message Oh My Pi writes when the session
- * uses the eval tool's JavaScript kernel: pi-ai takes a string content as one text part, and so
- * does this schema, so every reader of a message's content gets its parts. */
-export const SessionEntry = z.looseObject({
-  type: z.string().optional(),
-  id: z.unknown().optional(),
-  timestamp: z.string().optional(),
-  customType: z.string().optional(),
-  content: z.unknown().optional(),
-  message: z
-    .looseObject({
-      role: z.string().optional(),
-      toolName: z.string().optional(),
-      toolCallId: z.string().optional(),
-      isError: z.boolean().optional(),
-      stopReason: z.string().optional(),
-      errorMessage: z.string().optional(),
-      details: z.unknown().optional(),
-      content: z
-        .union([
-          z.array(ContentPart),
-          z.string().transform((text): ContentPart[] => [{ type: "text", text }]),
-        ])
-        .optional(),
-    })
-    .optional(),
-});
-export type SessionEntry = z.infer<typeof SessionEntry>;
-
-/** The session id the transcript's header names, or undefined when it has no header. */
-export function sessionId(entries: SessionEntry[]): string | undefined {
-  const id = entries.find((entry) => entry.type === "session")?.id;
-  return typeof id === "string" ? id : undefined;
-}
+export { SessionEntry, sessionId } from "./transcript-entry";
 
 /** The directory the session started in, as the transcript's header names it, or undefined when it
  * has no header or its header names none. */
@@ -105,8 +55,7 @@ export type TimedEntry = { entry: SessionEntry; at: string; instant: bigint };
  * SessionEntry, which throws on a line that is no entry; an entry that names no time passed over;
  * and each entry after `cut` passed over, so its reader sees the session as it stood at a case's
  * time. `instant` reads an entry's time in nanoseconds, and throws, in its caller's words, on one
- * that is no RFC 3339 time: its caller gives it (production-dispatch.ts parseInstant), since this
- * module, which every reader of a run's transcript loads, loads no reader of Dispatch's times.
+ * that is no RFC 3339 time: its caller gives it, so this module loads no reader of Dispatch's times.
  */
 export async function* entriesUpTo(
   transcript: AsyncIterable<string>,

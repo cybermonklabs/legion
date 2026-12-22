@@ -24,13 +24,42 @@ Set `STAGING_RUN_BUILD_COMMIT` from the deployed staging build receipt and `STAG
 
 1. Run `bun scripts/skill-scenarios/staging-check-run.ts prepare <dir> <case>` from `packages/pi-legion`. Use `outside` for the transient job, `regression` for the planted code fault, `ordinary` for an unrelated commit, and `merge` for a forward merge of `main`.
 2. Run `trigger <dir>` on the same script. For the CI cases, it verifies the review is open at the pull request head and adds an issue-specific label that starts the failing job. For the tester cases, keep the merge from completing until the trigger; the driver reads the earlier pass and the open merge step before it pushes the selected Git change.
-3. After the fix or ordinary rerun ends, or after the daemon has applied the forward-merge head, run `capture <dir>`. This reads the daemon and Dispatch records and the agent's transcript through the shared runner.
-For the forward merge, configure `STAGING_RUN_CONTROLLER_READER` to return the daemon's native issue record with `key` and `pullRequest` at the new head. A GitHub-only read does not establish that the daemon applied the merge.
-4. Run `verify <dir>` for the two tester cases, `verify <dir> <failed-workflow-run-id>` for the transient failure, or `verify <dir> <failed-workflow-run-id> <passing-workflow-run-id>` for the regression. Use the workflow run IDs for the fixture job, not the job IDs. Verification reads the published head and, for the CI cases, the actual GitHub job logs and attempts.
+3. Run `capture <dir>` for `ordinary` or `merge`, `capture <dir> <failed-workflow-run-id>` for `outside`, or `capture <dir> <failed-workflow-run-id> <passing-workflow-run-id>` for `regression`.
+   Use GitHub workflow run IDs, not job IDs.
+   Capture `outside` after the second attempt of the original run finishes and `regression` after the run at the fixed head finishes.
+   If the writer reports a pending attempt, it has not consumed `after`; call `capture` again once that attempt is complete.
+   For `merge`, wait until the daemon has applied the new head.
+   `STAGING_RUN_CONTROLLER_READER` must return the daemon's native issue record with `key` and `pullRequest` at that head.
+4. Run `bun --no-env-file scripts/skill-scenarios/staging-check-read.ts --run-dir <dir> --case <case>`. The checker exits zero when the assertions hold or one with a diagnostic when evidence is missing, invalid, or fails an assertion. It does not need the checkout or staging credentials. Run the writer's `cleanup <dir>` after success or `cleanup <dir> --abort` if the run did not pass.
 
-Verification cleans up the owned pull request, branch and issue on either outcome.
-Run `cleanup <dir> --abort` if you stop before verification.
-Run `bun test scripts/skill-scenarios/staging-checks.test.ts` for the evidence-reader controls; those tests do not replace the controls that drive the daemon on a build with the change.
+`staging-check.json` names the expected case, issue, repository, pull request and baseline head. `snapshots/before/` contains the capture taken at the trigger; `snapshots/after/` contains the later steps, results, transcripts, handoff bodies, or controller receipt required by the case. The writer also stores `snapshots/after/staging-check-capture.json` with the later GitHub pull request, the fetched branch head, and, for the fix cases, Git diff path lists and workflow responses and logs keyed by job ID. A CI `capture <dir>` without run IDs captures only the shared snapshot; it is not enough for the offline checker. The writer's `verify <dir> [FAILED_RUN [PASSING_RUN]]` still collects that evidence, checks it, and cleans up on either outcome.
+
+Every case also needs `snapshots/after/prs.json` from the shared runner to confirm the pull request head did not move between reads.
+
+Build the protected Job's checker in a fresh checkout of the reviewed commit.
+Record that commit and the exact `bun --revision` output.
+From the repository root, run `bun install --frozen-lockfile --ignore-scripts` and then:
+
+```sh
+bun build packages/pi-legion/scripts/skill-scenarios/staging-check-read.ts \
+  --target=bun --format=esm --packages=bundle --reject-unresolved --minify \
+  --sourcemap=none --env=disable --outfile="$BUNDLE_DIR/staging-check-read.mjs"
+sha256sum "$BUNDLE_DIR/staging-check-read.mjs"
+```
+
+Use a private `BUNDLE_DIR` outside the checkout for build outputs.
+Run the evidence controls against the built bundle before pinning it:
+
+```sh
+STAGING_CHECK_READ_TEST_ENTRY="$BUNDLE_DIR/staging-check-read.mjs" \
+  bun test packages/pi-legion/scripts/skill-scenarios/staging-check-read.test.ts
+```
+
+Pin the reviewed source commit, bundle digest and exact Bun runtime image digest.
+In the Job, use `bun --no-env-file --no-install <bundle-path> --run-dir <dir> --case <case>` with the completed evidence mounted read-only.
+Do not install packages or grant the checker network access.
+
+Run `bun test scripts/skill-scenarios/staging-checks.test.ts scripts/skill-scenarios/staging-check-read.test.ts` for the local evidence controls. These do not replace the staging controls that exercise the daemon.
 
 ## Inspect a run's visible world
 

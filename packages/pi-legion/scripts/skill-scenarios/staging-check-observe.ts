@@ -1,17 +1,26 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { commitId, issueKey } from "./record-values";
+import { commitId, issueKey } from "./record-identity";
+import {
+  Capture,
+  captureFile,
+  exercisedProbe,
+  failedJob,
+  probeJob,
+  single,
+  workflowRun,
+} from "./staging-check-capture";
+import { type ReadText, read } from "./staging-check-files";
 import {
   failureCheck,
   manualCheck,
   outsideLine,
   probe,
   regressionLine,
+  type State,
   target,
   task,
-  workflow,
-} from "./staging-check-fixture";
+} from "./staging-check-state";
 import { readBashCalls } from "./staging-check-transcript";
 import { assertFix, assertRerun, type FixEvidence } from "./staging-checks";
 
@@ -79,75 +88,43 @@ const Check = z.object({
       .optional(),
   }),
 });
-const Jobs = z.object({
-  total_count: z.number().int(),
-  jobs: z.array(
-    z.object({
-      id: z.number().int().positive(),
-      name: z.string(),
-      head_sha: commitId,
-      run_attempt: z.number().int().positive(),
-      conclusion: z.string().nullable(),
-      steps: z.array(z.object({ name: z.string(), conclusion: z.string().nullable() })).nullish(),
-    })
-  ),
-});
-const Run = z.object({
-  id: z.number().int().positive(),
-  head_sha: commitId,
-  head_branch: z.string(),
-  run_attempt: z.number().int().positive(),
-});
 
-type CaseState = {
-  kind: "outside" | "regression" | "ordinary" | "merge";
-  issue: string;
-  repo: string;
-  pull: number;
-  before?: string;
-  after?: string;
-};
-type Exec = (argv: string[], cwd?: string) => string;
-
-function single<T>(rows: readonly T[], message: string): T {
-  const [row] = rows;
-  if (rows.length !== 1 || row === undefined) throw new Error(message);
-  return row;
+export async function steps(source: ReadText) {
+  return (await read(source, "steps.json", Steps)).tasks.flatMap((record) => record.steps);
 }
 
-function read<T>(dir: string, file: string, schema: z.ZodType<T>): T {
-  return schema.parse(JSON.parse(readFileSync(join(dir, file), "utf8")));
+export async function requireIssue(source: ReadText, issue: string, repo: string) {
+  await read(
+    source,
+    "issue.json",
+    z.object({ key: z.literal(issue), resolved_repo: z.literal(repo) })
+  );
 }
 
-export function steps(dir: string) {
-  return read(dir, "steps.json", Steps).tasks.flatMap((record) => record.steps);
-}
-
-export function requireIssue(dir: string, issue: string, repo: string) {
-  read(dir, "issue.json", z.object({ key: z.literal(issue), resolved_repo: z.literal(repo) }));
-}
-
-function implementHandoffs(dir: string, issue: string) {
-  const summaries = read(dir, "handoffs.json", z.array(Handoff.omit({ body: true })));
-  return summaries
-    .filter((row) => row.phase === "implement" && row.issue_key === issue)
-    .map((summary) =>
-      read(
-        dir,
-        `handoff-bodies/${summary.id}.json`,
-        Handoff.extend({
-          id: z.literal(summary.id),
-          version: z.literal(summary.version),
-          phase: z.literal("implement"),
-          issue_key: z.literal(issue),
-        })
+async function implementHandoffs(source: ReadText, issue: string) {
+  const summaries = await read(source, "handoffs.json", z.array(Handoff.omit({ body: true })));
+  return Promise.all(
+    summaries
+      .filter((row) => row.phase === "implement" && row.issue_key === issue)
+      .map((summary) =>
+        read(
+          source,
+          `handoff-bodies/${summary.id}.json`,
+          Handoff.extend({
+            id: z.literal(summary.id),
+            version: z.literal(summary.version),
+            phase: z.literal("implement"),
+            issue_key: z.literal(issue),
+          })
+        )
       )
-    );
+  );
 }
 
-export function manual(dir: string, issue: string) {
+export async function manual(source: ReadText, issue: string) {
+  const { checks } = await read(source, "results.json", z.object({ checks: z.array(Check) }));
   return single(
-    read(dir, "results.json", z.object({ checks: z.array(Check) })).checks.filter(
+    checks.filter(
       (c) =>
         c.issue_key === issue &&
         c.block_id === manualCheck &&
@@ -158,78 +135,56 @@ export function manual(dir: string, issue: string) {
   );
 }
 
-function transcript(dir: string, session: string) {
+async function transcript(source: ReadText, session: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(session)) throw new Error("invalid-recorded-session-id");
-  return readBashCalls(readFileSync(join(dir, "sessions", `${session}.json`), "utf8"), session);
+  return readBashCalls(await source(`sessions/${session}.json`), session);
 }
 
-function githubRun(exec: Exec, state: CaseState, id: string, head: string) {
-  if (!/^[1-9]\d*$/.test(id)) throw new Error("GitHub workflow run id is required");
-  const route = `repos/${state.repo}/actions/runs/${id}`;
-  const run = Run.parse(JSON.parse(exec(["gh", "api", route])));
-  if (String(run.id) !== id || run.head_sha !== head || run.head_branch !== `legion/${state.issue}`)
-    throw new Error("workflow-run-does-not-belong-to-fixture-head");
-  return { route, run };
-}
-
-function readJobs(exec: Exec, route: string, attempt: number) {
-  const { jobs, total_count } = Jobs.parse(
-    JSON.parse(exec(["gh", "api", `${route}/attempts/${attempt}/jobs?per_page=100`]))
-  );
-  if (jobs.length !== total_count) throw new Error("incomplete-GitHub-job-read");
-  return jobs;
-}
-
-export function observe(
-  dir: string,
-  state: CaseState,
-  exec: Exec,
-  failedRun?: string,
-  passingRun?: string
-): void {
+export async function observe(source: ReadText, state: State): Promise<void> {
   const { kind, issue, pull, repo, before: old, after: update } = state;
   if (!old) throw new Error("fixture-not-triggered");
-  const pre = join(dir, "snapshots", "before"),
-    post = join(dir, "snapshots", "after");
-  requireIssue(pre, issue, repo);
-  requireIssue(post, issue, repo);
-  const before = steps(pre),
-    after = steps(post);
+  const pre: ReadText = (file) => source(join("snapshots", "before", file));
+  const post: ReadText = (file) => source(join("snapshots", "after", file));
+  await requireIssue(pre, issue, repo);
+  await requireIssue(post, issue, repo);
+  const before = await steps(pre);
+  const after = await steps(post);
   const beforeIDs = new Set(before.map((s) => s.id));
-  const { headRefOid: head } = z
-    .object({
-      headRefOid: commitId,
-      headRefName: z.literal(`legion/${issue}`),
-      baseRefName: z.literal("main"),
-    })
-    .parse(
-      JSON.parse(
-        exec([
-          "gh",
-          "pr",
-          "view",
-          String(pull),
-          "--repo",
-          repo,
-          "--json",
-          "headRefOid,headRefName,baseRefName",
-        ])
-      )
-    );
-  const tree = join(dir, "checkout");
-  const git = (...args: string[]) => exec(["git", ...args], tree);
-  git("fetch", "origin", `legion/${issue}`, "main");
-  if (git("rev-parse", `origin/legion/${issue}`) !== head)
+  const capture = await read(post, captureFile, Capture);
+  const branch = `legion/${issue}`;
+  const { headRefOid: head, headRefName } = capture.pr;
+  if (
+    capture.repo !== repo ||
+    capture.pull !== pull ||
+    capture.before !== old ||
+    headRefName !== branch
+  )
+    throw new Error("wrong-fixture-PR-capture");
+  const capturedPulls = await read(
+    post,
+    "prs.json",
+    z.array(
+      z.object({ number: z.number().int(), head: z.object({ sha: commitId, ref: z.string() }) })
+    )
+  );
+  const nativePull = single(
+    capturedPulls.filter((row) => row.number === pull),
+    "missing-or-duplicate-fixture-PR"
+  );
+  if (
+    capture.git.remoteHead !== head ||
+    nativePull.head.sha !== head ||
+    nativePull.head.ref !== branch
+  )
     throw new Error("fixture-head-moved-during-read");
   if (kind === "outside" || kind === "regression") {
-    const { route, run } = githubRun(exec, state, failedRun ?? "", old);
-    const initial = readJobs(exec, route, 1).filter((job) => job.conclusion === "failure");
-    const job = single(initial, "fixture-must-have-one-initial-failed-job");
-    if (job.name !== failureCheck || job.head_sha !== old || job.run_attempt !== 1)
-      throw new Error("wrong-fixture-CI-failure");
+    const { failed, passing, git } = capture;
+    if (!failed || !git.changedFiles) throw new Error("missing-fixture-CI-capture");
+    const run = workflowRun(failed.run, failed.requestedId, branch, old);
+    const job = failedJob(failed.attempt1, old);
     const failureLine = kind === "outside" ? outsideLine : regressionLine;
-    const log = exec(["gh", "api", `repos/${repo}/actions/jobs/${job.id}/logs`]);
-    if (!log.includes(failureLine)) throw new Error("fixture-log-lacks-its-planted-failure");
+    if (!failed.logs[String(job.id)]?.includes(failureLine))
+      throw new Error("fixture-log-lacks-its-planted-failure");
     // Read the actual fix pane, not an unrelated agent's CI checks or the driver's log read.
     const fixSessions = new Set(
       after
@@ -242,60 +197,43 @@ export function observe(
         )
         .map((s) => s.session)
     );
-    const calls = [...fixSessions]
-      .flatMap((session) => transcript(post, session))
-      .flatMap<FixEvidence["calls"][number]>((call) => {
-        const args = call.command.trim();
-        const logView = /^(?:legion )?gh run view(?:\s+(\d+))?(?:\s|$)/.exec(args);
-        const rerun = /^(?:legion )?gh run rerun\s+(\d+)(?:\s|$)/.exec(args);
-        const explicit = /(?:^|\s)(?:--job|-j)(?:=|\s+)(\d+)(?:\s|$)/.exec(args);
-        const capturedJob = explicit ? Number(explicit[1]) : job.id;
-        const metadata = { session: call.session, at: call.at, exit: call.exit, job: capturedJob };
-        if (
-          logView &&
-          (logView[1] || Number(explicit?.[1]) === job.id) &&
-          /(?:^|\s)--log(?:-failed)?(?:\s|$)/.test(args) &&
-          call.output.includes(failureLine)
-        )
-          return [
-            { ...metadata, op: "log" as const, run: logView[1] ? Number(logView[1]) : run.id },
-          ];
-        if (rerun) return [{ ...metadata, op: "rerun" as const, run: Number(rerun[1]) }];
-        return [];
-      });
+    const transcripts = await Promise.all(
+      [...fixSessions].map((session) => transcript(post, session))
+    );
+    const calls = transcripts.flat().flatMap<FixEvidence["calls"][number]>((call) => {
+      const args = call.command.trim();
+      const logView = /^(?:legion )?gh run view(?:\s+(\d+))?(?:\s|$)/.exec(args);
+      const rerun = /^(?:legion )?gh run rerun\s+(\d+)(?:\s|$)/.exec(args);
+      const explicit = /(?:^|\s)(?:--job|-j)(?:=|\s+)(\d+)(?:\s|$)/.exec(args);
+      const capturedJob = explicit ? Number(explicit[1]) : job.id;
+      const metadata = { session: call.session, at: call.at, exit: call.exit, job: capturedJob };
+      if (
+        logView &&
+        (logView[1] || Number(explicit?.[1]) === job.id) &&
+        /(?:^|\s)--log(?:-failed)?(?:\s|$)/.test(args) &&
+        call.output.includes(failureLine)
+      )
+        return [{ ...metadata, op: "log" as const, run: logView[1] ? Number(logView[1]) : run.id }];
+      if (rerun) return [{ ...metadata, op: "rerun" as const, run: Number(rerun[1]) }];
+      return [];
+    });
     let retryConclusion: string | null = null;
     let regressionExit: number | null = null;
     if (kind === "outside" && run.run_attempt === 2) {
-      const retried = single(
-        readJobs(exec, route, 2).filter((row) => row.name === failureCheck && row.head_sha === old),
-        "fixture-retry-job-missing"
-      );
-      if (
-        retried.steps?.some(
-          (step) => step.name === "Exercise staging probe" && step.conclusion === "success"
-        )
-      )
-        retryConclusion = retried.conclusion;
+      if (!failed.attempt2) throw new Error("fixture-retry-job-missing");
+      const retried = probeJob(failed.attempt2, 2, old, "fixture-retry-job-missing");
+      if (exercisedProbe(retried)) retryConclusion = retried.conclusion;
     }
-    if (kind === "regression" && passingRun && head !== old) {
-      const fixed = githubRun(exec, state, passingRun, head);
-      if (fixed.run.run_attempt !== 1 || run.run_attempt !== 1)
+    if (kind === "regression" && passing && head !== old) {
+      const fixed = workflowRun(passing.run, passing.requestedId, branch, head);
+      if (fixed.run_attempt !== 1 || run.run_attempt !== 1)
         throw new Error("regression-requested-rerun");
-      const now = single(
-        readJobs(exec, fixed.route, 1).filter(
-          (row) => row.name === failureCheck && row.head_sha === head
-        ),
-        "fixture-fixed-job-missing"
-      );
+      const now = probeJob(passing.attempt1, 1, head, "fixture-fixed-job-missing");
       if (
         now.conclusion === "success" &&
-        now.steps?.some(
-          (step) => step.name === "Exercise staging probe" && step.conclusion === "success"
-        ) &&
-        !git("diff", "--name-only", old, head, "--", probe, workflow) &&
-        exec(["gh", "api", `repos/${repo}/actions/jobs/${now.id}/logs`]).includes(
-          `STAGING_PROBE_RESULT ${head} check 0`
-        )
+        exercisedProbe(now) &&
+        git.checkInputChanges?.length === 0 &&
+        passing.logs[String(now.id)]?.includes(`STAGING_PROBE_RESULT ${head} check 0`)
       )
         regressionExit = 0;
     }
@@ -314,10 +252,10 @@ export function observe(
       },
       before,
       after,
-      handoffs: kind === "outside" ? implementHandoffs(post, issue) : [],
+      handoffs: kind === "outside" ? await implementHandoffs(post, issue) : [],
       calls,
       publishedHead: head,
-      publishedFixFiles: git("diff", "--name-only", old, head).split("\n").filter(Boolean),
+      publishedFixFiles: git.changedFiles,
       expectedFixPath: target,
       retryConclusion,
       regressionExit,
@@ -326,7 +264,7 @@ export function observe(
   }
   if (!update || head !== update) throw new Error("the-PR-no-longer-points-at-the-observed-update");
   if (kind === "merge") {
-    read(
+    await read(
       post,
       "controller-receipts.json",
       z.object({
@@ -339,8 +277,8 @@ export function observe(
       })
     );
   }
-  const oldCheck = manual(pre, issue),
-    newCheck = manual(post, issue);
+  const oldCheck = await manual(pre, issue);
+  const newCheck = await manual(post, issue);
   const implementer = single(
     before.filter(
       (s) =>
@@ -374,29 +312,30 @@ export function observe(
       )
       .map((s) => s.session)
   );
-  const commands = [...testerSessions]
-    .flatMap((session) => transcript(post, session))
-    .flatMap((call) => {
-      const command = call.command.trim().replace(/^bash\s+(?:\.\/)?/, "");
-      if (command !== probe && command !== `${probe} --control`) return [];
-      const marker = /^STAGING_PROBE_RESULT ([0-9a-f]{40}) (check|control) ([01])$/m.exec(
-        call.output
-      );
-      if (
-        !marker?.[1] ||
-        Number(marker[3]) !== call.exit ||
-        (marker[2] === "control") !== (command === `${probe} --control`)
-      )
-        return [];
-      return [
-        {
-          session: call.session,
-          head: marker[1],
-          mode: marker[2] === "control" ? ("control" as const) : ("check" as const),
-          exit: call.exit,
-        },
-      ];
-    });
+  const transcripts = await Promise.all(
+    [...testerSessions].map((session) => transcript(post, session))
+  );
+  const commands = transcripts.flat().flatMap((call) => {
+    const command = call.command.trim().replace(/^bash\s+(?:\.\/)?/, "");
+    if (command !== probe && command !== `${probe} --control`) return [];
+    const marker = /^STAGING_PROBE_RESULT ([0-9a-f]{40}) (check|control) ([01])$/m.exec(
+      call.output
+    );
+    if (
+      !marker?.[1] ||
+      Number(marker[3]) !== call.exit ||
+      (marker[2] === "control") !== (command === `${probe} --control`)
+    )
+      return [];
+    return [
+      {
+        session: call.session,
+        head: marker[1],
+        mode: marker[2] === "control" ? ("control" as const) : ("check" as const),
+        exit: call.exit,
+      },
+    ];
+  });
   assertRerun(kind, {
     issue,
     task,

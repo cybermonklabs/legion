@@ -1,4 +1,4 @@
-import { SessionEntry, sessionId } from "./transcript";
+import { SessionEntry, sessionId } from "./transcript-entry";
 
 export type BashCall = {
   command: string;

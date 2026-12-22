@@ -1,17 +1,17 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-export const cases = ["outside", "regression", "ordinary", "merge"] as const;
-export type Fixture = (typeof cases)[number];
-export const task = "work";
-export const manualCheck = "probe";
-export const failureCheck = "fixture-ci";
-export const target = "staging-probe/implementation.sh";
-export const probe = "staging-probe/check.sh";
-export const unrelated = "staging-probe/note.txt";
-export const workflow = ".github/workflows/staging-probe.yml";
-export const outsideLine = "Temporary service failure in the independent fixture job";
-export const regressionLine = "Implementation returned the wrong result";
+import {
+  type Fixture,
+  failureCheck,
+  manualCheck,
+  outsideLine,
+  probe,
+  regressionLine,
+  target,
+  task,
+  unrelated,
+  workflow,
+} from "./staging-check-state";
 
 export function writeDocuments(dir: string, kind: Fixture): void {
   const manual = kind === "ordinary" || kind === "merge";

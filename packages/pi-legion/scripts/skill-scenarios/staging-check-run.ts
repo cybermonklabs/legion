@@ -3,36 +3,24 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { commitId, issueKey } from "./record-values";
+import { commitId, issueKey } from "./record-identity";
+import { collect, saveCapture } from "./staging-check-collect";
+import { evidenceFiles } from "./staging-check-files";
+import { writeDocuments, writeRepositoryFixture } from "./staging-check-fixture";
+import { manual, observe, requireIssue, steps } from "./staging-check-observe";
 import {
   cases,
   type Fixture,
   failureCheck,
   probe,
+  repoName,
+  State,
   target,
   unrelated,
-  writeDocuments,
-  writeRepositoryFixture,
-} from "./staging-check-fixture";
-import { manual, observe, requireIssue, steps } from "./staging-check-observe";
+} from "./staging-check-state";
 
 const root = resolve(import.meta.dir, "../../../..");
 const runner = join(root, "scripts/e2e/staging-run.ts");
-const repoName = z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/);
-const State = z.strictObject({
-  kind: z.enum(cases),
-  origin: z.url(),
-  repo: repoName,
-  issue: issueKey,
-  base: z.literal("main"),
-  trigger: z.string().regex(/^judge-[a-f0-9]{12}$/),
-  pull: z.number().int().positive(),
-  build: commitId,
-  carrier: commitId,
-  before: commitId.optional(),
-  after: commitId.optional(),
-});
-type State = z.infer<typeof State>;
 
 function cmd(argv: string[], cwd = root) {
   const result = Bun.spawnSync(argv, {
@@ -185,7 +173,7 @@ function prepare(kind: Fixture, dir: string, origin: string, repo: string) {
   }
 }
 
-function triggerCase(dir: string, state: State) {
+async function triggerCase(dir: string, state: State) {
   if (state.before) throw new Error("fixture-already-triggered");
   const { issue, pull, repo, kind, trigger } = state;
   const tree = join(dir, "checkout");
@@ -217,10 +205,11 @@ function triggerCase(dir: string, state: State) {
       )
     );
   const before = pr.headRefOid;
-  const evidence = join(dir, "snapshots", "before");
-  requireIssue(evidence, issue, repo);
+  const source = await evidenceFiles(dir);
+  const evidence = (file: string) => source(join("snapshots", "before", file));
+  await requireIssue(evidence, issue, repo);
   if (
-    !steps(evidence).some(
+    !(await steps(evidence)).some(
       (step) =>
         step.issue === issue &&
         step.role === activeRole &&
@@ -231,7 +220,7 @@ function triggerCase(dir: string, state: State) {
     throw new Error(`fixture-${activeRole}-is-not-open-at-the-observed-head`);
   }
   if (manualCase) {
-    const check = manual(evidence, issue);
+    const check = await manual(evidence, issue);
     if (
       !check.pass_stands.subjects?.some(
         (subject) =>
@@ -320,11 +309,11 @@ if (import.meta.main) {
   try {
     const [action, location, option, second, ...rest] = Bun.argv.slice(2);
     const usage =
-      "usage: staging-check-run.ts prepare DIR outside|regression|ordinary|merge | trigger DIR | capture DIR | verify DIR [FAILED_RUN [PASSING_RUN]] | cleanup DIR [--abort]";
+      "usage: staging-check-run.ts prepare DIR outside|regression|ordinary|merge | trigger DIR | capture DIR [FAILED_RUN [PASSING_RUN]] | verify DIR [FAILED_RUN [PASSING_RUN]] | cleanup DIR [--abort]";
     if (
       !location ||
       rest.length ||
-      (action !== "verify" && second) ||
+      (action !== "verify" && action !== "capture" && second) ||
       !["prepare", "trigger", "capture", "verify", "cleanup"].includes(action ?? "")
     )
       throw new Error(usage);
@@ -345,7 +334,7 @@ if (import.meta.main) {
         throw new Error("refusing-to-change-a-run-from-another-destination");
       if (action === "trigger" && !option) {
         try {
-          triggerCase(dir, state);
+          await triggerCase(dir, state);
         } catch (error) {
           const updated = State.parse(
             JSON.parse(readFileSync(join(dir, "staging-check.json"), "utf8"))
@@ -353,7 +342,13 @@ if (import.meta.main) {
           clean(dir, updated, true);
           throw error;
         }
-      } else if (action === "capture" && !option && state.before) {
+      } else if (action === "capture" && state.before) {
+        if (
+          ((state.kind === "ordinary" || state.kind === "merge") && option) ||
+          (state.kind === "outside" && second) ||
+          (state.kind === "regression" && option && !second)
+        )
+          throw new Error(usage);
         if (state.kind === "ordinary") {
           if (!state.after) throw new Error("ordinary-head-not-pushed");
           operate(
@@ -381,11 +376,19 @@ if (import.meta.main) {
             ...(state.kind === "outside" ? ["--commit", state.before] : [])
           );
         }
+        // A pending workflow must not consume the immutable "after" capture label.
+        // The older two-step CI workflow supplies its run IDs to verify instead.
+        const capture =
+          option || state.kind === "ordinary" || state.kind === "merge"
+            ? collect(dir, state, cmd, option, second)
+            : undefined;
         operate(dir, "capture", "--label", "after");
+        if (capture) saveCapture(dir, capture);
       } else if (action === "verify") {
         let verified = false;
         try {
-          observe(dir, state, cmd, option, second);
+          saveCapture(dir, collect(dir, state, cmd, option, second));
+          await observe(await evidenceFiles(dir), state);
           verified = true;
         } finally {
           clean(dir, state, !verified);

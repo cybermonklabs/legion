@@ -1,4 +1,4 @@
-import { parseInstant } from "./production-dispatch";
+import { parseInstant } from "./rfc3339-instant";
 
 export type Step = {
   id: string;
