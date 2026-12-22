@@ -214,8 +214,9 @@ func promotesInterface(iface *types.Interface, t types.Type) bool {
 }
 
 // recordConverted writes each named type of the module each declaration of the non-test files
-// converts to an interface, or gives a generic function or type as a type argument (Converted), by
-// the declared function that holds it where a summary keeps that function.
+// converts to an interface, the empty interface among them (convertedToAny), or gives a generic
+// function or type as a type argument (Converted), by the declared function that holds it where a
+// summary keeps that function.
 func (b *builder) recordConverted() {
 	info := b.pass.TypesInfo
 	held := map[Converted]bool{}
@@ -243,6 +244,9 @@ func (b *builder) recordConverted() {
 			for constraint := range finder.Result {
 				add(constraint.RHS)
 			}
+			for _, t := range convertedToAny(info, decl) {
+				add(t)
+			}
 			ast.Inspect(decl, func(visited ast.Node) bool {
 				if ident, ok := visited.(*ast.Ident); ok {
 					if instance, ok := info.Instances[ident]; ok && instance.TypeArgs != nil {
@@ -258,6 +262,152 @@ func (b *builder) recordConverted() {
 	slices.SortFunc(b.pkg.Converted, func(x, y Converted) int {
 		return cmp.Or(x.Func-y.Func, strings.Compare(b.pkg.Strings[x.Type], b.pkg.Strings[y.Type]))
 	})
+}
+
+// convertedToAny is the type of each value decl converts to an interface of no method, which
+// refactor/satisfy leaves out: a value given a parameter, a variable, a channel's element, a
+// result, a slice's, an array's or a map's element or key or a struct's field of such an interface,
+// an element append adds to a slice of one, and a value converted to one.
+func convertedToAny(info *types.Info, decl ast.Decl) []types.Type {
+	var held []types.Type
+	to := func(target types.Type, value ast.Expr) {
+		if target == nil {
+			return
+		}
+		if iface, ok := target.Underlying().(*types.Interface); !ok || iface.NumMethods() > 0 {
+			return
+		}
+		if t := info.TypeOf(value); t != nil && !types.IsInterface(t) {
+			held = append(held, t)
+		}
+	}
+	var within []ast.Node
+	ast.Inspect(decl, func(visited ast.Node) bool {
+		if visited == nil {
+			within = within[:len(within)-1]
+			return true
+		}
+		within = append(within, visited)
+		switch x := visited.(type) {
+		case *ast.CallExpr:
+			callConverts(info, x, to)
+		case *ast.AssignStmt:
+			if len(x.Lhs) == len(x.Rhs) {
+				for index, lhs := range x.Lhs {
+					to(info.TypeOf(lhs), x.Rhs[index])
+				}
+			}
+		case *ast.ValueSpec:
+			if x.Type != nil {
+				for _, value := range x.Values {
+					to(info.TypeOf(x.Type), value)
+				}
+			}
+		case *ast.SendStmt:
+			if channel, ok := info.TypeOf(x.Chan).Underlying().(*types.Chan); ok {
+				to(channel.Elem(), x.Value)
+			}
+		case *ast.ReturnStmt:
+			if results := enclosingResults(info, within); results != nil && results.Len() == len(x.Results) {
+				for index, result := range x.Results {
+					to(results.At(index).Type(), result)
+				}
+			}
+		case *ast.CompositeLit:
+			literalConverts(info, x, to)
+		}
+		return true
+	})
+	return held
+}
+
+// callConverts hands to the target and the value of each argument call gives a parameter, an
+// element append adds, or the value a conversion converts.
+func callConverts(info *types.Info, call *ast.CallExpr, to func(types.Type, ast.Expr)) {
+	fun := info.Types[call.Fun]
+	switch {
+	case fun.IsType():
+		if len(call.Args) == 1 {
+			to(fun.Type, call.Args[0])
+		}
+		return
+	case fun.IsBuiltin():
+		if ident, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && ident.Name == "append" && len(call.Args) > 1 && !call.Ellipsis.IsValid() {
+			if slice, ok := info.TypeOf(call.Args[0]).Underlying().(*types.Slice); ok {
+				for _, argument := range call.Args[1:] {
+					to(slice.Elem(), argument)
+				}
+			}
+		}
+		return
+	}
+	sig, ok := fun.Type.Underlying().(*types.Signature)
+	if !ok {
+		return
+	}
+	params := sig.Params()
+	for index, argument := range call.Args {
+		switch {
+		case sig.Variadic() && index >= params.Len()-1:
+			if slice, ok := params.At(params.Len() - 1).Type().Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
+				to(slice.Elem(), argument)
+			}
+		case index < params.Len():
+			to(params.At(index).Type(), argument)
+		}
+	}
+}
+
+// literalConverts hands to the target and the value of each element, key and field literal
+// writes.
+func literalConverts(info *types.Info, literal *ast.CompositeLit, to func(types.Type, ast.Expr)) {
+	t := info.TypeOf(literal)
+	if t == nil {
+		return
+	}
+	for index, element := range literal.Elts {
+		key, value := ast.Expr(nil), element
+		if pair, ok := element.(*ast.KeyValueExpr); ok {
+			key, value = pair.Key, pair.Value
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Slice:
+			to(u.Elem(), value)
+		case *types.Array:
+			to(u.Elem(), value)
+		case *types.Map:
+			to(u.Key(), key)
+			to(u.Elem(), value)
+		case *types.Struct:
+			if ident, ok := key.(*ast.Ident); ok {
+				if field, ok := info.ObjectOf(ident).(*types.Var); ok {
+					to(field.Type(), value)
+				}
+			} else if key == nil && index < u.NumFields() {
+				to(u.Field(index).Type(), value)
+			}
+		}
+	}
+}
+
+// enclosingResults is the results of the innermost function of within, the nodes from a
+// declaration down to a return statement; nil where none is.
+func enclosingResults(info *types.Info, within []ast.Node) *types.Tuple {
+	for index := len(within) - 1; index >= 0; index-- {
+		switch fn := within[index].(type) {
+		case *ast.FuncLit:
+			if sig, ok := info.TypeOf(fn).(*types.Signature); ok {
+				return sig.Results()
+			}
+			return nil
+		case *ast.FuncDecl:
+			if object, ok := info.Defs[fn.Name].(*types.Func); ok {
+				return object.Signature().Results()
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // moduleTypeKey is "<package path>.<type name>" for t, a named type of the module that is no
