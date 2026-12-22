@@ -141,8 +141,20 @@ func TestExistingPullRequestConflictWakesItsNamedReviewer(t *testing.T) {
 	r.openGate(phase.Reviewing)
 
 	reviewer, review := r.nextStep("review of " + task)
-	if review.task != task || review.phase != string(phase.Reviewing) || reviewer.token == r.token(claim.RoleReviewer) {
-		t.Fatalf("got task %q in %s on %s, want the keyed reviewer of %s", review.task, review.phase, reviewer.token, task)
+	if review.task != task || review.phase != string(phase.Reviewing) || reviewer.role != claim.RoleReviewer {
+		t.Fatalf("got task %q in %s on %s (%s), want the reviewer of %s", review.task, review.phase, reviewer.token, reviewer.role, task)
+	}
+	// The first keyed reviewer can hold the same token as an unkeyed reviewer.
+	var key, activeClaim string
+	if err := r.st.Pool().QueryRow(t.Context(), `select p.agent_key, s.claim from plan_steps p
+		join step_starts s on s.issue = p.issue and s.generation = p.generation and s.task = p.task and s.place = p.position
+		where p.issue = $1 and p.generation = (select generation from issues where key = $1)
+			and p.task = $2 and p.position = 1 and p.role = 'reviewer' and s.kind = 'step' and s.run = $3`,
+		r.key, task, string(record.RunOpen)).Scan(&key, &activeClaim); err != nil {
+		t.Fatalf("read the active reviewer step of %s: %v", task, err)
+	}
+	if key != "dependency" || activeClaim != string(reviewer.token) {
+		t.Fatalf("the active reviewer of %s has key %q and claim %s, want key dependency and claim %s", task, key, activeClaim, reviewer.token)
 	}
 	r.notices.holds(string(reviewer.token), reviewer.session)
 	r.review(reviewer, review)
