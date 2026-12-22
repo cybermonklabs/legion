@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A fan-out owner whose write ENVOY_NOTIFICATIONS refuses at its byte limit waits for room and stores it again,
+  as it does for the other streams: a copy-fence refresh or a pass no longer stops the owner there,
+  and a repair of partition 0's lead no longer ends its step as refused.
+time: 2026-12-22T18:45:00Z
+custom:
+    Issue: INFRA-8633

@@ -693,9 +693,13 @@ func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire
 // (JSStreamStoreFailedF), which a stream at its byte limit answers ("maximum bytes exceeded").
 const jsStreamStoreFailed = 10077
 
-// refusedForRoom reports whether err is a stream's refusal of a fence store for room: a refusal
-// (bus.ErrStreamRefused) under jsStreamStoreFailed.
+// refusedForRoom reports whether err is a stream's refusal of a write for room: ENVOY_NOTIFICATIONS
+// at its byte limit (bus.ErrStreamFull), or another stream's refusal (bus.ErrStreamRefused) under
+// jsStreamStoreFailed.
 func refusedForRoom(err error) bool {
+	if errors.Is(err, bus.ErrStreamFull) {
+		return true
+	}
 	var refusal *jetstream.APIError
 	return errors.Is(err, bus.ErrStreamRefused) && errors.As(err, &refusal) && refusal.ErrorCode == jsStreamStoreFailed
 }
