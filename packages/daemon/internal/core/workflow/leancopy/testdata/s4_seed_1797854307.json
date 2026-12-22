@@ -147,7 +147,10 @@
         "PullRepo": "acme/widgets",
         "PullNumber": 7,
         "AttestationTargets": null,
-        "Forward": { "From": "", "To": "", "Carries": false }
+        "Forward": { "From": "", "To": "", "Carries": false },
+        "DepartingPull": { "Known": false, "Key": { "Repo": "", "Number": 0 }, "State": "", "MergedIntoIssueBase": false },
+        "TakenMerge": { "Repo": "", "Number": 0 },
+        "MergeNoticePhase": ""
       }
     ],
     "Runs": [
