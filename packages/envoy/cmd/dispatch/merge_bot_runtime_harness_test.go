@@ -350,10 +350,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, runtimeRepo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank) values
-		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A'),
-		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B'),
-		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C')`); err != nil {
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values
+		('ACME-1','ACME',1,'First member','{"kind":"user","id":"alice"}','A','alice'),
+		('ACME-2','ACME',2,'Second member','{"kind":"user","id":"alice"}','B','alice'),
+		('ACME-3','ACME',3,'Third member','{"kind":"user","id":"alice"}','C','alice')`); err != nil {
 		t.Fatal(err)
 	}
 	for number := 1; number <= 3; number++ {
@@ -494,6 +494,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}
+	h.acceptPulls()
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
@@ -666,6 +667,26 @@ func (h *mergeBotRuntime) pullBody(number int) string {
 		number = 1
 	}
 	return fmt.Sprintf("Dispatch: ACME-%d", number)
+}
+
+// acceptPulls records, through the steps route, alice's passed acceptance of each pull request
+// at its head, as the assignee of the seeded issue its body claims. The bot takes a pull request
+// of a Dispatch issue only where its own acceptance stands at its head
+// (mergebot.LeftOutIssueAcceptanceNotPassed). A pull request whose issue is not seeded gets none.
+func (h *mergeBotRuntime) acceptPulls() {
+	h.t.Helper()
+	for _, p := range h.pulls {
+		issue := strings.TrimPrefix(h.pullBody(p.Number), "Dispatch: ")
+		if number, err := strconv.Atoi(strings.TrimPrefix(issue, "ACME-")); err != nil || number > 3 {
+			continue
+		}
+		body := map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
+			"result": "passed", "ended_at": time.Now().UTC(), "repo": runtimeRepo, "pull_request": p.Number, "end_commit": p.Head}
+		answer := h.process.send(h.t, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString(), string(runtimeJSON(h.t, body)), asUser("alice"))
+		if answer.status != http.StatusOK {
+			h.t.Fatalf("record alice's acceptance of #%d at %s: HTTP %d: %s", p.Number, p.Head, answer.status, answer.body)
+		}
+	}
 }
 
 // listings is how many times the GitHub stand-in was asked to list a commit's check runs, whatever
