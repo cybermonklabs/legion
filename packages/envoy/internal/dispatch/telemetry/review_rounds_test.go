@@ -15,6 +15,10 @@ import (
 // reviewRoundsMigration is the migration that makes events.review_rounds.
 const reviewRoundsMigration = "schema/20261222110857_review_rounds.up.sql"
 
+// reviewBodyCap is the runes of a review's body the GitHub lane keeps (contracts'
+// maxEnvelopeBodyRunes, 48 Ki).
+const reviewBodyCap = 48 << 10
+
 // The heads of the review fixture: the commits GitHub took each review at, and the pull request's
 // head when each was delivered.
 var (
@@ -45,10 +49,10 @@ func legionFooter(session, head string, entry int) string {
 // issue, and adds GitHub's deliveries of their reviews:
 //
 //   - #7: review 601 (commented, 12:35) with a short body and its Legion footer, edited at 12:40;
-//     review 602 (changes requested, 12:44) whose body is longer than the GitHub lane's 2,048-rune
-//     cap, so its footer is cut off, dismissed at 13:00; review 600 (approved, 13:30), whose id is
-//     the smallest though it came last (a pending review keeps the id it was made with), by a
-//     person.
+//     review 602 (changes requested, 12:44) whose body is longer than the GitHub lane's cap on a
+//     review's body (reviewBodyCap), so its footer is cut off, dismissed at 13:00; review 600
+//     (approved, 13:30), whose id is the smallest though it came last (a pending review keeps the
+//     id it was made with), by a person.
 //   - None of these is a review GitHub took, so none is a round: a dismissal of review 699, whose
 //     submission the store does not hold, and the reviewer's comment on #7 that says it approves.
 //   - #8: review 604 (approved, 12:50), now TL-2's.
@@ -63,7 +67,7 @@ func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]strin
 
 	bodies = map[int]string{
 		601: "The parser misses the empty file.\n\n" + legionFooter("ses_rev", headA, 3),
-		602: strings.Repeat("A finding. ", 200) + "\n\n" + legionFooter("ses_rev2", headB, 4),
+		602: strings.Repeat("A finding. ", reviewBodyCap/10) + "\n\n" + legionFooter("ses_rev2", headB, 4),
 		600: "Approved.",
 	}
 	f.reviewOf("d-601", d("12:35"), 7, 601, "submitted", "commented", "legion-reviewer[bot]", bodies[601], headA, d("12:35"))
@@ -116,12 +120,12 @@ const roundsQuery = "SELECT round, repo, number, review_id, reviewer, state, hea
 func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	store, bodies := reviewRoundsStore(t)
 	runes := func(id int) int { return utf8.RuneCountInString(bodies[id]) }
-	if runes(602) <= 2048 {
-		t.Fatalf("review 602's body is %d runes, want more than the GitHub lane's cap of 2,048", runes(602))
+	if runes(602) <= reviewBodyCap {
+		t.Fatalf("review 602's body is %d runes, want more than the GitHub lane's cap of %d on a review's body", runes(602), reviewBodyCap)
 	}
 	want := strings.Join([]string{
 		fmt.Sprintf("1\tacme/widgets\t7\t601\tlegion-reviewer[bot]\tcommented\t%s\t%s\t12:35\t\\N\tread\tses_rev\treview\t%s\t3\t0\t%d", headA, prHead, headA, runes(601)),
-		fmt.Sprintf("2\tacme/widgets\t7\t602\tlegion-reviewer[bot]\tchanges_requested\t%s\t%s\t12:44\t13:00\tcut\t\t\t\t0\t1\t2048", headB, prHead),
+		fmt.Sprintf("2\tacme/widgets\t7\t602\tlegion-reviewer[bot]\tchanges_requested\t%s\t%s\t12:44\t13:00\tcut\t\t\t\t0\t1\t%d", headB, prHead, reviewBodyCap),
 		fmt.Sprintf("3\tacme/widgets\t7\t600\tocto\tapproved\t%s\t%s\t13:30\t\\N\tnone\t\t\t\t0\t0\t%d", headC, prHead, runes(600)),
 	}, "\n")
 	if got := timelineRows(t, store, on(roundsQuery, "TL-1")); got != want {

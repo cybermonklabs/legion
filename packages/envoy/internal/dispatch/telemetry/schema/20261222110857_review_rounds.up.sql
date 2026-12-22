@@ -10,8 +10,9 @@
 -- holds only what the daemon itself posted; a reviewing session's report says what it meant to
 -- post, not what GitHub took. A Legion reviewer's footer, `<!-- legion: {"session": ...} -->`,
 -- names its session, phase, head and entry, and the view reads it where the stored body holds it:
--- the GitHub lane caps a body at 2,048 runes (contracts.maxEnvelopeTextRunes), which cuts most
--- footers off, and legion_footer, which the lane computes from the whole body, says so.
+-- the GitHub lane caps a review's body at 49,152 runes (contracts.maxEnvelopeBodyRunes; 2,048
+-- before it), which cuts a footer off only past that, and legion_footer, which the lane computes
+-- from the whole body, says so.
 --
 -- As the timeline's views do (20261222030000_issue_timeline), the view reads a narrow table that
 -- ClickHouse fills from each insert into events.github_deliveries, keyed by what a read names: the

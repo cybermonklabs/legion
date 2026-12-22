@@ -7,7 +7,7 @@ body: |-
   `events.review_rounds`: each review GitHub took on a pull request Dispatch credits to an issue,
   numbered in order of submission, with its reviewer, state, the commit GitHub took it at, its
   dismissal, and the session, phase, head and entry its Legion footer names where the stored body
-  holds the footer (`footer_state` says `cut` where the GitHub lane's 2,048-rune cap cut it off).
+  holds the footer (`footer_state` says `cut` where the GitHub lane's cap on a review's body cut it off).
   `legion_reader` reads `events.review_rounds_public`. An agent runs the fill statement in
   REFERENCE.md once on a store that already holds GitHub's deliveries.
 time: 2026-12-22T06:09:32Z

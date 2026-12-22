@@ -2218,7 +2218,7 @@ Migration `20261222110857_review_rounds` makes `events.review_rounds`: each revi
 
 Its one source is GitHub's `pull_request_review` deliveries on the GitHub lane. They hold every review GitHub took on a repository the App is installed on, whoever posted it: a Legion reviewer, a reviewing session on a dev box or a person. A review GitHub refused is never delivered, so it is no round. The Legion daemon's own record of the reviews it posts (its table `submitted_reviews`) holds only the reviews it posted through `submit_review`, and only from daemon schema 20261217084901 on; a reviewing session's report says what it meant to post, not what GitHub took.
 
-A Legion reviewer's footer, `<!-- legion: {"session": ..., "phase": ..., "head": ..., "entry": ...} -->`, names the session that posted the review; the view reads it from the stored body. The GitHub lane keeps a body's first 2,048 runes (`body_truncated` says it cut one), so a footer past them is cut off: `footer_state` is then `cut`, from the lane's `legion_footer`, which it computes from the whole body, and `session`, `phase`, `footer_head` and `entry` are empty.
+A Legion reviewer's footer, `<!-- legion: {"session": ..., "phase": ..., "head": ..., "entry": ...} -->`, names the session that posted the review; the view reads it from the stored body. The GitHub lane keeps a review's first 49,152 runes (2,048 for a delivery stored before that cap; `body_truncated` says it cut one), so a footer past them is cut off: `footer_state` is then `cut`, from the lane's `legion_footer`, which it computes from the whole body, and `session`, `phase`, `footer_head` and `entry` are empty.
 
 Read it as the timeline's per-issue views are read: name the issues in the query's `WHERE`, by `project` and `issue_key`, and the read joins only those issues' credited pull requests (`events.pull_request_credits`) to their reviews (`events.pull_request_reviews`, by pull request), with `query_plan_join_swap_table = 0`, which the roles `legion_reader` and `legion_dispatch_reader` carry. `legion_dispatch_reader` reads the view and its table; `legion_reader` reads `events.review_rounds_public`.
 
@@ -2250,7 +2250,7 @@ GitHub's review deliveries of each pull request, filled by `events.pull_request_
 | `commit_id` | `String` | The commit GitHub took the review at. |
 | `head_sha` | `String` | The pull request's head when GitHub delivered it. |
 | `submitted_at` | `Nullable(DateTime64(3, 'UTC'))` | The review's `submitted_at`; NULL where the payload holds none. |
-| `body` | `String` | The review's body, its first 2,048 runes. |
+| `body` | `String` | The review's body, as the GitHub lane keeps it: its first 49,152 runes (2,048 for a delivery stored before that cap). |
 | `body_truncated` | `UInt8` | 1 where the GitHub lane cut the body. |
 | `legion_footer` | `UInt8` | 1 where the whole body held a Legion footer, `<!-- legion:`. |
 | `footer` | `String` | The JSON of the Legion footer the stored body holds; empty where it holds none. |
@@ -2279,7 +2279,7 @@ Each review GitHub took on a pull request credited to an issue (`events.pull_req
 | `phase` | `String` | The phase the footer names. |
 | `footer_head` | `String` | The head the footer names. |
 | `entry` | `UInt32` | The entry the footer names; 0 where it names none. |
-| `body` | `String` | Its body, the first 2,048 runes. |
+| `body` | `String` | Its body, as `events.pull_request_reviews` keeps it. |
 | `body_truncated` | `UInt8` | 1 where the GitHub lane cut the body. |
 | `url` | `String` | Its page on GitHub. |
 
