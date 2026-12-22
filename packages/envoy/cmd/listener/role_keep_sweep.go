@@ -792,7 +792,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, err)
 		}
 		next = stored.Sequence + 1
-		if now.Sub(stored.Time) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
+		if now.Sub(keptCopyStart(stored)) > max(0, keptCopyWindow(stored)-roleKeepWakeMargin) {
 			continue
 		}
 		frame, err := readRoleFrame(stored.Data)

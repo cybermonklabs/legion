@@ -134,7 +134,7 @@ func TestNewRefusesATakeOverOfAnotherRuntime(t *testing.T) {
 	_, err := New(Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TakeOver: "sandbox",
+		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TakeOver: "sandbox",
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	})
 	if err == nil || err.Error() != `tmux runtime: take_over "sandbox" is not a runtime it takes claims over from (kubernetes)` {
