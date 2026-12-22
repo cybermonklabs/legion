@@ -40,6 +40,7 @@ In the `listed` run it starts with `DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME`, 
 The daemon runs throughout, as it does across a deploy of Dispatch.
 
 Every write a check judges is `bun packages/envoy-client/bin/dispatch.ts issue-update ...`, run as a person of the project with a personal token that Dispatch minted with the `person` scope.
+Each close carries `--reason`, which the command requires of a close.
 Each run of it is kept with its exit code in the run's evidence.
 
 | check | driven by | passes, in the `listed` run, when | fails, in the `unlisted` run, because |
@@ -53,7 +54,9 @@ Each run of it is kept with its exit code in the run's evidence.
 Before Dispatch starts again, each run counts the parent's own admission lines from its walk, and the run ends at its fixture unless that count is at least one.
 So the reader of the daemon's log that `repaired-parent-starts-nothing` counts with is shown to find an admission of the parent before it is trusted to find none.
 A check of the `listed` run that fails prints `FAIL listed/<check>` and fails the driver; a check of the `unlisted` run that passes prints `FAIL unlisted/<check>` and fails it too.
-The driver prints `--- PASS: TestParentRuleOnLive` only when every check of the `listed` run passed and every check of the `unlisted` run failed.
+A check that judged nothing prints `FAIL <run>/<check>: judged nothing` in both runs: the `dispatch` command refused its own arguments and sent nothing (`... was not called`), or a read of Dispatch did not answer.
+So the control never passes on a fault of its own instrument.
+The driver prints `--- PASS: TestParentRuleOnLive` only when every check of the `listed` run passed and every check of the `unlisted` run failed on what it judges.
 
 ## Real parts and stand-ins
 
