@@ -6,43 +6,50 @@ import (
 )
 
 // The issue's final move counts only tasks that are done (as S5's final hold reads "every task done
-// or cancelled"): a task that
-// passed its steps but still waits for its attestation or ancestry check is not done, and closing
-// over it would skip that attestation (R24). So neither the take of the last merge nor the
-// issue-final decision moves the issue into verifying while such a task stands; the control of
-// each is the same state with that task done, which moves it.
+// or cancelled"), or passed with their work on main (standsOnMain: no return can reach it): a task
+// that passed its steps but still waits for its attestation or ancestry check is not done, and
+// closing over it would skip that attestation (R24). So neither the take of the last merge nor the
+// issue-final decision moves the issue into verifying while such a task stands; the controls are the
+// same state with that task done, or passed with its own pull request merged to main, which moves it.
 func TestAPassedTaskThatWaitsForItsAttestationHoldsTheIssuesFinalMove(t *testing.T) {
 	t.Parallel()
-	passed := func(state TaskState) Task {
+	sibling := func(state TaskState, pull string) Task {
 		b := s5Sibling()
-		b.State = state
+		b.State, b.PullState = state, pull
 		return b
 	}
-	for _, sibling := range []TaskState{TaskPassed, TaskDone} {
-		moves := sibling == TaskDone
-		t.Run("the take of the last merge beside a "+string(sibling)+" sibling", func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		b     Task
+		moves bool
+	}{
+		{name: string(TaskPassed), b: sibling(TaskPassed, PullRequestOpen)},
+		{name: string(TaskDone), b: sibling(TaskDone, PullRequestOpen), moves: true},
+		{name: "passed on main", b: sibling(TaskPassed, PullRequestMerged), moves: true},
+	} {
+		t.Run("the take of the last merge beside a "+tc.name+" sibling", func(t *testing.T) {
 			t.Parallel()
 			start := s5MergeStanding()
-			start.Tasks = append(start.Tasks, passed(sibling))
+			start.Tasks = append(start.Tasks, tc.b)
 			next, effects := s5Step(t, start, s5MergeFact(CauseMergeRecheck, start.PullRequest))
 			s5RequireTake(t, effects, s5Key7)
 			want := TaskDone
-			if moves {
+			if tc.moves {
 				want = TaskVerifying
 			}
 			if a := taskIn(t, next, "a"); a.State != want {
-				t.Fatalf("the take of a's merge beside a %s sibling left a %s, want %s", sibling, a.State, want)
+				t.Fatalf("the take of a's merge beside a %s sibling left a %s, want %s", tc.name, a.State, want)
 			}
 		})
-		t.Run("the issue-final decision beside a "+string(sibling)+" sibling", func(t *testing.T) {
+		t.Run("the issue-final decision beside a "+tc.name+" sibling", func(t *testing.T) {
 			t.Parallel()
 			start := s5MergeStanding()
 			start.Tasks[0].State, start.Tasks[0].TakenMerge, start.OpenRuns = TaskDone, s5Key7, nil
-			start.Tasks = append(start.Tasks, passed(sibling))
+			start.Tasks = append(start.Tasks, tc.b)
 			_, effects := s5Step(t, start, NewPullRequest(300, PullRequestEvent{Cause: CauseMergeFinal}))
-			if got := slices.Contains(effectKinds(effects), EffectEnterVerifying); got != moves {
+			if got := slices.Contains(effectKinds(effects), EffectEnterVerifying); got != tc.moves {
 				t.Fatalf("the issue-final decision beside a %s sibling entered verifying %t (effects %v), want %t",
-					sibling, got, effectKinds(effects), moves)
+					tc.name, got, effectKinds(effects), tc.moves)
 			}
 		})
 	}

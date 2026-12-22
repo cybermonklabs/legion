@@ -38,10 +38,16 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// Seeded after the walk.
+			// Seeded after the walk. Where m's pull request merges, a is done for that merge, the issue's
+			// last (the core's final move counts only done tasks, R24), and stands passed again once m
+			// verifies: the passed task whose read the test answers.
+			aState := record.TaskPassed
+			if merged {
+				aState = record.TaskDone
+			}
 			rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 				{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
-				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskPassed,
+				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: aState,
 					place: stepPlace(1)},
 				{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{"k"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
@@ -70,6 +76,7 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 
 			if merged {
 				mergeOwnPullRequest(rig)
+				standPassed(t, rig, gen, "a")
 				rig.stands(waitRoot, phase.Verifying, "testing")
 			}
 			mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))

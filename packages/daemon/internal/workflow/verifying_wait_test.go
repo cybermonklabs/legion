@@ -38,9 +38,11 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			// a and t are done for m's merge, the issue's last (the core's final move counts only done
+			// tasks, R24); once m verifies a stands passed again, and t as the case stands it.
 			rig, _, gen := walkedMergeBesideTasks(t, []planTask{
-				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, attests: []string{"a"}, state: tc.state, place: stepPlace(1)},
+				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{"t"})
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				ctx, store := t.Context(), record.NewStore()
@@ -52,6 +54,10 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 			})
 
 			mergeOwnPullRequest(rig)
+			standPassed(t, rig, gen, "a")
+			if tc.state == record.TaskPassed {
+				standPassed(t, rig, gen, "t")
+			}
 			if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 				t.Fatalf("after the person's merge of m's own pull request the issue's own state = %q, want verifying", issue.OwnState)
 			}

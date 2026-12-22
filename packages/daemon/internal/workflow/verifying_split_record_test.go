@@ -196,14 +196,16 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 	}
 }
 
-// verifyingBesideAAndR walks m into its merge beside a, passed, and r, a tester of a, passed with
-// its join of a at head-a and its pass of a at head-a (walkedMergeBesideTasks), merges m's own pull
-// request and reports its retro, so m verifies and the issue stands in verifying.
+// verifyingBesideAAndR walks m into its merge beside a and r, a tester of a with its join of a at
+// head-a and its pass of a at head-a (walkedMergeBesideTasks), merges m's own pull request and
+// reports its retro, so m verifies and the issue stands in verifying; a and r then stand passed. The
+// workflow core's final move counts only done tasks (R24), so a and r are done for the merge, the
+// issue's last, and stood passed again through the record once the issue verifies (standPassed).
 func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
-		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "r", steps: []string{"tester"}, agents: []claim.Agent{"test-r"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		{id: "r", steps: []string{"tester"}, agents: []claim.Agent{"test-r"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 	}, []string{"r"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 		Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -216,6 +218,7 @@ func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	})
 	mergeOwnPullRequest(rig)
 	mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))
+	standPassed(t, rig, gen, "a", "r")
 	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying || issue.Phase != phase.Verifying {
 		t.Fatalf("after m's merge and its retro the issue stands in %s with own state %q, want verifying", issue.Phase, issue.OwnState)
 	}

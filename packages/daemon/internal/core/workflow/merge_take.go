@@ -126,9 +126,9 @@ func issueFinal(s State, at core.Time) (State, []Effect) {
 }
 
 // issueFinalDecision moves the issue into verifying with no take where its last task is done: the
-// issue has no own state, no task verifies yet, every task of its plan is done (isDone: a task at
-// its merge, any other unfinished one, and a task that passed its steps but still waits for its
-// attestation or ancestry check hold it, R24), and a task took its merge at its merge place on this
+// issue has no own state, no task verifies yet, every task of its plan is done (inputDone: done, or
+// passed with its work on main; a task at its merge, any other unfinished one, and a task that passed
+// its steps but still waits for its attestation or ancestry check hold it, R24), and a task took its merge at its merge place on this
 // generation (tookMergeAtMergePlace): enter_verifying names the last such task in plan order, the
 // task the verifying stands over, with no take, merger, check or taken merge of its own. Where
 // CloseHeld holds that move, merge_waiting says so, and nothing more. Anything else decides nothing.
@@ -147,7 +147,7 @@ func (st *stepping) issueFinalDecision() {
 			over, took = t.ID, true
 		}
 	}
-	finished := !slices.ContainsFunc(st.s.Tasks, func(t Task) bool { return !isDone(t) })
+	finished := !slices.ContainsFunc(st.s.Tasks, func(t Task) bool { return !inputDone(t) })
 	verifies := slices.ContainsFunc(st.s.Tasks, func(t Task) bool { return t.State == TaskVerifying })
 	switch {
 	case st.s.OwnState != "" || verifies || !took || !finished:

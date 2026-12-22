@@ -257,8 +257,10 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 		if !foundM {
 			return fmt.Errorf("the plan of %s has no merging task m", waitRoot)
 		}
+		// d is done for m's merge, so the workflow core takes that merge as the issue's last (its final
+		// move counts only done tasks, R24), and is stood passed again once m verifies.
 		rows = append(rows, record.PlanTask{Issue: waitRoot, Generation: gen, Task: "d", PlanVersion: version.Version,
-			BlockText: "Do d.", State: record.TaskPassed})
+			BlockText: "Do d.", State: record.TaskDone})
 		if err := store.PutPlan(ctx, tx, version, rows, steps); err != nil {
 			return err
 		}
@@ -273,6 +275,7 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 		Number: 44, Branch: branch, Base: "main", HeadSHA: joined, Failing: []string{}})
 
 	mergeOwnPullRequest(rig)
+	standPassed(t, rig, gen, "d")
 	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after m's merge the issue's own state = %q, want verifying", issue.OwnState)
 	}

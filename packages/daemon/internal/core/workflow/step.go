@@ -697,16 +697,17 @@ func (st *stepping) takeMerge(t Task, step LineStep, rec StepRecord, merge PullR
 	st.emit(Effect{Kind: EffectTakeMerge, Step: rec, Merge: merge})
 }
 
-// lastToFinish says whether every task of tasks but task is done (isDone: done, or verifying), so
-// the take of task's merge is the issue's last and the issue enters verifying (D2), which the
-// engine's take writes as the core chose it, reading no plan (writeTake). A task that merges by
-// itself stands at its merge until its own take, and it, any task still working, waiting or held,
-// and a task that passed its steps but still waits for its attestation or ancestry check
-// (finishAttested), keep the issue running: closing over that task would skip its attestation
-// (R24). When such a task later becomes done, the settle moves the issue (finishAttested,
-// issueFinalDecision).
+// lastToFinish says whether every task of tasks but task is done (inputDone: done, verifying, or
+// passed with its work on main, standsOnMain), so the take of task's merge is the issue's last and
+// the issue enters verifying (D2), which the engine's take writes as the core chose it, reading no
+// plan (writeTake). A task that merges by itself stands at its merge until its own take, and it, any
+// task still working, waiting or held, and a task that passed its steps but still waits for its
+// attestation or ancestry check (finishAttested), keep the issue running: closing over that task
+// would skip its attestation (R24). A passed task whose work is on main holds nothing, since no
+// return can reach it and main's checks raise its defect (standsOnMain). When a task that held the
+// issue later becomes done, the settle moves the issue (finishAttested, issueFinalDecision).
 func lastToFinish(tasks []Task, task string) bool {
-	return !slices.ContainsFunc(tasks, func(u Task) bool { return u.ID != task && !isDone(u) })
+	return !slices.ContainsFunc(tasks, func(u Task) bool { return u.ID != task && !inputDone(u) })
 }
 
 // tellEnded tells the owner of the step a move ended, where the move ended one: a task an

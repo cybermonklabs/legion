@@ -55,6 +55,7 @@ go_test(
         "children_return_place_test.go",
         "done_attestation_gate_test.go",
         "draft_linked_table_test.go",
+        "final_move_pending_attestation_test.go",
         "first_join_table_test.go",
         "first_start_table_test.go",
         "gate_read_asked_test.go",

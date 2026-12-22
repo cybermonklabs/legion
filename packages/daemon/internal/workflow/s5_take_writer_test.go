@@ -206,64 +206,85 @@ func TestAnEarlyTakeStartsEachTaskItMadeReadyOnce(t *testing.T) {
 	}
 }
 
-// The writer applies the core's final decision without recomputing it from the plan. A passed
-// sibling in this fixture makes that distinction visible: the decision ends the open change and
-// marks each reason it carries merged (changeMerged) regardless of the sibling's state.
-// Here a, which needs b and merges, stands at its merge on the
-// issue's own branch, and b, which a needs and so merges nothing, stands passed at its step; the
-// issue works its next change, which carries a defect. GitHub's merge of a's pull request is the
-// core's final take: a done at its merge, the issue in verifying, the change cleared and its defect
-// merged.
+// The writer applies the core's final decision without recomputing it from the plan: the core's
+// lastToFinish and the take writer's end of the change (changeMerged) count the same tasks finished,
+// so the issue never enters verifying while its open next change and the defect it carries stay
+// unmerged. Here a, which needs b and merges, stands at its merge on the issue's own branch, and b,
+// which a needs and so merges nothing, stands at its step; the issue works its next change, which
+// carries a defect. With b attested, so done, GitHub's merge of a's pull request is the core's final
+// take: a done at its merge, the issue in verifying, the change cleared and its defect merged. With b
+// passed and not yet attested, the take is early (the core's final move counts only done tasks,
+// R24): a done at its merge, the issue out of verifying, the change still open and its defect still
+// owed, not dropped.
 //
-// The fault this catches is a second judgment of the issue's last take by the writer of the change's
-// end, which counts only a done or left task finished (changeMerged's plan check), under which the
-// passed sibling keeps the change open and its defect unmerged while the issue verifies.
+// The faults this catches: a second judgment of the issue's last take by the writer of the change's
+// end, under which the done sibling's take leaves the change open and its defect unmerged while the
+// issue verifies; and the writer's own verifying beside a passed sibling, which enters verifying
+// over an attestation that is still pending.
 func TestAFinalTakeOverAPassedSiblingEndsTheOpenChange(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, "")
-	// The root is recorded as seedRoot records it, but with no plan of its own (seedIssue, not
-	// seedAt): seedAt stands it at merging on the default plan, whose task default, at its merge on
-	// the issue's own branch, would stay beside a and b, an unfinished task that makes a's take early.
-	root := record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-		Title: "root", Phase: phase.Merging, Generation: waitGeneration, NextChange: waitGeneration, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}
-	seedIssue(t, rig.pool, root)
-	seedTreeLifecycle(t, rig.pool, waitRoot)
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
-	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
-		Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne, Failing: []string{}})
-	branch := claim.IssueBranch(root.Key)
-	seedTasks(t, rig.pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning, place: s5AtMergePlace},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)})
-	seedTaskBranch(t, rig.pool, root.Key, "a", branch)
-	seedTaskBranch(t, rig.pool, root.Key, "b", branch+".b")
-	id := rig.seedDefect(root.Key, "The earlier change left the widget enabled.")
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.CarryDefects(t.Context(), tx, root.Key, root.Generation, "a", []int64{id}); err != nil {
-			return err
-		}
-		return records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
-	})
-	if tasks := slices.Sorted(maps.Keys(tasksOf(t, rig.pool, rig.engine, root.Key))); !slices.Equal(tasks, []string{"a", "b"}) {
-		t.Fatalf("premise: %s's plan holds the tasks %v, want a and b alone", root.Key, tasks)
-	}
-	if got := storedIssue(t, rig.pool, root.Key); got.NextChange != root.Generation {
-		t.Fatalf("premise: %s works change %d, want its open change %d", root.Key, got.NextChange, root.Generation)
-	}
-	rig.mergeRoot()
-	if a := mergeTaskState(t, rig.pool, root, "a"); a != record.TaskDone {
-		t.Fatalf("premise: after a's merge task a stands %q, want done: the core took its merge", a)
-	}
-	var merged bool
-	if err := rig.pool.QueryRow(t.Context(), `select merged_at is not null from defects where id = $1`, id).Scan(&merged); err != nil {
-		t.Fatal(err)
-	}
-	got := storedIssue(t, rig.pool, root.Key)
-	if !merged || got.NextChange != 0 {
-		t.Fatalf("after the final take of a's merge, beside passed b, %s works change %d and the change's defect is merged: %t; want the change cleared and its defect merged",
-			root.Key, got.NextChange, merged)
+	for _, sibling := range []struct {
+		name  string
+		state record.TaskState
+		final bool
+	}{
+		{name: "an attested sibling, done", state: record.TaskDone, final: true},
+		{name: "a passed sibling not yet attested", state: record.TaskPassed},
+	} {
+		t.Run(sibling.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			// The root is recorded as seedRoot records it, but with no plan of its own (seedIssue, not
+			// seedAt): seedAt stands it at merging on the default plan, whose task default, at its merge
+			// on the issue's own branch, would stay beside a and b, an unfinished task that makes a's take
+			// early.
+			root := record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+				Title: "root", Phase: phase.Merging, Generation: waitGeneration, NextChange: waitGeneration, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}
+			seedIssue(t, rig.pool, root)
+			seedTreeLifecycle(t, rig.pool, waitRoot)
+			seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
+			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
+				Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne, Failing: []string{}})
+			branch := claim.IssueBranch(root.Key)
+			seedTasks(t, rig.pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning, place: s5AtMergePlace},
+				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: sibling.state, place: stepPlace(1)})
+			seedTaskBranch(t, rig.pool, root.Key, "a", branch)
+			seedTaskBranch(t, rig.pool, root.Key, "b", branch+".b")
+			id := rig.seedDefect(root.Key, "The earlier change left the widget enabled.")
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				if err := records.CarryDefects(t.Context(), tx, root.Key, root.Generation, "a", []int64{id}); err != nil {
+					return err
+				}
+				return records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
+			})
+			if tasks := slices.Sorted(maps.Keys(tasksOf(t, rig.pool, rig.engine, root.Key))); !slices.Equal(tasks, []string{"a", "b"}) {
+				t.Fatalf("premise: %s's plan holds the tasks %v, want a and b alone", root.Key, tasks)
+			}
+			if got := storedIssue(t, rig.pool, root.Key); got.NextChange != root.Generation {
+				t.Fatalf("premise: %s works change %d, want its open change %d", root.Key, got.NextChange, root.Generation)
+			}
+			rig.mergeRoot()
+			if a := mergeTaskState(t, rig.pool, root, "a"); a != record.TaskDone {
+				t.Fatalf("premise: after a's merge task a stands %q, want done: the core took its merge", a)
+			}
+			var merged bool
+			if err := rig.pool.QueryRow(t.Context(), `select merged_at is not null from defects where id = $1`, id).Scan(&merged); err != nil {
+				t.Fatal(err)
+			}
+			got := storedIssue(t, rig.pool, root.Key)
+			verifying := got.Phase == phase.Verifying || got.OwnState == record.IssueVerifying
+			if sibling.final && (!merged || got.NextChange != 0 || !verifying) {
+				t.Fatalf("after the final take of a's merge beside a done b, %s works change %d, stands in %s (own state %q) and the change's defect is merged: %t; want the change cleared, its defect merged and the issue verifying",
+					root.Key, got.NextChange, got.Phase, got.OwnState, merged)
+			}
+			if !sibling.final && (merged || got.NextChange != root.Generation || verifying) {
+				t.Fatalf("after the early take of a's merge beside a passed b, %s works change %d, stands in %s (own state %q) and the change's defect is merged: %t; want the change %d still open, its defect still owed and the issue out of verifying",
+					root.Key, got.NextChange, got.Phase, got.OwnState, merged, root.Generation)
+			}
+		})
 	}
 }
 

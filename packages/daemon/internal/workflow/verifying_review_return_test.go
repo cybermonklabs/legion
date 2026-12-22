@@ -549,7 +549,7 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig, retro, gen := walkedMergeBesideTasks(t, []planTask{
-				{id: tc.other, steps: []string{"implementer"}, agents: []claim.Agent{"impl-side"}, state: record.TaskPassed, place: stepPlace(1)},
+				{id: tc.other, steps: []string{"implementer"}, agents: []claim.Agent{"impl-side"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{tc.other})
 			mergeOwnPullRequest(rig)
 			mustTake(t, "m's retro report", reportRetro(rig, retro, gen))
@@ -752,11 +752,19 @@ func walkedReviewerBesideA(t *testing.T, merged bool) (*waitRig, uint64) {
 	return walkedAttesterBesideA(t, merged, []string{"reviewer"}, []claim.Agent{"rev-r"})
 }
 
+// walkedAttesterBesideA is walkedReviewerBesideA with r's steps and agents. Where merged, a and r
+// stand done for m's merge, so the workflow core takes it as the issue's last (its final move counts
+// only done tasks, R24), and are stood passed again through the record once m verifies
+// (standPassed): the passed tasks beside the verifying the tests read.
 func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []claim.Agent) (*waitRig, uint64) {
 	t.Helper()
+	state := record.TaskPassed
+	if merged {
+		state = record.TaskDone
+	}
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
-		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "r", steps: steps, agents: agents, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskPassed, place: stepPlace(len(steps))},
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: state, place: stepPlace(1)},
+		{id: "r", steps: steps, agents: agents, needs: []string{"a"}, attests: []string{"a"}, state: state, place: stepPlace(len(steps))},
 	}, []string{"r"},
 		record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 			Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}},
@@ -777,6 +785,7 @@ func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []c
 	if merged {
 		mergeOwnPullRequest(rig)
 		mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))
+		standPassed(t, rig, gen, "a", "r")
 		if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 			t.Fatalf("after m's merge and its retro the issue's own state is %q, want verifying", issue.OwnState)
 		}

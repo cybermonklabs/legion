@@ -196,13 +196,15 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 // rootVerifyingBesideTester is the rig's root whose own pull request merged
 // (walkedMergeBesideTasks, mergeOwnPullRequest), so m verifies, with a passed and t, a passed
 // tester of a, waiting for the verifying; with addsX, version 3 also adds x, which needs m and waits
-// at no act, as a version written while the root verifies leaves it. It answers the rig and the
-// run's generation.
+// at no act, as a version written while the root verifies leaves it. The workflow core's final move
+// counts only done tasks (R24), so a and t stand done for the merge, which is then the issue's last,
+// and are stood passed again through the record once the root verifies: the passed tasks the tests
+// stop and hold. It answers the rig and the run's generation.
 func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 	t.Helper()
 	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
-		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 	}, []string{"t"})
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), record.NewStore()
@@ -213,6 +215,7 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-t", Verdict: "pass"})
 	})
 	mergeOwnPullRequest(rig)
+	standPassed(t, rig, gen, "a", "t")
 	if addsX {
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error { return putVersionAddingSink(t, tx, gen) })
 	}
@@ -223,16 +226,28 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 	return rig, gen
 }
 
-// rootBesideTesterAddingLostX is walkedMergeBesideTasks' root with a passed and t, as
-// rootVerifyingBesideTester stands it, whose version 3 adds x, waiting at no act, with one step of
-// the checker, a role the rig's deployment does not define (lostChecker's reading of it). With
-// merged, m's own pull request merged first, so the root's close waits in verifying; without it the
-// root stands at its merge, at work. It answers the rig and the run's generation.
+// standPassed stands each of tasks of the rig's root passed at gen through the record, as a task that
+// passed its steps and waits for the verifying of its issue stands: the fixtures' passed tasks beside
+// a verifying merge, which the merge, the issue's last, found done.
+func standPassed(t *testing.T, rig *waitRig, gen uint64, tasks ...string) {
+	t.Helper()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update plan_tasks set state = 'passed' where issue = $1 and generation = $2 and task = any($3)`,
+			waitRoot, int64(gen), tasks)
+		return err
+	})
+}
+
+// rootBesideTesterAddingLostX is walkedMergeBesideTasks' root with a and t, a tester of a, both done
+// (attested), whose version 3 adds x, waiting at no act, with one step of the checker, a role the
+// rig's deployment does not define (lostChecker's reading of it). With merged, m's own pull request
+// merged first, the issue's last merge, so the root's close waits in verifying; without it the root
+// stands at its merge, at work. It answers the rig and the run's generation.
 func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
 	t.Helper()
 	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
-		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 	}, []string{"t"})
 	if merged {
 		mergeOwnPullRequest(rig)
@@ -609,9 +624,11 @@ func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			// a and t are done for m's merge, the issue's last (the core's final move counts only done
+			// tasks, R24), and stand passed again once m verifies.
 			rig, _, gen := walkedMergeBesideTasks(t, []planTask{
-				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+				{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+				{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
 			}, []string{"t"})
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				ctx, store := t.Context(), record.NewStore()
@@ -622,6 +639,7 @@ func TestAVersionThatMovesTheSinkKeepsTheVerifyingHold(t *testing.T) {
 					Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-t", Verdict: "pass"})
 			})
 			mergeOwnPullRequest(rig)
+			standPassed(t, rig, gen, "a", "t")
 			if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 				t.Fatalf("setup: after the merge of m's own pull request the issue's own state = %q, want verifying", issue.OwnState)
 			}
