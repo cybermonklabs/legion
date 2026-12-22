@@ -154,7 +154,9 @@ func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
 			const planner = "legion-legion-legion-208-planner"
 			const implementer = "legion-legion-legion-208-implementer"
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				if err := putContractPlan(ctx, tx, false, contractTask{id: "a", roles: []string{"planner", "implementer"}}); err != nil {
+				if err := putContractPlan(ctx, tx, false,
+					contractTask{id: "a", roles: []string{"planner", "implementer"}},
+					contractTask{id: "z", needs: []string{"a", "default"}, roles: []string{"planner"}}); err != nil {
 					return err
 				}
 				if err := standTask(ctx, tx, "default", record.TaskPlace{}, record.TaskDone); err != nil {
