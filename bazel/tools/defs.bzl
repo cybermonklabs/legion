@@ -53,10 +53,15 @@ TOOLS = {
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
+    "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
+    # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
+    # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
+    # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
+    "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -116,6 +121,7 @@ TOOLS = {
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
+    "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
@@ -127,6 +133,7 @@ TOOLS = {
     # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
+    "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):
     # its wrapper's directory first on PATH, so `tmux` answers with the pinned build, whose host
@@ -146,14 +153,15 @@ TOOLS = {
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
 _LINUX_ARM64 = "@rules_go//go/platform:linux_arm64"
 
-def linux_tool(name, repository, target, arm64 = True, row = True):
-    """`name`, the target `target` of the repository `repository`_linux_amd64 or _linux_arm64, for
-    the target platform's CPU. A host other than Linux resolves it only for analysis: a test that
-    runs it is not built there. Without an arm64 build (arm64 = False) it is compatible with
-    x86_64 alone, so a test that holds it is skipped on an arm64 platform rather than run on a
-    binary the machine cannot execute; such a test also carries the x86_64 tag, which is what sends
-    it to an x86_64 leg of CI (.github/scripts/ci-targets). With row, `name`_row is that
-    repository's ci_tools_row.txt, the line naming the release it holds (bazel/ci_tools.bzl)."""
+def linux_tool(name, repository, target, arm64 = True, row = True, macos = False):
+    """Select the binary and, by default, its ci_tools_row.txt for the target OS and CPU.
+
+    macos adds the _darwin_amd64 and _darwin_arm64 repositories. Other non-Linux hosts
+    still resolve the Linux x86_64 repository for analysis only. Without an arm64 build,
+    the target is compatible with x86_64 only and its tests carry the x86_64 CI tag.
+    """
+    if macos and not arm64:
+        fail("macos requires both CPU builds for %s" % name)
     for suffix, wanted in [("", target)] + ([("_row", "ci_tools_row.txt")] if row else []):
         amd64 = "@%s_linux_amd64//:%s" % (repository, wanted)
         if not arm64:
@@ -164,13 +172,19 @@ def linux_tool(name, repository, target, arm64 = True, row = True):
                 visibility = ["//visibility:public"],
             )
             continue
+        choices = {
+            _LINUX_AMD64: amd64,
+            _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
+            "//conditions:default": amd64,
+        }
+        if macos:
+            choices.update({
+                "@rules_go//go/platform:darwin_amd64": "@%s_darwin_amd64//:%s" % (repository, wanted),
+                "@rules_go//go/platform:darwin_arm64": "@%s_darwin_arm64//:%s" % (repository, wanted),
+            })
         native.alias(
             name = name + suffix,
-            actual = select({
-                _LINUX_AMD64: amd64,
-                _LINUX_ARM64: "@%s_linux_arm64//:%s" % (repository, wanted),
-                "//conditions:default": amd64,
-            }),
+            actual = select(choices),
             visibility = ["//visibility:public"],
         )
 
@@ -258,7 +272,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
     startup and cleanup. env_inherit names none of the variables the tools set: Bazel gives an
     inherited variable the client's value over env when the client sets it, so a tool variable a
-    target inherits from its base (daemon_test's LEGION_TEST_OMP) would name the client's host path
+    target inherits from its base (LEGION_TEST_OMP, for one) would name the client's host path
     where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
@@ -354,11 +368,15 @@ def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], 
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
+    if getattr(sdk, "test_srcs", None) == None:
+        fail("go_sdk_tool: the Go SDK names no test_srcs, the files of its src/ that srcs leaves out (patches/rules_go-sdk-test-srcs.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles.",
+    doc = "The go command and complete SDK selected by go.work, as test runfiles: every file of " +
+          "the SDK's src/ outside testdata, the _test.go files that go opens in each package it " +
+          "loads among them.",
 )

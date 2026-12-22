@@ -108,14 +108,16 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them, and the
+// design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
 const (
-	StateFieldPhase     = stateevent.FieldPhase
-	StateFieldTree      = stateevent.FieldTree
-	StateFieldSlot      = stateevent.FieldSlot
-	StateFieldWaitingOn = stateevent.FieldWaitingOn
-	StateFieldClaim     = stateevent.FieldClaim
-	StateFieldStepRole  = stateevent.FieldStepRole
+	StateFieldPhase      = stateevent.FieldPhase
+	StateFieldTree       = stateevent.FieldTree
+	StateFieldSlot       = stateevent.FieldSlot
+	StateFieldWaitingOn  = stateevent.FieldWaitingOn
+	StateFieldClaim      = stateevent.FieldClaim
+	StateFieldStepRole   = stateevent.FieldStepRole
+	StateFieldDesignGate = stateevent.FieldDesignGate
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
@@ -202,6 +204,12 @@ type StepRecord struct {
 	// embedded, as PlanRating is, so its two members are members of the payload, written together
 	// and left out together (validateOutboxPayload holds a stored row to that).
 	*StepExperiment
+	// StepPullRequest is set on the end write only. A run can change pull requests while it is
+	// open, and Dispatch keeps the first pair it receives. When GitHub merges before a merger
+	// starts, the merge's end uses the same pull request row as its end commit.
+	// The previous release decodes queued rows strictly. The rollback for migration
+	// 20261221215139_step_pull_request removes both keys.
+	*StepPullRequest
 }
 
 // PlanRating is a retro's rating of the plan its issue ran: Rating, on the scale
@@ -231,6 +239,15 @@ type ModelCalls struct {
 type StepExperiment struct {
 	Experiment string `json:"experiment"`
 	Variant    string `json:"variant"`
+}
+
+// StepPullRequest is the pull request a step's run worked on: its repository, owner/name, and its
+// number. The two are one value, so a step record names both or neither. The repository is sent as
+// the run names it, and Dispatch keeps it as written, so a reader compares it without case, as
+// GitHub names a repository.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
 }
 
 func (StepRecord) OutboxKind() OutboxKind { return OutboxKindStepRecord }
@@ -269,7 +286,7 @@ type PlanDocument struct {
 // the tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for
 // a task that needs none. Needs is nil in a row the release before wrote, which carried no needs:
 // the write then carries no member, and Dispatch reads the plan's needs as not recorded. The
-// release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
+// release before decodes strictly (DisallowUnknownFields), so the way back in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md,
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
 //

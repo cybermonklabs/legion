@@ -19,6 +19,7 @@
 // token — is resolved first and unchanged, so a session that has a token by any of those routes
 // behaves exactly as it did before this module existed.
 
+import { DeviceLoginIdentity } from "@legion/cipher-client/device-login";
 import type { DpopKey } from "@legion/cipher-client/dpop";
 import {
   BROKER_URL_VAR,
@@ -77,6 +78,17 @@ export function brokerRouteConfigured(env: BrokerEnvironment): BrokerRoute {
     return { traded: false, gap: `${IDENTITY_VAR} names no identity this machine proves` };
   }
   return { traded: true };
+}
+
+/**
+ * Whether a broker credential made under `env` trades this machine's device login, as
+ * `brokerTokenClient` decides it (`machineIdentity(env) instanceof DeviceLoginIdentity`): such a
+ * trade may refresh the login, which spends its refresh token and holds the login's lock until the
+ * answer is kept. It throws where the identity cannot be read, as `machineIdentity` does; a
+ * resolved Dispatch is on the broker route only once `brokerRouteConfigured` has read it.
+ */
+export function brokerTradesDeviceLogin(env: BrokerEnvironment): boolean {
+  return machineIdentity(env) instanceof DeviceLoginIdentity;
 }
 
 /** A client the factory made, and the sign-in it trades as {@link signInName} names one, or ""

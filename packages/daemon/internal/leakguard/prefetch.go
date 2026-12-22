@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -80,7 +82,7 @@ func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string,
 		return
 	}
 	ids := slices.Sorted(maps.Keys(wanted))
-	ids = slices.DeleteFunc(ids, func(id string) bool { return !isObjectID(id) })
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !commitid.Valid(id) })
 	if len(ids) == 0 {
 		return
 	}
@@ -89,7 +91,7 @@ func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string,
 		return
 	}
 	if err := g.fetchObjects(ctx, req.Dir, remotes, lacked); err != nil {
-		g.noteLine(ctx, req, fmt.Sprintf("the %d blobs the push is read from that this partial clone lacks were not fetched together, so each is fetched as it is read", len(lacked)), err)
+		g.noteLine(ctx, req, fmt.Sprintf("the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it, and the shared check fetches what its reads lack itself", len(lacked)), err)
 	}
 }
 
