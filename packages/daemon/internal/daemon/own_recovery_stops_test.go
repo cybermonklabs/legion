@@ -36,7 +36,7 @@ func (r *ownRecoveryRig) putRecoveryParentAboveRoot(root record.Issue) {
 	// Keep the external parent out of the local records. The stand-in supplies
 	// its status only through the normal Part B inputs that the readers share.
 	r.board.place(root.Key, root.DispatchStatus, recoveryExternalAncestor, true)
-	tag, err := r.pool.Exec(r.ctx, `update issues set parent_key = $2 where key = $1 and tree = $1 and status = 'in_progress'`,
+	tag, err := r.pool.Exec(r.ctx, `update issues set parent = $2 where key = $1 and tree = $1 and status = 'in_progress'`,
 		root.Key, recoveryExternalAncestor)
 	if err != nil || tag.RowsAffected() != 1 {
 		r.t.Fatalf("put %s above the open root %s: %v, rows %d", recoveryExternalAncestor, root.Key, err, tag.RowsAffected())
@@ -197,9 +197,19 @@ func testPartBStoppedAdmission(t *testing.T) {
 	r := newOwnRecoveryRig(t)
 	root := r.root(r.issue(943), phase.Admitted)
 	architect := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
+	const entry = 2
+	architect.GivenEntry, architect.ServedEntry = entry, entry
 	var stopped atomic.Bool
 	r.o.recoveryStops = partBRecoveryBacklog(root.Key, &stopped)
 	r.seed(root, architect)
+	// The architect already took its current entry. Without the entry, boot
+	// queues an ordinary start that can still reach the claim after it fails.
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: architect.Role, Claim: architect.Token,
+			Entry: entry, EntryTask: "Take the tree up.", EntryRaisedAt: r.clock.Now()})
+	}); err != nil {
+		t.Fatalf("seed the work of the architect's entry: %v", err)
+	}
 	r.boot()
 	r.dialShim(pauseRigBootToken(architect.Token))
 	r.providerError(architect.Token, architect.Generation, 1, 400)

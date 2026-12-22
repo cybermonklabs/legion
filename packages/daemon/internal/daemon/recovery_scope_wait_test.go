@@ -178,11 +178,23 @@ func queueScopeWaitFreshSession(r *ownRecoveryRig, issue int) (record.Issue, sup
 	r.t.Helper()
 	root := r.root(r.issue(issue), phase.Admitted)
 	architect := r.running(root.Key, claim.RoleArchitect, supervise.StateIdle)
+	// The architect already took its entry's work. Without that entry and
+	// receipt, boot queues an ordinary start, which takes precedence over recovery.
+	const entry = 1
+	architect.LastReady = r.clock.Now()
+	architect.GivenEntry, architect.ServedEntry = entry, entry
 	r.seed(root, architect)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: architect.Role, Claim: architect.Token,
+			Entry: entry, EntryTask: "Take the tree up.", EntryRaisedAt: architect.LastReady})
+	}); err != nil {
+		r.t.Fatalf("seed the architect's served entry: %v", err)
+	}
 	r.boot()
 	sh := r.dialShim(pauseRigBootToken(architect.Token))
 	r.providerError(architect.Token, architect.Generation, 1, 400)
 	failed := r.awaitState(architect.Token, supervise.StateFailed, "the architect failed before recovery is queued")
+	r.arm(root.Key, record.ArchitectClaimUnreachable, "before queuing the first unreachable recovery")
 	r.pass("queue-unreachable-recovery")
 	fresh := r.effects(root.Key).wantStep(r.t, "the architect's first unreachable recovery", "fresh_session", "claim-unreachable", 1)
 	return root, failed, fresh, sh
