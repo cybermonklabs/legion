@@ -44,8 +44,9 @@ import (
 // The send's forward window, the routes' bounds and the handover's pauses run on clocks nothing but
 // the row moves, so what ends a forward is the bus, and what sends it again is its caller.
 //
-// The controls are sendToRole's loop ended after its first pass, which answers the 504 of a message
-// that was not stored; walkKeptRole returning its forward's failure without the release, which
+// The controls are sendToRole's loop ended after its first pass, which answers the 503 maybe_stored
+// of a forward the stream may hold (roleSend.windowEnded), since the lost start's publish went out;
+// walkKeptRole returning its forward's failure without the release, which
 // leaves the cursor claiming the copy once the connection is back; keptRoleGuard.awaitReconnect
 // waiting for the connection before it lets the guard go, which keeps the guard through the outage
 // on a window the rig's clock never ends, so the row fails at its take of the guard, at the test's

@@ -216,12 +216,13 @@ var ErrNoServerVersion = errors.New("the connection reports no server version, a
 var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
 
 // ServerVersion is the version of the server conn is connected to, for a read that chooses a
-// configuration by it: the stream a bucket's create makes (addBucketStream) and the one
-// `envoy-infra buckets create` judges a bucket against (bus.CopiedBucketStreamConfig). A connection
-// that is not connected - reconnecting, or closed - reports none (nats.go@v1.55.0
-// nats.go:2820-2832), and nats.go and natsServerMinVersion read none as a version older than any
-// minimum, so a configuration chosen by it would be one made for a server older than any the
-// deployment runs. No version is ErrNoServerVersion instead.
+// configuration or a subject by it: the stream a bucket's create makes (addBucketStream), the one
+// `envoy-infra buckets create` judges a bucket against (bus.CopiedBucketStreamConfig), and the
+// subject a consumer's create goes to (refusalReads.createConsumer, which requestConsumerCreate
+// sends). A connection that is not connected - reconnecting, or closed - reports none
+// (nats.go@v1.55.0 nats.go:2820-2832), and nats.go and natsServerMinVersion read none as a version
+// older than any minimum, so a configuration or subject chosen by it would be one made for a
+// server older than any the deployment runs. No version is ErrNoServerVersion instead.
 func ServerVersion(conn *nats.Conn) (string, error) {
 	if version := conn.ConnectedServerVersion(); version != "" {
 		return version, nil
