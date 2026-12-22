@@ -471,6 +471,7 @@ func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
 	return schema
 }
 
+//nolint:paralleltest // each case installs a process-wide block schema.
 func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 	const reader, writer = 21, 22
 	for _, c := range []struct {
