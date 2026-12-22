@@ -81,7 +81,7 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 
 // buildGoCommand is the go test that fills the cache for an entry: run's build, running no test.
 func buildGoCommand(test manifest.GoTest, pkg string) []string {
-	return goTestCommand(test, "-run", "^$", pkg)
+	return goTestCommand(test, "-c", "-o", "/dev/null", pkg)
 }
 
 func tagsLabel(tags []string) string {
