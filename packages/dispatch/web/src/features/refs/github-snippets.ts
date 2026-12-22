@@ -511,6 +511,16 @@ function sameSnippet(a: DrawnGitHubSnippet, b: DrawnGitHubSnippet): boolean {
   );
 }
 
+/** The Inbox open's identifier `holder` carries (`isInboxOpenIdentifier`): the paragraph a figure
+ *  stands in place of, or the list item around a tight item's link. A caller's own mark outside an
+ *  Inbox scope is none. */
+function openIdentifierOf(holder: Element | null): string | undefined {
+  const timing = holder?.getAttribute("elementtiming");
+  return timing !== null && timing !== undefined && isInboxOpenIdentifier(timing)
+    ? timing
+    : undefined;
+}
+
 /**
  * Draws, once its answer arrives, the figure of the lines of each GitHub line link of `root`, a
  * painted body, that is all the words of its paragraph (`standaloneGitHubLineLink`), and leaves
@@ -521,12 +531,13 @@ function sameSnippet(a: DrawnGitHubSnippet, b: DrawnGitHubSnippet): boolean {
  * draws the words of the element that held them, so where that element carries an Inbox open's
  * identifier (`isInboxOpenIdentifier`), its header's groups and its lines carry it too, as a
  * coloured code block keeps its block's. Each figure is a drawing of what it replaced
- * (`drawnSources`), so a repaint that keeps that keeps the figure: it stands, with its scroll and
- * selection, while its link's answer is the one it draws (`drawnAnswers`); an answer of other
- * lines draws a new figure in its place, and one that withdraws it puts back what it replaced, as
- * for a figure this pass draws. Its lines are coloured as a code block of the file's language is.
- * `request` is `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of
- * every answer and colouring still owed.
+ * (`drawnSources`), so a repaint that keeps that keeps the figure. In an Inbox result it stands,
+ * with its scroll and selection, while its link's answer is the one it draws (`drawnAnswers`);
+ * an answer of other lines draws a new figure in its place, and one that withdraws it puts back
+ * what it replaced, as for a figure this pass draws. Anywhere else the figure goes back to what
+ * it replaced, which this pass draws again. Its lines are coloured as a code block of the file's
+ * language is. `request` is `requestGitHubSnippet`, which a test names a stand-in for. Answers
+ * the cancel of every answer and colouring still owed.
  */
 export function drawGitHubSnippets(
   root: HTMLElement,
@@ -570,11 +581,9 @@ export function drawGitHubSnippets(
         const caption = preview.querySelector("figcaption");
         const paragraph = replaced.nodeName === "P";
         if (paragraph && box !== undefined) caption?.prepend(box.cloneNode(true));
-        const timing = (paragraph ? replaced : standing.parentElement)?.getAttribute(
-          "elementtiming"
-        );
+        const timing = openIdentifierOf(paragraph ? replaced : standing.parentElement);
         // A caller's own mark outside an Inbox scope times only the text block it tagged.
-        if (timing !== null && timing !== undefined && isInboxOpenIdentifier(timing)) {
+        if (timing !== undefined) {
           for (const part of preview.querySelectorAll("pre, [data-snippet-part]")) {
             part.setAttribute("elementtiming", timing);
           }
@@ -598,8 +607,16 @@ export function drawGitHubSnippets(
   };
   for (const figure of root.querySelectorAll<HTMLElement>("figure[data-github-snippet]")) {
     const source = drawnSources.get(figure);
-    if (!(source instanceof HTMLElement)) continue;
-    const standalone = source.nodeName === "P" ? standaloneGitHubLineLink(source) : undefined;
+    if (source === undefined) continue;
+    const paragraph = source.nodeName === "P";
+    if (
+      !(source instanceof HTMLElement) ||
+      openIdentifierOf(paragraph ? source : figure.parentElement) === undefined
+    ) {
+      figure.replaceWith(source);
+      continue;
+    }
+    const standalone = paragraph ? standaloneGitHubLineLink(source) : undefined;
     const href =
       standalone?.href ??
       (source.nodeName === "A" ? source : source.querySelector("a"))?.getAttribute("href");

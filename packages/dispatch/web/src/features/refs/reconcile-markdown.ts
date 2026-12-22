@@ -36,6 +36,27 @@ function rememberAttributes(node: Element): void {
   if (attributes !== undefined) authoredAttributes.set(node, attributes);
 }
 
+/** Remembers the authored attributes of `node` and of every node under it, as they reach the page
+ *  untouched by portals and add-ons, for the reconciler's next paint. */
+export function rememberSubtree(node: Node): void {
+  if (node instanceof Element) rememberAttributes(node);
+  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+    rememberSubtree(child);
+  }
+}
+
+/** Gives `shell`, an element left on the page to hold `built`'s children in its place, the
+ *  attributes remembered for `built`, and answers what gives it back its own. */
+export function rememberAs(shell: Element, built: Element): () => void {
+  const own = authoredAttributes.get(shell);
+  const remember = (attributes: ReadonlyMap<string, string> | undefined): void => {
+    if (attributes === undefined) authoredAttributes.delete(shell);
+    else authoredAttributes.set(shell, attributes);
+  };
+  remember(authoredAttributes.get(built));
+  return () => remember(own);
+}
+
 function outletOf(node: Node, outlets: PaintOutlets | undefined): PaintOutlet | undefined {
   return node instanceof HTMLElement ? outlets?.get(node) : undefined;
 }
@@ -552,13 +573,6 @@ export function* reconcileMarkdown(
   }
 
   // A first paint needs no identity pass. Remember attributes only as nodes reach the page.
-  function rememberSubtree(node: Node): void {
-    if (node instanceof Element) rememberAttributes(node);
-    for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-      rememberSubtree(child);
-    }
-  }
-
   function* attach(
     parent: Node,
     node: ChildNode,

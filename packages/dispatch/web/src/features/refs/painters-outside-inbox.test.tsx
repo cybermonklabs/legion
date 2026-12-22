@@ -30,6 +30,7 @@ import { AskThread, type AskThreadQuery } from "../inbox/AskThread";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { AgentName } from "./AgentName";
 import { resetCodeHighlighting } from "./code-highlighting";
+import { invalidateGitHubSnippets } from "./github-snippets";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { resetMermaidDiagrams } from "./mermaid-diagrams";
@@ -105,7 +106,8 @@ afterEach(() => {
   setSystemTime();
 });
 
-function draw(node: ReactNode): HTMLElement {
+/** A client whose reader is signed in, as each row's page holds. */
+function readerClient(): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -113,11 +115,19 @@ function draw(node: ReactNode): HTMLElement {
     },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  return render(
+  return client;
+}
+
+function onPage(node: ReactNode, client: QueryClient): ReactNode {
+  return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <QueryClientProvider client={client}>{node}</QueryClientProvider>
     </MemoryRouter>
-  ).container;
+  );
+}
+
+function draw(node: ReactNode): HTMLElement {
+  return render(onPage(node, readerClient())).container;
 }
 
 /**
@@ -456,6 +466,52 @@ test("a body's diagram still to be drawn draws as main does outside the Inbox", 
     resetMermaidDiagrams();
     addOnAnswers.colours = Promise.resolve();
     addOnAnswers.drawings = Promise.resolve();
+    globalThis.Worker = pageWorker;
+  }
+});
+
+const SNIPPET_LINK = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
+
+// The reconciler keeps a drawn figure whose source a preserving repaint leaves unchanged, so the
+// snippet pass meets a figure already standing.
+test("a snippet's figure that a preserving repaint keeps is drawn again as main does outside the Inbox", async () => {
+  const pageWorker = globalThis.Worker;
+  globalThis.Worker = AddOnWorker as unknown as typeof Worker;
+  addOnAnswers.colours = new Promise(() => {});
+  resetCodeHighlighting();
+  invalidateGitHubSnippets();
+  const route = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: NOW + 86_400_000, repositoryId: "3130" },
+    snippet: {
+      commit: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      lines: ["one", "two"],
+      path: "notes.txt",
+    },
+  });
+  const body = (after: string) => (
+    <MarkdownBody
+      markdown={`[notes.txt](${SNIPPET_LINK})\n\n${after}`}
+      preservePaintedNodes
+      taskComments={WHOLE_TEXT}
+    />
+  );
+  try {
+    const client = readerClient();
+    const view = render(onPage(body("Words after it."), client));
+    const figure = () => view.container.querySelector("figure[data-github-snippet]");
+    await waitFor(() => expect(figure()).not.toBeNull());
+    const kept = figure();
+    view.rerender(onPage(body("Words after it, edited."), client));
+    const dom = await settledDom(
+      view.container,
+      () => formatted(view.container) && figure() !== null && figure() !== kept
+    );
+    expect(dom).toBe(MAIN_DOM.SnippetRepainted);
+  } finally {
+    route.mockRestore();
+    invalidateGitHubSnippets();
+    resetCodeHighlighting();
+    addOnAnswers.colours = Promise.resolve();
     globalThis.Worker = pageWorker;
   }
 });
@@ -1104,4 +1160,20 @@ const MAIN_DOM = {
 </a>
 <span data-author-text=""> (for alice)</span>
 </span>`,
+  SnippetRepainted: `<div class="dispatch-markdown prose prose-sm break-words max-w-none">
+<figure data-github-snippet="" class="my-3 overflow-hidden rounded-lg border border-line">
+<figcaption class="px-3 py-1.5 text-xs bg-surface-muted">
+<a href="https://github.com/acme/widgets/blob/main/notes.txt#L1-L2" target="_blank" rel="noreferrer" class="flex min-w-0 flex-wrap items-baseline gap-x-2 text-link">
+<span class="min-w-0 truncate font-medium" data-snippet-part="file" title="acme/widgets/notes.txt">acme/widgets/notes.txt</span>
+<span class="min-w-0 truncate text-ink-muted-strong" data-snippet-part="lines" title="Lines 1 to 2">Lines 1 to 2</span>
+<span class="min-w-0 truncate text-ink-muted-strong" data-snippet-part="commit" title="c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00">c0ffee0</span>
+</a>
+</figcaption>
+<pre class="m-0 rounded-none">
+<code>one
+two</code>
+</pre>
+</figure>
+<p data-block-id="«1»">Words after it, edited.</p>
+</div>`,
 };

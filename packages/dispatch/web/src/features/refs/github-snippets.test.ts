@@ -3,6 +3,7 @@ import type { GitHubSnippetAnswer, GitHubSnippetRead } from "@legion/contracts";
 import { settled } from "@legion/test-fixtures/wait";
 
 import { api } from "../../api/client";
+import { inboxOpenIdentifier, inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { drawnSources } from "./drawn-sources";
 import {
   type DrawnGitHubSnippet,
@@ -427,11 +428,15 @@ async function repaintedPastTheDeadline(
   return { figure, root, stop };
 }
 
-test("a figure a preserving repaint keeps is redrawn in its place with the new lines a read past their deadline answers", async () => {
-  const { figure, root, stop } = await repaintedPastTheDeadline({
-    ...NOTES_LINES,
-    lines: ["uno", "dos"],
-  });
+/** The link to `NOTES` alone in a paragraph an Inbox result's body drew, tagged with its
+ *  identifier, so a repaint that keeps the figure keeps it standing. */
+const NOTES_IN_A_RESULT = `<p elementtiming="${inboxOpenIdentifier(inboxOpenPrefix("1", "thread-1"), "part")}"><a href="${NOTES}">${NOTES}</a></p>`;
+
+test("in an Inbox result, a figure a preserving repaint keeps is redrawn in its place with the new lines a read past their deadline answers", async () => {
+  const { figure, root, stop } = await repaintedPastTheDeadline(
+    { ...NOTES_LINES, lines: ["uno", "dos"] },
+    NOTES_IN_A_RESULT
+  );
   try {
     expect(childNames(root)).toEqual(["FIGURE"]);
     expect(root.querySelector("figure[data-github-snippet] code")?.textContent).toBe("uno\ndos");
@@ -444,11 +449,11 @@ test("a figure a preserving repaint keeps is redrawn in its place with the new l
   }
 });
 
-test("a figure a preserving repaint keeps stands when a read past its deadline answers the lines it draws", async () => {
-  const { figure, root, stop } = await repaintedPastTheDeadline({
-    ...NOTES_LINES,
-    lines: [...NOTES_LINES.lines],
-  });
+test("in an Inbox result, a figure a preserving repaint keeps stands when a read past its deadline answers the lines it draws", async () => {
+  const { figure, root, stop } = await repaintedPastTheDeadline(
+    { ...NOTES_LINES, lines: [...NOTES_LINES.lines] },
+    NOTES_IN_A_RESULT
+  );
   try {
     expect(root.firstElementChild === figure, "the figure the first paint drew").toBe(true);
   } finally {
