@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
     name = "routes",
-    srcs = ["routes.go"],
+    srcs = [
+        "reader.go",
+        "routes.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/routes",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
