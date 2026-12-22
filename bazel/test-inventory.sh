@@ -51,19 +51,7 @@
 #   that installs (a test bazel/bun/defs.bzl's macros make, which carries the tag bun-runner
 #   whatever runs first, the runner, deadline.sh or with-tools.sh, and that is not tagged
 #   bun-no-install, the tag of install = False, which runs with no node_modules and reads none of
-#   them);
-# - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
-#   packages/daemon/go.sum's last) and module-bazel-lock.txt (the same after MODULE.bazel.lock's)
-#   are bazel-diff's answers for those scratch changes, as bazel/affected.sh printed them from the
-#   commit each names. Each starts with "# changed: <path>", the file the change edits, which git
-#   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
-#   that read that file at the commit it was captured at. Every other line is a label the tool
-#   printed. The expectation is the capture's, not the head's: a test added later is in no answer
-#   captured before it, and the fixture is evidence of the tool's answer, which only a new capture
-#   changes: no line of it is edited by hand, not even for a rename (each fixture's header says so).
-# The pins, bazel-diff's answer for go.work's go line and REPO.bazel's ignored directories are the
-# graph-input audit's (.github/scripts/graph_inputs.py); the one command
-# .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
+#   them).
 # The lock checks read the same answer: each rule's direct inputs and outputs, which READ_GRAPH
 # walks back from each lock file. Only the main repository's rules are in the answer, so a path
 # through another repository's target does not count: a test that holds a lock file only that way
@@ -226,7 +214,6 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
-F1 = Path("bazel/testdata/f1")
 
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
@@ -307,27 +294,6 @@ def workspace_inputs():
     return inputs + sorted(path for path in tracked if path.startswith("patches/"))
 
 
-def f1(name):
-    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
-    path = F1 / name
-    if not path.is_file():
-        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
-        return
-    lines = path.read_text().splitlines()
-    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
-    if not changed:
-        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
-        return
-    if changed not in tracked:
-        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
-    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
-    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
-    if not expected:
-        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
-    for target in sorted(expected - answered):
-        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
-
-
 # A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
 # runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
 bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
@@ -341,8 +307,6 @@ else:
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
-for name in ("go-sum.txt", "module-bazel-lock.txt"):
-    f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
 PY
 

@@ -162,7 +162,7 @@
 // fails the check; on a dispatch of another branch that names none, the base is the branch's merge
 // base with main.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
 // not existing edits or .down.sql files. It selects the transaction mode from the
 // first-line marker and refuses control characters in added file names before invoking

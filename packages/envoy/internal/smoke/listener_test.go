@@ -172,9 +172,7 @@ func smokeImage(t *testing.T) string {
 			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
 			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a step of its own: in ci.yaml's " +
-			"test-x86_64 job, .github/scripts/ci-leg.sh builds //packages/envoy:smoke_image in " +
-			"the image leg, before it runs //packages/envoy/internal/smoke:smoke_test.")
+			"image that had since changed. Build the image before running //packages/envoy/internal/smoke:smoke_test.")
 	}
 	return image
 }

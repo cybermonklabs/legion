@@ -135,7 +135,7 @@ input="gs://$bucket/in/builds/$project/$run"
 output="gs://$bucket/out/builds/$project/$run"
 env_json='{}'
 for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg key "${pair%%=*}" --arg value "${pair#*=}" '$env + {($key):$value}'); done
-# The leak guard's push tests record with the strace that .github/actions/install-strace builds
+# The leak guard's push tests record with the strace that bazel/tools/prepush-strace builds
 # (LEGION_PREPUSH_STRACE). The worker image has no make, so the Job cannot build it: the bucket
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
@@ -207,13 +207,13 @@ if [ "$dry" = false ]; then
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
   [ -z "$patch" ] || GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch"
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
-    refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
-  strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- bazel/tools/prepush-strace ||
+    refuse "the tree the Job tests (--ref with --patch) holds another bazel/tools/prepush-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
+  strace_identity=$(bash "$root/bazel/tools/prepush-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
   [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
   strace_store="gs://$bucket/out/builds/prepush-strace/$strace_inputs"
-  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
   strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: $strace_upload"
   # A listing of the one name exits 0 with [] when the object is absent, and fails when gcloud
   # cannot read the bucket, so a denied or failed read is not taken for a missing build. It also

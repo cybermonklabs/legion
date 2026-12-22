@@ -45,9 +45,9 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/release.yaml",
     ],
     tools = ["pyyaml"],
 )
@@ -64,8 +64,8 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/actions/setup-bun/action.yml",
         ".github/scripts/workflow_paths.py",
-        ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
         "//bazel:bazel_patterns.py",
         "//packages/daemon:release_worker_image_inputs",
@@ -289,9 +289,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Every architecture note, which //packages/envoy/cmd/architecture-check:architecture_notes judges
-# whole (.github/actions/architecture-check/action.yml, inputs.path.default), for the targets that
-# read the notes.
+# Architecture notes consumed by the architecture-check test.
 # keep
 filegroup(
     name = "dispatch_architecture",
@@ -299,8 +297,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
+# Spec documents consumed by the spec-check test.
 # keep
 filegroup(
     name = "dispatch_spec",

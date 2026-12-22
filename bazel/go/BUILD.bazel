@@ -27,7 +27,10 @@ exports_files(
 
 # Programs used by the Go vet rules.
 exports_files(
-    ["go-vet-tool.sh", "go_build_tags.py"],
+    [
+        "go-vet-tool.sh",
+        "go_build_tags.py",
+    ],
     visibility = ["//visibility:public"],
 )
 

@@ -100,7 +100,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   # A requires-docker test (bazel/sh/defs.bzl): CI's runner gives it a Docker of its own, which
   # cannot pull, and a cgroup whose network the runner closes but to that Docker's containers and,
   # on loopback, the TCP ports of the local port range, where Docker publishes them
-  # (.github/actions/setup-bazel/test-docker.sh says what else listens there). In CI a test with
+  # (bazel/tools/test-docker.sh says what else listens there). In CI a test with
   # neither fails here rather than reach the job's own Docker or the internet. The test
   # joins that cgroup before it loads its images and runs, so every process it starts is in it
   # too; the containers it starts are the daemon's, which that script's rules close.

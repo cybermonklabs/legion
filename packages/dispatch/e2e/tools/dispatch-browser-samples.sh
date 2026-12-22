@@ -51,8 +51,7 @@
 # browser steps upload both files as well, so a reader can take the same numbers again.
 #
 # Run from anywhere: it reads /proc and writes only inside <dir>.
-# CI runs it in the shard and alone jobs of dispatch-browser.yaml, and its tests as
-# //.github/scripts:dispatch_browser_samples_test, in a test leg of ci.yaml.
+# The shard and standalone browser commands use these measurements.
 set -euo pipefail
 shopt -s inherit_errexit
 

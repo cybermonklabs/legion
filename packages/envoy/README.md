@@ -179,7 +179,7 @@ files the build compiles: with a warm cache, go vet reuses a package's result af
 file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
 vet with `GOOS=linux` as the Bazel test
 `//packages/envoy:code_rules_vet`, once for each tag set that
-`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
+`bazel/go/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
 that linux builds under some tags. It starts from an empty `GOCACHE` under its own
 `TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
 root).

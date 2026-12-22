@@ -242,9 +242,9 @@ go_tagged_test(
     name = "gcp_natslive_test",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
-        "//scripts:fetch_ci_tool",
         "//packages/envoy:listener_go_srcs",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
+        "//scripts:fetch_ci_tool",
         "//tools:pinned_nats_server_config_reloader",
     ],
     deadline = 1500,

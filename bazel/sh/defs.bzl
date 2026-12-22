@@ -42,7 +42,7 @@ reaches neither). It names the images it starts in `images` (bazel/images: oci_l
 images MODULE.bazel pulls by digest), which with-tools.sh loads into Docker before the test, and
 it is cached, since those images are inputs of its key. It starts each by the tag
 bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
-the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
+the rest of the contract (bazel/tools/test-docker.sh): a Docker of its own that
 cannot pull and whose containers reach no address outside its own networks, and, for the test and
 every process it starts, no route but to that Docker's networks, where every container of the
 job's requires-docker tests is, and, on loopback, to TCP ports of the local port range, where
@@ -63,7 +63,7 @@ _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 # The tag of a test that starts containers (the module docstring), the tags it cannot take beside
 # it, and the variables it inherits: DOCKER_HOST where a developer's Docker is not the default, and
-# the two CI's runner sets (.github/actions/setup-bazel/test-docker.sh), LEGION_TEST_DOCKER_HOST,
+# the two CI's runner sets (bazel/tools/test-docker.sh), LEGION_TEST_DOCKER_HOST,
 # the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST, and
 # LEGION_TEST_NET_CGROUP, the cgroup whose egress the runner closes, which with-tools.sh joins.
 # Being inherited, both values are in the test's key; each is the same on every runner of one

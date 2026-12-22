@@ -106,7 +106,7 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "an underscore in a URL's host", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid_site.de/x", names: []string{".comment.body", "(example.invalid_site.de)"}},
 		{name: "a percent-encoded dot in a URL's host", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid%2Ebar.de/x", names: []string{".comment.body", "(example.invalid%2Ebar.de)"}},
 		{name: "a URL's host that starts with a hyphen", file: "issue_comment-created.json", old: "You are totally right!", new: "https://-x.github.com/x", names: []string{".comment.body", "(-x.github.com)"}},
-		{name: "a URL's host that starts with a dot", file: "issue_comment-created.json", old: "You are totally right!", new: "https://.example.com/x", names: []string{".comment.body", "(.example.com)"}},
+		{name: "a URL's host that starts with a dot", file: "issue_comment-created.json", old: "You are totally right!", new: "https://.github.com/x", names: []string{".comment.body", "(.github.com)"}},
 		{name: "a comma inside a URL's host", file: "issue_comment-created.json", old: "You are totally right!", new: "see https://example.invalid,github.com/x", names: []string{".comment.body", "(example.invalid,github.com)"}},
 		{name: "a URL's host under example.invalid's name", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid.example.com/x", names: []string{".comment.body", "(example.invalid.example.com)"}},
 		{name: "a URL's IPv4 host", file: "issue_comment-created.json", old: "You are totally right!", new: "https://192.0.2.10/x", names: []string{".comment.body", "(192.0.2.10)"}},

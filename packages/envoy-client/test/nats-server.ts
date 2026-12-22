@@ -354,7 +354,7 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
  * machine's port. And the test must run in the network namespace of the daemon, which the start
  * checks: CI's test Docker (bazel/sh/defs.bzl), whose rules let a test reach the loopback ports of
  * the local port range, where the kernel binds a port-0 listener
- * (.github/actions/setup-bazel/test-docker.sh), the job's own Docker, or a rootful Docker on the
+ * (bazel/tools/test-docker.sh), the job's own Docker, or a rootful Docker on the
  * same Linux machine. A rootless Docker or Docker Desktop runs its containers on a network of its
  * own.
  */

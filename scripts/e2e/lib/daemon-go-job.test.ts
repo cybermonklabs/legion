@@ -117,9 +117,9 @@ function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
     copyFileSync(join(root, file), join(repo, file));
   }
   // install-strace's identity, whose inputs hash names the recorder the client reads.
-  mkdirSync(join(repo, ".github/actions/install-strace"), { recursive: true });
+  mkdirSync(join(repo, "bazel/tools/prepush-strace"), { recursive: true });
   writeFileSync(
-    join(repo, ".github/actions/install-strace/install.sh"),
+    join(repo, "bazel/tools/prepush-strace/install.sh"),
     `#!/bin/bash\n[ "$*" = --identity ] || exit 2\nprintf 'platform=%s\\ninputs=%s\\n' ${"c".repeat(32)} ${straceInputs}\n`
   );
   const env = Object.fromEntries(
@@ -1530,7 +1530,7 @@ test("the client refuses before it uploads the run's inputs where the bucket kee
       calls: [listing, read, copy],
     },
   ];
-  const upload = `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${straceStore}/`;
+  const upload = `bash bazel/tools/prepush-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${straceStore}/`;
   for (const row of rows) {
     const calls = join(dir, `calls-${row.name}`);
     writeFileSync(
@@ -1587,7 +1587,7 @@ test("the client refuses before any upload where the tree the Job tests holds an
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const script = join(repo, ".github/actions/install-strace/install.sh");
+  const script = join(repo, "bazel/tools/prepush-strace/install.sh");
   const recipe = readFileSync(script, "utf8");
   writeFileSync(script, `${recipe}# another recipe\n`);
   const gitEnv = {
@@ -1634,7 +1634,7 @@ test("the client refuses before any upload where the tree the Job tests holds an
     );
     expect(result.exitCode).toBe(2);
     expect(result.stderr.toString()).toContain(
-      "holds another .github/actions/install-strace than this checkout"
+      "holds another bazel/tools/prepush-strace than this checkout"
     );
     expect(existsSync(calls)).toBe(false);
   }

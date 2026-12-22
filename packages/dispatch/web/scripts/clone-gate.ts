@@ -37,28 +37,10 @@
  * (3) The ratchet: the baseline on disk holds no fingerprint that the base's baseline does not
  *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
- *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
- *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
- *     origin's main, which bazel/edited-migrations-base.sh finds in the history the
- *     checkout holds, run from the repository's root, and not the payload's
- *     `merge_group.base_sha`, the head of the group ahead: a group then holds every entry ahead of
- *     it to the ratchet too), and the same commit on a `workflow_dispatch` of a merge-group ref
- *     (`refs/heads/gh-readonly-queue/...`), not its `migration-base`, which the base script
- *     accepts when it is older and which could hold a copy
- *     main has since removed; the first parent of a pull request's merge ref (on `pull_request` or
- *     `pull_request_review`), the commit any other `workflow_dispatch` names in ci.yaml's
- *     `migration-base` input, read from the event payload (the bypass check of
- *     .github/workflows/main-bypass-check.yaml passes the commit main pointed at before a push that
- *     skipped the merge queue), and HEAD itself on a `schedule` run and on a `workflow_dispatch`
- *     that names none; and on a local run (no GITHUB_EVENT_NAME)
- *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
- *     checkout does not hold is refused by name: a CI job's step that runs
- *     bazel/fetch-main-history.sh after actions/checkout leaves HEAD's and main's whole
- *     history in the checkout without the files, and the gate makes no fetch of its own; a base
- *     file such a checkout lacks, git fetches from origin as the ratchet reads it. A base with no
- *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
- *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
- *     ever.
+ *     would record a new copy and the scan would pass it. The Bazel test passes a declared base
+ *     with `--base <rev>`. A standalone local run defaults to `git merge-base HEAD origin/main`.
+ *     A missing base commit fails, while a base with no baseline passes. The explicit no-base
+ *     setting `CI_COMPARISON_KIND=none` skips only the ratchet, not the scan or the marks.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
  * `--update-baseline`), then runs the three parts, so in a run with a base the ratchet still

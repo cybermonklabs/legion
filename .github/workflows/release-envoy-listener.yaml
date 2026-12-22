@@ -234,12 +234,10 @@ jobs:
         with:
           # The job's ephemeral runner already discards the builder.
           cleanup: false
-          # provenance-add-gha=false keeps the GitHub event out of every build's provenance; image=
-          # is the driver's default BuildKit image, as copied into ghcr (.github/ci-images.yaml).
-          # Keep the event payload out of every provenance record this builder creates.
+          # Do not include the GitHub event in build provenance.
           driver-opts: |
             provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       # go-envoy, as in build, for the smoke test's build: go-envoy-test holds more of it, and
       # restored slower than the build it saved.
       # This job restores only, without saving a copy of the smoke test's cache.

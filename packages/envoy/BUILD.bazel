@@ -592,7 +592,7 @@ with_tools_test(
 )
 
 # Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
-# linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
+# linux, once for each tag set bazel/go/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
 # exclusive: its go vet compiles the module's packages several at once, the dispatch API's among
@@ -674,7 +674,7 @@ step_test(
 )
 
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
+# limit, run from the root: packages/envoy/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
 # go.
 # keep
@@ -686,8 +686,8 @@ step_test(
     ],
     data = [
         ":tree",
-        "//packages/envoy/scripts:check-operating-limits-linked.sh",
         "//:go_work",
+        "//packages/envoy/scripts:check-operating-limits-linked.sh",
     ],
     tags = [
         "no-sandbox",
@@ -696,13 +696,8 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the Squawk lint of the migrations this change adds
-# (scripts/squawk-migrations-check.sh) invokes packages/envoy/scripts/squawk-migrations.sh over migrations
-# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
-# .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone. It lists the added files with git over every migrations/
-# directory of packages/envoy outside testdata/; its data are the two there, Dispatch's and the
-# broker's, so a store with a migrations/ directory of its own adds that directory here.
+# Lint migrations added since LEGION_BASE_SHA with the pinned Squawk image.
+# The image runs on x86-64; the test reads the migrations for Dispatch and the broker.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -712,11 +707,10 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        "//:.github/ci-images.yaml",
         "//:.squawk.toml",
-        "//packages/envoy/scripts:squawk-migrations.sh",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/scripts:squawk-migrations.sh",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],
     deadline = 180,
