@@ -1,12 +1,13 @@
 // packages/cipher-client/src/__tests__/renewal.test.ts
 //
 // What the client does between trades: it holds a token while that token is live, trades again
-// before it lapses with nothing of the caller's restarting, at the moment the corpus the Go client
-// replays too names (`testdata/renewal.json`), keeps writing through a broker or an issuer that is
-// merely down while its retry loop trades again, tells a fail-fast caller what that loop's last
-// trade came to rather than handing out no identity, stops with a plain error on one
-// that has been ended, and trades afresh when a caller is told the token in hand is dead. The
-// loop's whole table of answers is `retry-loop.test.ts`.
+// before it lapses with nothing of the caller's restarting, once half its life has passed, at the
+// moment the corpus the Go client replays too names (`testdata/renewal.json`), keeps writing
+// through a broker or an issuer that is merely down while its retry loop trades again, tells a
+// fail-fast caller what that loop's last trade came to rather than handing out no identity, stops
+// with a plain error on one that has been ended, and trades afresh
+// when a caller is told the token in hand is dead. The loop's whole table of answers is
+// `retry-loop.test.ts`, and a renewal through a stall is `renewal-stall.test.ts`.
 
 import { expect, test } from "bun:test";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
@@ -53,14 +54,12 @@ async function clientAt(
   url: string,
   clock: { now: number },
   source: TokenSource,
-  renewBeforeMs = 60_000,
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
 ): Promise<BrokerTokenClient> {
   return new BrokerTokenClient({
     brokerUrl: url,
     key: await newDpopKey(),
     subject: source,
-    renewBeforeMs,
     now: () => clock.now,
     random: () => 1,
     log: () => {},
@@ -83,54 +82,33 @@ function answerOf(client: BrokerTokenClient): Promise<unknown> {
   return settled("the retry loop's answer to a fail-fast caller", told(client.token()));
 }
 
-test("the token in hand is reused until the renewal window, then traded again", async () => {
+test("the token in hand is reused until half its life, then traded again", async () => {
   const broker = stubBroker((_trade, count) => ({ body: accepted(`token-${count}`, 600) }));
   const clock = { now: Date.now() };
   const source = countingSource();
   const client = await clientAt(broker.url, clock, source);
   try {
     expect((await client.token()).accessToken).toBe("token-1");
-    // Well inside the token's life: the same token, and no second trade.
-    clock.now += 500_000;
+    // Short of half its life: the same token, and no second trade.
+    clock.now += 299_999;
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades.length).toBe(1);
-    // Inside the renewal window: a fresh subject token traded for a fresh access token, with
-    // nothing of the caller's restarted.
-    clock.now += 60_000;
+    // Half its life on: a fresh subject token traded for a fresh access token, with nothing of
+    // the caller's restarted.
+    clock.now += 1;
     expect((await client.token()).accessToken).toBe("token-2");
     expect(broker.trades.length).toBe(2);
     expect(broker.trades[1]?.form.get("subject_token")).toBe(source.tokens[1] as string);
     expect(source.tokens).toHaveLength(2);
   } finally {
-    broker.stop();
-  }
-});
-
-// A token that lives less than the renewal window, such as the 270 seconds the broker gives a
-// restricted member's machine login, is reused until halfway through its life, as the Go client
-// renews one (`renewalAt`, packages/envoy/internal/cipherclient/brokerclient.go), not traded
-// again at every call: a client that renewed it at once would trade at every Dispatch request
-// and every reconnect, into the broker's per-address bucket.
-test("a token shorter than the renewal window is reused until halfway through its life", async () => {
-  const broker = stubBroker((_trade, count) => ({ body: accepted(`token-${count}`, 300) }));
-  const clock = { now: Date.now() };
-  const client = await clientAt(broker.url, clock, countingSource(), 5 * 60_000);
-  try {
-    expect((await client.token()).accessToken).toBe("token-1");
-    clock.now += 100_000;
-    expect((await client.token()).accessToken).toBe("token-1");
-    expect(broker.trades.length).toBe(1);
-    // Past the halfway mark: traded again, with the token in hand still live.
-    clock.now += 60_000;
-    expect((await client.token()).accessToken).toBe("token-2");
-    expect(broker.trades.length).toBe(2);
-  } finally {
+    client.close();
     broker.stop();
   }
 });
 
 /** The renewal corpus beside the Go client, read by relative path, never a copy: the Go suite's
- *  `TestRenewalCorpus` replays the same rows through its `renewalAt`. */
+ *  `TestRenewalCorpus` replays the same rows through its `renewalAt`, so the two clients renew
+ *  alike. */
 const RENEWAL_CORPUS = new URL(
   "../../../envoy/internal/cipherclient/testdata/renewal.json",
   import.meta.url
@@ -140,7 +118,6 @@ const RENEWAL_CORPUS = new URL(
 interface RenewalRow {
   readonly name: string;
   readonly life_seconds: number;
-  readonly renew_before_seconds: number;
   readonly renews_after_seconds: number;
 }
 
@@ -153,9 +130,9 @@ interface RenewalCorpus {
 const renewalCorpus = (await Bun.file(RENEWAL_CORPUS).json()) as RenewalCorpus;
 // Refused as the Go suite's `readRenewalCorpus` refuses it, so neither suite replays a corpus the
 // other refuses.
-if (renewalCorpus.version !== 1 || renewalCorpus.rows.length === 0) {
+if (renewalCorpus.version !== 2 || renewalCorpus.rows.length === 0) {
   throw new Error(
-    `the renewal corpus is version ${renewalCorpus.version} with ${renewalCorpus.rows.length} rows, want version 1 with rows`
+    `the renewal corpus is version ${renewalCorpus.version} with ${renewalCorpus.rows.length} rows, want version 2 with rows`
   );
 }
 
@@ -165,16 +142,15 @@ test.each(renewalCorpus.rows.map((row) => [row.name, row] as const))(
   "the renewal corpus: %s",
   async (_, row) => {
     const landed = Date.now();
-    const window = row.renew_before_seconds * 1000;
     const renews = landed + row.renews_after_seconds * 1000;
-    expect(renewalAt(landed + row.life_seconds * 1000, landed, window)).toBe(renews);
+    expect(renewalAt(landed + row.life_seconds * 1000, landed)).toBe(renews);
     // The broker mints no token that lives no time at all, and the client refuses one.
     if (row.life_seconds <= 0) return;
     const broker = stubBroker((_trade, count) => ({
       body: accepted(`token-${count}`, row.life_seconds),
     }));
     const clock = { now: landed };
-    const client = await clientAt(broker.url, clock, countingSource(), window);
+    const client = await clientAt(broker.url, clock, countingSource());
     try {
       expect((await client.token()).accessToken).toBe("token-1");
       clock.now = renews - 1;
@@ -464,13 +440,13 @@ test("Retry-After: a live token in hand is answered at once and the broker is no
     signal?.addEventListener("abort", () => resolve(), { once: true });
     return promise;
   };
-  const client = await clientAt(broker.url, clock, countingSource(), 60_000, sleep);
+  const client = await clientAt(broker.url, clock, countingSource(), sleep);
   try {
     const first = await client.token();
     expect(first.accessToken).toBe("token-1");
-    // Into the renewal window: the renewal meets the outage, and the caller is answered the live
-    // token in hand.
-    clock.now += 560_000;
+    // Past half its life: the renewal meets the outage, and the caller is answered the live token
+    // in hand. The token has minutes left, so the loop's own step is not cut short by its lapse.
+    clock.now += 400_000;
     expect(await client.token()).toBe(first);
     expect(arrivals).toHaveLength(2);
     // At once and 4 s into the 5 s the broker asked for: the token in hand, with no trade.
@@ -526,7 +502,7 @@ test.each([
     return promise;
   };
   const clock = { now: Date.now() };
-  const client = await clientAt(broker.url, clock, countingSource(), 60_000, sleep);
+  const client = await clientAt(broker.url, clock, countingSource(), sleep);
   try {
     expect((await client.token()).accessToken).toBe("token-1");
     // Into the renewal window: the client trades again, and the broker answers `status`.
@@ -612,7 +588,7 @@ test("a sign-in the issuer ended drops the token in hand, while an issuer that i
       held.push(resolve);
       signal?.addEventListener("abort", () => resolve(), { once: true });
     });
-  const client = await clientAt(broker.url, clock, source, 60_000, sleep);
+  const client = await clientAt(broker.url, clock, source, sleep);
   try {
     expect((await client.token()).accessToken).toBe("token-1");
     expect(broker.trades[0]?.form.get("subject_token")).toBe(issuer.idTokens[0] as string);
