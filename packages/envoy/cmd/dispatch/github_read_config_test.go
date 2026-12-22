@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestGitHubComparisonReaderRequiresBroker(t *testing.T) {
@@ -107,6 +108,57 @@ func TestGitHubComparisonReaderCollectsConfigProblemsWithUnrelatedSettings(t *te
 	}
 	if got := calls.Load(); got != 0 {
 		t.Errorf("config validation made %d broker connections, want none", got)
+	}
+}
+
+func TestGitHubComparisonReaderConfigCheckRefusesMixedCredentialModes(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(home)
+	var calls atomic.Int64
+	upstream := releaseNetworkRecorder(t, &calls, false)
+	tokenFile := writeFile(t, "projected-token", comparisonPodToken("example-reader"))
+	_, pem := githubtest.Key(t)
+	for _, row := range []struct {
+		name, appID, wantProblem string
+		app, reader              bool
+	}{
+		{name: "App only", app: true},
+		{name: "reader only", reader: true},
+		{name: "both modes", app: true, reader: true, wantProblem: "DISPATCH_GITHUB_READ_BROKER_PROFILE: conflict\n"},
+		{name: "App refused before repair", app: true, reader: true, appID: "invalid-app-id", wantProblem: "DISPATCH_APP_ID: invalid\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			settings := map[string]string{"DISPATCH_GITHUB_API_BASE": upstream.URL, "XDG_CONFIG_HOME": home}
+			if row.app {
+				settings["DISPATCH_APP_CLIENT_ID"] = "Iv1.app-config-check"
+				settings["DISPATCH_APP_PEM_B64"] = pem
+				settings["DISPATCH_APP_ID"] = row.appID
+			}
+			if row.reader {
+				settings["DISPATCH_GITHUB_READ_BROKER_PROFILE"] = comparisonTestProfile
+				settings["DISPATCH_GITHUB_READ_REPOSITORY"] = comparisonTestRepo
+				settings["DISPATCH_GITHUB_READ_BROKER_SERVICE"] = comparisonTestService
+				settings["DISPATCH_AGENT_SECRETS_URL"] = upstream.URL
+				settings["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = tokenFile
+			}
+			boot, _, problems := collectConfig(bootEnvironment(settings), nil)
+			var out, errOut bytes.Buffer
+			accepted := printConfigCheck(problems, &out, &errOut)
+			if row.wantProblem == "" {
+				if !accepted || len(problems) != 0 || out.String() != "config check: OK\n" || errOut.Len() != 0 {
+					t.Errorf("config check did not accept the single mode: accepted=%v, stdout=%q, stderr=%q", accepted, &out, &errOut)
+				}
+				if (boot.ResultsGitHubTokenSource != nil) != row.reader {
+					t.Error("configuration did not select the expected comparison reader")
+				}
+			} else if accepted || len(problems) != 1 || out.Len() != 0 || errOut.String() != row.wantProblem {
+				t.Errorf("config check: accepted=%v, problems=%d, want one refusal naming %q", accepted, len(problems), row.wantProblem)
+			}
+		})
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("config check made %d broker or GitHub connections, want none", got)
 	}
 }
 
