@@ -45,7 +45,8 @@ func (r *rig) entryMarks() int {
 // besideTheMerge stands the rig's issue, seeded at accepting, in a run of the retro beside the merge
 // in a tree the workflow runs: the run's row says the run walks the retro beside the merge
 // (record.Store.MarkRunStarted), so the task default's line is today's steps with no retro place
-// and its merge right after the owner's acceptance.
+// and its merge right after the owner's acceptance; the row's completion rules attest no task
+// (run_retros.task_attestations false), so no merge gate waits for an ancestry read.
 func (r *rig) besideTheMerge() {
 	r.t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -59,7 +60,11 @@ func (r *rig) besideTheMerge() {
 		r.t.Fatal(err)
 	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-time.Hour), true)
+		if err := record.NewStore().MarkRunStarted(ctx, tx, issueKey, 7, issueKey, epoch.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update run_retros set task_attestations = false where issue = $1 and generation = 7`, issueKey)
+		return err
 	})
 }
 
@@ -132,10 +137,10 @@ func TestMergeEntryOpensOneRetroBeforeTakingMerge(t *testing.T) {
 	}
 	task := before.Tasks[0]
 	merge := int64(len(task.Line))
-	if task.Line[merge-1].Phase != workflow.Merging || task.Line[task.At-1].Phase != workflow.Accepting || task.At != merge-1 ||
+	if task.Line[merge-1].Phase != workflow.Merging || task.Line[task.At-1].Phase != workflow.Accepting || task.At != merge-1 || before.Attests ||
 		slices.ContainsFunc(task.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Retro }) {
-		t.Fatalf("the issue loads the task at %d on the line %+v; want it at its owner's acceptance right before its merge, with no retro place: this case proves nothing",
-			task.At, task.Line)
+		t.Fatalf("the issue loads the task at %d on the line %+v, attesting %t; want it at its owner's acceptance right before its merge, with no retro place, on a plan that does not attest: this case proves nothing",
+			task.At, task.Line, before.Attests)
 	}
 	effects := workflowEffects(r.apply("sign-off", workflow.NewSignOff(ms(epoch), "")).Effects)
 	start := slices.IndexFunc(effects, func(e workflow.Effect) bool {
