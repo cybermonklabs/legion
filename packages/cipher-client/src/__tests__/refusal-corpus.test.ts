@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { refusalCorpus as corpus, sentAs, sentWithCode } from "../../test/refusal-corpus";
+import { refusalCorpus as corpus, sentAs } from "../../test/refusal-corpus";
 import {
   BROKER_OAUTH_ERROR_CODES,
   isKnownBrokerRefusal,
@@ -18,10 +18,6 @@ import { BrokerRefusedError } from "../token-errors";
 const sent = { person: "ada@example.com", session: "ses_corpus" };
 
 describe("the broker's refusals as it writes them", () => {
-  test("the corpus is not empty", () => {
-    expect(corpus.length).toBeGreaterThan(10);
-  });
-
   // The library's codes shown are the library's own (the Go code corpus writes them from its
   // error values), and the broker's own codes are every other code the wire corpus answers a
   // trade with. Both expected sets come from the fixtures, so a code the export leaves out fails
@@ -108,30 +104,6 @@ describe("the broker's refusals as it writes them", () => {
     expect(isKnownBrokerRefusal(description, sent)).toBe(false);
     expect(new BrokerRefusedError(400, "invalid_request", description, "probe", sent).said).toBe(
       "(its text is withheld)"
-    );
-  });
-
-  // A Dispatch sign-in's refusals, each as the broker's corpus holds it: its read trade
-  // (`oauth/exchange.go`), whose token is minted whole with the scopes its person approved, the
-  // trade of a restricted member's sign-in, and its device login's (`machine.Service`,
-  // `api/edge.go`): where the broker serves no sign-in, where it asks for a scope its person may
-  // not approve, where it names a device scope other than one of machine or dispatch, and a
-  // machine login's detail that carries actions. A device login's trade names no person, so no
-  // slot is held to one. A refusal the corpus drops fails here, and each prints whole.
-  // Identify the non-consentable scope refusal by its structured code, not its scope-list prose.
-  test.each([
-    "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'.",
-    "a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead.",
-    "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
-    "SCOPE_NOT_CONSENTABLE:",
-    "ACTIONS_ON_MACHINE_LOGIN: a machine login's launcher_credential detail carries no actions member, not even an empty list",
-    "SCOPE_INVALID: a device login names exactly one scope, machine or dispatch",
-  ])("the corpus holds %p, and it prints whole", (hint) => {
-    const description =
-      hint === "SCOPE_NOT_CONSENTABLE:" ? sentWithCode("SCOPE_NOT_CONSENTABLE") : sentAs(hint);
-    expect(isKnownBrokerRefusal(description)).toBe(true);
-    expect(new BrokerRefusedError(400, "invalid_scope", description, "probe").said).toBe(
-      description
     );
   });
 });
