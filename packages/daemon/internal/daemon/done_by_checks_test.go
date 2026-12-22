@@ -1312,9 +1312,9 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 // merge passes, and the issue still waits for that new check: only its pass closes the issue.
 func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
 	t.Parallel()
-	r, holdReads := newPersonClosedMergeRig(t)
+	r := newPersonClosedMergeRig(t)
 	key := r.key
-	first, firstPass := closedByAPersonAfterItsMerge(r, key, holdReads)
+	first, firstPass := closedByAPersonAfterItsMerge(r, key)
 	// The next assessment uses the same merge but must wait for its own pass.
 	r.person(http.MethodPost, "/api/v1/results/"+firstPass+"/retract",
 		map[string]string{"reason": "The original observation does not stand for the fresh assessment."}, http.StatusCreated, nil)
@@ -1326,22 +1326,13 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	closesOnTheNewAssessment(r, key, first)
 }
 
-// newPersonClosedMergeRig lets a fixture record a pass without letting the daemon claim
-// the close before the person's status write.
-func newPersonClosedMergeRig(t *testing.T) (*doneByChecksRig, *atomic.Bool) {
+func newPersonClosedMergeRig(t *testing.T) *doneByChecksRig {
 	t.Helper()
-	holdReads := new(atomic.Bool)
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-		tune: func(o *overrides) {
-			o.holdOutbox = func(row record.OutboxRow) bool {
-				return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
-			}
-		},
+	return newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
 		issues: []doneByChecksIssueSpec{
 			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 		},
 	})
-	return r, holdReads
 }
 
 // closedByAPersonAfterItsMerge walks issue to its merge with a pass of its check before the merge at
@@ -1349,7 +1340,7 @@ func newPersonClosedMergeRig(t *testing.T) (*doneByChecksRig, *atomic.Bool) {
 // with a passing after-merge result that Dispatch can read but the daemon has not fetched yet.
 // The done queues the close's message, and the close suspends its claims. Wait for both before
 // returning the closed production check and the result that let Dispatch accept the close.
-func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string, holdReads *atomic.Bool) (record.ProductionCheck, string) {
+func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) (record.ProductionCheck, string) {
 	t := r.t
 	t.Helper()
 	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
@@ -1377,11 +1368,11 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string, holdReads *a
 	if check.Open() || check.Outcome != record.CheckRecorded || check.Generation != 1 || check.Number != doneByChecksPull || check.MergeSHA != doneByChecksMergeCommit {
 		t.Fatalf("%s's production check after its pass is %+v, want generation 1's closed recorded at #%d and %s", issue, check, doneByChecksPull, doneByChecksMergeCommit)
 	}
-	holdReads.Store(true)
+	r.heldOutbox.hold(issue, record.OutboxKindCloseRead)
 	pass := r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
-	holdReads.Store(false)
+	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseRead)
 	r.awaitCloseMessage(issue)
 	r.awaitNoRoleHolders(issue)
 	return check, pass
@@ -1782,10 +1773,10 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 // it; no daemon prompt carries that hint itself.
 func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
 	t.Parallel()
-	r, holdReads := newPersonClosedMergeRig(t)
+	r := newPersonClosedMergeRig(t)
 	key := r.key
 	branch := claim.IssueBranch(key)
-	closedByAPersonAfterItsMerge(r, key, holdReads)
+	closedByAPersonAfterItsMerge(r, key)
 	pool := r.st.Pool()
 	recordOutboxWrites(t, pool)
 	writes := len(r.standIn.refWritesOf(branch))
