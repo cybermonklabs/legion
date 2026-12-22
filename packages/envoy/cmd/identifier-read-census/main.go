@@ -1932,8 +1932,9 @@ const (
 )
 
 // opensTable reports whether text, which a call passes for a parameter, holds a part the census
-// cannot read where a table is named: after FROM, JOIN, INTO or UPDATE, or first in the text, which
-// names a table where the text is a from-list.
+// cannot read where a table is named: after FROM, JOIN, INTO, UPDATE, USING or a comma that
+// continues a FROM list (unreadTableParts), or first in the text, which names a table where the
+// text is a from-list.
 func opensTable(text string) bool {
 	return len(unreadTableParts(text)) > 0 || leadingUnread.MatchString(text)
 }
@@ -2048,7 +2049,7 @@ func (r *renderer) assigned(sc renderScope, local *types.Var, given []string) []
 	var results []callResult
 	empty, unreadable := false, false
 	is := func(e ast.Expr) bool {
-		id, ok := e.(*ast.Ident)
+		id, ok := ast.Unparen(e).(*ast.Ident)
 		return ok && sc.info.ObjectOf(id) == local
 	}
 	ast.Inspect(sc.body, func(n ast.Node) bool {
@@ -3096,10 +3097,11 @@ func classify(s statement, columns map[string]map[string]bool) []site {
 	return out
 }
 
-// completedName is a name written where a table is named that a part the census cannot read
-// completes (its start, and the name characters after the part), or that ends a text, which the
-// code can complete when it writes the next.
-var completedName = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)(?:(⟨[^⟩]*⟩)([a-z0-9_]*)|$)`)
+// completedName is a name written where a table is named, after a word that names the place or a
+// comma that continues a FROM list (fromListComma), that a part the census cannot read completes
+// (its start, and the name characters after the part), or that ends a text, which the code can
+// complete when it writes the next.
+var completedName = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)(?:(⟨[^⟩]*⟩)([a-z0-9_]*)|$)`)
 
 // completions is, by "completed" and each name completed at run time in a text of s (completedName),
 // with … where the run-time part stands, the schema tables it can complete to: those whose names
@@ -3111,8 +3113,14 @@ func completions(s statement, columns map[string]map[string]bool) map[string][]s
 	texts := append([]string{s.text}, strings.Split(s.variants, variantSep)...)
 	texts = append(texts, strings.Split(s.own, variantSep)...)
 	for _, text := range slices.Compact(slices.Sorted(slices.Values(texts))) {
-		for _, m := range completedName.FindAllStringSubmatch(text, -1) {
-			start, part, end := strings.ToLower(m[1]), m[2], strings.ToLower(m[3])
+		for _, loc := range completedName.FindAllStringSubmatchIndex(text, -1) {
+			if text[loc[2]] == ',' && !fromListComma(text[:loc[2]]) {
+				continue
+			}
+			start, part, end := strings.ToLower(text[loc[4]:loc[5]]), "", ""
+			if loc[6] >= 0 {
+				part, end = text[loc[6]:loc[7]], strings.ToLower(text[loc[8]:loc[9]])
+			}
 			if part == "" {
 				defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(start) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
 				if columns[start] != nil || defines.MatchString(text) {
@@ -3329,21 +3337,72 @@ var operandBefore = map[string]bool{
 	"from": true, "join": true, "into": true, "update": true, "with": true, "recursive": true,
 }
 
-// unreadTablePart is a part the census could not read written where a table is named, with the
-// name characters that follow it, and its source.
-var unreadTablePart = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
+// unreadTablePart is a part the census could not read written where a table is named, after a word
+// that names the place or a comma that continues a FROM list (fromListComma), with the name
+// characters that follow it, and its source.
+var unreadTablePart = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
 
 // unreadTableParts is the source of each part of text the census could not read where a table is
 // named, but of a name text itself defines as a common table expression, which reads no table.
 func unreadTableParts(text string) []string {
 	var out []string
-	for _, m := range unreadTablePart.FindAllStringSubmatch(text, -1) {
-		defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(m[1]) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
+	for _, loc := range unreadTablePart.FindAllStringSubmatchIndex(text, -1) {
+		if text[loc[2]] == ',' && !fromListComma(text[:loc[2]]) {
+			continue
+		}
+		named := text[loc[4]:loc[5]]
+		defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(named) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
 		if !defines.MatchString(text) {
-			out = append(out, m[2])
+			out = append(out, text[loc[6]:loc[7]])
 		}
 	}
 	return out
+}
+
+// fromListComma reports whether a comma that follows before continues a FROM list or the USING
+// list of a DELETE or a MERGE: read back over the comma's own depth of parentheses and past each
+// quoted literal and unread part, its clause is FROM, JOIN, USING or the ON of a join, not that of
+// DISTINCT ON.
+func fromListComma(before string) bool {
+	s := strings.ToLower(placeholder.ReplaceAllString(before, " "))
+	depth := 0
+	for i := len(s) - 1; i >= 0; i-- {
+		switch c := s[i]; {
+		case c == '\'':
+			open := strings.LastIndexByte(s[:i], '\'')
+			if open < 0 {
+				return false
+			}
+			i = open
+		case c == ')':
+			depth++
+		case c == '(':
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case isWordByte(c):
+			start := i
+			for start > 0 && isWordByte(s[start-1]) {
+				start--
+			}
+			word := s[start : i+1]
+			i = start
+			if depth > 0 {
+				continue
+			}
+			switch word {
+			case "from", "join", "using":
+				return true
+			case "on":
+				return lastWord.FindString(strings.TrimRight(s[:start], " \t\r\n")) != "distinct"
+			case "select", "where", "group", "having", "order", "by", "limit", "offset", "fetch", "set",
+				"values", "returning", "window", "into", "with", "union", "intersect", "except":
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // partTexts is s read by the part rule, where a text of s's last reading (readingTexts) reads a
@@ -3955,8 +4014,11 @@ func quoted(before string) bool {
 }
 
 // sqlCode is s with each single-quoted string (the backslash escapes of one written E'...' among
-// them), dollar-quoted string and comment a space and each double-quoted name its name, so the
-// words left are the SQL's own; open reports whether s ends inside a single-quoted string.
+// them), dollar-quoted string and comment a space and each double-quoted name its name between
+// spaces, so the words left are the SQL's own. A quote, a comment or a dollar quote s does not
+// close is no literal to it: the rest of s stays as it is written, since the text the code sends
+// can close it, so no word after it is dropped; open reports whether s ends inside a single-quoted
+// string.
 func sqlCode(s string) (code string, open bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -3971,6 +4033,7 @@ func sqlCode(s string) (code string, open bool) {
 				}
 			}
 			if j >= len(s) {
+				b.WriteString(rest)
 				return b.String(), true
 			}
 			b.WriteByte(' ')
@@ -3978,13 +4041,15 @@ func sqlCode(s string) (code string, open bool) {
 		case s[i] == '"':
 			end := strings.IndexByte(rest[1:], '"')
 			if end < 0 {
+				b.WriteString(rest)
 				return b.String(), false
 			}
-			b.WriteString(rest[1 : end+1])
+			b.WriteString(" " + rest[1:end+1] + " ")
 			i += end + 1
 		case strings.HasPrefix(rest, "--"):
 			end := strings.IndexByte(rest, '\n')
 			if end < 0 {
+				b.WriteString(rest)
 				return b.String(), false
 			}
 			b.WriteByte(' ')
@@ -3992,6 +4057,7 @@ func sqlCode(s string) (code string, open bool) {
 		case strings.HasPrefix(rest, "/*"):
 			end := strings.Index(rest[2:], "*/")
 			if end < 0 {
+				b.WriteString(rest)
 				return b.String(), false
 			}
 			b.WriteByte(' ')
@@ -4000,6 +4066,7 @@ func sqlCode(s string) (code string, open bool) {
 			tag := dollarTag.FindString(rest)
 			end := strings.Index(rest[len(tag):], tag)
 			if end < 0 {
+				b.WriteString(rest)
 				return b.String(), false
 			}
 			b.WriteByte(' ')
