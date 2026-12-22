@@ -463,8 +463,9 @@ export interface ReadTrade {
  * actor; and the proof is signed with the sign-in's box key, because the broker binds the sign-in
  * to that key's thumbprint and a trade with any other key would be a new sign-in, which a revoke
  * of this one does not reach. It trades under `own`, else under {@link signInSessionName}, and
- * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and the broker holds a
- * name for one identity, so it would refuse the person. Go's own person trades ask under
+ * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and while the broker
+ * admits a person signed in on the machine under a name the machine holds, a person's trade there
+ * first would hold the name for that person and refuse the machine its own. Go's own person trades ask under
  * `SessionFor` alone; this client asks under the caller's own session where it has one, since
  * the Envoy listener holds a session's writes to the session its token names
  * (`packages/envoy/cmd/listener/brokerauth.go`, `sessionNotBound`). It leaves
