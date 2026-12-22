@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -39,10 +40,10 @@ func replaySpec(t *testing.T, logs *lockedBuffer, feed *dispatchFeed) ConsumerSp
 }
 
 // giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, counted as the daemon's own
-// pool is (countedFixturePool), applying with handlers.
+// pool is (testpg.ForProject), applying with handlers.
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: countedFixturePool(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
+	giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -186,7 +187,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	raw := migratedPool(t)
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)
 	spec.AckWait = testwait.Remaining(t)
@@ -195,7 +196,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 		prepared.Add(1)
 		return issue, nil
 	}
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -425,7 +426,7 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 			if !given.StoredAt.Before(current) {
 				t.Fatalf("the record's message was stored at %s, want it before the current stream's creation at %s", given.StoredAt, current)
 			}
-			giveUps, err := NewGiveUps(Records{Pool: countedFixturePool(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
+			giveUps, err := NewGiveUps(Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
 				&keysHandler{})
 			if err != nil {
 				t.Fatalf("NewGiveUps: %v", err)

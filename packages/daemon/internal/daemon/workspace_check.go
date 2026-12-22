@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -261,8 +261,8 @@ func readPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork, fai
 // releaseConfirmationNow is the confirmation that lets an act over issue's pod pod go on where the
 // check's read found no path of that pod that can read the workspace, and whether one does: the
 // newest confirmation of pod that holds against the issue's claims and decline now
-// (store.Store.PodReleaseConfirmationNow), read in ctx's transaction, which holds the lifecycle
-// serializer. Only a check that names the pod it was queued over, the pod the read names, can go
+// (store.Store.PodReleaseConfirmationNow), read in ctx's transaction, which holds the project
+// barrier. Only a check that names the pod it was queued over, the pod the read names, can go
 // on by one: a confirmation over a pod the pass could not name may let the act take another pod's
 // disk (pods.IdleDecline.Confirmed reads it so too).
 func (r *outbox) releaseConfirmationNow(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, pod string) (store.PodReleaseConfirmation, bool, error) {
@@ -336,10 +336,10 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 // alone, and the confirmation records there that it let the close through
 // (useReleaseConfirmation), whatever the suspension then takes.
 //
-// The check takes the lifecycle serializer (treelifecycle.Serialize) before it touches a row of the
+// The check takes the project barrier (store.TransactScoped) before it touches a row of the
 // issue, as every writer of the issue's lifecycle does: a clean read that deleted the decline row
-// before ReleaseIdleIssueTx took the serializer would hold that row while waiting for the serializer,
-// and a decline written under the serializer by the lane that holds the row now would wait for that
+// before ReleaseIdleIssueTx took the barrier would hold that row while waiting for the barrier,
+// and a decline written under the barrier by the lane that holds the row now would wait for that
 // row, a deadlock. The decline itself, and the claim states a launcher's decline names, are read
 // before the transaction.
 //
@@ -373,12 +373,9 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 			return err
 		}
 	}
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	return store.TransactScoped(ctx, r.trees.Pool(), "check a left pod's workspace", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		// A read that found no reader goes on as a clean read where a person's confirmation of
-		// that very pod holds now, read under the serializer this transaction holds.
+		// that very pod holds now, read under the barrier this transaction holds.
 		var confirmed store.PodReleaseConfirmation
 		var byConfirmation bool
 		if noReader != nil {
@@ -1073,26 +1070,21 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // which names the read: its scope, the pod it was made in and what it found (workspaceRead.attrs).
 //
 // A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
-// transaction first, under the lifecycle serializer. Where a person's confirmation of that pod
-// holds (releaseConfirmationNow), the release can go on by that authorization. It is not evidence
-// of a clean read of every head, so a pause stop's fence still refuses the teardown. While the
-// machine of a claim of the issue is in a decision, which can be a pause's stop it has not
-// published, the check decides nothing and its row runs again on the outbox's backoff
-// (checkDecidingWait), as the teardown does (teardownDecidingWait): a decline there would turn a
-// confirmation that holds into a recorded decline of the pod.
+// transaction first, under the project barrier the transaction holds. Where a person's
+// confirmation of that pod holds (releaseConfirmationNow), the release can go on by that
+// authorization. It is not evidence of a clean read of every head, so a pause stop's fence still
+// refuses the teardown. While the machine of a claim of the issue is in a decision, which can be
+// a pause's stop it has not published, the check decides nothing and its row runs again on the
+// outbox's backoff (checkDecidingWait), as the teardown does (teardownDecidingWait): a decline
+// there would turn a confirmation that holds into a recorded decline of the pod.
 // Otherwise the decline is recorded with the read's record and its two notices (noReaderDecline).
 func (r *outbox) declineRelease(ctx context.Context, issue string, checkRow int64, payload record.IssueWorkspaceCheck, liveRoles bool, read workspaceRead) error {
 	decline, hold, why, err := r.declineFor(ctx, issue, payload, liveRoles, read)
 	if err != nil {
 		return err
 	}
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, r.trees.Pool(), "decline a release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if decline.NoReader != nil {
-			// The serializer comes before the decline row is touched, as in every writer of the
-			// issue's lifecycle (checkLeftPodWorkspace says why).
-			if err := treelifecycle.Serialize(ctx, tx); err != nil {
-				return err
-			}
 			confirmed, ok, err := r.releaseConfirmationNow(ctx, issue, payload, decline.PodUID)
 			if err != nil {
 				return err

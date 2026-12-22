@@ -10,9 +10,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -523,12 +522,12 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // NoteConfirmedIssueReleaseTx records that explicit no-reader confirmation let the release's
 // workspace check proceed, on the teardown row of the current mark that holds checkRow. The
 // caller is in the check's transaction and supplies the pod and owed stops in fence, with
-// AllHeadsClean false. The serializer and the mark's update lock precede the fence's issue pause
-// lock, in the same order as CommitIssueRelease. A stale check, a release already committed or
-// taken, a stop covering the pod or a missing teardown row returns false; the caller must not
+// AllHeadsClean false. The project barrier and the mark's update lock precede the fence's issue
+// pause lock, in the same order as CommitIssueRelease. A stale check, a release already committed
+// or taken, a stop covering the pod or a missing teardown row returns false; the caller must not
 // consume the confirmation or forget its decline unless this returns true.
 func NoteConfirmedIssueReleaseTx(ctx context.Context, tx pgx.Tx, project, issue string, checkRow int64, fence PauseStopFence) (bool, error) {
-	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for update`,
@@ -555,7 +554,7 @@ func NoteConfirmedIssueReleaseTx(ctx context.Context, tx pgx.Tx, project, issue 
 }
 
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short
-// transaction under the shared serializer. It is ReleaseOver for a row the release's mark does
+// transaction under the project barrier. It is ReleaseOver for a row the release's mark does
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
 // already resumed what it suspended, and one that finished, whose pod is gone.
 //
@@ -613,14 +612,14 @@ func (s *Store) IssueRelease(ctx context.Context, project string, release IssueR
 // every head of that pod's disk clean, and the stops the claims' machines owe the store), and a
 // stop that covers the pod, a stopped row or an owed stop alike, cancels the release with
 // ReleaseCausePauseStopped and commits nothing, where every other read would let it act. The
-// transaction locks the mark `for update` right after the serializer, before it reads it, and
-// takes the issue's pause lock only after that, just before the read of the stops: a pause's stop
-// takes the mark `for share` and then that lock (internal/daemon's projectPause.stopTx), so the
-// two never wait on each other in a cycle. A stop whose transaction committed before this read
-// cancels the release; a stop that holds the mark first is waited for and then read; and a stop
-// that comes after the mark was locked waits for the commit and finds the release committed, which
-// it cannot undo. A mark already committed or recorded acts whatever the stops say, since the
-// runtime may have taken the pod.
+// transaction locks the mark `for update` right after the project barrier, before it reads it,
+// and takes the issue's pause lock only after that, just before the read of the stops: a pause's
+// stop takes the mark `for share` and then that lock (internal/daemon's projectPause.stopTx), so
+// the two never wait on each other in a cycle. A stop whose transaction committed before this
+// read cancels the release; a stop that holds the mark first is waited for and then read; and a
+// stop that comes after the mark was locked waits for the commit and finds the release committed,
+// which it cannot undo. A mark already committed or recorded acts whatever the stops say, since
+// the runtime may have taken the pod.
 func (s *Store) CommitIssueRelease(ctx context.Context, project string, release IssueReleased, fence PauseStopFence, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
 	return s.issueRelease(ctx, project, release, outOfWorkflow, &fence)
 }
@@ -631,11 +630,8 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		if commit != nil {
 			if _, err := tx.Exec(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for update`,
 				project, release.Issue); err != nil {
