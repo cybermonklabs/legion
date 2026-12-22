@@ -88,7 +88,6 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
