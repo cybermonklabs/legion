@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -506,7 +507,10 @@ const steadyWrites = 1000
 // sequence once, and the reader reaches that sequence while later writes keep the stream's tail
 // ahead of every delivery. Every chunk crossing the owner's connection takes 300 ms each way, so
 // the reader's deliveries trail the leader's tail while another session writes its presence each
-// 20 ms; the owner's check ends before steadyWrites such writes have been stored.
+// 20 ms. The check begins while the reader's pulls of one delivery are held back, so the reader
+// stands below the last sequence the check reads and the check waits for it; the pulls cross once
+// the reader has reset its durable for that wait. The owner's check ends before steadyWrites such
+// writes have been stored.
 func TestAnAbsenceCheckEndsUnderSteadyPresenceWrites(t *testing.T) {
 	w := startWorld(t)
 	const partitions = 2
@@ -514,7 +518,8 @@ func TestAnAbsenceCheckEndsUnderSteadyPresenceWrites(t *testing.T) {
 	w.putPresence(t, steady, "instance-a")
 	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
 	proxy.SetLatency(600 * time.Millisecond)
-	reader, err := owner.ReadPresence(testnats.Context(t), partitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{})
+	durable := scan.ReaderDurable(native.PresenceBucket, 0)
+	reader, err := owner.ReadPresence(testnats.Context(t), partitions, durable, store.ReaderPosition{})
 	if err != nil {
 		t.Fatalf("the owner's presence reader: %v", err)
 	}
@@ -548,17 +553,39 @@ func TestAnAbsenceCheckEndsUnderSteadyPresenceWrites(t *testing.T) {
 		n := stored.Load()
 		return n, n >= 25
 	})
-	_, err = reader.CheckAbsence(testnats.Context(t), core, time.Now())
-	ended := stored.Load()
+	// A reader that takes the last sequence the check reads before the check waits for it ends the
+	// check at once, whatever the check does after each delivery.
+	held := proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT.KV_"+native.PresenceBucket+"."+durable, `"batch":1`)
+	testwait.Receive(t, "a pull of the reader, held back", held.Held())
+	proxy.TakeSubjects(t)
+	type answer struct {
+		err    error
+		stored int64
+	}
+	checks := make(chan answer, 1)
+	go func() {
+		_, err := reader.CheckAbsence(testnats.Context(t), core, time.Now())
+		checks <- answer{err, stored.Load()}
+	}()
+	// A reader resets its durable after a pull with no delivery only while it stands below a last
+	// sequence the leader answered (store's reader.behind): the one the check waits for, since the
+	// reader reads its bucket's stream itself only each minute or at a restore signal.
+	reset := "$JS.API.CONSUMER.RESET.KV_" + native.PresenceBucket + "." + durable
+	testwait.Until(t, "the reader's reset of its durable while the check waits", func() (bool, bool) {
+		waits := slices.Contains(proxy.TakeSubjects(t), reset)
+		return waits, waits
+	})
+	held.Release()
+	check := testwait.Receive(t, "the absence check", checks)
 	close(stop)
 	if err := testwait.Receive(t, "the steady presence writes to stop", written); err != nil {
 		t.Fatalf("a steady presence write: %v", err)
 	}
-	if err != nil {
-		t.Fatalf("the absence check: %v", err)
+	if check.err != nil {
+		t.Fatalf("the absence check: %v", check.err)
 	}
-	if ended >= steadyWrites {
-		t.Fatalf("the absence check ended only once the %d steady presence writes had stopped", ended)
+	if check.stored >= steadyWrites {
+		t.Fatalf("the absence check ended only once the %d steady presence writes had stopped", check.stored)
 	}
 }
 
