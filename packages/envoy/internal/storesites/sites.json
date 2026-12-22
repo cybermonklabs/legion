@@ -161,6 +161,11 @@
       ],
       "excluded": [
         {
+          "setting": "ENVOY_CONSUMER_NAMES",
+          "value": "fresh",
+          "reason": "its production grant (natsgrant.Dispatch) refuses the selection bucket's read, which a fresh start needs, so that start stops"
+        },
+        {
           "setting": "ENVOY_EDGE_PROJECTS",
           "value": "<set>",
           "reason": "the edge listener's mode, which no process of R1 runs"
