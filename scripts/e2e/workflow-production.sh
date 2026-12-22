@@ -275,7 +275,7 @@ EOF
 }
 rule_13_check() {
   cases_text <<'EOF'
-:::check{#rule-13-numbered when="before_merge" run="cd @CASES@ && grep -q '^#  13\. a .tar. stage' .github/scripts/check-ci-images.sh && grep -q '# Rule 13: hold the entire path' .github/scripts/check-ci-images.sh && test $(grep -c '^echo .case: rule 13 — ' .github/scripts/check-ci-images.test.sh) -eq 2 && grep -q '^Rule 13 of the same check' .github/ci-notes/ci-job-worker-image.md && grep -q '^#  12\. a constant a loader' .github/scripts/check-ci-images.sh" negative_control="The same command on main before this issue's work fails."}
+:::check{#rule-13-numbered when="before_merge" run="(cd @CASES@ || exit; grep -q '^#  13\. a .tar. stage' .github/scripts/check-ci-images.sh || exit; grep -q '# Rule 13: hold the entire path' .github/scripts/check-ci-images.sh || exit; test $(grep -c '^echo .case: rule 13 — ' .github/scripts/check-ci-images.test.sh) -eq 2 || exit; grep -q '^Rule 13 of the same check' .github/ci-notes/ci-job-worker-image.md || exit; grep -q '^#  12\. a constant a loader' .github/scripts/check-ci-images.sh)" negative_control="The same command on main before this issue's work fails."}
 The tar-stage rule is 13 in the rule list, its comment, both test case names and the worker-image note, and the loaded-constants rule is still 12.
 :::
 EOF
@@ -289,7 +289,7 @@ EOF
 }
 maintenance_check() {
   cases_text <<'EOF'
-:::check{#maintenance-off when="before_merge" run="grep -q 'config maintenance.auto false' @CASES@/.github/scripts/cache-superseded.sh && bash @CASES@/.github/scripts/cache-superseded.test.sh" negative_control="The grep on main before this issue's work fails."}
+:::check{#maintenance-off when="before_merge" run="(grep -q 'config maintenance.auto false' @CASES@/.github/scripts/cache-superseded.sh || exit; bash @CASES@/.github/scripts/cache-superseded.test.sh)" negative_control="The grep on main before this issue's work fails."}
 cache-superseded.sh turns off automatic maintenance in its repository, and its test, which checks the fetch's trace for a maintenance launch, passes.
 :::
 EOF
