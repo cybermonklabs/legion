@@ -1854,11 +1854,12 @@ func TestForkInheritsTheSourceToolBound(t *testing.T) {
 	c := r.dialStdio()
 	c.initializePlain()
 	source := c.newSession()
+	advertised := []event.ToolSpec{
+		{Name: "notes", Schema: json.RawMessage(`{}`)},
+		{Name: "history", Schema: json.RawMessage(`{}`)},
+	}
 	r.write(source, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: event.MethodOpen, WindowHead: &event.WindowHead{Tools: []event.ToolSpec{
-			{Name: "notes", Schema: json.RawMessage(`{}`)},
-			{Name: "history", Schema: json.RawMessage(`{}`)},
-		}},
+		Method: event.MethodOpen, WindowHead: &event.WindowHead{Tools: advertised},
 	}))
 	r.write(source, forkDocs(t, 1)...)
 	fork := func(sid uuid.UUID, cursor string, keep []string) (uuid.UUID, error) {
@@ -1873,6 +1874,30 @@ func TestForkInheritsTheSourceToolBound(t *testing.T) {
 		}
 		return uuid.MustParse(string(resp.SessionId)), nil
 	}
+	assertBound := func(id uuid.UUID, where string, keep []string) {
+		t.Helper()
+		snap, err := r.log.Load(r.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snap.Head.Spec.Fork.Keep; got == nil || !slices.Equal(got, keep) {
+			t.Fatalf("fork %s regained tools: recorded keep %v (nil=%v), want %v", where, got, got == nil, keep)
+		}
+		cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(cp.WindowHead.Tools, advertised, func(a, b event.ToolSpec) bool { return a.Name == b.Name }) {
+			t.Fatalf("fork rewrote the advertised tool list: %v", cp.WindowHead.Tools)
+		}
+		if len(cp.AfterItems) == 0 {
+			t.Fatal("nested fork did not carry a tool restriction marker")
+		}
+		allowed, ok := cp.AfterItems[len(cp.AfterItems)-1].AllowedTools()
+		if !ok || !slices.Equal(allowed, keep) {
+			t.Fatalf("fork %s opens with tools %v, want %v", where, allowed, keep)
+		}
+	}
 	for _, keep := range [][]string{{"history"}, {}} {
 		restricted, err := fork(source, "after:2", keep)
 		if err != nil {
@@ -1884,27 +1909,7 @@ func TestForkInheritsTheSourceToolBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			snap, err := r.log.Load(r.ctx, nested)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := snap.Head.Spec.Fork.Keep; got == nil || !slices.Equal(got, keep) {
-				t.Fatalf("fork at %s recorded keep %v (nil=%v), want %v; compaction would lose the tool bound", cursor, got, got == nil, keep)
-			}
-			cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.EqualFunc(cp.WindowHead.Tools, []string{"notes", "history"}, func(a event.ToolSpec, b string) bool { return a.Name == b }) {
-				t.Fatalf("fork rewrote the advertised tool list: %v", cp.WindowHead.Tools)
-			}
-			if len(cp.AfterItems) == 0 {
-				t.Fatal("nested fork did not carry a tool restriction marker")
-			}
-			allowed, ok := cp.AfterItems[len(cp.AfterItems)-1].AllowedTools()
-			if !ok || !slices.Equal(allowed, keep) {
-				t.Fatalf("fork at %s opens with tools %v, want %v", cursor, allowed, keep)
-			}
+			assertBound(nested, "at "+cursor, keep)
 		}
 		narrowed, err := fork(restricted, "after:2", []string{"notes"})
 		if err != nil {
@@ -1914,6 +1919,17 @@ func TestForkInheritsTheSourceToolBound(t *testing.T) {
 		if err != nil || h.Spec.Fork == nil || h.Spec.Fork.Keep == nil || len(h.Spec.Fork.Keep) != 0 {
 			t.Fatalf("asking for a withdrawn tool left authority %v, %v; want no tools", h.Spec.Fork, err)
 		}
+		// Exercise the persisted bound independently: the soft checkpoint has no marker,
+		// and its advertised tools intentionally include names outside the bound.
+		r.write(restricted, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+			Method: event.MethodSoft, CoversToSeq: 3, WindowHead: &event.WindowHead{Tools: advertised},
+			WindowItems: []event.Item{forkText(event.RoleUser, "summary")},
+		}))
+		compacted, err := fork(restricted, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertBound(compacted, "after soft compaction", keep)
 	}
 	// An older cursor cannot restore a tool that the source's current window no longer offers.
 	r.write(source, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
