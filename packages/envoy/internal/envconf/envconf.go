@@ -7,7 +7,7 @@
 //
 // The environment is handed in rather than read here, so each program keeps its own one reader
 // of it: the listener's os.LookupEnv, and Dispatch's settings table, which is the only place
-// Dispatch reads its environment (cmd/dispatch/settings.go, TestNoReaderBypassesTheSettingsTable).
+// Dispatch reads its environment (cmd/dispatch/settings.go).
 package envconf
 
 import (

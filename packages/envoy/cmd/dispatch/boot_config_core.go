@@ -345,7 +345,7 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 // two settings, their compiled defaults, a warning and the default for a value no duration can
 // be read from, and a refusal to start for one that is not positive. It hands the helper the
 // settings table's own lookup, so Dispatch still reads its environment in one place
-// (settings.go, TestNoReaderBypassesTheSettingsTable).
+// (settings.go).
 //
 // Both processes judge the same holder, so both carry the same values. Dispatch left to the
 // compiled windows calls a holder gone whose horizon the deployment raised, counts its role

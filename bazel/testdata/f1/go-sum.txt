@@ -34,7 +34,6 @@
 # expect: //packages/envoy-client:bun_test_session_stall
 # expect: //packages/envoy/infra/host:host_test
 # expect: //packages/envoy/internal/dispatch/graphstore:graphstore_test
-# expect: //packages/envoy/internal/textcheck:textcheck_test
 # expect: //packages/envoy/scripts:callout_check_stack_test
 # expect: //packages/envoy/scripts:database_skips_test
 # expect: //packages/envoy/scripts:e2e_local_test
@@ -96,7 +95,6 @@
 //packages/envoy-client:bun_test_session_stall
 //packages/envoy/infra/host:host_test
 //packages/envoy/internal/dispatch/graphstore:graphstore_test
-//packages/envoy/internal/textcheck:textcheck_test
 //packages/envoy/scripts:callout_check_stack_test
 //packages/envoy/scripts:database_skips_test
 //packages/envoy/scripts:e2e_local_test

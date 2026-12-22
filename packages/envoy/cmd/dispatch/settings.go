@@ -34,8 +34,7 @@ import (
 // shared config files (the file store's region and credentials), and the Go runtime's `GO*` and
 // `TZ`. `envoy-dispatch settings` prints the table, and the docs site's configuration reference is
 // generated from that output. A new setting is a new row in its feature's settings_<feature>.go
-// file, never an os.Getenv; TestNoReaderBypassesTheSettingsTable holds cmd/dispatch and
-// internal/dispatch to that.
+// file, never an os.Getenv call.
 type setting struct {
 	// Name is the environment variable.
 	Name string

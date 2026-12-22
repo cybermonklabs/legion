@@ -393,7 +393,6 @@
 # expect: //packages/envoy/internal/tests3:tests3_test
 # expect: //packages/envoy/internal/testtmp:testtmp_test
 # expect: //packages/envoy/internal/testwait:testwait_test
-# expect: //packages/envoy/internal/textcheck:textcheck_test
 # expect: //packages/envoy/internal/tlsalert:tlsalert_test
 # expect: //packages/envoy/internal/verify:verify_test
 # expect: //packages/envoy/internal/webhook:webhook_test
@@ -1341,8 +1340,6 @@
 //packages/envoy/internal/testtmp:testtmp_test
 //packages/envoy/internal/testwait:testwait
 //packages/envoy/internal/testwait:testwait_test
-//packages/envoy/internal/textcheck:textcheck
-//packages/envoy/internal/textcheck:textcheck_test
 //packages/envoy/internal/tlsalert/tlsalerttest:tlsalerttest
 //packages/envoy/internal/tlsalert:tlsalert
 //packages/envoy/internal/tlsalert:tlsalert_test

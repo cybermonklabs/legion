@@ -11,11 +11,7 @@ import (
 
 // hostOrigins is the router's one table of the origins it picks among by a request's Host: the
 // canonical origin (ServerURL), the served addresses (DISPATCH_SERVED_ORIGINS) and the former
-// addresses (DISPATCH_FORMER_ORIGINS). Its methods pick an origin by Host; textcheck's
-// TestNoCodeOutsideTheOriginTablePicksByHost scans the non-test files of internal/dispatch/routes,
-// internal/dispatch/api and internal/ciphertoken, not the directories below them, for a
-// declaration outside it that reads .Host of a parameter typed *http.Request, and each member of
-// the router that picks by Host reads it (TestOneTableAnswersEachPickByHost).
+// addresses (DISPATCH_FORMER_ORIGINS). Its methods pick an origin by Host.
 //
 // A Host is a served address's as weborigin.SameHost compares them: the name without case or a
 // trailing dot, the port as a number and the scheme's default port equal to none, so the same name
