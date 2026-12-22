@@ -10,7 +10,7 @@ type ForwardRead struct {
 	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`
 	Clean  bool                         `json:"clean,omitempty"`
 	// Previous keeps the decisions of earlier Carry reads to this read's Head.
-	// A new head or base drops the whole observation.
+	// A new head or base drops those decisions, not the report waiting on a read.
 	Previous map[string]bool `json:"previous,omitempty"`
 	Rerun    *ForwardRerun   `json:"rerun,omitempty"`
 }

@@ -79,11 +79,32 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
 	}
-	// Do not let a queued comparison become current again after a head or target changes
-	// and returns to its old value. Check the observation too: callers hold pr by value.
-	if read := pr.ForwardRead; read != nil && (read.Head != pr.HeadSHA || read.BaseBranch != pr.Base ||
-		recorded != nil && (recorded.HeadSHA != pr.HeadSHA || recorded.Base != pr.Base)) {
+	// A head or base change invalidates the old answer and outbox ID, but not a report
+	// waiting for that answer. Retarget from the recorded observation, never from a
+	// caller's copy of it.
+	if recorded != nil && (recorded.HeadSHA != pr.HeadSHA || recorded.Base != pr.Base) {
 		pr.ForwardRead = nil
+		if read := recorded.ForwardRead; read != nil && read.Rerun != nil && read.Answer == nil &&
+			recorded.State == record.PullRequestOpen && pr.State == record.PullRequestOpen &&
+			recorded.Issue == pr.Issue && read.Task == pr.Task && read.Repo == pr.Repo && read.Number == pr.Number &&
+			read.Head == recorded.HeadSHA && read.BaseBranch == recorded.Base &&
+			pr.HeadSHA != "" && pr.Base != "" {
+			issue, err := e.store.Issue(ctx, tx, pr.Issue)
+			if err != nil {
+				return err
+			}
+			if issue != nil && issue.Generation == read.Generation {
+				if err := e.requeueForwardRerun(ctx, tx, &pr, read); err != nil {
+					return err
+				}
+			}
+		}
+	} else if read := pr.ForwardRead; read != nil && (read.Head != pr.HeadSHA || read.BaseBranch != pr.Base) {
+		// A second write of an older copy must not erase a read just retargeted above.
+		pr.ForwardRead = nil
+		if recorded != nil && recorded.ForwardRead != nil && recorded.ForwardRead.Rerun != nil {
+			pr.ForwardRead = recorded.ForwardRead
+		}
 	}
 	// A pull request new to the record is a new pull request of its issue, and it ends the slot
 	// binding of an approval of another pull request (endsSlotBinding). A row found is this pull

@@ -2451,15 +2451,16 @@ A hold or a landed queued for such a role before the restart that dropped it is 
 restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
 delivers it` with `why` naming `the deployment no longer defines the role <role>`, and the role's
 released claim is not woken.
-A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
-only on a run from before the retro moved beside the merge), that names a head a merge
-forward replaced, the head an earlier merge forward replaced included, or that names no head once
-a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
-keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`. Finish an open
-step at the new head. A completion of a phase the issue has already left is
-recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A forward merge of `main` keeps a recorded
-review verdict. Do not submit a second completion. A red check sends nothing back from anywhere.
+A completion at a head an ordinary step's forward merge replaced, or with no head after that
+merge landed, gets `HANDOFF_HEAD_MERGED_FORWARD`. Finish that step at the new head. Repeating a
+recorded refusal returns `HANDOFF_ALREADY_RECORDED`. A tester or reviewer running a step again
+can instead get a pending comparison refusal. End the turn without changing the report. Legion
+retries the comparison if it cannot decide and follows any later move of the head or change of
+the base. It tells the worker to retry the same report if the earlier head still counts. If the
+comparison finds new work, Legion starts the stale steps again. For a completion behind its phase
+entry, see [Concepts](/legion/legion/concepts/#review-signalling). A forward merge of `main` keeps
+a recorded review verdict. Do not submit a second completion. A red check sends nothing back
+from anywhere.
 
 That refusal compares heads by name, so one completion at `step` escapes it. A role of a type other
 than `review` reports the commit its workspace stands on, `@-`. When that role made a commit of its own on

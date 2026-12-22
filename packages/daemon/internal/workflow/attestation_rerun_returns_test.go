@@ -145,11 +145,16 @@ func TestPassedTaskRerunAcceptsRewrittenOwnHead(t *testing.T) {
 func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		carries bool
+		name         string
+		carries      bool
+		beforeAnswer string
 	}{
 		{name: "only_merges_of_main", carries: true},
 		{name: "comparison_finds_new_work"},
+		{name: "a_second_forward_merge", carries: true, beforeAnswer: "head"},
+		{name: "an_undecided_answer", carries: true, beforeAnswer: "undecided"},
+		{name: "a_base_edit_while_the_reviewer_waits", carries: true, beforeAnswer: "base"},
+		{name: "a_lingering_tree_does_not_discard_the_read", carries: true, beforeAnswer: "linger"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const work, original, readHead, moved = "work", "head-work", "implementation-two", "head-moved"
@@ -256,6 +261,65 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 					t.Fatalf("an answer for a superseded comparison changed the pending review: %+v", held)
 				}
 			}
+			headAt := moved
+			if tc.beforeAnswer == "linger" {
+				seedRecord(t, w.pool, func(tx pgx.Tx) error {
+					ready, err := ForwardMergeReadAt(t.Context(), w.engine.store, tx, w.issue.Key, queued)
+					if ready == nil || err != nil {
+						t.Fatalf("the pending read is not executable before linger: row %+v, error %v", ready, err)
+					}
+					if _, err := tx.Exec(t.Context(), "update issues set linger_until = $1 where key = $2", stepClock, w.issue.Tree); err != nil {
+						return err
+					}
+					ready, err = ForwardMergeReadAt(t.Context(), w.engine.store, tx, w.issue.Key, queued)
+					if ready != nil || err == nil || !strings.Contains(err.Error(), "lingering") {
+						t.Fatalf("the read during linger returned row %+v, error %v; want the executor to retry, not spend the queued read", ready, err)
+					}
+					_, err = tx.Exec(t.Context(), "update issues set linger_until = null where key = $1", w.issue.Tree)
+					return err
+				})
+			} else if tc.beforeAnswer != "" {
+				mark := lastOutboxID(t, w.pool)
+				switch tc.beforeAnswer {
+				case "head":
+					headAt = "head-moved-again"
+					move(moved, headAt, false)
+				case "base":
+					base = "release"
+					mustTake(t, "change only the pull request base", w.apply("base-edited", intake.PullRequestBaseEdited{
+						Repo: pr.Repo, Number: pr.Number, Base: base,
+					}))
+				case "undecided":
+					mustTake(t, "record an unsettled comparison answer", w.apply("unsettled-"+queued.ID, intake.ForwardMergeComputed{
+						Issue: w.issue.Key, Read: queued, Answer: dispatch.ForwardMergeAnswer{From: readHead, To: moved, Reason: "no answer"},
+					}))
+				}
+				held := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number].ForwardRead
+				if held == nil || held.Rerun == nil || held.Rerun.Claim != string(rerun.Claim) ||
+					held.Rerun.Entry != rerun.Entry.Entry || held.From != readHead || held.Head != headAt ||
+					held.BaseBranch != base || held.ID == queued.ID || held.Answer != nil {
+					t.Fatalf("after %s: comparison %+v, want a fresh read from %s to %s on %s for the same entry",
+						tc.beforeAnswer, held, readHead, headAt, base)
+				}
+				found := false
+				for _, payload := range payloadsSince(t, w.pool, mark) {
+					if queued, ok := payload.(record.ForwardMergeRead); ok && queued == held.ForwardMergeRead {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("the replacement comparison was recorded but not queued: %+v", held)
+				}
+				answer(queued, false)
+				current := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number].ForwardRead
+				if current == nil || current.ID != held.ID || current.Answer != nil || w.run(work, 2).Ref != rerun.Ref {
+					t.Fatalf("the stale negative answer changed the run or its new comparison: %+v", current)
+				}
+				queued = held.ForwardMergeRead
+				if tc.beforeAnswer == "head" {
+					clean(headAt, base)
+				}
+			}
 			mark = lastOutboxID(t, w.pool)
 			answer(queued, tc.carries)
 
@@ -295,8 +359,8 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 			pull := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number]
 			if kept.Ref != rerun.Ref || kept.Mark != record.RunEnded || kept.EndCommit != readHead ||
 				after.State != record.TaskPassed || after.Place != before.Place || after.Counts.Pass != before.Counts.Pass ||
-				after.PassedHead != readHead || after.JoinedHead != moved || len(after.Reruns) != 0 ||
-				pull.HeadSHA != moved || pull.Approval == nil || !pull.Approval.Yes || pull.Approval.Head != readHead {
+				after.PassedHead != readHead || after.JoinedHead != headAt || len(after.Reruns) != 0 ||
+				pull.HeadSHA != headAt || pull.Approval == nil || !pull.Approval.Yes || pull.Approval.Head != readHead {
 				t.Fatalf("the retry did not end the original review at %s and keep the task passed: run %+v, task %+v, approval %+v",
 					readHead, kept, after, pull.Approval)
 			}

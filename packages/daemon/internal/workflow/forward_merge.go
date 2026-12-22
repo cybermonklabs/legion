@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/google/uuid"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+var errForwardReadLingering = errors.New("the tree is lingering; the waiting rerun's forward read is still owed")
 
 // ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
 // task's own open pull request at head to, whether only merges of main lead from from to it
@@ -33,6 +36,10 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	attach := false
 	if prior != nil {
+		// A pass can replenish a missing outbox row, but it cannot replace a waiting report.
+		if rerun.Entry == 0 && prior.Rerun != nil {
+			from, rerun = prior.From, *prior.Rerun
+		}
 		if _, kept := prior.Previous[from]; kept || prior.From == from && answerDecided(prior.Answer) {
 			return nil
 		}
@@ -102,6 +109,19 @@ func answerDecided(answer *dispatch.ForwardMergeAnswer) bool {
 	return decided
 }
 
+// requeueForwardRerun follows the report, not the head the daemon last tried to read.
+// The new ID fences an in-flight answer even if the pair did not change.
+func (e *Engine) requeueForwardRerun(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, prior *record.ForwardRead) error {
+	read := prior.ForwardMergeRead
+	read.ID, read.Head, read.BaseBranch = uuid.NewString(), pr.HeadSHA, pr.Base
+	next := &record.ForwardRead{ForwardMergeRead: read, Rerun: prior.Rerun}
+	if read.Head == prior.Head && read.BaseBranch == prior.BaseBranch {
+		next.Previous = prior.Previous
+	}
+	pr.ForwardRead = next
+	return e.enqueue(ctx, tx, pr.Issue, read)
+}
+
 // forwardMergeComputed records the answer. A completed observation is immutable.
 // Only an answer a current rerun's report asked for can wake or replace that run.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
@@ -115,6 +135,12 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 		return intake.Result{}, nil
 	}
 	read := *pr.ForwardRead
+	if read.Rerun != nil && !answerDecided(&fact.Answer) {
+		if err := e.requeueForwardRerun(ctx, tx, pr, &read); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	}
 	read.Answer = &fact.Answer
 	waiter := read.Rerun
 	read.Rerun = nil
@@ -123,7 +149,7 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	if waiter != nil && answerDecided(read.Answer) {
+	if waiter != nil {
 		return intake.Result{}, e.coreEvents.ForwardAnswered(ctx, tx, fact.Issue, read.ID, coreworkflow.ReadForward{
 			Task: read.Task, From: read.From, To: read.Head,
 			Rerun: coreworkflow.ForwardRerun{Place: waiter.Place, Entry: waiter.Entry, Role: waiter.Role, Claim: waiter.Claim},
@@ -137,6 +163,7 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 // writes nothing of the pull request back, and rejects closed, moved-away, superseded and answered
 // observations, including an ABA return to the same head, and, but for a Carry read, observations
 // of an issue that no longer stands in merging.
+// If a rerun is still waiting when its tree lingers, an error keeps the outbox row queued.
 func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, row record.ForwardMergeRead) (*record.PullRequest, error) {
 	return forwardMergeReadAt(ctx, store, tx, store.TaskPullRequestRows, key, row)
 }
@@ -174,8 +201,15 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 	if err != nil || !row.Carry && !record.StandsIn(s.issue, phase.Merging) {
 		return nil, err
 	}
-	if lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree); err != nil || lingers {
+	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
+	if err != nil {
 		return nil, err
+	}
+	if lingers {
+		if pr.ForwardRead.Rerun != nil {
+			return nil, errForwardReadLingering
+		}
+		return nil, nil
 	}
 	return pr, nil
 }

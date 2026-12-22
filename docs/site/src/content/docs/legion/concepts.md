@@ -760,10 +760,13 @@ GitHub enforces any repository rule that requires another approval at the head t
   A version of the plan that removes a task closes that task's pull request, so nobody owes its
   merge forward: a claim whose last run is of that task is asked, held and told nothing at its
   next launch or failure, and the daemon logs a warning naming the issue, the task and the claim.
-  When the merge lands, the phase's worker is told both heads. Before a step has completed,
-  a completion at the replaced head, or at no head, is refused (`HANDOFF_HEAD_MERGED_FORWARD`).
-  Finish the open step at the new head. A completion of a phase the issue has already left is
-  recorded or refused as the next item says. A forward merge
+  When the merge lands, the phase's worker is told both heads. An ordinary open step finishes at
+  the new head. A tester or reviewer running again may still report the head it read. If Legion
+  needs to compare the heads, the worker can end its turn. Legion keeps the comparison pending
+  through later head or base changes. When the comparison confirms that the earlier head still
+  counts, Legion asks the worker to retry the same report. If it finds new work, Legion starts
+  the stale steps again in their existing sessions. A completion of a phase the issue has already
+  left is recorded or refused as the next item says. A forward merge
   of `main` after the reviewer completes keeps the verdict. In `accepting` the architect reads and
   signs off the head the merge left. In `merging` the merger observes the repository's rules,
   including a fresh GitHub approval only where required. A review step not yet run reads the new head.

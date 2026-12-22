@@ -341,6 +341,8 @@ type PullRequest struct {
 	// frozen Clean verdict once, only while the observation still names the open pull request
 	// at its recorded generation, task, repository, number, base and head, the tree does not
 	// linger, and the task stands in merging or the read is a Carry read.
+	// An unanswered rerun report follows the head and base of the same pull request.
+	// A replacement comparison gets a new ID; the old request cannot record its answer.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
@@ -348,8 +350,8 @@ type PullRequest struct {
 	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read;
 	// Engine.forwardMergeComputed, which applies the same fence before recording the answer; and
 	// the workflow core's loader, which gives a read answer to the core as the task's Forward
-	// (a pass stands across merges of main). No observation moves a phase, starts a role
-	// or sends a message by itself; the core's settle reads the answer.
+	// (a pass stands across merges of main). A decided answer also goes to the core
+	// for a waiting rerun, so it can wake or replace that entry.
 	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
