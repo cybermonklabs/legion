@@ -178,11 +178,24 @@ ls_remote() { # <token or "">: whether git's ls-remote of the repository over gi
   [ -z "$1" ] || helper=(-c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$LS_REMOTE_TOKEN"; fi; }; f')
   LS_REMOTE_TOKEN=$1 GIT_TERMINAL_PROMPT=0 GIT_SSL_CAINFO="$PROXY_STANDS_CA_CERT_FILE" \
     git -c http.proxy= -c "http.curloptResolve=github.com:443:$AIRLOCK_GITHUB_PROXIED_ADDRESS" \
-    -c credential.helper= "${helper[@]}" ls-remote "https://github.com/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
+    -c credential.helper= "${helper[@]}" ls-remote "https://github.com/$OWNER/$REPOSITORY.git" 2>"$work/git.err" | grep -q 'refs/heads/main'
 }
 c1_mark=$(calls_count)
 c1_git_minted=no c1_git_unminted=no c1_git_none=no
 ls_remote "$minted" && c1_git_minted=yes
+if [ "$c1_git_minted" = no ]; then
+  git --version
+  git --exec-path
+  calls_since "$c1_mark" | jq -c '{host,path,minted,status}'
+  python3 - "$work/git.err" <<'PY'
+import sys
+error = open(sys.argv[1]).read()
+for line in error.splitlines():
+    print('git:', ' '.join(word for word in line.split() if len(word) < 24))
+PY
+  grep -E 'cgi:|not a git command|not found|git-http-backend|git-upload-pack' "$stack_log" || true
+  exit 1
+fi
 ls_remote ghs_minted_by_nobody && c1_git_unminted=yes
 ls_remote "" && c1_git_none=yes
 c1_read_minted=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY")
