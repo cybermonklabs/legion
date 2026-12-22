@@ -9,8 +9,7 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // of an own merge observed while its task stands outside its merge.
 
 // pullRequestStep is Step at a pull_request event: the implementing gate's own event (Cause ""), or
-// the decision of a merge cause. merge_entry, the engine's handed merge entry, decides nothing here
-// until the entry doors' carriers land (start_entered_merge, record_made_merge).
+// the decision of a merge cause.
 func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	switch p.Cause {
 	case CauseMerge, CauseMergeBatch, CauseMergeBatchRound:
@@ -18,7 +17,7 @@ func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect
 	case CauseMergeRecheck:
 		return mergeRecheck(s, at, p)
 	case CauseMergeEntry:
-		return s, nil
+		return mergeEntry(s, at, p)
 	}
 	return pullRequestEvent(s, at, p)
 }
@@ -117,6 +116,26 @@ func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	if ti, found := taskIndex(s.Tasks, p.Task); found {
 		if step, standsAt := mergePlaceOf(s.Tasks[ti]); standsAt {
+			st.standAtMerge(ti, step)
+		}
+	}
+	return st.s, st.effects
+}
+
+// mergeEntry is Step at the engine's handed merge entry (merge_entry): right after its own move wrote
+// the event's task into its merge place, no merger started there, the engine hands the core the pull
+// request that move selected, the zero pull request for a known absence. That row becomes the task's
+// selection (DepartingPull, Known: a handed entry supplies its previously selected row), decided as a
+// recheck decides (standAtMerge). Where the core takes nothing, the engine starts the merger.
+func mergeEntry(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
+	st := &stepping{s: s, at: at}
+	if ti, found := taskIndex(s.Tasks, p.Task); found {
+		if step, standsAt := mergePlaceOf(s.Tasks[ti]); standsAt {
+			t := st.s.Tasks[ti]
+			pr := p.PullRequest
+			t.DepartingPull = MergeEntryPull{Known: true, Key: PullRequestKey{Repo: pr.Repo, Number: pr.Number}, State: pr.State,
+				MergedIntoIssueBase: pr.MergedIntoIssueBase}
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
 			st.standAtMerge(ti, step)
 		}
 	}
